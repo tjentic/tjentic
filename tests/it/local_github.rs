@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use flate2::{Compression, write::GzEncoder};
@@ -28,6 +29,10 @@ pub(crate) struct State {
     pub(crate) cut_off: usize,
     /// Answer every request with 503.
     pub(crate) down: bool,
+    /// Hold every request unanswered while set.
+    pub(crate) stall: bool,
+    /// How many requests arrived while requests were held.
+    pub(crate) stalled: usize,
     /// Each request's path and status.
     pub(crate) seen: Vec<(String, u16)>,
 }
@@ -212,6 +217,19 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
         {
             etag = Some(value.trim().to_owned());
         }
+    }
+    let mut counted = false;
+    loop {
+        let mut held = state.lock().unwrap();
+        if !held.stall {
+            break;
+        }
+        if !counted {
+            held.stalled += 1;
+            counted = true;
+        }
+        drop(held);
+        thread::sleep(Duration::from_millis(20));
     }
     let mut state = state.lock().unwrap();
     let (status, headers, body, cut) = if state.down {

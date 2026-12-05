@@ -8,7 +8,11 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -33,6 +37,7 @@ use tj::{
         standards::Conventions,
     },
     github,
+    history::claude::Profile as ClaudeProfile,
     ipc::link::{Copies, Link},
     marketplace::remote::Followed,
     processes::{
@@ -130,17 +135,11 @@ impl Opening {
             invocation.folders.codex()?.to_path_buf(),
             handle.native_id(),
         )?;
-        let (claims, texts) = runtime.block_on(worker.run(move |store| -> Result<_> {
-            let mut claims = Vec::new();
-            let mut texts = Vec::new();
-            for notice in store.notices(Client::Codex, Some(&owner))? {
-                if let Some(claim) = store.begin_submission(&notice)? {
-                    claims.push(claim);
-                    texts.push(notice.to_string());
-                }
-            }
-            Ok((claims, texts))
-        }))??;
+        let (texts, claims): (Vec<String>, Vec<Claim>) = runtime
+            .block_on(worker.run(move |store| store.claim_all(&owner)))??
+            .into_iter()
+            .map(|(notice, claim)| (notice.to_string(), claim))
+            .unzip();
         if !texts.is_empty() {
             let notices = texts.join("\n\n");
             self.prompt = Some(match self.prompt.take() {
@@ -182,7 +181,9 @@ impl Opening {
                 .transfer
                 .requested()
                 .map_or(Conversation::New, Conversation::Resume),
-            folder: handoff.item.worktree().to_path_buf(),
+            folder: handoff
+                .directory
+                .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
             title: handoff.item.title().map(TabTitle::to_session_title),
             setting: handoff.decision.map(|decision| decision.setting),
             prompt: handoff.prompt,
@@ -249,6 +250,10 @@ pub(super) fn open<D: Driver>(
     let mut driver = make(Arc::clone(&worker))?;
     let worktree = Worktree::discover(&opening.folder).ok();
     let admitted = runtime.block_on(driver.admits(&opening.folder))?;
+    // Asked to end while starting: nothing has started that needs ending.
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
     let selection = match &worktree {
         Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
         // Outside Git, or where the client won't load the repository's own selection, a session
@@ -259,7 +264,7 @@ pub(super) fn open<D: Driver>(
     let upstream = api.upstream(endings.flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
-    let prepared: Prepared = runtime.block_on(prepare(
+    let prepared: Result<Prepared, _> = runtime.block_on(prepare(
         selection,
         &driver.place(),
         Ports {
@@ -269,7 +274,12 @@ pub(super) fn open<D: Driver>(
         },
         Utc::now,
         env!("CARGO_PKG_VERSION"),
-    ))?;
+    ));
+    // A download stops when this process is asked to end, which is no failure.
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
+    let prepared = prepared?;
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
@@ -289,6 +299,9 @@ pub(super) fn open<D: Driver>(
     let launch = TypedUuid::<Launch>::new_v4();
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
+    if endings.asked() {
+        return Ok(ExitCode::from(ENDED));
+    }
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, invocation, D::CLIENT)?;
     let opened = Opened {
@@ -298,6 +311,16 @@ pub(super) fn open<D: Driver>(
         transfer: opening.transfer,
         held: RefCell::new(held),
         _claim: claim,
+        // A new Claude conversation exists once Claude records it; any other is already saved.
+        recorded_in: (D::CLIENT == Client::Claude
+            && matches!(opening.conversation, Conversation::New))
+        .then(|| {
+            invocation
+                .folders
+                .claude()
+                .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
+        })
+        .transpose()?,
     };
     let ran = opened.run(
         &runtime,
@@ -321,6 +344,9 @@ pub(super) fn open<D: Driver>(
     ran
 }
 
+/// How often a handoff's recipient looks for its new conversation in the client's history.
+const RECORDED_POLL: Duration = Duration::from_millis(500);
+
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
     launch: TypedUuid<Launch>,
@@ -333,6 +359,9 @@ struct Opened {
     held: RefCell<Vec<Claim>>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
+    /// The Claude profile a new Claude conversation must be recorded in before its recipient
+    /// takes the item; `None` for a conversation that is already saved.
+    recorded_in: Option<ClaudeProfile>,
 }
 
 impl Opened {
@@ -459,16 +488,28 @@ impl Opened {
     /// The handoff's recipient, `handle`, takes the item. When it can't, that is reported but
     /// the session goes on, since it is open either way.
     fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
-        let Some(id) = self.transfer else {
-            return;
-        };
-        let accepted = runtime.block_on(
-            self.worker
-                .run(move |store| store.accept_transfer(id, handle)),
-        );
+        if let Some(id) = self.transfer {
+            Self::take(runtime, &self.worker, id, handle);
+        }
+    }
+
+    /// The recipient `handle` takes transfer `id`'s item, reported when it can't.
+    fn take(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        id: TypedUuid<Transfer>,
+        handle: Handle,
+    ) {
+        let accepted = runtime.block_on(worker.run(move |store| store.accept_transfer(id, handle)));
         if let Err(error) = settled(accepted) {
             report(&error.context(format!("the recipient couldn't take transfer {id}")));
         }
+    }
+
+    /// Whether the client has recorded `handle`'s conversation. One TJ reads no history for is
+    /// already saved.
+    fn is_recorded(profile: Option<&ClaudeProfile>, handle: Handle) -> bool {
+        profile.is_none_or(|profile| matches!(profile.find(handle.native_id()), Ok(Some(_))))
     }
 
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
@@ -491,11 +532,24 @@ impl Opened {
             command.env_remove(marker);
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
+        // The last moment an ending stops the client before it starts; held notices then stay
+        // pending, which `run` records.
+        if endings.asked() {
+            return Ok(ExitCode::from(ENDED));
+        }
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
-        if let Some(handle) = conversation {
-            self.accept(runtime, handle);
-        }
+        let recorded_in = self.recorded_in.as_ref();
+        // A handoff's recipient takes the item once its conversation is recorded, which an
+        // already saved one is at once. A client that ends first leaves the offer waiting.
+        let taking = match (self.transfer, conversation) {
+            (Some(id), Some(handle)) if Self::is_recorded(recorded_in, handle) => {
+                Self::take(runtime, &self.worker, id, handle);
+                None
+            }
+            (Some(id), Some(handle)) => Some((id, handle)),
+            _ => None,
+        };
         let group = child.group();
         let recorded = runtime.block_on(
             self.worker
@@ -504,7 +558,31 @@ impl Opened {
         if let Err(error) = settled(recorded) {
             report(&error.context("recording the client's process group"));
         }
-        let waited = child.wait_unless(endings);
+        let stopped = AtomicBool::new(false);
+        let waited = std::thread::scope(|scope| {
+            if let Some((id, handle)) = taking {
+                let worker = &self.worker;
+                let stopped = &stopped;
+                scope.spawn(move || {
+                    loop {
+                        // Read before the check, so a conversation recorded as the client exits
+                        // is still taken.
+                        let last = stopped.load(Ordering::Acquire);
+                        if Self::is_recorded(recorded_in, handle) {
+                            Self::take(runtime, worker, id, handle);
+                            return;
+                        }
+                        if last {
+                            return;
+                        }
+                        std::thread::sleep(RECORDED_POLL);
+                    }
+                });
+            }
+            let waited = child.wait_unless(endings);
+            stopped.store(true, Ordering::Release);
+            waited
+        });
         if let Err(error) = ending::end(vec![child]) {
             report(&anyhow::Error::new(error).context("ending what the client started"));
         }

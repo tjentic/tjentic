@@ -2,14 +2,14 @@ name: Rust
 
 on:
   push:
-    branches: [main, rust-only]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
 # A newer push to a pull request cancels its older run. Each push to a branch runs in a group of
-# its own, keyed on the branch and commit, so no push to `main` or `rust-only` cancels another.
+# its own, keyed on the branch and commit, so no push to `main` cancels another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: true
@@ -74,7 +74,6 @@ jobs:
             echo "$gate=false" >> "$GITHUB_OUTPUT"
           done
 
-  # Its name is the check the rust-only ruleset requires.
   checks:
     name: checks (${{ matrix.os }})
     strategy:
@@ -292,9 +291,9 @@ jobs:
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
           test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"
 
-  # The check main.json's ruleset requires of CI, beside the item check and review; rust-only's
-  # requires the checks job instead. It fails unless every gate passed, or was skipped because
-  # the changes job found the change didn't need it.
+  # The check main.json's ruleset requires of CI, beside the item check and review. It fails
+  # unless every gate passed, or was skipped because the changes job found the change didn't
+  # need it.
   ci-complete:
     name: CI complete
     if: always()

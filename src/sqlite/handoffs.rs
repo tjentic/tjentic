@@ -48,6 +48,8 @@ pub struct Offer<'a> {
     pub title: Option<&'a str>,
     /// The recipient's first prompt.
     pub prompt: &'a str,
+    /// The folder the recipient opens in: the named session's own, or the item's worktree.
+    pub directory: &'a Path,
 }
 
 /// An offer as the recipient's launch reads it.
@@ -63,6 +65,8 @@ pub struct Handoff {
     pub input_hash: Option<String>,
     /// The recipient's first prompt.
     pub prompt: Option<String>,
+    /// The folder the recipient opens in.
+    pub directory: Option<PathBuf>,
 }
 
 /// A pull request wait on an item.
@@ -400,7 +404,7 @@ impl Store {
                     recipient_launches::transfer.eq(&id),
                     recipient_launches::host.eq(item.client().as_str()),
                     recipient_launches::prompt.eq(offer.prompt),
-                    recipient_launches::directory.eq(item.worktree().to_string_lossy()),
+                    recipient_launches::directory.eq(offer.directory.to_string_lossy()),
                     recipient_launches::history.eq(""),
                 ))
                 .execute(tx)?;
@@ -425,12 +429,15 @@ impl Store {
             let item = item(tx, item_row)?;
             let transfer = transfer(item.client(), transfer_row)?;
             let decided = decision_of(tx, item.client(), &id)?;
-            let prompt: Option<String> = recipient_launches::table
+            let launch: Option<(String, String)> = recipient_launches::table
                 .find(&id)
-                .select(recipient_launches::prompt)
+                .select((recipient_launches::prompt, recipient_launches::directory))
                 .first(tx)
                 .optional()
                 .map_err(StorageError::from)?;
+            let (prompt, directory) = launch.map_or((None, None), |(prompt, directory)| {
+                (Some(prompt), Some(PathBuf::from(directory)))
+            });
             let (decision, input_hash) = decided.map_or((None, None), |(d, h)| (Some(d), Some(h)));
             Ok(Some(Handoff {
                 transfer,
@@ -438,6 +445,7 @@ impl Store {
                 decision,
                 input_hash,
                 prompt,
+                directory,
             }))
         })
     }

@@ -19,7 +19,7 @@ flowchart TB
     Client[Claude Code or Codex,<br>unmodified]:::outside
     Forge[GitHub and Azure Boards]:::outside
 
-    You -->|1 tj sessions, recover, item,<br>review, register, watch| Tj
+    You -->|1 tj claude, codex, handoff, recover,<br>item, review, register, watch| Tj
     Tj -->|2 reads and writes| Store
     Tj -->|3 creates items, posts a review's<br>comment and status| Forge
     Tj -->|4 ensure and register connect over<br>a local socket, starting it if none answers| Runtime
@@ -54,7 +54,7 @@ flowchart TB
 | `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
 | `tj watch` | A Claude session | The session ends |
 | `tj mcp` | Each Claude or Codex session TJ opens, as its `tj` MCP server, from the session's folder | The session closes its input |
-| `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through the `codex` program `tj codex` finds | That command finishes |
+| `codex app-server` | `tj codex`, to read Codex's settings, hooks and models and find the thread a launch started, and `tj recover` and `tj sessions link`, to read Codex's saved threads, through the `codex` program `tj codex` finds | That command finishes |
 
 ### The runtime
 
@@ -62,7 +62,7 @@ flowchart TB
 
 ### Process groups
 
-A session process starts each child in a process group of its own on Unix, an interactive client's in TJ's session and every other child's in a session it leads, or alone in a job on Windows, and records the group in the store's `process_groups` table under itself. The interactive client gets the terminal's foreground, and TJ takes it back with the terminal's settings when the client is ended, also after it crashed in raw mode. Ctrl+Z stops the client and TJ's job together, and `fg` gives the client the terminal again. Ending a session, on `SIGHUP`, `SIGTERM` or `SIGINT`, and after its client exits, sends `SIGTERM` to each group, waits up to 5 seconds, then sends `SIGKILL` to what's left and to each descendant it listed, so a child that left its group with `setsid` ends too, unless its parent had exited before the session ended, leaving nothing to link it to the session; a signal while it ends changes nothing. On Linux each child gets `SIGTERM` when its session process dies, and the runtime's reaper ends the recorded groups of every session process that no longer runs, when it starts, whenever a session leaves, every 30 seconds and as it leaves, never ending a runtime or a group whose ID has since become another's. On Windows a job ends with everything in it when its session process dies. The launchers that start sessions this way come in stages 5a and 5b of the [Rust-only switch](../../designs/rust-only/design.md#213-process-groups-and-the-terminal).
+A session process starts each child in a process group of its own on Unix, an interactive client's in TJ's session and every other child's in a session it leads, or alone in a job on Windows, and records the group in the store's `process_groups` table under itself. The interactive client gets the terminal's foreground, and TJ takes it back with the terminal's settings when the client is ended, also after it crashed in raw mode. Ctrl+Z stops the client and TJ's job together, and `fg` gives the client the terminal again. Ending a session, on `SIGHUP`, `SIGTERM` or `SIGINT`, and after its client exits, sends `SIGTERM` to each group, waits up to 5 seconds, then sends `SIGKILL` to what's left and to each descendant it listed, so a child that left its group with `setsid` ends too, unless its parent had exited before the session ended, leaving nothing to link it to the session; a signal while it ends changes nothing. On Linux each child gets `SIGTERM` when its session process dies, and the runtime's reaper ends the recorded groups of every session process that no longer runs, when it starts, whenever a session leaves, every 30 seconds and as it leaves, never ending a runtime or a group whose ID has since become another's. On Windows a job ends with everything in it when its session process dies. `tj claude` and `tj codex` start their clients this way ([Rust-only switch](../../designs/rust-only/design.md#213-process-groups-and-the-terminal)).
 
 ## Where state lives
 

@@ -576,3 +576,36 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
             .is_empty()
     );
 }
+
+#[test]
+fn a_session_s_notices_are_claimed_together_or_left_pending() {
+    use tj::domain::{client::Client, owner::Owner};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = with_wait(root);
+    db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
+        .unwrap();
+    let delivery = |db: &mut SqliteConnection| -> String {
+        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+            .get_result(db)
+            .unwrap()
+    };
+    let mut store = Store::open(root).unwrap();
+    let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    // A store that fails the claim leaves the notice pending, not dispatching.
+    db.batch_execute(
+        "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \
+         BEGIN SELECT RAISE(ABORT, 'the store is busy'); END",
+    )
+    .unwrap();
+    store.claim_all(&owner).unwrap_err();
+    assert_eq!(delivery(&mut db), "pending");
+    db.batch_execute("DROP TRIGGER refuse_claim").unwrap();
+
+    let claimed = store.claim_all(&owner).unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(delivery(&mut db), "dispatching");
+    assert!(store.claim_all(&owner).unwrap().is_empty());
+}

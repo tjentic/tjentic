@@ -181,7 +181,7 @@ enum Action {
     ///
     /// The recipient runs on the sender's client, in the item's worktree, on the model and
     /// effort TJ sets from --lane, with the assignment as its first prompt. It takes the item
-    /// once its session opens. An item a session owns stays in that session's tab.
+    /// once its client records the session. An item a session owns stays in that session's tab.
     Handoff(handoff::Handoff),
     /// Query recorded sessions, their tracker links and worktree claims.
     #[command(subcommand)]

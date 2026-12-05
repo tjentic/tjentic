@@ -436,6 +436,64 @@ impl Store {
         }))
     }
 
+    /// Claim every review notice pending for `owner`, as [`Self::begin_submission`] claims one,
+    /// in one statement: either each is claimed or none is, so a failure leaves none of them
+    /// `dispatching`. Each notice comes with its claim; one another process claimed meanwhile
+    /// is left out.
+    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ReadError> {
+        let notices = self.notices(owner.client(), Some(owner))?;
+        if notices.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = notices
+            .iter()
+            .map(|notice| i64::try_from(notice.id().get()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)?;
+        let claimed: Vec<(Option<i64>, Option<String>)> = diesel::update(pr_decisions::table)
+            .filter(pr_decisions::id.eq_any(ids))
+            .filter(pr_decisions::host.eq(owner.client().as_str()))
+            .filter(pr_decisions::profile.eq(owner.profile_str()))
+            .filter(pr_decisions::thread.eq(owner.thread().to_string()))
+            .filter(pr_decisions::kind.eq("review"))
+            .filter(pr_decisions::delivery.eq("pending"))
+            // Still deliverable: its wait is eligible, at its generation, for its owner.
+            .filter(exists(
+                pr_waits::table
+                    .filter(pr_waits::item.eq(pr_decisions::item))
+                    .filter(pr_waits::generation.eq(pr_decisions::generation))
+                    .filter(pr_waits::pr.eq(pr_decisions::pr))
+                    .filter(pr_waits::revision.eq(pr_decisions::revision))
+                    .filter(pr_waits::host.eq(pr_decisions::host))
+                    .filter(pr_waits::profile.eq(pr_decisions::profile))
+                    .filter(pr_waits::thread.eq(pr_decisions::thread))
+                    .filter(rows::eligible()),
+            ))
+            .set((
+                pr_decisions::delivery.eq("dispatching"),
+                pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
+            ))
+            .returning((pr_decisions::id, pr_decisions::dispatch_token))
+            .get_results(&mut self.connection)
+            .map_err(StorageError::from)?;
+        Ok(notices
+            .into_iter()
+            .filter_map(|notice| {
+                let id = i64::try_from(notice.id().get()).ok()?;
+                let token = claimed
+                    .iter()
+                    .find(|(claimed, _)| *claimed == Some(id))?
+                    .1
+                    .clone()?;
+                let claim = Claim {
+                    id: notice.id(),
+                    token,
+                };
+                Some((notice, claim))
+            })
+            .collect())
+    }
+
     /// Record only what the native adapter knows, fenced to its exclusive claim.
     pub fn finish<E>(&mut self, claim: Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
         let Claim { id, token } = claim;

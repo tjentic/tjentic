@@ -19,7 +19,7 @@ To resume a **known session ID**, run `tj recover SESSION_UUID` from any directo
 
 ## Session names
 
-A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task), and TJ gives the session in it that exact name. Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. Codex stores it as the thread's name. TJ records the name, so resuming the session through TJ gives it again, replacing a name you set in the client since.
+A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).
 
 TJ titles no tab for `tj claude` or `tj codex`, so a session started that way keeps the name its client gives it.
 

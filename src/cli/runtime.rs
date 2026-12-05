@@ -14,6 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
+use easy_ext::ext;
 use file_id::FileId;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
@@ -439,10 +440,7 @@ impl Upgrade {
     /// which Linux then names with " (deleted)".
     pub(super) fn installed() -> Result<PathBuf> {
         let program = std::env::current_exe().context("cannot find tj's own program")?;
-        Ok(program
-            .to_str()
-            .and_then(|path| path.strip_suffix(" (deleted)"))
-            .map_or(program.clone(), PathBuf::from))
+        Ok(program.to_installed())
     }
 
     /// The program this runtime runs. On Linux its identity comes from `/proc/self/exe`, which
@@ -705,5 +703,34 @@ impl Attendant {
                 }
             }
         }
+    }
+}
+
+/// The program a process runs, as the system names it.
+#[ext(PathExt)]
+impl Path {
+    /// The program as installed: Linux names the program a process runs with ` (deleted)`
+    /// after it once an update replaced the file.
+    fn to_installed(&self) -> PathBuf {
+        self.to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+            .map_or_else(|| self.to_path_buf(), PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_an_update_replaced_is_named_to_installed() {
+        assert_eq!(
+            Path::new("/home/u/.cargo/bin/tj (deleted)").to_installed(),
+            PathBuf::from("/home/u/.cargo/bin/tj")
+        );
+        assert_eq!(
+            Path::new("/home/u/.cargo/bin/tj").to_installed(),
+            PathBuf::from("/home/u/.cargo/bin/tj")
+        );
     }
 }

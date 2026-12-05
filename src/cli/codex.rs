@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tj::{
     codex::{Program, driver::Driver},
     escape::StrExt,
@@ -25,7 +25,7 @@ pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) ->
             Ok(Driver::new(
                 Program::find()?,
                 invocation.folders.codex()?.to_path_buf(),
-                std::env::current_exe().context("cannot tell where tj runs from")?,
+                super::runtime::Upgrade::installed()?,
                 worker,
                 Box::new(ask),
             ))

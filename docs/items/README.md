@@ -1,6 +1,6 @@
 # Create tracker items
 
-TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. The CLI and both hosts use the same request record in the local TJ workflow database.
+TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. The CLI and both hosts use the same request record in TJ's store, `store.sqlite3` in its state folder.
 
 ## Select the project's tracker
 

@@ -27,20 +27,29 @@ const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
 /// session markers it was given to `markers`, and TJ's instructions to `instructions`, all in
-/// the folder named by its own location's parent, then exits with [`EXIT`]. With `STAND_IN_WAIT`
-/// set it writes its process ID to `pid` instead and runs until it is ended.
+/// the folder named by its own location's parent. A new conversation it records in Claude's
+/// history, as Claude does, unless `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`].
+/// With `STAND_IN_WAIT` set it writes its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 : > "$out/args"
 next=
+session=
 for argument in "$@"; do
     printf '%s\n' "$argument" >> "$out/args"
     if [ "$next" = instructions ]; then cp "$argument" "$out/instructions"; fi
+    if [ "$next" = session ]; then session="$argument"; fi
     next=
     if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+    if [ "$argument" = --session-id ]; then next=session; fi
 done
+if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/stand-in"
+    printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
+        "$session" "$PWD" > "$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl"
+fi
 if [ -n "$STAND_IN_WAIT" ]; then
     printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
     exec sleep 600
@@ -519,4 +528,153 @@ fn a_handoff_without_a_lane_or_outside_kitty_is_refused_before_anything_is_recor
         .unwrap();
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("Kitty"));
+}
+
+#[test]
+fn a_recipient_whose_claude_records_no_conversation_leaves_the_offer_waiting() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let offered = rig.handoff(
+        &sender,
+        &[
+            "Review the lexer change",
+            "--title",
+            "Lexer review",
+            "--lane",
+            "L4",
+            "--reason",
+            "Ordinary review of an agreed change",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+
+    // Claude exits before it records anything, as at a dialog the user closed.
+    let ran = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .env("STAND_IN_NO_RECORD", "1")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let status = rig.status("Review the lexer change");
+    assert_eq!(status["owner"], Value::Null);
+    assert_eq!(status["transfers"][0]["state"], "offered");
+}
+
+#[test]
+fn a_named_recipient_resumes_in_its_own_folder_of_this_worktree_and_no_other() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let saved = |id: &str, cwd: &Path| {
+        let path = rig.path(&format!("claude/projects/saved/{id}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = serde_json::json!(
+            {"type": "user", "sessionId": id, "cwd": cwd, "message": {"content": "hi"}}
+        );
+        fs::write(path, format!("{record}\n")).unwrap();
+    };
+    let offer = |to: &str| {
+        rig.handoff(
+            &sender,
+            &[
+                "Review the lexer change",
+                "--title",
+                "Lexer review",
+                "--to",
+                to,
+                "--lane",
+                "L4",
+                "--reason",
+                "Ordinary review of an agreed change",
+            ],
+        )
+    };
+    // A session recorded in a worktree nested in this one is another worktree's.
+    let nested = rig.project.join(".worktrees/other");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]);
+    let elsewhere = Uuid::new_v4().to_string();
+    saved(&elsewhere, &nested);
+
+    let refused = offer(&elsewhere);
+
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("isn't in this worktree"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A session recorded in a folder of this worktree resumes there.
+    let folder = rig.project.join("src");
+    fs::create_dir_all(&folder).unwrap();
+    let recipient = Uuid::new_v4().to_string();
+    saved(&recipient, &folder);
+    let offered = offer(&recipient);
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+
+    let ran = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&folder).unwrap()
+    );
+    assert_eq!(after(&rig.arguments(), "--resume"), recipient);
+    assert_eq!(
+        rig.status("Review the lexer change")["owner"],
+        recipient.as_str()
+    );
+}
+
+#[test]
+fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for the pins", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-TERM", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = launch.wait().unwrap();
+    rig.github.state().stall = false;
+
+    assert_eq!(ended.code(), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
 }

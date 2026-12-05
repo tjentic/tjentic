@@ -191,7 +191,7 @@ impl Handoff {
             .title()
             .map_or(item.name(), handoff::TabTitle::as_str)
             .to_owned();
-        let program = std::env::current_exe().context("cannot tell where tj runs from")?;
+        let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
             item.client().as_str().into(),
@@ -231,7 +231,7 @@ impl Handoff {
             })
         );
         eprintln!(
-            "Opened the recipient tab \"{title}\" for {}. It takes the item once its session opens with the assignment.",
+            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread once its tab's Codex exits.",
             item.name()
         );
         Ok(ExitCode::SUCCESS)
@@ -274,24 +274,26 @@ impl Handoff {
             .map(handoff::TabTitle::new)
             .transpose()?;
         let tree = Worktree::discover(invocation.directory()?)?;
-        // A named recipient is a saved session of the client, in this worktree, that nothing has open.
-        let to = match self.to {
+        // A named recipient is a saved session of the client, recorded in this worktree, not
+        // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
+        let (to, directory) = match self.to {
             Some(thread) => {
                 let (handle, folder) = super::recover::saved(thread, Some(client), invocation)?;
-                let root = std::fs::canonicalize(tree.root())
-                    .unwrap_or_else(|_| tree.root().to_path_buf());
-                let inside =
-                    std::fs::canonicalize(&folder).is_ok_and(|folder| folder.starts_with(&root));
-                if !inside {
+                let root = |path: &Path| std::fs::canonicalize(path).ok();
+                let same = Worktree::discover(&folder)
+                    .ok()
+                    .and_then(|saved| root(saved.root()))
+                    .is_some_and(|saved| Some(saved) == root(tree.root()));
+                if !same {
                     bail!(
-                        "session {thread} was recorded in {}, outside this worktree, {}",
+                        "session {thread} was recorded in {}, which isn't in this worktree, {}",
                         folder.display(),
-                        root.display()
+                        tree.root().display()
                     );
                 }
-                Some(handle)
+                (Some(handle), Some(folder))
             }
-            None => None,
+            None => (None, None),
         };
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         let decision = Decision {
@@ -370,6 +372,7 @@ impl Handoff {
             input_hash: &input_hash,
             title: title.as_ref().map(handoff::TabTitle::as_str),
             prompt: &transfer.assignment(&item),
+            directory: directory.as_deref().unwrap_or(item.worktree()),
         })?;
         Ok(transfer.id())
     }

@@ -39,6 +39,7 @@
 | G15 | 5 Dec | Up to ten Opus agents ran on one goal, against the design's limit of four. A usage-limit stop then halted every agent from 06:05 to 11:31. | Agent error; harness gap | [#433] caps them; [#434] tracks usage | No plan yet |
 | G16 | 4 and 5 Dec | Design pages grew with every review round: review-gate from 5,056 to 13,373 words, rust-only from 4,192 to 8,165. | Harness gap | [#390]: a length check | No plan yet |
 | G17 | 5 Dec | A process killed mid-write left plugin-cache markers that blocked every `tj review` until removed by hand. | Harness gap | [#419] | No plan yet |
+| G18 | 5 Dec | A session changed three documentation skills and loaded `template:update-skill`, then skipped its last step: the package checker and loading each changed skill in Claude Code and Codex. Tommy caught it; the check then passed. The same session had shipped Python without loading `python:domain-design`. | Agent error; harness gap | Nothing runs a loaded task's steps for the agent; a task's deterministic checks could run as a required check on the pull request | No plan yet |
 
 ---
 

@@ -538,7 +538,7 @@ impl StoreFile {
             .as_ref()
             .map(|found| self.preserve(found, at))
             .transpose()?;
-        connection.write(
+        let built = connection.write(
             |e| OpenError::Storage(e.into()),
             |tx| {
                 if found.is_some() {
@@ -559,7 +559,13 @@ impl StoreFile {
                 }
                 Ok(())
             },
-        )
+        );
+        // A failed reset leaves the store as it was, so its copy adds nothing; removing it keeps
+        // a reset that fails at every open from filling the folder with copies.
+        if let (Err(_), Some(copy)) = (&built, &copy) {
+            let _ = fs::remove_file(copy);
+        }
+        built
     }
 }
 
@@ -1070,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_whose_migration_fails_leaves_the_old_store_and_its_copy() {
+    fn a_reset_whose_migration_fails_leaves_the_old_store_and_no_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let file = StoreFile::new(tmp.path());
         let mut old = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
@@ -1104,10 +1110,11 @@ mod tests {
                     .unwrap()
                     .file_name()
                     .to_string_lossy()
-                    .ends_with(".bak")
+                    .contains(".bak")
             })
             .count();
-        assert_eq!(copies, 1);
+        // The store is as it was, so the copy made of it is gone.
+        assert_eq!(copies, 0);
     }
 
     #[test]

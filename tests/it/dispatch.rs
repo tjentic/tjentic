@@ -458,7 +458,7 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
         command.output().unwrap()
     };
     let starts = || {
-        fs::read_to_string(root.join("state").join("runtime.log"))
+        fs::read_to_string(root.join("state").join("store-runtime.log"))
             .unwrap_or_default()
             .matches(" started on ")
             .count()

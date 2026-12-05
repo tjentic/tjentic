@@ -60,18 +60,14 @@ jobs:
           set -euo pipefail
           uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
       # The Python scripts that stay until stage 7, which removes them, keep their format, lint,
-      # types and tests, with the settings in scripts/ and the versions the removed uv.lock held.
+      # types and tests, with the settings, tool versions and Python in scripts/.
       - name: Check the scripts
         if: runner.os == 'Linux'
         working-directory: scripts
-        env:
-          RUFF: ruff==0.17.6
-          MYPY: mypy==2.4.1
-          PYTEST: pytest==9.2.0
-          PYTEST_SOCKET: pytest-socket==0.8.1
         run: |
           set -euo pipefail
-          uvx --from "$RUFF" ruff format --check .
-          uvx --from "$RUFF" ruff check .
-          uvx --python 3.14 --from "$MYPY" --with "$PYTEST" mypy
-          uv run --no-project --python 3.14 --with "$PYTEST" --with "$PYTEST_SOCKET" python -m pytest -p no:cacheprovider
+          tools=(uv run --no-project --with-requirements requirements.txt)
+          "${tools[@]}" ruff format --check .
+          "${tools[@]}" ruff check .
+          "${tools[@]}" mypy
+          "${tools[@]}" python -m pytest -p no:cacheprovider

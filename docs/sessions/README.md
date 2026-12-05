@@ -4,7 +4,7 @@ On the `rust-only` branch, which is rebuilding TJ in Rust, this page is rewritte
 
 ## Install TJentic
 
-Install Git and the native CLI you intend to use (`claude` or `codex`), and TJentic from `main`, which needs uv and Python 3.12 or newer:
+Install Git and the native CLI you intend to use (`claude` or `codex`), and TJentic from `main`, which needs uv and Python 3.12 or newer, and Cargo and a C compiler to build its bundled Rust listener:
 
 ```sh
 uv tool install git+https://github.com/tjentic/tjentic.git@main

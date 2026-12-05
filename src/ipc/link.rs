@@ -67,7 +67,7 @@ pub enum ConnectError {
         source: io::Error,
     },
     /// No runtime answered within five seconds of the first try.
-    #[error("no runtime answered within {} seconds; see runtime.log in TJ's state folder", PATIENCE.as_secs())]
+    #[error("no runtime answered within {} seconds; see store-runtime.log in TJ's state folder", PATIENCE.as_secs())]
     Timeout,
     /// The runtime speaks another protocol and its program wasn't replaced, so it stays; restart
     /// this session for updates.
@@ -90,7 +90,7 @@ enum Answer {
 
 impl Connector {
     /// Connect to `endpoint`, starting a runtime when none answers by running `program` with
-    /// `arguments`, detached, in `folder`, with its errors appended to `runtime.log` there.
+    /// `arguments`, detached, in `folder`, with its errors appended to `store-runtime.log` there.
     pub fn new(
         endpoint: Endpoint,
         program: PathBuf,
@@ -239,13 +239,13 @@ impl Connector {
         }
     }
 
-    /// The runtime's command, writing to `runtime.log` in its folder.
+    /// The runtime's command, writing to `store-runtime.log` in its folder.
     fn command(&self) -> io::Result<Command> {
         self.folder.create_private()?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.folder.join("runtime.log"))?;
+            .open(self.folder.join("store-runtime.log"))?;
         let mut command = Command::new(&self.program);
         command
             .args(&self.arguments)

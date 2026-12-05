@@ -282,18 +282,18 @@ impl Service {
     /// waits remain and doubling to two minutes, until told to stop.
     fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
         // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
-        // under this lock while the next runtime's waits for it. A `serve` from a build before
-        // the runtime took the same lock, so the poller waits for one of those to end too.
+        // under this lock while the next runtime's waits for it. Builds whose store is
+        // `workflows.sqlite3` poll their own database under a lock of their own.
         let mut waiting = false;
         let polling = loop {
-            let lock = self.lock_file("pr-listener.lock")?;
+            let lock = self.lock_file("store-poller.lock")?;
             match lock.try_lock() {
                 Ok(()) => break lock,
                 Err(TryLockError::WouldBlock) => {
                     if !waiting {
                         waiting = true;
                         eprintln!(
-                            "another process holds pr-listener.lock, so waits are polled once it ends"
+                            "another process holds store-poller.lock, so waits are polled once it ends"
                         );
                     }
                     match signals.recv_timeout(Duration::from_secs(1)) {

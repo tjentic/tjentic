@@ -18,8 +18,10 @@ const LIMIT: usize = 104;
 #[cfg(windows)]
 const LIMIT: usize = 256;
 
-/// The namespace of the key a state folder's runtime is named by.
-const KEYS: Uuid = Uuid::from_u128(0x6f7c_2a4e_8b1d_4f3a_9c5e_7d2b_1a0f_3e64);
+/// The namespace of the key a state folder's runtime is named by. Builds whose store is
+/// `workflows.sqlite3`, in the same state folder, name theirs in another namespace, so neither
+/// build reaches the other's runtime, which serves another database.
+const KEYS: Uuid = Uuid::from_u128(0x1595_43d8_f029_4632_93fe_a2d3_914f_b2b9);
 
 /// A socket's path, short enough for the platform to bind: a file on Unix, `\\.\pipe\…` on
 /// Windows.
@@ -162,7 +164,7 @@ impl Endpoint {
         };
         Ok(Self {
             socket,
-            lock: state.join("runtime.lock"),
+            lock: state.join("store-runtime.lock"),
             user,
         })
     }
@@ -178,7 +180,7 @@ impl Endpoint {
         .map_err(LocateError::PathTooLong)?;
         Ok(Self {
             socket,
-            lock: state.join("runtime.lock"),
+            lock: state.join("store-runtime.lock"),
             user: user.to_owned(),
         })
     }
@@ -264,8 +266,8 @@ impl Endpoint {
             .is_some_and(|owner| owner.to_string() == self.user)
     }
 
-    /// The key naming the runtime for `state`: stable across builds, so every build of `tj`
-    /// finds the same runtime.
+    /// The key naming the runtime for `state`: stable across builds of this store, so each of
+    /// them finds the same runtime.
     fn key(state: &Path) -> String {
         let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
         id.simple().to_string()[..16].to_owned()
@@ -340,8 +342,10 @@ mod tests {
 
         assert_ne!(first, scratch);
         assert_eq!(first.len(), 16);
-        // Another build must find the same runtime, so the key never changes.
-        assert_eq!(first, "5b0a9c6b20ed532c");
+        // Another build of this store must find the same runtime, so the key never changes,
+        // and a build whose store is `workflows.sqlite3`, whose key was this, must not.
+        assert_eq!(first, "ca15c74f8ff15a42");
+        assert_ne!(first, "5b0a9c6b20ed532c");
     }
 
     #[cfg(unix)]

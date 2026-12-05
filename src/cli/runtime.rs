@@ -234,7 +234,7 @@ impl Service {
 
         // Every open connection hears that this runtime is leaving, and the socket file and the
         // runtime's lock go, in that order, so a session arriving now starts the next runtime at
-        // once. Its poller waits on `pr-listener.lock` while this one finishes its round and any
+        // once. Its poller waits on `store-poller.lock` while this one finishes its round and any
         // delivery in progress, and the store finishes its last write.
         let _ = retire.send(true);
         // Accept no more, and close each session that arrived but wasn't served yet, so it tries

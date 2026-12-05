@@ -102,29 +102,61 @@ const MANIFEST: &str = ".claude-plugin/marketplace.json";
 /// The repository the tjentic marketplace may be registered from, as GitHub names it.
 const REPOSITORY: &str = "tjentic/marketplace";
 
-/// Whether Claude's record of a marketplace's `source` names [`REPOSITORY`] on GitHub, by any
-/// of the addresses git takes for it: HTTPS or SSH, with or without `.git`. GitHub's names
-/// ignore case.
-fn from_repository(source: &serde_json::Value) -> bool {
-    let named = match source["source"].as_str() {
-        Some("git" | "url") => source["url"].as_str().and_then(|url| {
-            [
+/// Where Claude's record says a marketplace comes from, in the forms TJ reads.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "source", rename_all = "lowercase")]
+enum Source {
+    /// A git repository by its address.
+    Git {
+        /// The address.
+        url: String,
+    },
+    /// A repository by its address.
+    Url {
+        /// The address.
+        url: String,
+    },
+    /// A GitHub repository by its name.
+    Github {
+        /// `OWNER/NAME`.
+        repo: String,
+    },
+    /// Any other kind of source, such as a local folder.
+    #[serde(other)]
+    Other,
+}
+
+impl Source {
+    /// Whether this names [`REPOSITORY`] on GitHub, by any of the addresses git takes for it:
+    /// HTTPS or SSH, with or without `.git`. GitHub's names ignore case.
+    fn is_repository(&self) -> bool {
+        let named = match self {
+            Self::Git { url } | Self::Url { url } => [
                 "https://github.com/",
                 "git@github.com:",
                 "ssh://git@github.com/",
             ]
             .iter()
-            .find_map(|prefix| url.strip_prefix(prefix))
-        }),
-        Some("github") => source["repo"].as_str(),
-        _ => None,
-    };
-    named.is_some_and(|name| {
-        let name = name.trim_end_matches('/');
-        name.strip_suffix(".git")
-            .unwrap_or(name)
-            .eq_ignore_ascii_case(REPOSITORY)
-    })
+            .find_map(|prefix| url.strip_prefix(prefix)),
+            Self::Github { repo } => Some(repo.as_str()),
+            Self::Other => None,
+        };
+        named.is_some_and(|name| {
+            let name = name.trim_end_matches('/');
+            name.strip_suffix(".git")
+                .unwrap_or(name)
+                .eq_ignore_ascii_case(REPOSITORY)
+        })
+    }
+
+    /// How the source reads in a message.
+    fn describe(&self) -> String {
+        match self {
+            Self::Git { url } | Self::Url { url } => url.clone(),
+            Self::Github { repo } => format!("GitHub's {repo}"),
+            Self::Other => "a kind of source TJ doesn't read".to_owned(),
+        }
+    }
 }
 
 /// Claude's copy of the tjentic marketplace could not be found or trusted.
@@ -166,6 +198,14 @@ pub enum MarketplaceError {
         /// The manifest.
         path: PathBuf,
     },
+    /// Git couldn't tell whether the manifest is as committed.
+    #[error("git can't check {}: {reason}", .path.display())]
+    Unchecked {
+        /// The manifest.
+        path: PathBuf,
+        /// What git said.
+        reason: String,
+    },
     /// Git could not be run.
     #[error("cannot run git to check {}", .path.display())]
     Git {
@@ -180,7 +220,7 @@ pub enum MarketplaceError {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Known {
-    source: serde_json::Value,
+    source: Source,
     install_location: PathBuf,
 }
 
@@ -205,12 +245,14 @@ pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
         .ok_or_else(|| MarketplaceError::Unregistered {
             profile: profile.to_path_buf(),
         })?;
-    if !from_repository(&found.source) {
+    if !found.source.is_repository() {
         return Err(MarketplaceError::Source {
-            source_text: found.source.to_string(),
+            source_text: found.source.describe(),
         });
     }
     let manifest = found.install_location.join(MANIFEST);
+    // `ls-files` fails with 1 for an untracked manifest, and `diff --quiet` exits 1 for a
+    // changed one; anything else is git's own failure, which it explains.
     for check in [
         &["ls-files", "--error-unmatch", "--", MANIFEST][..],
         &["diff", "--no-ext-diff", "--quiet", "HEAD", "--", MANIFEST][..],
@@ -228,8 +270,15 @@ pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
                 path: manifest.clone(),
                 source,
             })?;
-        if !output.status.success() {
-            return Err(MarketplaceError::Modified { path: manifest });
+        match output.status.code() {
+            Some(0) => {}
+            Some(1) => return Err(MarketplaceError::Modified { path: manifest }),
+            _ => {
+                return Err(MarketplaceError::Unchecked {
+                    path: manifest,
+                    reason: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                });
+            }
         }
     }
     Ok(found.install_location)
@@ -241,6 +290,10 @@ mod tests {
 
     use super::*;
 
+    fn source(record: serde_json::Value) -> Source {
+        serde_json::from_value(record).unwrap()
+    }
+
     #[test]
     fn the_marketplace_is_trusted_by_any_address_of_its_repository_and_no_other() {
         for url in [
@@ -251,21 +304,19 @@ mod tests {
             "ssh://git@github.com/tjentic/marketplace.git",
         ] {
             assert!(
-                from_repository(&json!({"source": "git", "url": url})),
+                source(json!({"source": "git", "url": url})).is_repository(),
                 "{url}"
             );
         }
-        assert!(from_repository(
-            &json!({"source": "github", "repo": "tjentic/marketplace"})
-        ));
-        for source in [
+        assert!(source(json!({"source": "github", "repo": "tjentic/marketplace"})).is_repository());
+        for record in [
             json!({"source": "git", "url": "https://github.com/someone/marketplace.git"}),
             json!({"source": "git", "url": "https://example.com/tjentic/marketplace.git"}),
             json!({"source": "git", "url": "https://github.com/tjentic/marketplace-fork"}),
             json!({"source": "github", "repo": "tjentic/marketplace/extra"}),
             json!({"source": "directory", "path": "/tmp/marketplace"}),
         ] {
-            assert!(!from_repository(&source), "{source}");
+            assert!(!source(record.clone()).is_repository(), "{record}");
         }
     }
 }

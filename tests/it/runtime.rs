@@ -29,7 +29,7 @@ fn succeeded(output: &Output) -> bool {
 
 /// The runtimes that logged a start in `state`.
 fn starts(state: &Path) -> usize {
-    fs::read_to_string(state.join("runtime.log"))
+    fs::read_to_string(state.join("store-runtime.log"))
         .unwrap_or_default()
         .lines()
         .filter(|line| line.contains(" started on "))
@@ -568,14 +568,22 @@ mod unix {
     }
 
     #[test]
-    fn the_runtimes_poller_holds_the_pollers_lock_which_an_earlier_builds_serve_also_takes() {
+    fn the_runtime_and_its_poller_run_beside_a_build_whose_store_is_workflows_sqlite3() {
         let rig = Rig::new();
         let tokio = tokio();
+        // That build's runtime holds its own lock, and its poller its own.
+        let theirs: Vec<fs::File> = ["runtime.lock", "pr-listener.lock"]
+            .into_iter()
+            .map(|name| {
+                let file = fs::File::create(rig.state().join(name)).unwrap();
+                file.lock().unwrap();
+                file
+            })
+            .collect();
 
         let link = tokio.block_on(rig.connector().connect(None)).unwrap();
 
-        // That build's `ensure` takes this lock to start a `serve`, and its `serve` to poll.
-        let earlier = fs::File::create(rig.state().join("pr-listener.lock")).unwrap();
+        let earlier = fs::File::create(rig.state().join("store-poller.lock")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while earlier.try_lock().is_ok() {
             earlier.unlock().unwrap();
@@ -586,6 +594,7 @@ mod unix {
             thread::sleep(Duration::from_millis(50));
         }
         kill(link.process());
+        drop(theirs);
     }
 
     #[test]

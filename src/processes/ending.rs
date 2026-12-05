@@ -85,7 +85,7 @@ mod imp {
     use super::{Child, EndError, Ended, Group, Table};
     use crate::{
         domain::session::{Standing, Wrapper, ports::Processes as _},
-        processes::ProcessExt as _,
+        processes::ProcessExt,
     };
 
     /// How long a group has after `SIGTERM` before `SIGKILL`.
@@ -295,15 +295,6 @@ mod imp {
         })
     }
 
-    /// Whether `process` is a TJ runtime, `tj --state <folder> runtime`, which every session of a
-    /// state folder shares: a session started from a client may have started it, but ending
-    /// that session never ends it.
-    fn is_runtime(process: &sysinfo::Process) -> bool {
-        let arguments = process.cmd();
-        arguments.last().is_some_and(|last| last == "runtime")
-            && arguments.iter().any(|argument| argument == "--state")
-    }
-
     /// Every process descended from the groups still being ended, by parent through the process
     /// table: from each leader, and from every process whose group is one of them. A process that
     /// can't be read is left out, since nothing can end it by its start time.
@@ -340,7 +331,7 @@ mod imp {
         let mut found = Vec::new();
         let mut next = roots;
         while let Some(pid) = next.pop() {
-            if !seen.insert(pid) || system.process(pid).is_some_and(is_runtime) {
+            if !seen.insert(pid) || system.process(pid).is_some_and(ProcessExt::is_runtime) {
                 continue;
             }
             if let Some(started) = system

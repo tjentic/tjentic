@@ -3,26 +3,9 @@
 use std::{fs, path::Path};
 
 use serde_json::{Value, json};
-use tj::folders::Folders;
+use tj::{codex::settings::TOOL_VARIABLES, folders::Folders};
 
 use super::profile::{self, Profile};
-
-/// The variables the Codex launcher passes `tj mcp` beside `Folders::VARIABLES`, as the design's
-/// "TJ's tools" lists them: Codex passes a server only those it is told to.
-const CODEX_PASSES: [&str; 12] = [
-    "PATH",
-    "HOME",
-    "USERPROFILE",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "XDG_RUNTIME_DIR",
-    "GH_CONFIG_DIR",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "AZURE_DEVOPS_EXT_PAT",
-    "AZURE_CONFIG_DIR",
-];
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Client {
@@ -66,8 +49,8 @@ impl Client {
         );
     }
 
-    /// Starts the client in print mode in `folder` with `prompt`, lets its shell tool run what
-    /// the model asks, and waits for the turn to end.
+    /// Starts the client in print mode in `folder` with `prompt`, and waits for the turn to end.
+    /// The loopback model can only call TJ's tools or answer, so a turn here only answers.
     pub(super) fn print(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
         self.run(profile, folder, prompt, false)
     }
@@ -95,11 +78,10 @@ impl Client {
                 // Last, since it takes every word after it.
                 command.args([
                     "--allowedTools",
-                    "Bash,mcp__tj__create_item,mcp__tj__watch_pull_request",
+                    "mcp__tj__create_item,mcp__tj__watch_pull_request",
                 ])
             }
-            // The scratch user has no sandbox to give, and the turn runs only the fixture's
-            // command.
+            // The scratch user has no sandbox to give, and the turn runs only TJ's tools.
             Self::Codex => {
                 command.args([
                     "exec",
@@ -107,8 +89,10 @@ impl Client {
                     "--dangerously-bypass-approvals-and-sandbox",
                 ]);
                 if tools {
-                    let passes: Vec<&str> =
-                        Folders::VARIABLES.into_iter().chain(CODEX_PASSES).collect();
+                    let passes: Vec<&str> = Folders::VARIABLES
+                        .into_iter()
+                        .chain(TOOL_VARIABLES)
+                        .collect();
                     for setting in [
                         format!("mcp_servers.tj.command={}", json!(tj)),
                         format!("mcp_servers.tj.args={}", json!(["mcp", "--host", "codex"])),

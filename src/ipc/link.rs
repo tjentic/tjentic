@@ -40,6 +40,7 @@ use crate::{
     },
     folders::PathExt as _,
     revisions::copies::Archives,
+    sqlite::Lease,
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -118,9 +119,25 @@ impl Connector {
     /// lock, the other exits, and both connect to the winner.
     /// A runtime that is retiring for a newer build is waited out the same way.
     pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
+        let mut started = None;
+        let link = self.attempt(session, &mut started).await;
+        // The runtime this started outlives the call, or exits when it loses the lock. A thread
+        // waits for it, so a caller that lives as long as its session, such as `tj mcp`, doesn't
+        // keep it as a zombie.
+        if let Some(mut child) = started {
+            std::thread::spawn(move || child.wait());
+        }
+        link
+    }
+
+    /// `connect`'s tries, leaving the last runtime it started in `started`.
+    async fn attempt(
+        &self,
+        session: Option<Handle>,
+        started: &mut Option<Box<dyn ChildWrapper>>,
+    ) -> Result<Link, ConnectError> {
         let deadline = Instant::now() + PATIENCE;
         let mut wait = FIRST_WAIT;
-        let mut started: Option<Box<dyn ChildWrapper>> = None;
         loop {
             // Even a try at the deadline gets time to connect and read the greeting.
             let left = deadline
@@ -146,7 +163,7 @@ impl Connector {
                 Some(Ok(Some(_)) | Err(_)) | None => false,
             };
             if !running {
-                started = Some(self.start().map_err(|source| ConnectError::Start {
+                *started = Some(self.start().map_err(|source| ConnectError::Start {
                     program: self.program.clone(),
                     source,
                 })?);
@@ -281,7 +298,7 @@ impl Connector {
 
 /// An environment variable's name.
 #[ext(OsStrExt)]
-impl OsStr {
+pub(crate) impl OsStr {
     /// Whether the variable belongs to one client session, so the runtime, which every session
     /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,
     /// `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and TJ's
@@ -445,18 +462,26 @@ impl Link {
 
 /// The plugin copies, as a session reaches them: through its state folder's runtime, the only
 /// process that writes them.
+///
+/// It holds the store's lock shared for as long as it lives, so no newer build resets the
+/// store, forgetting the holds that keep these copies, while the session uses them. A launcher
+/// keeps it until its client exits.
 pub struct Copies {
     connector: Connector,
     archives: Archives,
+    _lease: Lease,
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`.
-    pub fn new(connector: Connector, archives: Archives) -> Self {
-        Self {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`, once no other
+    /// process is building or resetting the store.
+    pub fn new(connector: Connector, archives: Archives) -> io::Result<Self> {
+        let lease = Lease::take(&connector.folder)?;
+        Ok(Self {
             connector,
             archives,
-        }
+            _lease: lease,
+        })
     }
 
     /// A new link to the runtime, starting one when none answers.

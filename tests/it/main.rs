@@ -4,6 +4,7 @@
 mod azure;
 #[cfg(all(test, unix))]
 mod claude;
+mod codex;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]

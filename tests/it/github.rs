@@ -275,7 +275,7 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     );
     let project = Project::new(Some(&twice));
     let error = failure(&project.create(&[]));
-    assert!(error.contains("--tracker"), "{error}");
+    assert!(error.contains("name one as the tracker"), "{error}");
     assert_eq!(
         json(&project.create(&["--tracker", "other"]))["ref"],
         "github:github.com/paper/other:1"

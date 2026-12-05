@@ -371,6 +371,23 @@ impl Worktree {
     pub fn inode(&self) -> u128 {
         self.inode
     }
+    /// The root of the repository's main worktree, which holds its Git folder: this worktree's
+    /// own root for a main worktree, and `None` for a bare repository's linked worktree.
+    pub fn main_root(&self) -> Result<Option<PathBuf>, GitError> {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&self.root);
+        let common = PathBuf::from(
+            Answer::ask(
+                git,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?
+            .line()?,
+        );
+        Ok((common.file_name() == Some(std::ffi::OsStr::new(".git")))
+            .then(|| common.parent().map(|root| root.components().collect()))
+            .flatten())
+    }
+
     /// Read the commit currently checked out in this worktree.
     pub fn head(&self) -> Result<Oid, HeadError> {
         Ok(Oid::parse(

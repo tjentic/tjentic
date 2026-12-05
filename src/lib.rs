@@ -7,6 +7,8 @@ pub mod azure;
 mod child;
 /// Claude Code's own screen, as TJ starts it.
 pub mod claude;
+/// Codex, as TJ starts it.
+pub mod codex;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;

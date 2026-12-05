@@ -24,7 +24,7 @@ use tj::{
             replica::{Place, Replica},
             service,
         },
-        session::Wrapper,
+        session::{Standing, Wrapper, ports::Processes as _},
     },
     ipc::{
         PROTOCOL,
@@ -129,7 +129,8 @@ impl Service {
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
-            state: state.clone(),
+            // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
+            state: dunce::simplified(&state).to_path_buf(),
         });
         // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
         // without keeping sessions waiting: each hold clears first too.
@@ -326,36 +327,67 @@ impl Service {
     }
 }
 
-/// End the process groups of session processes that have died, each time `sweeps` asks, until
-/// the runtime closes it.
+/// How often the reaper sweeps without being asked, for a session process killed while no
+/// connection of this runtime's closed.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// End the process groups of session processes that have died, each time `sweeps` asks, every
+/// [`SWEEP_EVERY`], and once more when the runtime closes `sweeps`, as it leaves.
 fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
-    let mut store = match Store::open(state) {
-        Ok(store) => store,
-        Err(error) => {
-            eprintln!(
-                "the reaper can't open the store: {:#}",
-                anyhow::Error::from(error)
-            );
-            return;
-        }
-    };
-    while sweeps.recv().is_ok() {
+    let mut store = None;
+    loop {
+        let leaving = match sweeps.recv_timeout(SWEEP_EVERY) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => true,
+        };
         // Asks queued behind this one are answered by this sweep.
         while sweeps.try_recv().is_ok() {}
-        if let Err(error) = sweep(&mut store) {
+        if store.is_none() {
+            match Store::open(state) {
+                Ok(opened) => store = Some(opened),
+                Err(error) => eprintln!(
+                    "the reaper can't open the store: {:#}",
+                    anyhow::Error::from(error)
+                ),
+            }
+        }
+        if let Some(store) = &mut store
+            && let Err(error) = sweep(store)
+        {
             eprintln!("ending the process groups of a session that died: {error:#}");
+        }
+        if leaving {
+            return;
         }
     }
 }
 
 /// End every recorded group whose session process no longer runs, together, and forget each
 /// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
+///
+/// A session process whose ID no process holds has died. One whose ID a process that started at
+/// another time holds has died too, unless the clock was stepped, which shifts every start time
+/// the process table gives: so its groups are ended only where their own leader shows they are
+/// still theirs, and a group whose leader has gone waits until the ID is free.
 fn sweep(store: &mut Store) -> Result<()> {
+    let booted_at = Table.booted_at();
     let mut orphans = Vec::new();
     for (owner, group) in store.groups()? {
-        match owner.is_running(&Table) {
-            Ok(true) => {}
-            Ok(false) => orphans.push((owner, group)),
+        let read = owner.is_running(&Table).and_then(|running| {
+            if running {
+                return Ok(None);
+            }
+            if Table.started_at(owner.pid())?.is_none() {
+                return Ok(Some(true));
+            }
+            let leader = Table.started_at(group.leader())?;
+            Ok(Some(
+                group.standing(leader, booted_at) != Standing::Leaderless,
+            ))
+        });
+        match read {
+            Ok(Some(true)) => orphans.push((owner, group)),
+            Ok(Some(false) | None) => {}
             Err(error) => eprintln!(
                 "whether session process {} still runs: {:#}",
                 owner.pid(),
@@ -543,14 +575,15 @@ impl Writer {
             .alone(move |store, state, key| {
                 let holder = Wrapper::running(holding.process, &Table)?
                     .with_context(|| format!("process {} isn't running", holding.process))?;
-                // One profile has one spelling in the store, whatever links lead to it.
+                // One profile has one spelling in the store, whatever links lead to it, and
+                // not Windows' `\\?\` form, which clients can't take as a plugin root.
                 let place = match holding.place {
                     Place::Own => Place::Own,
                     Place::Codex(home) => {
                         fs::create_dir_all(&home)
                             .with_context(|| format!("cannot create {}", home.display()))?;
                         Place::Codex(
-                            fs::canonicalize(&home)
+                            dunce::canonicalize(&home)
                                 .with_context(|| format!("cannot find {}", home.display()))?,
                         )
                     }

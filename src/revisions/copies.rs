@@ -212,6 +212,39 @@ impl<'a> Copies<'a> {
         format!("tj-{}-", self.key)
     }
 
+    /// The highest generation a folder in `place` already has, or 0. A reset of the store
+    /// forgets every copy, so a folder a sweep couldn't remove keeps a number no new copy may
+    /// take.
+    fn highest_on_disk(&self, place: &Place) -> Result<u64, ShelfError> {
+        let names: Vec<String> = match place {
+            Place::Own => {
+                let mut names = Vec::new();
+                for plugin in children(&self.own())? {
+                    names.extend(children(&plugin)?.iter().filter_map(|folder| {
+                        let name = folder.file_name()?.to_str()?;
+                        Some(name.split_once('-')?.0.to_owned())
+                    }));
+                }
+                names
+            }
+            Place::Codex(home) => {
+                let prefix = self.prefix();
+                children(&Self::cache(home))?
+                    .iter()
+                    .filter_map(|folder| {
+                        let name = folder.file_name()?.to_str()?;
+                        Some(name.strip_prefix(&prefix)?.to_owned())
+                    })
+                    .collect()
+            }
+        };
+        Ok(names
+            .iter()
+            .filter_map(|number| number.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0))
+    }
+
     /// The marketplace Codex knows the copy numbered `generation` by.
     fn marketplace(&self, generation: Generation) -> String {
         format!("{}{generation}", self.prefix())
@@ -430,13 +463,16 @@ impl<'a> Copies<'a> {
         let tree = scratch.path().join("tree");
         let contents = unpack(tarball, plugin.source().subfolder(), &tree)?;
         let own = self.own().join(plugin.name().as_str());
+        let above = self
+            .highest_on_disk(&Place::Own)
+            .map_err(UnpackError::Copies)?;
         let record = self
             .store
             .record_copy(
-                &revision,
-                plugin.source(),
+                plugin,
                 None,
                 &contents,
+                above,
                 |generation| own.join(generation.folder(revision.pin().commit())),
                 (self.now)(),
             )
@@ -718,11 +754,12 @@ impl Shelf for Copies<'_> {
         let prefix = self.prefix();
         let revision = from.revision().clone();
         let short = revision.pin().commit().as_str()[..7].to_owned();
+        let above = self.highest_on_disk(place)?;
         let record = self.store.record_copy(
-            &revision,
-            plugin.source(),
+            plugin,
             Some(home),
             &contents,
+            above,
             |generation| {
                 cache
                     .join(format!("{prefix}{generation}"))

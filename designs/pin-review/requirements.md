@@ -30,17 +30,19 @@ It is for Tommy, whose sessions get a publisher's change only once its pin merge
 1. TJ decides by code, with no model, whether a pull request only moves tjentic pins forward, and passes or fails it as the table below says.
 2. A pin is a tjentic commit named in a marketplace manifest, or in a workflow or action that uses a tjentic action, workflow or tool. The design lists each exact form.
 3. Every other pull request gets the normal `tj review`.
-4. A pin pull request merges as soon as CI passes, with no session open and no wait for Renovate.
+4. Renovate's automerge merges a pin pull request as soon as CI and `review` pass, with no session open and no wait for Renovate's next run. TJ merges nothing.
 5. No repository exempts any account from `review`.
+
+The first row that matches decides:
 
 | The pull request | Result |
 | --- | --- |
-| Only moves tjentic pins forward, along the publisher's main branch | Passes, no model; lists the pins |
-| Does that and changes anything else | Normal review |
-| Moves a pin backwards, such as a revert | Normal review |
 | Pins a commit that isn't on the publisher's main branch, such as a fork's | Fails, naming the pin |
-| Moves a plugin in one marketplace manifest only | Fails, naming the plugin |
+| Leaves a plugin's two marketplace manifests at different commits | Fails, naming the plugin |
 | Targets a branch other than the default | Normal review |
+| Changes anything besides moving pins | Normal review |
+| Moves a pin backwards, such as a revert | Normal review |
+| Only moves tjentic pins forward | Passes, no model; lists the pins |
 
 ---
 
@@ -66,7 +68,7 @@ It is for Tommy, whose sessions get a publisher's change only once its pin merge
 2. A branch that adds a file and removes it again, then moves a pin, gets the normal review.
 3. Each new version of a rebuilt pin pull request gets its own check, with nobody acting.
 4. With TJ running and no session open, a pin pull request merges within 10 minutes of CI passing.
-5. No public tjentic repository exempts an account from `review`, and the "Rulesets hold" check fails on one that does.
+5. No public tjentic repository exempts an account from `review`, and an administrator's run of the "Rulesets hold" check fails on one that does. CI's token can't read exemptions.
 
 ---
 

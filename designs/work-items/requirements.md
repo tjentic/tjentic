@@ -46,7 +46,7 @@ Creating types, labels or fields in a tracker; judging content beyond required p
 
 ## 5. Constraints
 
-- Every tool works, on every tracker process, with no plugin selected.
+- Every tool works with no plugin selected, on every Azure process and every GitHub owner that keeps GitHub's default issue types.
 - No branch an agent edits, or pull request it opens, grants the right to change items or, where a remote exists, changes the shape.
 - No client hooks. Azure DevOps Services and Server; Linux, macOS and Windows.
 - A create happens once, even if the shape changes before a retry.
@@ -88,6 +88,6 @@ Full, because:
 
 ## 9. Open questions
 
-- [ ] With no convention named, TJ's minimal shape rather than `dev:work-items`, as said on 4 Dec; the design's D2 gives the reasons. Owner: Tommy.
+- [ ] With no convention named, TJ's minimal shape rather than `dev:work-items`, as said on 4 Dec; the design's [decision on the default shape](design.md#3-decisions-for-tommy), D2, gives the reasons. Owner: Tommy.
 - [ ] dev's types and sections; the design proposes Epic, Feature, Story, Task and Bug. Owner: Tommy.
 - [ ] Whether updating should later move items through workflow states. Owner: Tommy.

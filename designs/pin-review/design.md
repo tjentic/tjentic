@@ -181,7 +181,7 @@ Each is undecided until Tommy accepts this page.
 ## 6. Running it
 
 1. Release the check and the watcher. Run `tj review` on a pin pull request: it passes with no model.
-2. Each repository using the gate adds `pin-publishers` in an ordinary pull request.
+2. Each repository using the gate adds `pin-publishers` in an ordinary pull request, whose `tj review` records it for the watcher.
 3. Watch the watcher pass the next pin pull request while the bypass still stands.
 4. The preset's pin group sets `platformAutomerge`.
 5. Remove each bypass and merge the rulesets check's change.

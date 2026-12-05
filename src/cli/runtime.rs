@@ -26,6 +26,7 @@ use tj::{
         },
         session::{Standing, Wrapper, ports::Processes as _},
     },
+    folders::PathExt as _,
     ipc::{
         PROTOCOL,
         endpoint::Endpoint,
@@ -67,8 +68,11 @@ fn current_user() -> Option<sysinfo::Uid> {
 
 impl Service {
     /// The state folder as every process names it, so the same folder always keys the same
-    /// runtime.
+    /// runtime. A fresh one is created first, since only an existing folder resolves.
     fn canonical_state(&self) -> Result<PathBuf> {
+        self.state
+            .create_private()
+            .with_context(|| format!("cannot create the state folder {}", self.state.display()))?;
         std::fs::canonicalize(&self.state)
             .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))
     }

@@ -1,13 +1,16 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, process::ExitCode};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::DateTime;
 use clap::Args;
 use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj::{
-    domain::session::{Handle, Session},
+    domain::{
+        client::Client,
+        session::{Conversation as Opened, Handle, Session},
+    },
     history::{Conversation, Query},
     processes::Table,
     sqlite::Store,
@@ -15,15 +18,19 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, sessions::Profiles};
+use super::{Invocation, codex, launch::Opening, plugins::GitHubApi, sessions::Profiles};
 
-/// `tj recover`: list the conversations of the current folder's project, newest first, or search
-/// their text. Outside Git, the project is the current folder and every folder under it.
+/// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
+/// text: the current folder's project's, or with `--all` every project's. Outside Git, the
+/// project is the current folder and every folder under it.
 #[derive(Args)]
 pub(crate) struct Recover {
-    /// The session to resume, by its ID. This build can't resume a session yet.
-    #[arg(value_name = "SESSION_ID", conflicts_with_all = ["search", "limit", "json"])]
+    /// The session to resume, by its ID, in its own client and the folder it was recorded in.
+    #[arg(value_name = "SESSION_ID", conflicts_with_all = ["search", "limit", "json", "all"])]
     session: Option<String>,
+    /// List recoverable sessions from every project, whatever folder this runs from.
+    #[arg(long)]
+    all: bool,
     /// List only the conversations whose text holds this.
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
@@ -33,6 +40,8 @@ pub(crate) struct Recover {
     /// Print structured results.
     #[arg(long)]
     json: bool,
+    #[command(flatten)]
+    api: GitHubApi,
 }
 
 /// Text shown on a terminal.
@@ -122,10 +131,61 @@ impl Candidate {
     }
 }
 
-pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
-    if args.session.is_some() {
-        bail!("this build of tj can't resume a session yet");
+pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
+    if let Some(session) = &args.session {
+        return resume(session, invocation, &args.api);
     }
+    list(args, invocation)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Resume the session `text` names: its client is found from whichever history holds it, and
+/// it reopens in the folder that history recorded. A session whose folder is gone, or that a
+/// live process holds, is refused, saying why.
+fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
+    let id = Uuid::parse_str(text)
+        .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
+    let profiles = Profiles::new(&invocation.folders);
+    let claude = profiles.claude()?;
+    let found = match claude.find(id)? {
+        Some(conversation) => Some(conversation),
+        None => match profiles.codex()? {
+            Some(mut server) => server.find(id)?,
+            None => None,
+        },
+    };
+    let Some(conversation) = found else {
+        bail!("no saved Claude or Codex session has the ID {id}");
+    };
+    let handle = conversation.handle();
+    let folder = conversation.directory().to_path_buf();
+    if !folder.is_dir() {
+        bail!(
+            "cannot resume {id}: the folder it was recorded in, {}, is gone",
+            folder.display()
+        );
+    }
+    if handle.client() == Client::Claude
+        && let Some(pid) = claude.running(id, &Table)?
+    {
+        bail!("cannot resume {id}: Claude Code process {pid} has it open");
+    }
+    let opening = Opening {
+        conversation: Opened::Resume(handle),
+        folder,
+        title: None,
+        setting: None,
+        prompt: None,
+        transfer: None,
+    };
+    match handle.client() {
+        Client::Claude => super::claude(invocation, opening, api),
+        Client::Codex => codex::run(invocation, opening, api),
+    }
+}
+
+/// List the scope's conversations, or those whose text holds the search.
+fn list(args: &Recover, invocation: &Invocation) -> Result<()> {
     if args.limit == 0 {
         bail!("--limit must be positive");
     }
@@ -134,8 +194,17 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
         .search
         .as_deref()
         .and_then(|text| Query::parse(text).ok());
-    let scope = Workspace::discover(invocation.directory()?)?;
-    let within = |conversation: &Conversation| scope.contains(conversation.directory());
+    // Without --all, the scope is the project, or outside Git the current folder and below.
+    let scope = if args.all {
+        None
+    } else {
+        Some(Workspace::discover(invocation.directory()?)?)
+    };
+    let within = |conversation: &Conversation| {
+        scope
+            .as_ref()
+            .is_none_or(|scope| scope.contains(conversation.directory()))
+    };
     let profiles = Profiles::new(&invocation.folders);
     let mut conversations: Vec<Conversation> = profiles
         .claude()?
@@ -188,7 +257,7 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
         for candidate in &candidates {
             candidate.show();
         }
-        println!("\nThis build of tj can't resume a session yet.");
+        println!("\nResume one with tj recover SESSION_ID.");
     }
     Ok(())
 }

@@ -4,6 +4,8 @@
 pub mod baseline;
 /// The process groups session processes started and haven't yet ended.
 mod groups;
+/// Items, their transfers and what `tj item status` shows.
+pub mod handoffs;
 /// Requests to create tracker items.
 pub mod items;
 /// Messages to a session and their receipts.

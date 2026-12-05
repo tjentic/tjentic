@@ -47,8 +47,6 @@ Read the [vision](VISION.md) first: what TJentic is, who it's for and what it ne
 
 With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
 
-The `rust-only` branch is rebuilding TJentic without Python, and doesn't have these commands yet: install from `main` until the [switch](designs/rust-only/design.md) lands. [How TJentic is built](docs/architecture/README.md) says what this branch's `tj` does.
-
 - [Install TJentic and open or resume a session](docs/sessions/README.md)
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation)
 - [Create a tracker item once](docs/items/README.md)

@@ -94,6 +94,9 @@ pub(crate) enum Command {
         #[arg(long)]
         parent: Option<String>,
     },
+    /// Show an item of the current folder's worktree: its owner, each transfer with its
+    /// recipient and lane, its pull request waits and each notice's receipt.
+    Status(super::handoff::StatusArgs),
     /// Approve an Azure DevOps Server collection to receive your Azure credential.
     Allow {
         /// The collection URL, as a project's tracker `url` names it.
@@ -350,6 +353,7 @@ impl Items {
         let state = invocation.folders.state()?;
         let approvals = Approvals::new(invocation.folders.config()?);
         let line = match self.command {
+            Command::Status(args) => return super::handoff::status(&args, invocation),
             Command::Create {
                 tracker,
                 title,

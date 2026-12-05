@@ -9,7 +9,6 @@ use std::{
 use anyhow::{Context, Result};
 use tj::{
     codex::{Program, driver::Driver},
-    domain::session::Conversation,
     escape::StrExt,
 };
 
@@ -19,8 +18,8 @@ use super::{
     plugins::GitHubApi,
 };
 
-/// Start Codex in the current folder, and pass on how it exited.
-pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
+/// Open `opening` in Codex, and pass on how it exited.
+pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) -> Result<ExitCode> {
     launch::open(
         |worker| {
             Ok(Driver::new(
@@ -31,11 +30,7 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> 
                 Box::new(ask),
             ))
         },
-        Opening {
-            conversation: Conversation::New,
-            folder: invocation.directory()?.to_path_buf(),
-            title: None,
-        },
+        opening,
         "codex",
         invocation,
         api,

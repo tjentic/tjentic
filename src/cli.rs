@@ -1,4 +1,5 @@
 mod codex;
+mod handoff;
 mod items;
 mod lanes;
 mod launch;
@@ -39,7 +40,7 @@ use tj::{
         client::Client,
         forge::IssueRef,
         owner::Owner,
-        session::{Caller, Conversation},
+        session::Caller,
         wait::{Candidate, ItemName},
     },
     folders::Folders,
@@ -164,7 +165,7 @@ enum Action {
     /// the commits the tjentic marketplace pins. A plugin that can't be had at its pin stops the
     /// start, naming it. Exits with Claude Code's own exit code. Resume a session with
     /// `tj recover`.
-    Claude(plugins::GitHubApi),
+    Claude(launch::Arguments),
     /// Open Codex in the current folder, with the project's plugins at their pins, their
     /// conventions and TJ's tools.
     ///
@@ -173,9 +174,15 @@ enum Action {
     /// and loads the project's plugins only once you trust it. A plugin that can't be had at its
     /// pin stops the start, naming it. Exits with Codex's own exit code. Resume a session with
     /// `tj recover`.
-    Codex(plugins::GitHubApi),
+    Codex(launch::Arguments),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
+    /// Give a task, or an item no session owns, to a new session in a Kitty tab of its own.
+    ///
+    /// The recipient runs on the sender's client, in the item's worktree, on the model and
+    /// effort TJ sets from --lane, with the assignment as its first prompt. It takes the item
+    /// once its session opens. An item a session owns stays in that session's tab.
+    Handoff(handoff::Handoff),
     /// Query recorded sessions, their tracker links and worktree claims.
     #[command(subcommand)]
     Sessions(sessions::Command),
@@ -697,26 +704,17 @@ impl Cli {
                 }
                 Ok(review.run(invocation, credential()))
             }
-            Action::Claude(api) => {
-                let opening = launch::Opening {
-                    conversation: Conversation::New,
-                    folder: invocation.directory()?.to_path_buf(),
-                    title: None,
-                };
-                let make = |_| {
-                    Ok(tj::claude::Driver::locate(
-                        &runtime::Upgrade::installed()?,
-                        invocation.folders.claude()?,
-                        invocation.folders.cache()?,
-                    )?)
-                };
-                launch::open(make, opening, "claude", invocation, &api)
+            Action::Claude(arguments) => {
+                claude(invocation, arguments.opening(invocation)?, &arguments.api)
             }
-            Action::Codex(api) => codex::run(invocation, &api),
+            Action::Codex(arguments) => {
+                codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
+            }
+            Action::Handoff(handoff) => handoff.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
-            Action::Recover(recover) => recover::run(&recover, invocation).map(done),
+            Action::Recover(recover) => recover::run(&recover, invocation),
             Action::Sessions(command) => {
                 sessions::run(command, invocation, chrono::Utc::now()).map(done)
             }
@@ -727,6 +725,22 @@ impl Cli {
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }
+}
+
+/// Open `opening` in Claude Code, and pass on how it exited.
+fn claude(
+    invocation: &Invocation,
+    opening: launch::Opening,
+    api: &plugins::GitHubApi,
+) -> Result<ExitCode> {
+    let make = |_| {
+        Ok(tj::claude::Driver::locate(
+            &runtime::Upgrade::installed()?,
+            invocation.folders.claude()?,
+            invocation.folders.cache()?,
+        )?)
+    };
+    launch::open(make, opening, "claude", invocation, api)
 }
 
 #[cfg(test)]

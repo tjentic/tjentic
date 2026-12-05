@@ -256,6 +256,40 @@ impl Call for ThreadResume {
     type Answer = Resumed;
 }
 
+/// `model/list`: one page of the models Codex offers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    /// `false`: only the models Codex shows.
+    pub include_hidden: bool,
+    /// Where the page starts, after the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// One page of models.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPage {
+    /// Its models.
+    pub data: Vec<Model>,
+    /// The next page's start, when there is one.
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+/// A model, by the name `-m` takes.
+#[derive(Debug, Deserialize)]
+pub struct Model {
+    /// Its name, such as `gpt-5.5-terra`.
+    pub model: String,
+}
+
+impl Call for ModelList {
+    const METHOD: &'static str = "model/list";
+    type Answer = ModelPage;
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

@@ -19,11 +19,11 @@ use super::{
     server::{self, Server},
     settings::{self, Loading, NotTextError, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{ConfigRead, HooksList, ThreadResume},
+    wire::{ConfigRead, HooksList, ModelList, ThreadResume},
 };
 use crate::{
     domain::{
-        client::Client,
+        client::{Client, Family},
         plugin::replica::Place,
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
     },
@@ -81,6 +81,12 @@ pub enum Error {
     /// The thread a new launch started couldn't be searched for.
     #[error(transparent)]
     Search(#[from] SearchError),
+    /// Codex offers no model of the lane's family.
+    #[error("Codex offers no {0} model, by a name such as gpt-5.5-{lower}", lower = .0.to_string().to_lowercase())]
+    NoModel(Family),
+    /// Codex's model list repeated a page.
+    #[error("Codex's model list repeated the page at {0}")]
+    RepeatedPage(String),
     /// No one thread is the launch's.
     #[error("{}", unbound(*.0))]
     Unbound(Found),
@@ -278,6 +284,13 @@ impl Driver {
         let hooks = server.call(&HooksList {
             cwds: vec![start.folder.clone()],
         })?;
+        let model = match &start.setting {
+            Some(setting) => Some((
+                newest(&mut server, setting.family())?,
+                setting.effort().as_str(),
+            )),
+            None => None,
+        };
         server.close();
         let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
         loading.trust_hooks(&hooks);
@@ -291,6 +304,14 @@ impl Driver {
             instructions: instructions.clone(),
         };
         let mut arguments: Vec<OsString> = vec!["--no-daemon".into()];
+        if let Some((model, effort)) = model {
+            arguments.extend([
+                "-m".into(),
+                model.into(),
+                "-c".into(),
+                format!("model_reasoning_effort=\"{effort}\"").into(),
+            ]);
+        }
         arguments.extend(settings::arguments(&loading.settings()?));
         arguments.extend(settings::arguments(&screen.settings()?));
         let conversation = match start.conversation {
@@ -313,6 +334,9 @@ impl Driver {
                 Some(handle)
             }
         };
+        if let Some(prompt) = &start.prompt {
+            arguments.push(prompt.into());
+        }
         instructions::fits(&self.program.path().as_os_str().to_owned(), &arguments)?;
         Ok(Screen {
             program: self.program.path().to_path_buf(),
@@ -340,5 +364,76 @@ impl Driver {
             Found::One(thread) => Ok(Some(Handle::new(Client::Codex, thread))),
             Found::Nothing | Found::Several => Err(Error::Unbound(found)),
         }
+    }
+}
+
+/// The newest model of `family` Codex offers, as `-m` takes it: `gpt-<release>-<family>`, the
+/// highest release by its numbers.
+fn newest(server: &mut Server, family: Family) -> Result<String, Error> {
+    let mut models = Vec::new();
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let page = server.call(&ModelList {
+            include_hidden: false,
+            cursor: cursor.take(),
+        })?;
+        models.extend(page.data.into_iter().map(|model| model.model));
+        match page.next_cursor {
+            None => break,
+            Some(next) if !seen.insert(next.clone()) => return Err(Error::RepeatedPage(next)),
+            Some(next) => cursor = Some(next),
+        }
+    }
+    choose(&models, family).ok_or(Error::NoModel(family))
+}
+
+/// The model of `family` in `models` with the highest release.
+fn choose(models: &[String], family: Family) -> Option<String> {
+    models
+        .iter()
+        .filter_map(|model| release(model, family).map(|numbers| (numbers, model)))
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, model)| model.clone())
+}
+
+/// The release numbers of `model` when it is `gpt-<release>-<family>`, such as `[5, 5]` for
+/// `gpt-5.5-terra`.
+fn release(model: &str, family: Family) -> Option<Vec<u32>> {
+    let suffix = format!("-{}", family.to_string().to_lowercase());
+    let numbers = model.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
+    numbers.split('.').map(|part| part.parse().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn models(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_newest_release_of_the_family_is_chosen_by_its_numbers() {
+        let offered = models(&[
+            "gpt-5.9-terra",
+            "gpt-5.10-terra",
+            "gpt-6-sol",
+            "gpt-5.10-terra-mini",
+        ]);
+
+        assert_eq!(
+            choose(&offered, Family::Terra).as_deref(),
+            Some("gpt-5.10-terra")
+        );
+        assert_eq!(choose(&offered, Family::Sol).as_deref(), Some("gpt-6-sol"));
+    }
+
+    #[test]
+    fn a_family_codex_doesnt_offer_has_no_model() {
+        assert_eq!(
+            choose(&models(&["gpt-5.5-terra", "gpt-x-luna"]), Family::Luna),
+            None
+        );
     }
 }

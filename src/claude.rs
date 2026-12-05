@@ -240,6 +240,11 @@ impl Driver {
             arguments.push("--effort".into());
             arguments.push(setting.effort().as_str().into());
         }
+        if let Some(prompt) = &start.prompt {
+            // After `--`, since an option before it may take several values.
+            arguments.push("--".into());
+            arguments.push(prompt.into());
+        }
         Ok(Screen {
             program: self.program.clone(),
             arguments,
@@ -339,6 +344,7 @@ mod tests {
                 conventions: Conventions::new([]),
                 setting: None,
                 title: None,
+                prompt: None,
                 scratch: self.path("scratch"),
             }
         }

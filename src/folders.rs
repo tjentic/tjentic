@@ -225,7 +225,7 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
 
 /// Folders TJ creates for its user alone.
 #[ext(PathExt)]
-pub(crate) impl Path {
+pub impl Path {
     /// Create this folder and any missing parents, on Unix readable only by their owner, since
     /// TJ's state holds sessions, messages and reports. An existing folder keeps its mode.
     fn create_private(&self) -> io::Result<()> {

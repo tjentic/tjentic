@@ -1,6 +1,6 @@
 # How TJentic is built
 
-On the `rust-only` branch, TJentic is one Rust program, `tj`, with its store, recovery, trackers, pull-request waits and reviews. The [Rust-only switch](../../designs/rust-only/design.md) builds the rest in stages: until stages 5a and 5b, nothing on this branch launches Claude Code or Codex. `install.sh` and `install.ps1` install it, and `tj review` is so far the one command that updates it first. Claude Code and Codex run unmodified.
+TJentic is one Rust program, `tj`: its launchers, store, recovery, handoffs, trackers, pull-request waits and reviews. `install.sh` and `install.ps1` install it, and every command that starts a session or a review updates it first.
 
 ```mermaid
 ---
@@ -131,4 +131,4 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 ## Why it is built this way
 
-The Python `tj` came first, and TJ's core was rebuilt in Rust beside it. The [Rust-only switch](../../designs/rust-only/design.md) removes Python and builds what it did in Rust, and the [core design](../../designs/core.md) records the rebuild, its build order and the options it weighed.
+The Python `tj` came first, and TJ's core was rebuilt in Rust beside it. The [Rust-only switch](../../designs/rust-only/design.md) removed Python and built what it did in Rust, and the [core design](../../designs/core.md) records the rebuild, its build order and the options it weighed.

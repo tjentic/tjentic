@@ -151,6 +151,7 @@ impl GitHub {
     }
 
     /// Take `plugin`'s tarball at `commit` away, so its download fails.
+    #[cfg(unix)]
     pub(crate) fn unpublish(&self, plugin: &str, commit: &str) {
         self.state()
             .tarballs

@@ -335,3 +335,188 @@ fn a_killed_launch_s_client_holds_and_group_go_with_it() {
         store.holds().unwrap().is_empty()
     });
 }
+
+/// A stand-in `kitten` that writes its arguments to `kitten-args` beside its folder and answers
+/// with a new window's number, as Kitty's remote control does.
+const KITTEN: &str = r#"#!/bin/sh
+out="$(dirname "$0")/.."
+: > "$out/kitten-args"
+for argument in "$@"; do printf '%s\n' "$argument" >> "$out/kitten-args"; done
+echo 42
+"#;
+
+impl Rig {
+    /// `tj handoff` with `arguments` in the project, from inside the Claude session `sender`,
+    /// in a Kitty window with the stand-in `kitten`.
+    fn handoff(&self, sender: &str, arguments: &[&str]) -> Output {
+        let kitten = self.path("bin/kitten");
+        fs::write(&kitten, KITTEN).unwrap();
+        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        command
+            .arg("handoff")
+            .args(arguments)
+            .current_dir(&self.project)
+            .env("PATH", path)
+            .env("HOME", self.path("home"))
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", sender)
+            .env("KITTY_LISTEN_ON", "unix:/kitty")
+            .env("KITTY_WINDOW_ID", "3")
+            .stdin(Stdio::null());
+        command.output().unwrap()
+    }
+
+    /// `tj item status ITEM --json` in the project.
+    fn status(&self, item: &str) -> Value {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        let output = command
+            .args(["item", "status", item, "--json"])
+            .current_dir(&self.project)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_handoff_opens_claude_as_the_recipient_which_takes_the_item_on_its_lane() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+
+    let offered = rig.handoff(
+        &sender,
+        &[
+            "Review the parser change",
+            "--title",
+            "Parser review",
+            "--lane",
+            "L4",
+            "--reason",
+            "Ordinary review of an agreed change",
+        ],
+    );
+
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    let tab: Vec<String> = fs::read_to_string(rig.path("kitten-args"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(after(&tab, "--tab-title"), "Parser review");
+    assert_eq!(after(&tab, "--match"), "window_id:3");
+    let opened = tab
+        .iter()
+        .position(|argument| argument == "--hold")
+        .unwrap();
+    assert_eq!(
+        &tab[opened + 2..],
+        ["claude", "--handoff", transfer.as_str()]
+    );
+    let status = rig.status("Review the parser change");
+    assert_eq!(
+        status["owner"],
+        Value::Null,
+        "a new task is no one's until taken"
+    );
+    assert_eq!(status["transfers"][0]["state"], "offered");
+    assert_eq!(status["transfers"][0]["lane"], "L4");
+    assert_eq!(status["transfers"][0]["model"], "sonnet");
+    assert_eq!(status["transfers"][0]["effort"], "high");
+
+    // The tab runs this, from the sender's environment.
+    let mut recipient = rig.command(&rig.path("home"), None);
+    recipient.args(["--handoff", &transfer]);
+    fs::create_dir_all(rig.path("home")).unwrap();
+    let ran = recipient.output().unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&rig.project).unwrap()
+    );
+    let arguments = rig.arguments();
+    assert_eq!(after(&arguments, "--model"), "sonnet");
+    assert_eq!(after(&arguments, "--effort"), "high");
+    assert!(
+        arguments.contains(&"--name=Parser review".to_owned()),
+        "{arguments:#?}"
+    );
+    // The stand-in writes one line per line of an argument, so the prompt starts after `--`.
+    let prompt = &arguments[arguments
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap()
+        + 1];
+    assert!(
+        prompt.starts_with(&format!("TJ handoff {transfer}")),
+        "{prompt}"
+    );
+    let recipient = after(&arguments, "--session-id").to_owned();
+    let status = rig.status("Review the parser change");
+    assert_eq!(status["owner"], recipient.as_str());
+    assert_eq!(status["transfers"][0]["state"], "accepted");
+    assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+
+    // The recipient now owns it, so it can't hand the same item off again.
+    let again = rig.handoff(
+        &recipient,
+        &[
+            "Review the parser change",
+            "--lane",
+            "L4",
+            "--reason",
+            "again",
+        ],
+    );
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("this session owns"));
+}
+
+#[test]
+fn a_handoff_without_a_lane_or_outside_kitty_is_refused_before_anything_is_recorded() {
+    let rig = Rig::new();
+    let sender = Uuid::new_v4().to_string();
+
+    let unlaned = rig.handoff(&sender, &["Task", "--title", "A task"]);
+
+    assert!(!unlaned.status.success());
+    assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
+    let mut outside = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut outside, rig.root.path());
+    let refused = outside
+        .args([
+            "handoff", "Task", "--title", "A task", "--lane", "L4", "--reason", "r", "--host",
+            "claude",
+        ])
+        .current_dir(&rig.project)
+        .env_remove("KITTY_LISTEN_ON")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Kitty"));
+}

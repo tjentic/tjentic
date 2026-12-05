@@ -13,17 +13,20 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use easy_ext::ext;
-use newtype_uuid::TypedUuid;
+use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
     domain::{
+        client::Client,
+        item::handoff::{State, TransferKind},
+        lane,
         plugin::{
             Selection,
             service::{Ports, Prepared, prepare},
         },
         report::{Failure, ports::Reports as _},
         session::{
-            Caller, Conversation, EndReason, Launch, Placement, Screen, Start, Title, Wrapper,
-            ports::Driver,
+            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
+            Wrapper, ports::Driver,
         },
         standards::Conventions,
     },
@@ -48,6 +51,26 @@ use super::{Invocation, Service, plugins::GitHubApi, selection, tokio, update};
 /// 128 plus its number, as a shell gives it.
 const ENDED: u8 = 128 + 15;
 
+/// `tj claude`'s and `tj codex`'s arguments.
+#[derive(clap::Args)]
+pub(super) struct Arguments {
+    #[command(flatten)]
+    pub(super) api: GitHubApi,
+    /// Open as the recipient of this transfer, as the tab `tj handoff` opens does.
+    #[arg(long, hide = true, value_name = "TRANSFER_ID")]
+    handoff: Option<uuid::Uuid>,
+}
+
+impl Arguments {
+    /// What these arguments open: a new conversation in the current folder, or a handoff's.
+    pub(super) fn opening(&self, invocation: &Invocation) -> Result<Opening> {
+        match self.handoff {
+            Some(id) => Opening::handoff(invocation, TypedUuid::from_untyped_uuid(id)),
+            None => Opening::new(invocation),
+        }
+    }
+}
+
 /// What a launch opens: which conversation, in which folder, and how the tab is named.
 pub(super) struct Opening {
     /// The conversation.
@@ -56,6 +79,77 @@ pub(super) struct Opening {
     pub(super) folder: PathBuf,
     /// The tab's title, if TJ named it.
     pub(super) title: Option<Title>,
+    /// The model family and effort of the lane a handoff chose; `None` keeps the client's own.
+    pub(super) setting: Option<lane::Setting>,
+    /// The first prompt, as a handoff's assignment.
+    pub(super) prompt: Option<String>,
+    /// The handoff this launch is the recipient of, which fills in the rest from the store.
+    pub(super) transfer: Option<TypedUuid<TransferKind>>,
+}
+
+impl Opening {
+    /// A new conversation in the current folder.
+    pub(super) fn new(invocation: &Invocation) -> Result<Self> {
+        Ok(Self {
+            conversation: Conversation::New,
+            folder: invocation.directory()?.to_path_buf(),
+            title: None,
+            setting: None,
+            prompt: None,
+            transfer: None,
+        })
+    }
+
+    /// The recipient of the transfer `id`, opened in the item's worktree on the lane's model
+    /// and effort with the assignment, once [`Self::resolve`] reads the offer from the store.
+    pub(super) fn handoff(invocation: &Invocation, id: TypedUuid<TransferKind>) -> Result<Self> {
+        Ok(Self {
+            transfer: Some(id),
+            ..Self::new(invocation)?
+        })
+    }
+
+    /// For a handoff's recipient, the conversation, folder, title, lane and first prompt its
+    /// offer recorded; any other opening as it is.
+    fn resolve(
+        self,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        client: Client,
+    ) -> Result<Self> {
+        let Some(id) = self.transfer else {
+            return Ok(self);
+        };
+        let handoff = runtime
+            .block_on(worker.run(move |store| store.handoff(id)))??
+            .with_context(|| format!("no transfer {id}"))?;
+        if handoff.transfer.state() != State::Offered {
+            bail!(
+                "transfer {id} is {}, not waiting for a recipient",
+                handoff.transfer.state()
+            );
+        }
+        if handoff.item.client() != client {
+            bail!(
+                "transfer {id} is for a {} session",
+                handoff.item.client().product()
+            );
+        }
+        Ok(Self {
+            conversation: handoff
+                .transfer
+                .requested()
+                .map_or(Conversation::New, Conversation::Resume),
+            folder: handoff.item.worktree().to_path_buf(),
+            title: handoff
+                .item
+                .title()
+                .and_then(|title| Title::parse(title).ok()),
+            setting: handoff.decision.map(|decision| decision.setting),
+            prompt: handoff.prompt,
+            transfer: Some(id),
+        })
+    }
 }
 
 /// Open `opening` in the client of the driver `make` builds on the launch's store, from the
@@ -97,6 +191,14 @@ pub(super) fn open<D: Driver>(
         .block_on(service.connector()?.connect(None))
         .context("cannot reach TJ's background runtime")?;
     let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    if !opening.folder.is_dir() {
+        bail!(
+            "cannot start {} in {}, which is not a folder",
+            D::CLIENT.product(),
+            opening.folder.display()
+        );
+    }
     let mut driver = make(Arc::clone(&worker))?;
     let worktree = Worktree::discover(&opening.folder).ok();
     let admitted = runtime.block_on(driver.admits(&opening.folder))?;
@@ -144,6 +246,7 @@ pub(super) fn open<D: Driver>(
         launch,
         scratch,
         worker,
+        transfer: opening.transfer,
     };
     let ran = opened.run(
         &runtime,
@@ -154,8 +257,9 @@ pub(super) fn open<D: Driver>(
             folder: opening.folder,
             plugins: prepared.replicas,
             conventions,
-            setting: None,
+            setting: opening.setting,
             title: opening.title,
+            prompt: opening.prompt,
             scratch: opened.scratch.clone(),
         },
         worktree.map(|tree| tree.root().to_path_buf()),
@@ -170,6 +274,8 @@ struct Opened {
     launch: TypedUuid<Launch>,
     scratch: PathBuf,
     worker: Arc<Worker>,
+    /// The handoff whose item becomes the conversation's once the conversation is known.
+    transfer: Option<TypedUuid<TransferKind>>,
 }
 
 impl Opened {
@@ -201,6 +307,9 @@ impl Opened {
             self.worker
                 .run(move |store| store.open_launch(record, conversation, &Table, Utc::now())),
         )??;
+        if let Some(handle) = conversation {
+            self.accept(runtime, handle);
+        }
         let unnamed = conversation.is_none();
         let ran = self.foreground(runtime, &screen, &start.folder, wrapper, endings);
         if unnamed && ran.is_ok() {
@@ -227,13 +336,19 @@ impl Opened {
     fn bind<D: Driver>(&self, runtime: &tokio::runtime::Runtime, driver: &mut D) {
         let launch = self.launch;
         let bound = match runtime.block_on(driver.bind()) {
-            Ok(Some(handle)) => runtime
-                .block_on(
-                    self.worker
-                        .run(move |store| store.bind_launch(launch, handle, &Table)),
-                )
-                .settled()
-                .map(drop),
+            Ok(Some(handle)) => {
+                let bound = runtime
+                    .block_on(
+                        self.worker
+                            .run(move |store| store.bind_launch(launch, handle, &Table)),
+                    )
+                    .settled()
+                    .map(drop);
+                if bound.is_ok() {
+                    self.accept(runtime, handle);
+                }
+                bound
+            }
             Ok(None) => Err(anyhow!("no one conversation could be told for it")),
             Err(error) => Err(anyhow::Error::new(error)),
         };
@@ -254,6 +369,21 @@ impl Opened {
             if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
                 report(&anyhow::Error::new(error).context("recording the failure"));
             }
+        }
+    }
+
+    /// The handoff's recipient, `handle`, takes the item. When it can't, that is reported but
+    /// the session goes on, since it is open either way.
+    fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
+        let Some(id) = self.transfer else {
+            return;
+        };
+        let accepted = runtime.block_on(
+            self.worker
+                .run(move |store| store.accept_transfer(id, handle)),
+        );
+        if let Err(error) = accepted.settled() {
+            report(&error.context(format!("the recipient couldn't take transfer {id}")));
         }
     }
 

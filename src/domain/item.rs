@@ -1,5 +1,7 @@
 //! Creating tracker work items: what to create, where, and what is known about each attempt.
 
+/// Handing an item's work to another session.
+pub mod handoff;
 /// The tracker and storage boundaries item creation needs.
 pub mod ports;
 /// Create an item once, recovering an interrupted attempt; resolve an unresolved one.

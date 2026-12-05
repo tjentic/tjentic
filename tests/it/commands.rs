@@ -91,7 +91,6 @@ fn every_removed_flag_and_command_is_refused_as_unknown_and_reads_nothing() {
         // Resume is `tj recover <session id>` alone.
         &["recover", "--resume", THREAD],
         &["recover", "--resolve", THREAD],
-        &["recover", "--all"],
         &["recover", "--project", folder],
         &["claude", "--resume", THREAD],
         &["codex", "--resume", THREAD],

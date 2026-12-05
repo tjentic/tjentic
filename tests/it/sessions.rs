@@ -788,14 +788,20 @@ fn recovery_lists_both_clients_across_directories() {
 }
 
 #[test]
-fn recovery_refuses_a_session_id_until_this_build_can_resume() {
+fn a_resume_is_refused_for_a_gone_folder_or_an_unknown_session_saying_why() {
     let bench = Bench::new();
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
+    std::fs::remove_dir_all(&work).unwrap();
 
-    let refused = bench.fail(&["recover", CLAUDE]);
+    let gone = bench.fail(&["recover", CLAUDE]);
+    let unknown = bench.fail(&["recover", "00000000-0000-4000-8000-000000000000"]);
 
-    assert!(refused.contains("can't resume a session yet"), "{refused}");
+    assert!(gone.contains("is gone"), "{gone}");
+    assert!(
+        unknown.contains("no saved Claude or Codex session"),
+        "{unknown}"
+    );
 }
 
 #[test]
@@ -930,7 +936,7 @@ fn the_default_listing_never_resumes_and_prints_titles_without_control_character
     assert!(listing.contains(CLAUDE), "{listing:?}");
     assert!(listing.contains("[directory missing]"), "{listing:?}");
     assert!(
-        listing.contains("can't resume a session yet"),
+        listing.contains("Resume one with tj recover SESSION_ID"),
         "{listing:?}"
     );
 }

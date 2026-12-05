@@ -1032,6 +1032,8 @@ pub struct Start {
     pub setting: Option<lane::Setting>,
     /// The title TJ gave the session's tab, if it gave one.
     pub title: Option<Title>,
+    /// The first prompt, which the client submits as it opens, as a handoff's assignment.
+    pub prompt: Option<String>,
     /// A folder of this launch's own, for files the screen reads, which TJ removes once the
     /// launch ends.
     pub scratch: PathBuf,

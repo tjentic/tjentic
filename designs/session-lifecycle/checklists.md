@@ -101,7 +101,7 @@
 - No clock is compared.
 - `session::Tab::{Open, Closed(Closer), Stopped(Stop), Unknown}`, with `Closer::{You, Tj}` and `Stop::{HungUp, Terminated, Crashed, Lost}`, derived from the session's last started launch of kind `client`, `Unknown` when that launch's ending is `Recorded`, as [L10](decisions.md#10-l10-sessions-recorded-before-step-2i) treats a session recorded before 2i, never a `wake` one, and never stored, so a tab can't hold an ending that isn't a stop.
 - `cleanup::State::{Kept { reason, since }, Removing { head, branch, started_at }, Removed { at, branch: Disposal }}`, with `cleanup::Disposal::{Deleted, AlreadyGone, Kept(BranchKept)}` for the branch, with `cleanup::BranchKept::{Ahead, Default, Protected, CheckedOutElsewhere, Moved}`.
-- `Removal::start` accepts `Kept`.
+- `Removal::start` accepts `Kept`, and runs only right before Git does; a recheck that finds a process in the worktree records `Kept` with `Reason::InUse` instead, so launches are allowed, and the next sweep tries again.
 - `Removal::keep` accepts `Kept` and `Removing`, which is how a removal Git refused becomes stuck.
 - `Removal::finish` accepts `Removing`.
 - `Removal::gone` accepts `Kept` for a worktree Git no longer lists and whose folder is gone, removed by someone else, and records it removed with its branch `AlreadyGone` or kept, so its path is free again.
@@ -230,7 +230,7 @@
 - Chosen over running `busctl` and `systemctl` and parsing their text, which is output for people and carries no schema.
 - Chosen over `dbus`, which binds the C `libdbus` through `libdbus-sys`, so it needs the system library and its headers to build.
 - Chosen over `rustbus`, pure Rust too, whose last release was in August 2023 and which has 8 dependents.
-- No concrete reason against `zbus` was found: it is pure Rust, released often and widely used, and builds on TJ's Rust 1.95.
+- No concrete reason against `zbus` was found: it is pure Rust, released often and widely used, and builds on TJ's pinned Rust 1.100 (`tj/Cargo.toml`'s `rust-version` and `rust-toolchain.toml`'s 1.100.1), above its `rust-version` of 1.89.
 - **Processes:** `procfs` 0.18 reads a process's start ticks and parent and the boot ID.
 - Compared with `sysinfo`, already a dependency, which gives start times only in whole seconds and no boot ID, and with reading `/proc/<pid>/stat` by hand, which means parsing a command name that can hold spaces and parentheses.
 - **Windows job objects: no crate found.** 2i needs three things, all without unsafe code in TJ, which `unsafe_code = "forbid"` requires: create a named job, assign the client to it, and test from `tj finish`'s own process whether a process is in a running launch's job, which means opening the job by name (`OpenJobObjectW`) and calling `IsProcessInJob`.

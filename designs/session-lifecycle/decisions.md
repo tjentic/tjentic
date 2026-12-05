@@ -85,7 +85,7 @@ Given up: a tab closed by quitting Kitty, including by closing the last tab Kitt
 | Any merged worktree, anywhere | | Would remove `~/projects/tjentic/tjentic`, a linked worktree whose pull request merged, and with it the `.worktrees/` inside it |
 | Keep a worktree whose history holds commits reachable nowhere else | | Every amend and rebase leaves such commits, so most worktrees would stay. A saved ref costs nothing and keeps them. |
 | `--force` to finish a cut-off removal after checking the worktree's identity | | Git can't prove identity: a worktree removed and added again at the same path looks the same. Allowing only deletions makes identity unnecessary. |
-| TJ deletes what a cut-off removal left once the `.git` file is gone | | Needs symlink-safe deletion, Git's content filters, exact file names and `git worktree prune`, which acts on every worktree of the repository (third review). Keeping it as stuck is rare and safe. |
+| TJ deletes what a cut-off removal left once the `.git` file is gone | | Needs symlink-safe deletion, Git's content filters, exact file names and `git worktree prune`, which acts on every worktree of the repository. Keeping it is rare and safe. |
 
 Given up:
 
@@ -237,7 +237,7 @@ Whenever TJ shows how to reopen a session, it prints the session's ID. #330's sw
 
 ## 14. L14: A judged finish when no fact decides
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session: a judged fallback, after the facts and the agent's `finish` tool, that never overrides a fact, for a session no fact can finish. **Review additions, awaiting his acceptance:** the confinement, the check as Judged is recorded (From a look, Done), the withdrawal marker (Seen and undone), and judging a Codex session only when you opt in, added on TJ's reviews from 3c98b2f to c8ff16f. Built in step [3c](../core.md#step-3c-a-judged-finish-when-no-fact-decides) for Codex sessions, and in step 7 for Claude's.
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session: a judged fallback, after the facts and the agent's `finish` tool, that never overrides a fact, for a session no fact can finish. **Added by this design, awaiting his acceptance:** the confinement, the check as Judged is recorded (From a look, Done), the withdrawal marker (Seen and undone), and judging a Codex session only when you opt in. Built in step [3c](../core.md#step-3c-a-judged-finish-when-no-fact-decides) for Codex sessions, and in step 7 for Claude's.
 
 An unfinished session with no pull request and no item, which nobody has declared finished, has no fact that can finish it: an investigation in a worktree it started, say, whose agent never called `finish`. Before L14 it stayed unfinished until you ran `tj finish`.
 
@@ -267,7 +267,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 ## 15. L15: `tj finish` with no argument
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks and `--abandon` were added on TJ's reviews at 3c98b2f and 10e9268. Built in step [2i](../core.md#step-2i-finished-work), after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, outside its stages; closed [#285](https://github.com/tjentic/tjentic/pull/285) is a reference implementation.
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks and `--abandon` were added by this design, awaiting his acceptance. Built in step [2i](../core.md#step-2i-finished-work), after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, outside its stages; closed [#285](https://github.com/tjentic/tjentic/pull/285) is a reference implementation.
 
 | Rule | What it means |
 | --- | --- |

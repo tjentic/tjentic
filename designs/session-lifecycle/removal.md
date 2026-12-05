@@ -10,7 +10,7 @@
 
 - The runtime removes only in a repository whose removal owner Tommy made its store, one repository at a time under a lock in Git's common directory, and only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
 - Eleven gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
-- Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off halfway resumes rather than repeats.
+- Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off at any point is finished or kept safely.
 
 ---
 
@@ -25,7 +25,7 @@ From [step 2j](../core.md#step-2j-worktree-removal), in the runtime.
 - **In a repository it owns,** the evidence applies to every worktree, recorded or not, as [gate 1](#3-gates) and [L3](decisions.md#3-l3-which-worktrees-does-tj-remove-and-how) allow: merged, unused or recreated evidence under `.worktrees/`, and only merged or recreated evidence in an old sibling folder. So the old sibling folders' merged worktrees go, as Tommy accepted ([open question](design.md#8-open-questions)).
 - How the preview and the confirmation work is designed with 2j's own build ([running it](design.md#7-running-it)).
 
-After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns, at each look; and every minute while a removal waits for a process to leave.
+After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns, at each look; and every minute while a worktree is kept with `InUse`, waiting for a process to leave.
 
 **Installing 2j** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, as above, and that once 2j has run, no rollback of any part loses a worktree or the records needed to recreate one ([running it](design.md#7-running-it)).
 
@@ -79,29 +79,26 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 
 ## 4. Removing
 
-The store row is the journal, so a removal cut off halfway resumes rather than repeats.
+The store row is the journal. Its shape, and how a removal cut off is finished, are designed and reviewed with 2j's stage, as Tommy decided on 4 Dec 2026; this design states the steps and the guarantees.
 
-1. Record `Removing`, with the path, the head, the branch and the ignored entries that will go.
-2. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head, or, for unused evidence, which has no merge, not from the default branch: work on a detached `HEAD`, or commits a reset dropped. For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the record lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
-3. Check every gate again.
-4. Run `git worktree remove <path>`, without `--force`, so Git checks once more.
-5. Once the worktree is gone, TJ deletes the local branch if it still exists and its tip is in the merge, the merged head or an ancestor of it, or for an unused worktree in the default branch; for a recreated worktree with no new work, only if its tip is still the journalled head it was recreated at; once it has new work, the ordinary rule above applies. It runs `git update-ref -d refs/heads/<branch> <tip>` with the tip it just read, so Git deletes the branch only if nothing moved it since, and then `git config --remove-section branch.<branch>` if that section exists, so a later branch of the same name inherits no upstream. First TJ checks that no other worktree has the branch checked out. It never deletes the default branch, nor a branch a GitHub ruleset protects, the repository's way of naming a branch as persistent. A branch already gone, deleted by an agent as `dev:pull-requests` says, is fine. A branch holding commits the merge lacks is kept, and the record says why. For a worktree recreated after a merged removal, the merge in step 2 is the one its first removal proved, which that removal's record keeps; step 5 deletes a recreated worktree's branch only while its tip is the journalled head it was recreated at. One recreated after an unused removal has no merge: step 2 saves the commits the default branch doesn't reach, and step 5 deletes the branch only while its tip is the journalled head.
+1. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head, or, for unused evidence, which has no merge, not from the default branch: work on a detached `HEAD`, or commits a reset dropped. For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the journal lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
+2. **Check every gate again,** right before Git runs, ignored files and open pull requests included, as [§3](#3-gates) says. A gate that fails keeps the worktree, as `Kept` with its reason. A process in the worktree (gate 6) keeps it as `Kept` with `Reason::InUse`, so launches are allowed there, and the next sweep tries again.
+3. **Record `Removing`,** with the path, the head, the branch and the ignored entries that will go. `Removing` is set only here, right before Git runs.
+4. Run `git worktree remove <path>`, without `--force`, so Git checks once more. If Git refuses, the removal is kept with Git's message and what remains, reported once.
+5. Once the worktree is gone, TJ deletes the local branch if it still exists and its tip is in the merge, the merged head or an ancestor of it, or for an unused worktree in the default branch; for a recreated worktree with no new work, only if its tip is still the journalled head it was recreated at; once it has new work, the ordinary rule above applies. It runs `git update-ref -d refs/heads/<branch> <tip>` with the tip it just read, so Git deletes the branch only if nothing moved it since, and then `git config --remove-section branch.<branch>` if that section exists, so a later branch of the same name inherits no upstream. First TJ checks that no other worktree has the branch checked out. It never deletes the default branch, nor a branch a GitHub ruleset protects, the repository's way of naming a branch as persistent. A branch already gone, deleted by an agent as `dev:pull-requests` says, is fine. A branch holding commits the merge lacks is kept, and the record says why. For a worktree recreated after a merged removal, the merge in step 1 is the one its first removal proved, which that removal's record keeps; step 5 deletes a recreated worktree's branch only while its tip is the journalled head it was recreated at. One recreated after an unused removal has no merge: step 1 saves the commits the default branch doesn't reach, and step 5 deletes the branch only while its tip is the journalled head.
 6. Record `Removed`, with what happened to the branch, only once the folder is gone and Git no longer lists the worktree. An empty folder left behind is not removed. `tj status` then says removed, and lists a branch it kept, with its reason, as a remainder, not as pending.
 
-### 4.1 When Git refuses
-
-If a process TJ can name works inside, the removal stays `Removing` and is retried every minute until the process leaves. Every retry checks every gate again right before Git runs, ignored files and open pull requests included, as [§3](#3-gates) says. Any other refusal, such as a file a scanner or indexer holds on Windows, keeps the removal as stuck, with Git's message and what remains. `tj status` reports it once, TJ tries it again only when the runtime next starts, and a launch there is refused.
-
-### 4.2 Finishing a removal cut off halfway
-
-A half-deleted worktree fails Git's own check, because its tracked files are missing.
-
-- **While its `.git` file is still there,** TJ first redoes [step 2](#4-removing), saving commits only Git's history reaches, then checks every gate again right before Git runs, ignored files and open pull requests included, as [§3](#3-gates) says, on both paths below. Any gate that fails keeps the worktree.
-- **Nothing deleted yet:** it runs plain `git worktree remove`, so Git checks once more.
-- **Tracked files already missing,** which means the earlier run had started deleting: only then does it use `--force`, the only use of `--force`, with deletions of tracked files allowed by gate 7, and only when the ignored entries present are among those the journal listed. So nothing written since the removal began is deleted, whoever restored the folder, except inside caches the journal listed, which their tools rebuild.
-- **Once Git has deleted the `.git` file,** `git status` there reads the enclosing checkout instead ✔ by the reviewer, so nothing can be checked: the removal is kept as stuck, with what remains.
+- **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept after Git refused. A worktree kept for any other reason, such as changed files or a process in it, takes a launch.
 - **Never by hand:** TJ never deletes files itself, and never runs `git worktree prune`, which acts on every worktree of the repository ✔ by the reviewer.
-- **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept as stuck. A worktree kept for any other reason, such as changed files, takes a launch.
+
+### 4.1 A removal cut off
+
+2j's stage designs and reviews how these hold:
+
+- A removal cut off at any point is finished or kept safely at the next start.
+- Every gate is checked again right before Git deletes anything, so nothing written meanwhile is lost.
+- A removal that Git had finished is completed: its branch step and `Removed`.
+- A half-deleted worktree can always be recreated from the journal.
 
 ---
 

@@ -13,7 +13,7 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{ISSUE, NEXT, THREAD};
+use super::{ISSUE, THREAD};
 
 /// The markers Claude Code gives the servers it starts.
 const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)];
@@ -296,7 +296,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     let mut codex = Server::start(&mut codex);
     let (failed, text) = codex.call(
         "watch_pull_request",
-        &json!({"issue": ISSUE, "item": "gadget", "thread": NEXT}),
+        &json!({"issue": ISSUE, "item": "gadget", "thread": super::NEXT}),
         Some(json!({"threadId": THREAD})),
     );
     assert!(failed, "{text}");
@@ -319,7 +319,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     let (failed, text) = claude.call(
         "watch_pull_request",
         &json!({"issue": ISSUE, "item": "gizmo"}),
-        Some(json!({"threadId": NEXT})),
+        Some(json!({"threadId": super::NEXT})),
     );
     assert!(!failed, "{text}");
     assert!(text.contains("Registered gizmo"), "{text}");

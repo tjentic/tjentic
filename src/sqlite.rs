@@ -6,6 +6,8 @@ pub mod baseline;
 pub mod items;
 /// Messages to a session and their receipts.
 mod messages;
+/// The marketplace TJ last read, the plugin copies the runtime wrote and who holds each.
+pub mod plugins;
 /// Reports and their numbers.
 mod reports;
 mod rows;

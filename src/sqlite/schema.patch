@@ -1,6 +1,15 @@
 --- a/src/sqlite/schema.rs
 +++ b/src/sqlite/schema.rs
-@@ -54,7 +54,7 @@
+@@ -18,7 +18,7 @@
+         copy -> BigInt,
+         path -> Text,
+         digest -> Binary,
+-        executable -> Integer,
++        executable -> Bool,
+     }
+ }
+ 
+@@ -76,7 +76,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -9,7 +18,7 @@
          wrapper_started_at -> Text,
          reference -> Nullable<BigInt>,
          parent -> Nullable<Text>,
-@@ -63,7 +63,7 @@
+@@ -85,15 +85,15 @@
          closing_requested_at -> Nullable<Text>,
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
@@ -18,7 +27,17 @@
      }
  }
  
-@@ -80,7 +80,7 @@
+ diesel::table! {
+     loaded (copy, process, started) {
+         copy -> BigInt,
+-        process -> Integer,
+-        started -> Integer,
++        process -> BigInt,
++        started -> BigInt,
+         held_at -> Text,
+     }
+ }
+@@ -121,7 +121,7 @@
  diesel::table! {
      offers (transfer) {
          transfer -> Text,
@@ -27,7 +46,7 @@
      }
  }
  
-@@ -94,7 +94,7 @@
+@@ -135,7 +135,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -36,7 +55,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -111,7 +111,7 @@
+@@ -152,7 +152,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -45,7 +64,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -175,7 +175,7 @@
+@@ -216,7 +216,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -54,7 +73,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -215,7 +215,7 @@
+@@ -256,7 +256,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

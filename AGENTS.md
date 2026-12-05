@@ -6,6 +6,16 @@ Read the [vision](VISION.md) first. It says what TJentic is, who it's for, who o
 
 Before the first edit of any change, propose its level and write the requirements and design it needs, as the `design` plugin says (`design:levels`, `design:write`); this repository's floors are in the [vision](VISION.md#5-how-work-happens). Each kind of document has one home, listed by `documentation:document-kinds`: requirements and designs in `designs/`, how TJ works now in `docs/`, and the vision in `VISION.md`. The docs check fails a design under `docs/` in CI.
 
+## Until 10 December 2026: full speed
+
+Tommy has usage to spend by 10 December 2026 and is often asleep while work runs. Until then:
+
+- Don't save tokens at the work's expense. Run independent parts as parallel subagents, at the lane the work needs.
+- Don't stop for a decision Tommy can make later. Take the option the design and the selected standards point to, list it with its reason in the pull request under "Decisions for Tommy to check", and carry on. Stop only for what can't be undone: merge authority, credentials, destroying data, or departing from an accepted design.
+- Leave each piece of work reviewed and ready to merge, and merged into its integration branch where it has one, such as `rust-only`.
+
+Remove this section on 10 December 2026, or sooner if TJ's unattended mode ([#394](https://github.com/tjentic/tjentic/issues/394)) ships. Source: Tommy, 5 December 2026.
+
 ## Principles
 
 These come from the maintainer and govern every change. Where TJentic doesn't meet one yet, the gap and its next step belong in the [plan](plans/migration/PLAN.md).

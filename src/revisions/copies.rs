@@ -317,7 +317,9 @@ impl<'a> Copies<'a> {
                 Err(error) => note(Err(error)),
             }
         }
-        note(self.release_gone());
+        for problem in self.release_gone() {
+            note(Err(problem));
+        }
         let held: BTreeSet<Generation> = match self.store.holds() {
             Ok(holds) => holds
                 .iter()
@@ -359,21 +361,25 @@ impl<'a> Copies<'a> {
         problems
     }
 
-    /// Drop the holds of processes that have gone. A process the table can't be read for keeps
-    /// its holds: unknown is never gone.
-    fn release_gone(&mut self) -> Result<(), ShelfError> {
-        let holders: HashSet<Wrapper> = self
-            .store
-            .holds()?
-            .into_iter()
-            .map(|hold| hold.holder)
-            .collect();
+    /// Drop the holds of processes that have gone, each holder on its own. A process the table
+    /// can't be read for keeps its holds: unknown is never gone. Returns what couldn't be done.
+    fn release_gone(&mut self) -> Vec<ShelfError> {
+        let holders: HashSet<Wrapper> = match self.store.holds() {
+            Ok(holds) => holds.into_iter().map(|hold| hold.holder).collect(),
+            Err(error) => return vec![error.into()],
+        };
+        let mut problems = Vec::new();
         for holder in holders {
-            if !holder.is_running(&Table)? {
-                self.store.release_holds(holder)?;
+            let released = match holder.is_running(&Table) {
+                Ok(true) => Ok(()),
+                Ok(false) => self.store.release_holds(holder).map_err(Into::into),
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = released {
+                problems.push(error);
             }
         }
-        Ok(())
+        problems
     }
 
     /// Unpack `plugin`'s tarball into a new staging folder, then record it and move it into

@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Status | Proposed, 4 Dec 2026 |
-| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1), apart from the launch details it may add to the store's baseline, which the store's development rules reset. Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
+| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1) and changes no shared data (B3). Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
 | Item | [#318](https://github.com/tjentic/tjentic/issues/318), which these mirror, with the scope Tommy set on 4 Dec 2026 |
 | Serves | The vision's "`tj status` shows what is waiting or behind" ([VISION.md](../../VISION.md#2-the-experience)) |
 | Design | [The `tj status` design](design.md) |
@@ -43,7 +43,7 @@
 
 ### Constraints
 
-- It reads only: it never fetches, never writes TJ's store, never rebuilds it, never starts a process, and never touches a client's files or settings. That holds as [the vision](../../VISION.md#6-what-tj-never-does) and the principle of controlling clients only through TJ's own interfaces require.
+- It reads only: it never fetches, never writes TJ's store, never rebuilds it, never starts the runtime or any process that outlives it, and never touches a client's files or settings. That holds as [the vision](../../VISION.md#6-what-tj-never-does) and the principle of controlling clients only through TJ's own interfaces require.
 - It works on Linux and Windows. Where a terminal gives TJ no tab titles, the session's name stands in.
 - It works for an agent with no network: the tracker's fields say they couldn't be read.
 
@@ -61,10 +61,10 @@
 - `tj status` lists every session TJ launched with R2's fields, and lists each once, a session that was reopened included. A folder narrows it, and a name or id that several sessions share lists them all.
 - A Claude session at a permission prompt shows waiting for Tommy, with the time it started waiting, on the next read. A Codex session shows unknown, and the plan records the gap until TJ can see it.
 - A session whose launcher was killed, or whose tab closed without TJ seeing it, shows stopped, never running or waiting.
-- A pull request's review counts match its `review` status, and its open asks match what it asks of Tommy.
+- A pull request's review counts match its `review` status, and its open asks are the unticked items under its ask headings, until [#406](https://github.com/tjentic/tjentic/issues/406).
 - `tj status --json` prints the same sessions and fields as `tj status`.
 - Ten readers in one minute cause one tracker refresh, and each answers in under 2 seconds even while GitHub is slow; a rate-limited or signed-out `gh` is named as the failed source, with when it last succeeded, and the last pull requests stay.
-- What needs Tommy comes first, longest wait first, and a need clears once he answers it on GitHub.
+- What needs Tommy comes first, longest wait first, and an ask in a task list clears once he ticks it on GitHub.
 - A subscriber receives a session's change without asking again.
 - Every pull request and issue is a full URL.
 
@@ -74,3 +74,4 @@
 
 - [ ] Whether it is built before Rust-only's switch or after it. Owner: Tommy, [design D1](design.md#7-for-tommy-to-decide).
 - [ ] How asks are found until [#406](https://github.com/tjentic/tjentic/issues/406) gives agents TJ's own way to ask. Owner: Tommy, [design D5](design.md#7-for-tommy-to-decide).
+- [ ] Whether Rust-only stage 5a records the launch's Kitty socket, Claude folder and Claude process before the switch. Owner: Tommy, [design D6](design.md#7-for-tommy-to-decide).

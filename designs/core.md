@@ -1706,7 +1706,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | --- | --- | --- |
 | In a real Claude sandbox | On Linux, an agent's bare `tj finish` run inside Claude's real sandbox finishes its session. If it is refused with `AncestryUnknown`, the case fails and the [session lifecycle's L15](session-lifecycle/decisions.md#15-l15-tj-finish-with-no-argument) rule is revisited | Native, Claude, Linux |
 | `! tj finish` starts no turn in Claude | In a held Claude session's tab, once Claude's driver reports turns, typing `! tj finish` releases the hold; if Claude starts a turn for it, the [session lifecycle's L15](session-lifecycle/decisions.md#15-l15-tj-finish-with-no-argument) rule is revisited | Native, Claude |
-| Recovery | The six recovery harness steps pass for Claude's own screen | Native, `tmux` |
+| Recovery | The six steps of the [native recovery harness](session-lifecycle/cases.md#3-the-native-recovery-harness) pass for Claude's own screen | Native, `tmux` |
 | Delegate offered | Headless Claude and Claude's own screen both offer `delegate` and its six companion tools | Native |
 | No stray spawning on the screen | Claude's own screen offers none of `Agent`, `Workflow` and `SendFeedback`, and the headless step's skill-subagent finding holds there too. On 29 Nov 2026 an agent drafted vendor feedback for a gap TJ owns. | Native, `tmux` |
 | TJ's lane | A Claude subagent runs on Haiku at low effort when its task asks for Opus, the check the plan first ran with `can_use_tool` | Native |
@@ -1750,7 +1750,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 | Draft kept | An unsent draft survives a reload | Native, `tmux` |
 | A merge reaches your conversation | The 29 Nov 2026 failure, end to end, for your main conversation: after a pin moves, an idle open conversation's next request carries B's conventions and none of A's within 10 seconds, with no restart; a busy one reloads when its turn ends | Native, `tmux` |
 | Resume after a pin moved | Step 7's resume case holds, now through TJ's view | Native, `tmux` |
-| Recovery | The six recovery harness steps pass for TJ's view | Native, `tmux` |
+| Recovery | The six steps of the [native recovery harness](session-lifecycle/cases.md#3-the-native-recovery-harness) pass for TJ's view | Native, `tmux` |
 | Clickable references | A bare `#14` is a link in the main conversation | Native, `tmux` |
 | Carried cases | Steps 6 and 7's process-tool, pattern-kill and no-stray-spawning cases hold for the main conversation, and so do step 3b's cases for ending a finished session | Native |
 | Gap closed | `tj status` no longer marks the main conversation as behind the marketplace's pin, notices reach the view without `tj watch`, and the plan's entries for the monitor and for the screen's missing control are removed | Native, and the plan |

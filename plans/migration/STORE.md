@@ -134,6 +134,8 @@ Automated tests reproduced both formats in `tj/tests/it/import.rs` until [#191](
 
 ## Installed acceptance
 
+This describes today's Python harness. The steps it takes after 2k, the native recovery harness, have one home, [cases.md §3](../../designs/session-lifecycle/cases.md#3-the-native-recovery-harness).
+
 `scripts/verify_native_recovery.py` installs nothing itself. CI installs the candidate wheel and pinned clients. It drives real `codex` and `claude` terminals against a loopback model endpoint with disposable profiles:
 
 1. Start a Codex session with `tj codex` in a linked worktree, a Codex session with plain `codex` in another repository, and a Claude session with plain `claude` in a second linked worktree. None has a tracker item.

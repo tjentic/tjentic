@@ -78,7 +78,7 @@
 - `cleanup::Checkout`: what Git and the process table say about one worktree, built only by the adapter.
 - `cleanup::Evidence::{Merged { pull, head }, Unused, Recreated { from: TypedUuid<Removal> }}`.
 - `cleanup::Verdict::{Remove(Evidence), Keep(Reason)}`.
-- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), Stuck { git, remaining }, BranchAhead, Unknown(fact)}`.
+- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), Stuck { git, remaining }, BranchAhead, NotOwner, Unknown(fact)}`, `NotOwner` for gate 11 when this store isn't the repository's removal owner.
 - `terminal::Window`, a Kitty window ID, numeric, checked against `kitten @ ls`.
 - `Summary`, the agent's line for `finish`: non-empty, at most 200 characters, with `SummaryError`.
 - The `complete` setting reuses `project::Policy`, as `create` does.
@@ -165,7 +165,7 @@
   - `Session`, `Worktree` and `Removal` are restored from their rows.
 - **2i's tables:**
   - `worktree_claims` is retired: 2i drops it ([how 2i retires claims](design.md#8-open-questions)), with `domain::session`'s `Claim` and the store's claim operations, because a session's own commits and recorded pull requests, not ownership, say whose work a branch carries.
-  - `sessions` gains columns for work, outcome, its reference, declarer, summary and finished time.
+  - `sessions` gains columns for work, outcome, its reference, declarer, summary, finished time and `last_message`, the session's last message, read from its transcript when it finishes, which `tj status` shows.
   - `finish_items` (session, outcome, kind, and its key: a change's checkout, path and content hash; a commit's ID; an open pull request's repository ID and number; an unknown fact's kind and path; or a running subagent's ID) records what a declaration listed and every blocking kind `--abandon` left, unknown facts included, so subtracting it covers everything given up and a hold can always be released. `tj status` shows what was given up, and looks, `tj finish` and `release_hold` subtract it from what is left.
   - `repositories` records each repository's last fetch time and its last look's error.
   - `runtime`, one row: the store's ID, a random ID made when the store is created, which a removal owner file names; the running runtime's PID namespace, the target of `/proc/self/ns/pid` (`pid:[inode]`), written as it starts, which `tj finish` compares its caller's against.
@@ -196,12 +196,12 @@
 - `Session::finish` returns `work::FinishError::{AlreadyFinished, Left(Left)}`.
 - `tj finish`'s errors carry [L15's refusals](decisions.md#15-l15-tj-finish-with-no-argument), which say when each arises and what its message says; this list gives only their types.
 - Resolving the session bare `tj finish` runs in returns `HereError::{NotInSession, Unbound, UnderDaemon, AncestryUnknown}`.
-- `--abandon` returns `AbandonError::{InsideSession(launch), UnderClient(pid), NoSession, AncestryUnknown}`.
+- `--abandon` returns `AbandonError::{InsideSession(launch), UnderClient(pid), AncestryUnknown}`.
 - `Session::withdraw_judgement` returns `NotJudged`, and recording a judgement returns `JudgeError::{Stale, TurnStarted, TurnInProgress, NotEligible}`: `Stale` when `work_look` is newer than the review's look, `TurnStarted` when the session's `turn_seq` has changed since its inputs were taken, `TurnInProgress` while a turn is under way.
 - The port's own failures are `JudgeRunError::{NotConfinable, Failed, Unclear}`, each recording no outcome, though the run still stores `judged_turn_seq`, so `may_be_judged` is false until a new turn.
 - `By::{You, Agent { under: Option<SessionId> }}`, decided by the caller's ancestry.
-- Every `tj finish` use case checks `By` first, before any look, and returns `work::CallError::{NotOwnSession, AncestryUnknown}`.
-- `Session::release_hold(&mut self, left: &Left, launch, by: By)` returns `work::ReleaseError::{NotFinished, NotHeld, NotTyped, Left(Left)}`. It is reached only after the use case's `NotOwnSession` check, which comes first for another session or the daemon, so `NotTyped` is only for an agent's call on its own session in an untyped turn (`turn_typed` unset).
+- Every `tj finish` use case checks `By` first, before any look, and returns `work::CallError::{NoSession, NotOwnSession, AncestryUnknown}`, so every form that takes an ID can return `NoSession`.
+- `Session::release_hold(&mut self, left: &Left, launch, by: By)` returns `work::ReleaseError::{NotFinished, NotTyped, Left(Left)}`. With no running launch there is no hold, so `tj finish` makes its checks and returns `recorded` without calling it. It is reached only after the use case's `NotOwnSession` check, which comes first for another session or the daemon, so `NotTyped` is only for an agent's call on its own session in an untyped turn (`turn_typed` unset).
 - `Session::reopen_work` returns `NotFinished`.
 - 2i's migration converts each ending #330's baseline wrote, the free text of `tj/src/domain/session.rs`'s `EndReason`, `closed` among them as `src/tjentic/sessions/lease.py` writes it: `not-started` becomes `Ending::NotStarted`, and anything else, `closed` included, becomes `Ending::Recorded(text)`, kept as written, whose tab is `Tab::Unknown`. Restoring a row never fails. After the migration, a stored ending's parse returns `EndingError` for a name it doesn't know.
 - Recording a launch as it opens gains the store's `sessions::OpenError::Removing`, and binding `BindError::Removing`, each for a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, and for no other `Kept`.

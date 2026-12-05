@@ -346,10 +346,10 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 | `NotInSession` | Bare `tj finish` with no TJ launch among its parent processes |
 | `Unbound` | Bare `tj finish` under a launch not yet bound to its conversation |
 | `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, or under any `codex app-server` |
-| `NoSession` | The ID names no session |
+| `NoSession` | The ID names no session, in any form that takes one |
 | `NotOwnSession` | An agent's call naming any session but its own, or naming any session from under the daemon, before any look, whether that session is finished or not |
 | `NotTyped` | An agent's call on its own held session in a turn you didn't type |
-| `NotHeld`, `NotFinished` | Releasing a hold where no launch of the session runs, or on a session with no outcome, which a declaration serves instead |
+| `NotFinished` | Releasing a hold on a session with no outcome, which a declaration serves instead. With no running launch there is no hold, so `tj finish` makes its checks and returns `recorded` |
 | `Left` | Anything blocking is left, named, after the fresh look |
 
 | Option | What it means |

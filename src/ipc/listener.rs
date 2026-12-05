@@ -300,7 +300,7 @@ pub enum Request {
     /// The session's driver has the message.
     Received(TypedUuid<Message>),
     /// Hold these plugins at their pins for the session's process.
-    Hold(Holding),
+    Hold(Box<Holding>),
 }
 
 /// A session's request to hold plugins at their pins.
@@ -395,12 +395,12 @@ impl Peer {
                     .map(super::wire::Pinned::into_plugin)
                     .collect::<Result<_, _>>()
                     .map_err(invalid)?;
-                Ok(Request::Hold(Holding {
+                Ok(Request::Hold(Box::new(Holding {
                     process,
                     place: codex_home.map_or(Place::Own, |home| Place::Codex(home.into())),
                     archives: Archives::new(api, token),
                     plugins,
-                }))
+                })))
             }
             Some(Ok(Up::Hello { .. })) => Err(ReceiptError::OutOfOrder),
         }

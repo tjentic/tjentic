@@ -415,7 +415,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 1,
+                ours: 2,
                 theirs: 99
             }
         ));

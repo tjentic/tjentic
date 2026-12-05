@@ -532,7 +532,7 @@ impl Attendant {
                         self.worker.record_receipt(session, id).await?;
                     }
                     Ok(Request::Hold(holding)) => {
-                        let held = self.writer.hold(holding).await;
+                        let held = self.writer.hold(*holding).await;
                         peer.answer_hold(&held).await?;
                     }
                     Err(ReceiptError::Closed) => return Ok(()),

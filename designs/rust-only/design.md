@@ -206,7 +206,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **Not yet built.**
   - The baseline has no plugin records: stage 4 names them.
   - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it.
-  - On Windows a runtime that `tj register`, `tj ensure` or `tj watch` starts inherits that `tj`'s output pipes, as Windows gives a new process every inheritable handle, so whatever reads their output to its end waits for the runtime, which lives while a wait remains. The removed launcher gave these commands files. Clearing the handles' inherit flag needs `unsafe`, which the Rust standards forbid in every crate, so stage 5a, the runtime's launcher, starts the runtime without them ([#391](https://github.com/tjentic/tjentic/issues/391)); until then a Windows caller gives these commands files, as the tests do.
+  - On Windows a runtime that `tj register`, `tj ensure` or `tj watch` started inherited that `tj`'s output pipes, so whatever read their output to its end waited for the runtime. Stage 2b fixed it ([Windows handles](#212-process-groups-and-the-terminal), [#391](https://github.com/tjentic/tjentic/issues/391)).
   - The runtime's socket, lock and log, and the poller's lock, have names of their own, so a runtime of the build from `main`, which serves `workflows.sqlite3` in the same state folder, and this branch's never reach each other or wait on each other's locks.
   - `tj review` takes the pins from Claude's registered tjentic marketplace, refused unless it comes from tjentic/marketplace and its manifest is as committed, and accepts only the plugins the clone loads, its dependencies included, each a folder Claude's `installed_plugins.json` records at its pin, as the launcher's lookup did. It doesn't check that its files match the publisher's tree, as the launcher's `PackageTree.verify` did; stage 4's pinned revisions replace both.
   - The native harness's scripts under `scripts/` import the removed Python package, so they stay dead until stage 2a replaces them and stage 7 removes `scripts/`.
@@ -271,6 +271,31 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - it runs the area and fails when no case ran, so an emptied area can't pass.
 
   The jobs are in `ci.yml`, one per area with a matrix over both systems, and a job per check name passes only when both systems passed. Stage 7's one aggregate check can list them all in its `needs` and replace the three per-name jobs.
+
+### 2.12 Process groups and the terminal
+
+This is core step 2g, with the runtime's environment and its Windows handles. It guarantees:
+- every process a session starts is ended when the session ends, however it ends, and a process ID the system has since reused is never signalled;
+- the interactive client reads the terminal as if started from the shell, and the tab is usable after it exits, also when it crashed in raw mode;
+- a signal that arrives while a session is ending never cuts the ending short;
+- the runtime takes no session's own variables, and on Windows holds none of its starter's output pipes, so whatever reads that starter's output to its end isn't kept waiting.
+
+**How stage 2b built it** ([#353](https://github.com/tjentic/tjentic/issues/353)):
+
+- **Starting.** `processes::Child::start` takes a command and its `Seat`: `Terminal` for the interactive client, `Apart` for the app-server, headless Claude and subagents, which use pipes. On Unix each child leads a process group of its own, through `process-wrap`'s `ProcessGroup`, and on Linux it gets `SIGTERM` when the thread that started it ends (`PropagateThreadDeath`), so a session process starts its children from its main thread. On Windows each child is in a job of its own, closed on drop and when TJ dies, with `CREATE_NEW_PROCESS_GROUP` for an `Apart` child; a `Terminal` child shares TJ's console group, so it gets Ctrl+C.
+- **The terminal.** For a `Terminal` child, when standard input is a terminal, `processes::terminal::Foreground` saves its settings before the start, hands the child's group the foreground with `tcsetpgrp` and sends it `SIGCONT`, as core's [ending a session](../core.md#the-terminal-process-groups-and-ending-a-session) says, with `SIGTTOU` blocked on the calling thread. It takes the foreground back and restores the settings once the child is seen to exit, when it is ended, and when the `Child` is dropped. Every call is `nix`'s safe function. On Windows there is nothing to hand over.
+- **Recording.** A session process records each child's `session::Group`, its leader's ID and start time, in the store's `process_groups` table, under its own `Wrapper`, its ID and start time, and forgets it once ended.
+- **Ending.** `processes::end` ends a session's children together. On Unix:
+  1. It lists each group's descendants, by parent through the process table, from the leader and every process whose group is the leader's ID, with their start times.
+  2. It sends `SIGTERM` to every group and waits up to 5 seconds for the groups to empty, collecting its own children's exits.
+  3. It lists the descendants again, sends `SIGKILL` to every group left, and then to each listed descendant still alive with the start time it was listed with.
+
+  Listing before `SIGTERM` as well as before `SIGKILL` reaches a descendant in a session of its own whose parent exits on `SIGTERM` without ending it, which core's listing before `SIGKILL` alone would miss. On Windows it terminates each job.
+- **A reused process ID.** Before signalling a recorded group, `Group::standing` reads its leader's start time: a leader that started at another time is another process, and the group is gone; a leader that is gone leaves a group that may still have members, and that group is signalled, because POSIX never reuses an ID that still names a process group.
+- **Killed outright.** The runtime's reaper thread, with a store connection of its own, ends every recorded group whose owner no longer runs, and forgets it. It sweeps when the runtime starts and whenever a session's connection closes, so a session killed with `SIGKILL` loses its children within a second of its socket closing plus the 5-second grace, and a runtime started after both were killed sweeps first. On Windows the job ended them, so the sweep only forgets the rows.
+- **Signals.** `processes::Endings` takes `SIGHUP`, `SIGTERM` and `SIGINT` through `ctrlc`, which `tj` already uses, as one request to end. Further signals while the session ends change nothing, so the launch's end is always recorded, which [#306](https://github.com/tjentic/tjentic/issues/306)'s failure showed the Python launcher didn't guarantee. On Windows it ignores the console's Ctrl+C, which the client handles. The runtime leaves on the same signals as it does when it retires: it tells its sessions, closes its socket and lets its poller finish its round, which closes the plan's gap that `SIGTERM` left its socket behind.
+- **The runtime's environment.** The runtime is shared by every session of a state folder, so it starts with its starter's environment minus the variables that belong to one session: `CLAUDECODE`, every `CLAUDE_CODE_*`, every `CODEX_*` but `CODEX_HOME`, and every `TJ_*`. The user's own, such as `PATH`, `HOME`, `GH_TOKEN` and `GH_CONFIG_DIR`, stay, because the runtime acts for the user; whether a wait records a token of its own stays core step 3's.
+- **Windows handles** ([#391](https://github.com/tjentic/tjentic/issues/391)). Every `tj` starts by making its standard input, output and error not inheritable, through `filedescriptor`'s `redirect_stdio`, which puts a duplicate that isn't inheritable in each one's place and closes the original. Rust's standard library hands a child only the handles its `Stdio` names, duplicated as inheritable while it holds its lock on starting processes, so a runtime started from a `tj` whose output is a pipe no longer holds that pipe. Other inheritable handles `tj`'s own parent gave it, beyond the standard three, still pass on; only a handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) would stop those, and no crate that sets one safely is yet as widely used. `tj watch` and `tj register` can again be read to their end on Windows.
 
 ---
 
@@ -455,6 +480,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 2b records how it built step 2g (§2.12): children in process groups or jobs, the terminal's foreground, groups recorded under their session process and swept by the runtime, ending signals that can't cut an ending short, the runtime's environment without one session's variables, and standard handles that Windows children don't inherit. It lists descendants before `SIGTERM` as well as before `SIGKILL`.
 - 5 Dec 2026: stage 2a records how it built the native checks (§2.11): `tests/it/native`, ignored outside its CI jobs, with a loopback model and scratch profiles, and its jobs under `main`'s check names on both systems.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.

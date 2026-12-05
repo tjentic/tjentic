@@ -38,16 +38,16 @@
 | R6 | `tj status` prints the model once for a person, and `tj status --json` prints the same data once for scripts and agents. |
 | R7 | A program can subscribe to the model and receive each change as it happens, without polling. |
 | R8 | Any number of readers together cost the tracker no more than one refresh a minute, and a reader gets an answer in under 2 seconds with 20 sessions across several repositories. |
-| R9 | When a source can't be read, as when `gh` is signed out or rate-limited, the model says which source failed and when it last succeeded, and keeps what it last knew. |
+| R9 | When a source can't be read, as when `gh` is signed out or rate-limited, the model says which source failed; for the tracker, which TJ's runtime reads, it also says when it last succeeded and keeps what it last knew. |
 | R10 | Every pull request and issue it names is a full URL. |
 
-### Constraints
+### 2.1 Constraints
 
 - It reads only: it never fetches, never writes TJ's store, never rebuilds it, never starts the runtime or any process that outlives it, and never touches a client's files or settings. That holds as [the vision](../../VISION.md#6-what-tj-never-does) and the principle of controlling clients only through TJ's own interfaces require.
 - It works on Linux and Windows. Where a terminal gives TJ no tab titles, the session's name stands in.
 - It works for an agent with no network: the tracker's fields say they couldn't be read.
 
-### Out of scope
+### 2.2 Out of scope
 
 - The screen, its layout and its clicks: [#319](https://github.com/tjentic/tjentic/issues/319). Switching to a tab: [#311](https://github.com/tjentic/tjentic/issues/311). Flagging stalled sessions: [#309](https://github.com/tjentic/tjentic/issues/309), which reads this model's last-moved time.
 - Finished sessions' outcomes, kept worktrees and open items whose sessions all finished: the records the [session lifecycle design](https://github.com/tjentic/tjentic/blob/214c005ba845cb8641ac5a96c8399594a5f9fd92/designs/session-lifecycle/design.md) adds, which `tj status` shows once that design builds them.

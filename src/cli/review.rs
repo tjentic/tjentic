@@ -22,7 +22,7 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        plugin::Selection,
+        plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -326,7 +326,7 @@ impl Review {
 /// of other marketplaces, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
-    others: Vec<String>,
+    others: Vec<Identity>,
 }
 
 impl Plugins {
@@ -340,9 +340,9 @@ impl Plugins {
         upstream: &Upstream,
         interrupted: &AtomicBool,
     ) -> Result<Self> {
-        let mut others: Vec<String> = selection
+        let mut others: Vec<Identity> = selection
             .others()
-            .map(|(identity, _)| identity.to_owned())
+            .map(|(identity, _)| identity.clone())
             .collect();
         others.sort();
         others.dedup();
@@ -398,25 +398,14 @@ impl Plugins {
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
-    fn procedure(trees: &[Tree], others: &[String], skill: &Skill) -> Result<Procedure> {
-        let Some(tree) = trees
+    fn procedure(trees: &[Tree], others: &[Identity], skill: &Skill) -> Result<Procedure> {
+        let revision =
+            plugin::service::applied(trees.iter().map(Tree::revision), others, skill.plugin())
+                .with_context(|| format!("TJ can't apply {skill}"))?;
+        let tree = trees
             .iter()
-            .find(|tree| tree.revision().plugin() == skill.plugin())
-        else {
-            let from_elsewhere = others
-                .iter()
-                .any(|identity| identity.split('@').next() == Some(skill.plugin().as_str()));
-            if from_elsewhere {
-                bail!(
-                    "{skill} comes from another marketplace, and TJ applies only the tjentic \
-                     marketplace's plugins"
-                );
-            }
-            bail!(
-                "{skill}, but this repository doesn't select the {} plugin",
-                skill.plugin()
-            );
-        };
+            .find(|tree| tree.revision() == revision)
+            .expect("the revision is one of the trees'");
         let text = tree
             .task(skill.name())
             .with_context(|| format!("{skill} can't be read"))?;

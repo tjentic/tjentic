@@ -140,7 +140,7 @@ impl<'a> Comment<'a> {
             let skipped: Vec<String> = standards
                 .skipped()
                 .iter()
-                .map(|identity| self.inline(identity))
+                .map(|identity| self.inline(&identity.to_string()))
                 .collect();
             lines.push(format!(
                 "Not reviewed against, being from another marketplace: {}.",

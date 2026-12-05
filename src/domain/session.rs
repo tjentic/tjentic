@@ -1,5 +1,6 @@
 /// The operating-system boundary the session area needs.
 pub mod ports;
+pub mod service;
 
 use std::{
     ffi::OsString,
@@ -279,6 +280,27 @@ impl Group {
             Some(started) if (started - self.started_at).abs() <= SAME_PROCESS => Standing::Led,
             Some(_) => Standing::Reused,
         }
+    }
+
+    /// Whether this group's session process `owner` has died, so the group is to be ended. A
+    /// session process whose ID no process holds has died. One whose ID a process that started
+    /// at another time holds has died too, unless the clock was stepped, which shifts every start
+    /// time the process table gives: so the group counts only where its own leader shows it is
+    /// still the session's, and is otherwise kept until the ID is free.
+    pub fn is_orphaned(
+        self,
+        owner: Wrapper,
+        processes: &impl Processes,
+        booted_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, ProcessTableError> {
+        if owner.is_running(processes)? {
+            return Ok(false);
+        }
+        if processes.started_at(owner.pid())?.is_none() {
+            return Ok(true);
+        }
+        let leader = processes.started_at(self.leader)?;
+        Ok(self.standing(leader, booted_at) == Standing::Led)
     }
 }
 

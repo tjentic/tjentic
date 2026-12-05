@@ -24,7 +24,7 @@ use tj::{
             replica::{Place, Replica},
             service,
         },
-        session::{Standing, Wrapper, ports::Processes as _},
+        session::{self, Wrapper},
     },
     folders::PathExt as _,
     ipc::{
@@ -368,35 +368,16 @@ fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
 
 /// End every recorded group whose session process no longer runs, together, and forget each
 /// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
-///
-/// A session process whose ID no process holds has died. One whose ID a process that started at
-/// another time holds has died too, unless the clock was stepped, which shifts every start time
-/// the process table gives: so its groups are ended only where their own leader shows they are
-/// still theirs, and every other row is kept until the ID is free.
 fn sweep(store: &mut Store) -> Result<()> {
-    let booted_at = Table.booted_at();
-    let mut orphans = Vec::new();
-    for (owner, group) in store.groups()? {
-        let read = owner.is_running(&Table).and_then(|running| {
-            if running {
-                return Ok(None);
-            }
-            if Table.started_at(owner.pid())?.is_none() {
-                return Ok(Some(true));
-            }
-            let leader = Table.started_at(group.leader())?;
-            Ok(Some(group.standing(leader, booted_at) == Standing::Led))
-        });
-        match read {
-            Ok(Some(true)) => orphans.push((owner, group)),
-            Ok(Some(false) | None) => {}
-            Err(error) => eprintln!(
-                "whether session process {} still runs: {:#}",
-                owner.pid(),
-                anyhow::Error::from(error)
-            ),
-        }
+    let found = session::service::orphans(&Table, Table.booted_at(), store.groups()?);
+    for (owner, error) in found.unread {
+        eprintln!(
+            "whether session process {} still runs: {:#}",
+            owner.pid(),
+            anyhow::Error::from(error)
+        );
     }
+    let orphans = found.groups;
     let groups = orphans.iter().map(|(_, group)| *group).collect();
     for ((owner, group), ended) in orphans.iter().zip(Table.end(groups)) {
         match ended {

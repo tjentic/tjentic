@@ -3,7 +3,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Plugin, ResolveError, Selection,
+    Identity, Name, Plugin, ResolveError, Revision, Selection,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -164,6 +164,39 @@ pub async fn prepare(
             report(error.display_full().to_string()).await;
             Err(PrepareError::Hold(error))
         }
+    }
+}
+
+/// Why a plugin's task can't be read from the plugins TJ applies.
+#[derive(Debug, Error)]
+pub enum ApplyError {
+    /// The plugin comes from another marketplace, whose pins TJ doesn't hold.
+    #[error(
+        "the {0} plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins"
+    )]
+    OtherMarketplace(Name),
+    /// The repository doesn't select the plugin.
+    #[error("this repository doesn't select the {0} plugin")]
+    NotSelected(Name),
+}
+
+/// Which of the `applied` revisions is `plugin`'s, whose task TJ reads from its copy. Refused
+/// for a plugin of the other marketplaces the selection enables, `others`, or one not selected.
+pub fn applied<'a>(
+    applied: impl IntoIterator<Item = &'a Revision>,
+    others: &[Identity],
+    plugin: &Name,
+) -> Result<&'a Revision, ApplyError> {
+    if let Some(revision) = applied
+        .into_iter()
+        .find(|revision| revision.plugin() == plugin)
+    {
+        return Ok(revision);
+    }
+    if others.iter().any(|identity| identity.is(plugin)) {
+        Err(ApplyError::OtherMarketplace(plugin.clone()))
+    } else {
+        Err(ApplyError::NotSelected(plugin.clone()))
     }
 }
 

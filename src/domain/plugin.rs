@@ -95,6 +95,50 @@ impl fmt::Display for Name {
     }
 }
 
+/// A plugin as a client's settings enable it, `plugin@marketplace`, from a marketplace whose
+/// pins TJ doesn't hold, so its name follows that marketplace's rules, not [`Name`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Identity {
+    plugin: String,
+    marketplace: String,
+}
+
+/// The text is not a plugin's `plugin@marketplace`.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{0:?} is not a plugin's plugin@marketplace")]
+pub struct IdentityError(String);
+
+impl Identity {
+    /// Parse `plugin@marketplace`, neither part empty.
+    pub fn parse(text: &str) -> Result<Self, IdentityError> {
+        match text.split_once('@') {
+            Some((plugin, marketplace)) if !plugin.is_empty() && !marketplace.is_empty() => {
+                Ok(Self {
+                    plugin: plugin.to_owned(),
+                    marketplace: marketplace.to_owned(),
+                })
+            }
+            _ => Err(IdentityError(text.to_owned())),
+        }
+    }
+
+    /// The plugin's name within its marketplace.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// Whether it names the plugin TJ knows as `name`.
+    pub fn is(&self, name: &Name) -> bool {
+        self.plugin == name.as_str()
+    }
+}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.plugin, self.marketplace)
+    }
+}
+
 /// The commit of its publisher that the marketplace pins a plugin to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Pin(Oid);
@@ -459,6 +503,7 @@ impl Versions {
     /// the checkout's file. They may be why TJ counted that entry as the branch's own.
     pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
         let (SelectError::Name { location, .. }
+        | SelectError::Identity { location, .. }
         | SelectError::Differ {
             present_in: location,
             ..
@@ -492,7 +537,7 @@ impl Versions {
     fn selection(
         &self,
         replaced: &mut BTreeMap<String, Location>,
-        others: &mut BTreeMap<String, Location>,
+        others: &mut BTreeMap<Identity, Location>,
     ) -> Result<Selection, SelectError> {
         let added = self
             .checkout
@@ -510,9 +555,12 @@ impl Versions {
                         .or_insert_with(|| location.clone());
                 }
                 Err(NameError::OtherMarketplace { .. }) => {
-                    others
-                        .entry(identity.clone())
-                        .or_insert_with(|| location.clone());
+                    let identity =
+                        Identity::parse(identity).map_err(|source| SelectError::Identity {
+                            location: location.clone(),
+                            source,
+                        })?;
+                    others.entry(identity).or_insert_with(|| location.clone());
                 }
                 Err(source) => {
                     return Err(SelectError::Name {
@@ -549,7 +597,7 @@ impl fmt::Display for Origin {
 pub struct Selection {
     names: BTreeMap<Name, Origin>,
     replaced: BTreeMap<String, Location>,
-    others: BTreeMap<String, Location>,
+    others: BTreeMap<Identity, Location>,
     unread: Vec<Location>,
 }
 
@@ -564,6 +612,15 @@ pub enum SelectError {
         /// Why its entry is refused.
         #[source]
         source: NameError,
+    },
+    /// A settings file enables a plugin of another marketplace by no plugin name.
+    #[error("invalid plugin in {location}")]
+    Identity {
+        /// The file.
+        location: Location,
+        /// Why its entry is refused.
+        #[source]
+        source: IdentityError,
     },
     /// The two clients would load different plugins.
     #[error(
@@ -711,10 +768,8 @@ impl Selection {
     /// What was left out because it comes from another marketplace, which loads as each client
     /// decides and which TJ's pins don't cover: each `plugin@marketplace` and the file that
     /// enables it.
-    pub fn others(&self) -> impl Iterator<Item = (&str, &Location)> {
-        self.others
-            .iter()
-            .map(|(identity, location)| (identity.as_str(), location))
+    pub fn others(&self) -> impl Iterator<Item = (&Identity, &Location)> {
+        self.others.iter()
     }
 }
 
@@ -1165,7 +1220,7 @@ mod tests {
         assert_eq!(
             selection.others().collect::<Vec<_>>(),
             [(
-                "design@claude-plugins-official",
+                &Identity::parse("design@claude-plugins-official").unwrap(),
                 &Location::new("claude".into())
             )]
         );

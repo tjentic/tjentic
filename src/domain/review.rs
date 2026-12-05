@@ -22,7 +22,7 @@ use super::{
     client::{Client, Effort},
     forge::Oid,
     lane::Lane,
-    plugin::{self, NameError, Revision},
+    plugin::{self, Identity, NameError, Revision},
     standards::Conventions,
 };
 
@@ -830,7 +830,7 @@ pub struct Standards {
     conventions: Conventions,
     parts: Vec<Part>,
     /// The selected plugins from another marketplace, which TJ doesn't read.
-    skipped: Vec<String>,
+    skipped: Vec<Identity>,
 }
 
 impl Standards {
@@ -849,12 +849,12 @@ impl Standards {
     /// These standards, naming the selected plugins of another marketplace, by their full
     /// identities, as not applied.
     #[must_use]
-    pub fn with_skipped(self, skipped: Vec<String>) -> Self {
+    pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
     }
 
     /// The selected plugins not applied, by their full identities.
-    pub(crate) fn skipped(&self) -> &[String] {
+    pub(crate) fn skipped(&self) -> &[Identity] {
         &self.skipped
     }
 

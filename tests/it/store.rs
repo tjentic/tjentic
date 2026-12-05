@@ -500,11 +500,11 @@ fn an_update_keeps_the_three_newest_copies_and_never_a_resets_copy() {
         );
     }
 
+    let newest = kept.last().unwrap().clone();
     let mut expected = vec![reset];
     expected.extend(kept.split_off(1));
     expected.sort();
     assert_eq!(copies(root.path()), expected);
-    let newest = expected.last().unwrap();
     assert!(
         newest
             .to_str()
@@ -513,7 +513,7 @@ fn an_update_keeps_the_three_newest_copies_and_never_a_resets_copy() {
         "{}",
         newest.display()
     );
-    let mut copy = read_only(newest);
+    let mut copy = read_only(&newest);
     assert_eq!(
         count(
             &mut copy,

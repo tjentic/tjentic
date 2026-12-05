@@ -16,7 +16,6 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use easy_ext::ext;
 use thiserror::Error;
 
 use crate::{
@@ -490,11 +489,13 @@ impl Install {
     }
 }
 
-/// Lines for the person or agent running the command.
-#[ext(WriteExt)]
-impl<W: Write> W {
+/// Lines for the person or agent running the command, on any writer: a blanket impl, which
+/// `#[ext]` can't express.
+trait WriteExt: Write {
     /// Write `line`. A failed write is ignored, because nothing is left to report it to.
     fn say(&mut self, line: &str) {
         let _ = writeln!(self, "{line}");
     }
 }
+
+impl<W: Write + ?Sized> WriteExt for W {}

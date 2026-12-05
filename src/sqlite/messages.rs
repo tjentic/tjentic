@@ -15,11 +15,11 @@ use super::{
     worker::Worker,
 };
 use crate::domain::{
+    client::Client,
     message::{
         Message,
         ports::{Messages, PendingError, RecordReceiptError, SendError},
     },
-    owner::Host,
     session::Handle,
 };
 
@@ -37,7 +37,7 @@ impl TryFrom<MessageRow> for Message {
 
     fn try_from(row: MessageRow) -> Result<Self, Self::Error> {
         let recipient = Handle::new(
-            Host::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             Uuid::parse_str(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         );
         Message::restore(
@@ -63,7 +63,7 @@ impl<'a> From<&'a Message> for NewMessage<'a> {
     fn from(message: &'a Message) -> Self {
         Self {
             id: message.id().to_string(),
-            host: message.recipient().host().as_str(),
+            host: message.recipient().client().as_str(),
             native_id: message.recipient().native_id().to_string(),
             body: message.body().as_str(),
         }
@@ -103,7 +103,7 @@ impl Store {
         session: Handle,
     ) -> Result<Vec<Message>, PendingError> {
         messages::table
-            .filter(messages::host.eq(session.host().as_str()))
+            .filter(messages::host.eq(session.client().as_str()))
             .filter(messages::native_id.eq(session.native_id().to_string()))
             .filter(not(exists(
                 receipts::table.filter(receipts::message.eq(messages::id)),
@@ -129,7 +129,7 @@ impl Store {
                 let addressed = select(exists(
                     messages::table
                         .filter(messages::id.eq(&key))
-                        .filter(messages::host.eq(session.host().as_str()))
+                        .filter(messages::host.eq(session.client().as_str()))
                         .filter(messages::native_id.eq(session.native_id().to_string())),
                 ))
                 .get_result::<bool>(tx)

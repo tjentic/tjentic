@@ -79,20 +79,16 @@ impl Claude {
         ))
     }
 
-    /// Whether `folder` is a copy Claude installed of `revision`, from the tjentic marketplace.
-    /// It names the copy, not what is in it now: comparing its files with the publisher's tree
-    /// is TJ's own revisions' work.
-    pub fn holds(&self, revision: &Revision, folder: &Path) -> bool {
+    /// The folder of a copy Claude installed of `revision`, from the tjentic marketplace, when
+    /// one is still there. It names the copy, not what is in it now: comparing its files with
+    /// the publisher's tree is TJ's own revisions' work.
+    pub fn copy(&self, revision: &Revision) -> Option<&Path> {
         let identity = format!("{}@tjentic", revision.plugin());
         let commit = revision.pin().commit().as_str().to_ascii_lowercase();
-        let Ok(folder) = folder.canonicalize() else {
-            return false;
-        };
-        self.0.iter().any(|(each, at, path)| {
-            *each == identity
-                && *at == commit
-                && path.canonicalize().is_ok_and(|path| path == folder)
-        })
+        self.0
+            .iter()
+            .find(|(each, at, path)| *each == identity && *at == commit && path.is_dir())
+            .map(|(_, _, path)| path.as_path())
     }
 }
 

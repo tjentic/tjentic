@@ -1,3 +1,5 @@
+/// Who runs a command.
+mod caller;
 /// The operating-system boundary the session area needs.
 pub mod ports;
 
@@ -12,28 +14,29 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    owner::{Host, HostError},
+    client::{self, Client},
     slug::{self, Slug},
     tracker::Reference,
 };
+pub use caller::{Caller, CallerError};
 use ports::{ProcessTableError, Processes};
 
-/// A native conversation: `host:uuid`, where the host assigned the UUID.
+/// A native conversation: `client:uuid`, where the client assigned the UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
-    host: Host,
+    client: Client,
     native_id: Uuid,
 }
 
-/// The text is not `host:uuid` for a supported native host.
+/// The text is not `client:uuid` for a client TJ drives.
 #[derive(Debug, Error)]
 pub enum HandleError {
-    /// The text has no `host:` prefix.
-    #[error("`{0}` is not `host:session-id`")]
+    /// The text has no `client:` prefix.
+    #[error("`{0}` is not `client:session-id`")]
     Shape(String),
-    /// The host is not Claude or Codex.
+    /// The client is not Claude or Codex.
     #[error(transparent)]
-    Host(#[from] HostError),
+    Client(#[from] client::ParseError),
     /// The native id is not a UUID.
     #[error("`{0}` is not a native session UUID")]
     Id(String),
@@ -41,26 +44,26 @@ pub enum HandleError {
 
 impl Handle {
     /// Identify one native conversation.
-    pub fn new(host: Host, native_id: Uuid) -> Self {
-        Self { host, native_id }
+    pub fn new(client: Client, native_id: Uuid) -> Self {
+        Self { client, native_id }
     }
 
-    /// Parse `host:uuid`.
+    /// Parse `client:uuid`.
     pub fn parse(text: &str) -> Result<Self, HandleError> {
-        let (host, id) = text
+        let (client, id) = text
             .split_once(':')
             .ok_or_else(|| HandleError::Shape(text.to_owned()))?;
-        let host = Host::parse(host)?;
+        let client = Client::parse(client)?;
         let native_id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
-        Ok(Self { host, native_id })
+        Ok(Self { client, native_id })
     }
 
-    /// The native host that owns the conversation.
-    pub fn host(self) -> Host {
-        self.host
+    /// The client that owns the conversation.
+    pub fn client(self) -> Client {
+        self.client
     }
 
-    /// The host's conversation UUID.
+    /// The client's conversation UUID.
     pub fn native_id(self) -> Uuid {
         self.native_id
     }
@@ -68,7 +71,7 @@ impl Handle {
 
 impl fmt::Display for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host.as_str(), self.native_id)
+        write!(f, "{}:{}", self.client.as_str(), self.native_id)
     }
 }
 
@@ -293,8 +296,8 @@ impl Link {
 /// Where a launch runs and what it carries into the session it binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
-    /// The native host started in the tab.
-    pub host: Host,
+    /// The client started in the tab.
+    pub client: Client,
     /// The directory the native host runs in.
     pub cwd: PathBuf,
     /// The Git worktree root containing `cwd`, if any.
@@ -331,13 +334,13 @@ pub struct LaunchEnded(pub TypedUuid<Launch>);
 pub enum BindError {
     /// The session belongs to another host than the one the launch started.
     #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The launch's host.
-        expected: Host,
+        expected: Client,
         /// The session's host.
-        actual: Host,
+        actual: Client,
     },
     /// The launch already started another session.
     #[error("launch {launch} is already bound to session {bound}")]
@@ -401,11 +404,11 @@ impl Launch {
     /// Record the native session this launch started. Recording the same session again is a
     /// retry and succeeds.
     pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
-        if session.host() != self.placement.host {
-            return Err(BindError::Host {
+        if session.client() != self.placement.client {
+            return Err(BindError::Client {
                 launch: self.id,
-                expected: self.placement.host,
-                actual: session.host(),
+                expected: self.placement.client,
+                actual: session.client(),
             });
         }
         match self.session {
@@ -441,7 +444,7 @@ impl Launch {
     /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
     pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
         self.wrapper == request.wrapper
-            && self.placement.host == request.placement.host
+            && self.placement.client == request.placement.client
             && self.session == session
     }
 
@@ -497,13 +500,13 @@ pub struct AlreadyEnded(pub Handle);
 pub enum TakeOverError {
     /// The launch runs another host.
     #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The session's host.
-        expected: Host,
+        expected: Client,
         /// The launch's host.
-        actual: Host,
+        actual: Client,
     },
     /// A closing session must finish closing first.
     #[error("session {0} is closing")]
@@ -662,11 +665,11 @@ impl Session {
         processes: &impl Processes,
         now: DateTime<Utc>,
     ) -> Result<Option<Resume>, TakeOverError> {
-        if launch.placement.host != self.handle.host {
-            return Err(TakeOverError::Host {
+        if launch.placement.client != self.handle.client {
+            return Err(TakeOverError::Client {
                 launch: launch.id,
-                expected: self.handle.host,
-                actual: launch.placement.host,
+                expected: self.handle.client,
+                actual: launch.placement.client,
             });
         }
         if let State::Closing { .. } = self.state {
@@ -797,7 +800,7 @@ impl Session {
         self.state == State::Active
             && self.launch == launch.map(Launch::id)
             && launch.is_none_or(|launch| {
-                launch.placement.host == self.handle.host
+                launch.placement.client == self.handle.client
                     && launch.session == Some(self.handle)
                     && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
             })
@@ -964,7 +967,7 @@ mod tests {
         Launch::start(
             launch_id(id),
             Placement {
-                host: Host::Claude,
+                client: Client::Claude,
                 cwd: format!("/work/{id}").into(),
                 worktree: None,
                 terminal: None,
@@ -980,7 +983,7 @@ mod tests {
     #[test]
     fn handle_requires_a_supported_host_and_a_uuid() {
         let parsed = handle();
-        assert_eq!(parsed.host(), Host::Claude);
+        assert_eq!(parsed.client(), Client::Claude);
         assert_eq!(
             parsed.to_string(),
             "claude:019a0000-0000-7000-8000-000000000001"
@@ -1087,10 +1090,10 @@ mod tests {
         ));
         session.state = State::Active;
         let mut codex = launch("c", 9, None);
-        codex.placement.host = Host::Codex;
+        codex.placement.client = Client::Codex;
         assert!(matches!(
             session.take_over(&codex, &none, at(2)),
-            Err(TakeOverError::Host { .. })
+            Err(TakeOverError::Client { .. })
         ));
     }
 
@@ -1157,7 +1160,7 @@ mod tests {
         let codex = Handle::parse("codex:019a0000-0000-7000-8000-000000000003").unwrap();
         assert!(matches!(
             launch("b", 8, None).bind(codex),
-            Err(BindError::Host { .. })
+            Err(BindError::Client { .. })
         ));
     }
 

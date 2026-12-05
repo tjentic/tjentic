@@ -7,8 +7,8 @@ use std::{
 };
 use thiserror::Error;
 use tj::domain::{
+    client::Client,
     delivery::{Failure, Notice, Receipt, Submission},
-    owner::Host,
 };
 
 pub(crate) struct Monitor;
@@ -33,7 +33,7 @@ pub(crate) enum SendError {
 }
 
 impl Transport for Monitor {
-    const HOST: Host = Host::Claude;
+    const HOST: Client = Client::Claude;
     type PreflightError = Infallible;
     type SendError = SendError;
 

@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod azure;
 #[cfg(test)]
+mod commands;
+#[cfg(test)]
 mod conventions;
 #[cfg(test)]
 mod dispatch;
@@ -32,7 +34,12 @@ mod waits;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use tj::domain::session::Caller;
 use url::Url;
 
 /// Ends, when a test ends however it ends, every runtime it started under `root`: they are
@@ -62,6 +69,52 @@ const ISSUE: &str = "https://github.com/paper/widget/issues/7";
 const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
+fn tj(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, root);
+    command
+}
+
+/// Point TJ's folders and both clients' profiles at folders under `root`, and remove every
+/// client's markers, so `command` runs as from a plain shell and never touches the developer's
+/// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
+/// `root/claude` and Codex's `root/codex`.
+fn scratch(command: &mut Command, root: &Path) -> &mut Command {
+    for marker in Caller::MARKERS {
+        command.env_remove(marker);
+    }
+    command
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("LOCALAPPDATA", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("CODEX_HOME", root.join("codex"))
+}
+
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+/// its other folders under that.
+fn tj_at(state: &Path) -> Command {
+    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    let mut command = tj(state);
+    command
+        .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
+        .env("LOCALAPPDATA", state.parent().expect("a parent folder"));
+    command
+}
+
+/// TJ's state folder under a scratch `root`.
+fn state(root: &Path) -> PathBuf {
+    root.join("state").join("tjentic")
+}
+
+/// TJ's settings folder under a scratch `root`.
+fn settings(root: &Path) -> PathBuf {
+    root.join("config").join("tjentic")
+}
 
 /// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
 fn tokio() -> tokio::runtime::Runtime {

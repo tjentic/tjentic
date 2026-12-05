@@ -7,9 +7,10 @@ use diesel::{
 use std::{path::Path, process::Command, sync::Barrier, thread};
 use tj::{
     domain::{
+        client::Client,
         delivery::Receipt,
         forge::{IssueRef, Links, Oid, Pull, PullRef, State},
-        owner::{Host, Owner},
+        owner::Owner,
         wait::{Candidate, ItemName, Wait},
     },
     sqlite::{BindError, Binding, SaveOutcome, Store},
@@ -19,7 +20,7 @@ use uuid::Uuid;
 
 use super::{ISSUE, MERGE, NEXT, PR, SHA, THREAD, sql};
 
-fn owner(host: Host, profile: &Path, thread: &str) -> Owner {
+fn owner(host: Client, profile: &Path, thread: &str) -> Owner {
     Owner::new(
         host,
         profile.to_path_buf(),
@@ -89,7 +90,7 @@ fn merged() -> State {
 
 #[test]
 fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host() {
-    for host in [Host::Codex, Host::Claude] {
+    for host in [Client::Codex, Client::Claude] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let tree = checkout(root);
@@ -176,7 +177,7 @@ fn offered_transferred_or_changed_candidates_never_consume_the_original_wait() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let original = owner(Host::Codex, root, THREAD);
+    let original = owner(Client::Codex, root, THREAD);
     bind(&mut store, root, &original);
     let mut while_held = store.waits().unwrap().remove(0);
     let mut before_transfer = store.waits().unwrap().remove(0);
@@ -199,7 +200,7 @@ fn offered_transferred_or_changed_candidates_never_consume_the_original_wait() {
         0
     );
 
-    let recipient = owner(Host::Claude, root, NEXT);
+    let recipient = owner(Client::Claude, root, NEXT);
     let mut current = bind(&mut store, root, &recipient);
     assert_eq!(current.generation(), 2);
     for observation in [
@@ -210,20 +211,20 @@ fn offered_transferred_or_changed_candidates_never_consume_the_original_wait() {
         current.observe(&observation).unwrap();
         store.save(&mut current).unwrap();
     }
-    assert!(store.notices(Host::Codex, None).unwrap().is_empty());
+    assert!(store.notices(Client::Codex, None).unwrap().is_empty());
     for other in [
-        owner(Host::Claude, &root.join("other"), NEXT),
-        owner(Host::Claude, root, THREAD),
+        owner(Client::Claude, &root.join("other"), NEXT),
+        owner(Client::Claude, root, THREAD),
     ] {
         assert!(
             store
-                .notices(Host::Claude, Some(&other))
+                .notices(Client::Claude, Some(&other))
                 .unwrap()
                 .is_empty()
         );
     }
     let event = store
-        .notices(Host::Claude, Some(&recipient))
+        .notices(Client::Claude, Some(&recipient))
         .unwrap()
         .remove(0);
     assert_eq!(event.owner(), &recipient);
@@ -240,7 +241,7 @@ fn offered_transferred_or_changed_candidates_never_consume_the_original_wait() {
         .unwrap();
     assert!(
         store
-            .notices(Host::Claude, Some(&recipient))
+            .notices(Client::Claude, Some(&recipient))
             .unwrap()
             .is_empty()
     );
@@ -256,7 +257,7 @@ fn already_merged_on_first_observation_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let session = owner(Host::Codex, root, THREAD);
+    let session = owner(Client::Codex, root, THREAD);
     let mut wait = bind(&mut store, root, &session);
     wait.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut wait).unwrap();
@@ -280,7 +281,7 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let mut wait = bind(&mut store, root, &owner(Host::Codex, root, THREAD));
+    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
     store.record_error(&wait, "GitHub unavailable").unwrap();
     assert_eq!(store.waits().unwrap().len(), 1);
     assert!(!store.has_closeout(&wait).unwrap());
@@ -298,7 +299,7 @@ fn a_failed_closeout_rolls_back_its_receipt_and_retains_the_event_for_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let mut wait = bind(&mut store, root, &owner(Host::Codex, root, THREAD));
+    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
     wait.observe(&links(merged(), SHA)).unwrap();
     let mut db = sql(root);
     // A handoff under way holds the wait back.
@@ -330,21 +331,21 @@ fn a_return_to_an_earlier_revision_does_not_revive_its_superseded_notice() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let session = owner(Host::Codex, root, THREAD);
+    let session = owner(Client::Codex, root, THREAD);
     let mut first = bind(&mut store, root, &session);
     first.observe(&links(State::Closed, SHA)).unwrap();
     store.save(&mut first).unwrap();
-    assert_eq!(store.notices(Host::Codex, None).unwrap().len(), 1);
+    assert_eq!(store.notices(Client::Codex, None).unwrap().len(), 1);
     let second = bind_revision(&mut store, root, &session, MERGE);
     let mut third = bind_revision(&mut store, root, &session, SHA);
     assert_eq!(
         [first.generation(), second.generation(), third.generation()],
         [1, 2, 3]
     );
-    assert!(store.notices(Host::Codex, None).unwrap().is_empty());
+    assert!(store.notices(Client::Codex, None).unwrap().is_empty());
     third.observe(&links(State::Closed, SHA)).unwrap();
     store.save(&mut third).unwrap();
-    assert_eq!(store.notices(Host::Codex, None).unwrap().len(), 1);
+    assert_eq!(store.notices(Client::Codex, None).unwrap().len(), 1);
 }
 
 /// The recipient's next action, a message.
@@ -356,7 +357,7 @@ fn accepted_transfers_allow_closeout_after_all_recipient_work_is_finished() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let mut store = Store::open(root).unwrap();
-        let mut wait = bind(&mut store, root, &owner(Host::Codex, root, NEXT));
+        let mut wait = bind(&mut store, root, &owner(Client::Codex, root, NEXT));
         let mut db = sql(root);
         sql_query("INSERT INTO messages(id,host,native_id,body) VALUES(?1,'codex',?2,'recipient assignment')")
             .bind::<Text, _>(WORK)
@@ -399,13 +400,13 @@ fn only_explicit_registration_accepts_a_replacement_pr_and_fences_stale_replays(
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let session = owner(Host::Claude, root, THREAD);
+    let session = owner(Client::Claude, root, THREAD);
     let mut first = bind(&mut store, root, &session);
     first.observe(&pull(REPLACEMENT, State::Open, SHA)).unwrap();
     store.save(&mut first).unwrap();
     assert_eq!(store.waits().unwrap()[0].pr().as_str(), PR);
     let notice = store
-        .notices(Host::Claude, Some(&session))
+        .notices(Client::Claude, Some(&session))
         .unwrap()
         .remove(0);
 
@@ -467,12 +468,12 @@ fn a_replacement_requires_the_existing_issue_and_authorised_owner() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    let session = owner(Host::Claude, root, THREAD);
+    let session = owner(Client::Claude, root, THREAD);
     bind(&mut store, root, &session);
     for other in [
-        owner(Host::Claude, root, NEXT),
-        owner(Host::Codex, root, THREAD),
-        owner(Host::Claude, &root.join("other"), THREAD),
+        owner(Client::Claude, root, NEXT),
+        owner(Client::Codex, root, THREAD),
+        owner(Client::Claude, &root.join("other"), THREAD),
     ] {
         assert!(register(&mut store, root, &other, ISSUE, REPLACEMENT, SHA).is_err());
     }
@@ -499,7 +500,7 @@ fn a_replacement_requires_the_existing_issue_and_authorised_owner() {
         .execute(&mut db)
         .unwrap();
     assert!(register(&mut store, root, &session, ISSUE, REPLACEMENT, SHA).is_err());
-    let recipient = owner(Host::Codex, root, NEXT);
+    let recipient = owner(Client::Codex, root, NEXT);
     assert_eq!(bind(&mut store, root, &recipient).generation(), 2);
     let replaced = register(&mut store, root, &recipient, ISSUE, REPLACEMENT, SHA).unwrap();
     assert_eq!(replaced.generation(), 3);

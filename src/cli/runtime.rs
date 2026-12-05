@@ -79,11 +79,11 @@ impl Service {
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
         let program = Upgrade::installed()?;
-        // The runtime gets the state folder absolute but not canonical.
+        // The runtime finds the same state folder from the environment it inherits, and runs
+        // in it, given absolute but not canonical.
         let state = std::path::absolute(&self.state)
             .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
-        let arguments: Vec<OsString> =
-            vec!["--state".into(), state.clone().into(), "runtime".into()];
+        let arguments: Vec<OsString> = vec!["runtime".into()];
         let endpoint = self.endpoint()?;
         let connector = Connector::new(endpoint, program, arguments, state);
         let link: Link = tokio()?.block_on(connector.connect(None))?;

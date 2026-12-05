@@ -9,10 +9,7 @@ use std::{
 use easy_ext::ext;
 use thiserror::Error;
 
-use crate::domain::{
-    plugin::{Name, NameError, Pin, PinError, Revision},
-    standards::Convention,
-};
+use crate::domain::{plugin::Revision, standards::Convention};
 
 /// The folder holding each revision's tree, at `<plugin>/<commit>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -126,56 +123,7 @@ pub enum TaskError {
     },
 }
 
-/// Why text doesn't name a plugin revision's tree.
-#[derive(Debug, Error)]
-pub enum TreeError {
-    /// It isn't `IDENTITY=COMMIT=FOLDER`.
-    #[error("expected IDENTITY=COMMIT=FOLDER, such as rust@tjentic=<commit>=<folder>")]
-    Shape,
-    /// The identity names no plugin TJ reads: one of another marketplace, or none.
-    #[error("{identity} is not a plugin TJ reads")]
-    Name {
-        /// The identity, as given.
-        identity: String,
-        /// Why.
-        #[source]
-        source: NameError,
-    },
-    /// The commit is no pin.
-    #[error(transparent)]
-    Pin(PinError),
-}
-
-impl TreeError {
-    /// Whether the text named a plugin of another marketplace, which TJ doesn't read yet.
-    pub fn is_other_marketplace(&self) -> bool {
-        matches!(
-            self,
-            Self::Name {
-                source: NameError::OtherMarketplace { .. },
-                ..
-            }
-        )
-    }
-}
-
 impl Tree {
-    /// A tree as `IDENTITY=COMMIT=FOLDER` names it, the identity being `<plugin>@tjentic`.
-    pub fn parse(text: &str) -> Result<Self, TreeError> {
-        let mut parts = text.splitn(3, '=');
-        let (Some(identity), Some(commit), Some(folder)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(TreeError::Shape);
-        };
-        let name = Name::parse_qualified(identity).map_err(|source| TreeError::Name {
-            identity: identity.to_owned(),
-            source,
-        })?;
-        let pin = Pin::parse(commit).map_err(TreeError::Pin)?;
-        Ok(Self::new(Revision::new(name, pin), Path::new(folder)))
-    }
-
     /// `revision`'s files at `path`.
     pub fn new(revision: Revision, path: &Path) -> Self {
         Self {
@@ -316,34 +264,6 @@ impl Skill {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::forge::Oid;
-
-    #[test]
-    fn a_tree_is_an_identity_a_commit_and_a_folder() {
-        let commit = "a".repeat(40);
-        let tree = Tree::parse(&format!("dev@tjentic={commit}=/x/y=z")).unwrap();
-        assert_eq!(tree.revision().plugin().as_str(), "dev");
-        assert_eq!(
-            tree.revision().pin().commit(),
-            &Oid::parse(&commit).unwrap()
-        );
-        assert_eq!(tree.path, Path::new("/x/y=z"));
-        assert!(
-            Tree::parse(&format!("my_tool@team={commit}=/x"))
-                .unwrap_err()
-                .is_other_marketplace()
-        );
-        for text in [
-            "dev@tjentic",
-            &format!("dev@tjentic={commit}"),
-            "dev@tjentic=abc=/x",
-            &format!("dev={commit}=/x"),
-            &format!("Dev@tjentic={commit}=/x"),
-        ] {
-            let error = Tree::parse(text).unwrap_err();
-            assert!(!error.is_other_marketplace(), "{text}");
-        }
-    }
 
     fn text(file: &str) -> String {
         Skill(file.to_owned()).text().to_owned()

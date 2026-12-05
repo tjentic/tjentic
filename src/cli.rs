@@ -12,7 +12,7 @@ use crate::hosts::{
     claude::watch::Monitor,
     codex::watch::{PrepareError, Queue},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
@@ -22,7 +22,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
@@ -30,11 +30,14 @@ use std::{
 };
 use tj::{
     domain::{
+        client::Client,
         forge::IssueRef,
-        owner::{Host, Owner},
+        owner::Owner,
+        session::Caller,
         wait::{Candidate, ItemName},
     },
-    github::Client,
+    folders::Folders,
+    github,
     sqlite::{Binding, Store},
     worktree::Worktree,
 };
@@ -46,29 +49,71 @@ const LAST_INTERVAL: Duration = Duration::from_mins(2);
 /// How long the poller waits for the starting session's request before its first round.
 const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
+/// `tj`'s arguments. Every command finds TJ's folders and the clients' profiles itself, from the
+/// environment, and learns which client and conversation runs it from `Caller`.
 #[derive(Parser)]
-struct Cli {
-    /// TJ's state folder, holding its store [default: `$XDG_STATE_HOME/tjentic`, or
-    /// `%LOCALAPPDATA%\tjentic` on Windows]
-    #[arg(long)]
-    state: Option<PathBuf>,
+#[command(name = "tj")]
+pub(crate) struct Cli {
     #[command(subcommand)]
     command: Action,
 }
 
+/// What every command runs with, which `main` resolves once.
+pub(crate) struct Invocation {
+    /// Who runs the command.
+    pub(crate) caller: Caller,
+    /// TJ's folders and the clients' profiles.
+    pub(crate) folders: Folders,
+    /// The folder the command runs from.
+    pub(crate) directory: PathBuf,
+}
+
+/// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
 #[derive(Args)]
 struct Address {
+    /// The session's client [default: the client whose session runs tj]
+    #[arg(long, value_parser = Client::parse)]
+    host: Option<Client>,
+    /// The session's conversation ID [default: the conversation that runs tj]
     #[arg(long)]
-    host: Host,
-    #[arg(long)]
-    profile: PathBuf,
-    #[arg(long)]
-    thread: Uuid,
+    thread: Option<Uuid>,
 }
 
 impl Address {
-    fn into_owner(self) -> Result<Owner, tj::domain::owner::ProfileError> {
-        Owner::new(self.host, self.profile, self.thread)
+    /// The session these arguments and the caller name, in its client's profile.
+    fn owner(self, invocation: &Invocation) -> Result<Owner> {
+        let client = client(&invocation.caller, self.host)?;
+        let calling = invocation
+            .caller
+            .conversation()
+            .filter(|conversation| conversation.client() == client)
+            .map(tj::domain::session::Handle::native_id);
+        let thread = match (calling, self.thread) {
+            (Some(calling), Some(named)) if calling != named => bail!(
+                "tj runs in {client} conversation {calling}, so --thread {named} names another"
+            ),
+            (Some(thread), _) | (None, Some(thread)) => thread,
+            (None, None) => {
+                bail!("no {client} conversation runs tj, so pass --thread with the session's ID")
+            }
+        };
+        let profile = match client {
+            Client::Claude => invocation.folders.claude()?,
+            Client::Codex => invocation.folders.codex()?,
+        };
+        Ok(Owner::new(client, profile.to_path_buf(), thread)?)
+    }
+}
+
+/// The client a command acts for: the caller's, or the one `named` from a plain shell.
+fn client(caller: &Caller, named: Option<Client>) -> Result<Client> {
+    match (caller.client(), named) {
+        (Some(calling), Some(named)) if calling != named => bail!(
+            "tj runs in a {} session, so --host {named} names another client",
+            calling.product()
+        ),
+        (Some(client), _) | (None, Some(client)) => Ok(client),
+        (None, None) => bail!("no client's session runs tj, so pass --host"),
     }
 }
 
@@ -98,14 +143,9 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Inspect a Git worktree without opening the store.
-    Worktree {
-        #[arg(long)]
-        directory: PathBuf,
-    },
-    /// Find saved Claude and Codex conversations, or resolve one exactly.
+    /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
-    /// Record and query TJ launches, native sessions, tracker links and worktree claims.
+    /// Query recorded sessions, their tracker links and worktree claims.
     #[command(subcommand)]
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
@@ -119,12 +159,13 @@ enum Action {
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.
     ///
-    /// The project's selection is read from .claude/settings.json and .codex/config.toml, which
-    /// must enable the same plugins: those of the default branch, and those this branch adds.
-    /// Plugins of marketplaces that tjentic replaced are left out. The plugins listed in
+    /// The project is the Git worktree of the current folder. Its selection is read from
+    /// .claude/settings.json and .codex/config.toml, which must enable the same plugins: those of
+    /// the default branch, and those this branch adds. Plugins of marketplaces that tjentic
+    /// replaced, and of other marketplaces, are left out and named. The plugins listed in
     /// tjentic/config.toml in the repository's Git folder are added. Until TJ keeps its own copy
-    /// of the marketplace, --marketplace names one.
-    Selection(selection::Selection),
+    /// of the marketplace, the pins are read from Claude Code's copy of the tjentic marketplace.
+    Selection,
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
@@ -152,6 +193,7 @@ enum Workflow {
         grace: u64,
     },
     Reconcile,
+    /// Wait for the pull request that closes an item, from the current folder's worktree.
     Register {
         #[command(flatten)]
         owner: Address,
@@ -159,17 +201,13 @@ enum Workflow {
         item: String,
         #[arg(long)]
         issue: String,
-        #[arg(long)]
-        directory: PathBuf,
-        // A caller may pass the fingerprint it saw. Verify it against the same local inspection.
-        #[arg(long, requires = "inode")]
-        device: Option<u64>,
-        #[arg(long, requires = "device")]
-        inode: Option<u128>,
     },
+    /// Print a session's review notices as lines of JSON as they arrive: the calling session's,
+    /// or the one a shell names.
     Watch {
         #[command(flatten)]
         owner: Address,
+        /// Return after the first notice.
         #[arg(long)]
         once: bool,
     },
@@ -250,7 +288,7 @@ impl Signal {
 
 struct Service {
     state: PathBuf,
-    github: Client,
+    github: github::Client,
 }
 
 impl Service {
@@ -332,7 +370,7 @@ impl Service {
                 }
                 sending.retain(|_, worker| !worker.is_finished());
                 let notices = if Queue::CHECKS_THREADS {
-                    db.notices(Host::Codex, None)
+                    db.notices(Client::Codex, None)
                 } else {
                     Ok(Vec::new())
                 };
@@ -393,7 +431,7 @@ impl Service {
         std::fs::create_dir_all(self.state.join("deliveries"))?;
         let sending = self.lock_file(&format!(
             "deliveries/{}-{}.lock",
-            owner.host().as_str(),
+            owner.client().as_str(),
             owner.thread()
         ))?;
         match sending.try_lock() {
@@ -406,7 +444,7 @@ impl Service {
                 if held.lock().is_ok_and(|mut held| held.insert(owner.clone())) {
                     eprintln!(
                         "holding back review notices for {} session {}: another runtime is still sending to it",
-                        owner.host().as_str(),
+                        owner.client().as_str(),
                         owner.thread()
                     );
                 }
@@ -424,7 +462,7 @@ impl Service {
         owner.profile().hash(&mut hash);
         self.lock_file(&format!(
             "watch-{}-{}-{:x}.lock",
-            owner.host().as_str(),
+            owner.client().as_str(),
             owner.thread(),
             hash.finish()
         ))
@@ -455,7 +493,7 @@ impl Service {
         }
     }
 
-    fn run(self, command: Workflow) -> Result<()> {
+    fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
         let mut db = Store::open(&self.state)?;
         match command {
             Workflow::Init => Ok(()),
@@ -469,25 +507,12 @@ impl Service {
                 deliver(&mut db, &Queue, None, false)?;
                 Ok(())
             }
-            Workflow::Register {
-                owner,
-                item,
-                issue,
-                directory,
-                device,
-                inode,
-            } => {
-                let owner = owner.into_owner()?;
+            Workflow::Register { owner, item, issue } => {
+                let owner = owner.owner(invocation)?;
                 let issue = IssueRef::parse(&issue)?;
                 let name = ItemName::parse(&item)?;
+                let tree = Worktree::discover(&invocation.directory)?;
                 let links = self.github.read(&issue)?;
-                let tree = Worktree::discover(&directory)?;
-                if let Some(stamp) = device.zip(inode) {
-                    ensure!(
-                        stamp == (tree.device(), tree.inode()),
-                        "the registered worktree has been replaced"
-                    );
-                }
                 let candidate = Candidate::accept(&links, &tree.head()?)?;
                 let mut wait = db.bind(&Binding {
                     item: &name,
@@ -507,7 +532,7 @@ impl Service {
                 }
                 // The wait is saved either way; the runtime is only what polls it.
                 let unreached = self.ensure().err();
-                if owner.host() == Host::Claude && !self.subscribed(&owner)? {
+                if owner.client() == Client::Claude && !self.subscribed(&owner)? {
                     // The running program, which may not be the `tj` on PATH.
                     let program = runtime::Upgrade::installed().map_or_else(
                         |_| "tj".to_owned(),
@@ -515,13 +540,9 @@ impl Service {
                     );
                     let watch = [
                         program.as_str(),
-                        "--state",
-                        &self.state.to_string_lossy().shell_word(),
                         "watch",
                         "--host",
                         "claude",
-                        "--profile",
-                        &owner.profile().to_string_lossy().shell_word(),
                         "--thread",
                         &owner.thread().to_string(),
                         "--once",
@@ -536,7 +557,7 @@ impl Service {
                     candidate.revision().as_str(),
                     candidate.pr()
                 );
-                if owner.host() == Host::Codex && !Queue::CHECKS_THREADS {
+                if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
                     println!(
                         "This build can't wake a Codex session yet: {}.",
                         PrepareError::Unchecked
@@ -550,13 +571,13 @@ impl Service {
                 Ok(())
             }
             Workflow::Watch { owner, once } => {
-                let owner = owner.into_owner()?;
+                let owner = owner.owner(invocation)?;
                 // Only the runtime polls the waits whose notices this prints.
                 self.ensure()
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
-                match owner.host() {
-                    Host::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Host::Codex => self.watch(&mut db, &Queue, &owner, once),
+                match owner.client() {
+                    Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
+                    Client::Codex => self.watch(&mut db, &Queue, &owner, once),
                 }
             }
         }
@@ -571,16 +592,6 @@ pub(crate) fn tokio() -> Result<tokio::runtime::Runtime> {
         .context("cannot start tokio")
 }
 
-fn describe(directory: &Path) -> Result<()> {
-    let tree = Worktree::discover(directory)?;
-    let record = serde_json::json!({
-        "root":tree.root(), "git_dir":tree.git_dir(),
-        "device":tree.device().to_string(), "inode":tree.inode().to_string(),
-    });
-    println!("{record}");
-    Ok(())
-}
-
 /// The Azure DevOps credential: a personal access token from the environment, or the Azure
 /// CLI's sign-in.
 fn credential() -> tj::azure::Credential {
@@ -590,36 +601,30 @@ fn credential() -> tj::azure::Credential {
     }
 }
 
-pub(crate) fn run() -> Result<ExitCode> {
-    let args = Cli::parse();
-    let state = || {
-        args.state
-            .clone()
-            .or_else(tj::folders::state)
-            .context("TJ's state folder isn't known: pass --state")
-    };
-    let done = |()| ExitCode::SUCCESS;
-    match args.command {
-        Action::Review(review) => Ok(review.run(state().ok().as_deref(), credential())),
-        Action::Worktree { directory } => describe(&directory).map(done),
-        Action::Lanes => lanes::run().map(done),
-        Action::Selection(selection) => selection.run().map(done),
-        Action::Report => report::run(&state()?).map(done),
-        Action::Recover(recover) => {
-            recover::run(&state()?, &recover, &std::env::current_dir()?).map(done)
-        }
-        Action::Sessions(command) => {
-            sessions::run(&state()?, command, chrono::Utc::now()).map(done)
-        }
-        Action::Items(command) => command
-            .run(&state()?, credential(), chrono::Utc::now)
+impl Cli {
+    /// Run the command, with what `main` resolved.
+    pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
+        let state = || invocation.folders.state();
+        let done = |()| ExitCode::SUCCESS;
+        match self.command {
+            Action::Review(review) => Ok(review.run(invocation, credential())),
+            Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
+            Action::Selection => selection::run(invocation).map(done),
+            Action::Report => report::run(state()?).map(done),
+            Action::Recover(recover) => recover::run(&recover, invocation).map(done),
+            Action::Sessions(command) => {
+                sessions::run(command, invocation, chrono::Utc::now()).map(done)
+            }
+            Action::Items(command) => command
+                .run(invocation, credential(), chrono::Utc::now)
+                .map(done),
+            Action::Workflow(command) => Service {
+                state: state()?.to_path_buf(),
+                github: github::Client,
+            }
+            .run(command, invocation)
             .map(done),
-        Action::Workflow(command) => Service {
-            state: state()?,
-            github: Client,
         }
-        .run(command)
-        .map(done),
     }
 }
 

@@ -507,6 +507,7 @@ impl Service {
 
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
+    /// `from_shell` says no session's client called, so the session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
@@ -514,6 +515,7 @@ impl Service {
         item: &str,
         issue: &str,
         directory: &Path,
+        from_shell: bool,
     ) -> Result<String> {
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
@@ -544,8 +546,6 @@ impl Service {
                 |_| "tj".to_owned(),
                 |path| path.to_string_lossy().shell_word(),
             );
-            // It names no folder or profile: the session runs it in the environment that names
-            // them, as every command finds its folders (design §2.1, §2.10).
             let watch = [
                 program.as_str(),
                 "watch",
@@ -559,6 +559,15 @@ impl Service {
             lines.push(format!(
                 "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
             ));
+            // The watch finds its profile and store from the session's environment, which a
+            // shell can't see, so a shell says which ones the wait is in.
+            if from_shell {
+                lines.push(format!(
+                    "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
+                    self.state.display(),
+                    owner.profile().display()
+                ));
+            }
         }
         lines.push(format!(
             "Registered {item} at {} for {}.",
@@ -595,8 +604,14 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let report =
-                    self.register(&mut db, &owner, &item, &issue, invocation.directory()?)?;
+                let report = self.register(
+                    &mut db,
+                    &owner,
+                    &item,
+                    &issue,
+                    invocation.directory()?,
+                    invocation.caller.client().is_none(),
+                )?;
                 println!("{report}");
                 Ok(())
             }

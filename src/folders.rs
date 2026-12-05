@@ -42,9 +42,12 @@ pub enum Folder {
     Codex,
 }
 
-/// No absolute home folder is known, and no variable names the folder instead.
+/// No variable names the folder as an absolute one, and no absolute home folder is known.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("{folder} isn't known: set {variable} to an absolute folder, or HOME")]
+#[error(
+    "{folder} isn't known: set {variable} to an absolute folder, or leave it unset with an \
+     absolute HOME"
+)]
 pub struct UnknownError {
     folder: Folder,
     variable: &'static str,
@@ -188,16 +191,17 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             .or_else(|| Some(self.home()?.join("AppData").join("Local")))
     }
 
-    /// A client's profile: the folder `variable` names, or `default` under the home folder. The
-    /// clients take the variable as given, so a relative one is resolved against the current
-    /// folder and a leading `~/` against the home folder, as a shell would.
+    /// A client's profile: the folder `variable` names, or `default` under the home folder. A
+    /// leading `~/` is the home folder, as a shell would expand it. A relative one names none:
+    /// the client resolved it against the folder it started in, which TJ can't know, and two
+    /// commands run from different folders would each find another profile.
     fn profile(&self, variable: &str, default: &str) -> Option<PathBuf> {
         match (self.variable)(variable).filter(|value| !value.is_empty()) {
             Some(value) => {
                 let value = PathBuf::from(value);
                 match value.strip_prefix("~") {
                     Ok(rest) => Some(self.home()?.join(rest)),
-                    Err(_) => std::path::absolute(&value).ok(),
+                    Err(_) => Some(value).filter(|path| path.is_absolute()),
                 }
             }
             None => Some(self.home()?.join(default)),
@@ -310,11 +314,37 @@ mod tests {
         .folders();
         assert_eq!(tilde.claude(), Ok(path("/home/me/profiles/work")));
         assert_eq!(tilde.codex(), Ok(path("/home/me/profiles/codex")));
-        let relative = environment(false, &[("CLAUDE_CONFIG_DIR", "work")], "/home/me").folders();
-        assert_eq!(
-            relative.claude(),
-            Ok(env::current_dir().unwrap().join("work").as_path())
-        );
+    }
+
+    #[test]
+    fn a_relative_profile_gives_no_profile_and_names_its_variable() {
+        let relative = environment(
+            cfg!(windows),
+            &[("CLAUDE_CONFIG_DIR", "work"), ("CODEX_HOME", "./codex")],
+            if cfg!(windows) {
+                r"C:\Users\me"
+            } else {
+                "/home/me"
+            },
+        )
+        .folders();
+        for (found, variable) in [
+            (relative.claude(), "CLAUDE_CONFIG_DIR"),
+            (relative.codex(), "CODEX_HOME"),
+        ] {
+            assert_eq!(
+                found.unwrap_err().to_string(),
+                format!(
+                    "{}'s profile folder isn't known: set {variable} to an absolute folder, or \
+                     leave it unset with an absolute HOME",
+                    if variable == "CODEX_HOME" {
+                        "Codex"
+                    } else {
+                        "Claude Code"
+                    }
+                )
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -360,7 +390,8 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "{folder} isn't known: set {} to an absolute folder, or HOME",
+                    "{folder} isn't known: set {} to an absolute folder, or leave it unset with \
+                     an absolute HOME",
                     folder.variable()
                 )
             );

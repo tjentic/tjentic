@@ -40,15 +40,20 @@ impl<'a> Profiles<'a> {
         Ok(claude::Profile::new(self.folders.claude()?.to_path_buf()))
     }
 
-    /// Codex's app server, or `None` when no `codex` is on PATH. It inherits `CODEX_HOME`, so it
-    /// reads the profile `main` resolved. `which` finds the program as the shell would, so on
-    /// Windows a `codex.cmd`, as npm installs it, is found too.
-    pub(crate) fn codex() -> Result<Option<AppServer>> {
+    /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
+    /// PATH. `which` finds the program as the shell would, so on Windows a `codex.cmd`, as npm
+    /// installs it, is found too.
+    pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
+        let profile = self.folders.codex()?;
         let Ok(program) = which::which("codex") else {
             // The caller says what it does without Codex's history.
             return Ok(None);
         };
-        match AppServer::start(&[program.into_os_string()], env!("CARGO_PKG_VERSION")) {
+        match AppServer::start(
+            &[program.into_os_string()],
+            profile,
+            env!("CARGO_PKG_VERSION"),
+        ) {
             Ok(server) => Ok(Some(server)),
             // The caller says what it does without Codex's history.
             Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -62,7 +67,7 @@ impl<'a> Profiles<'a> {
     fn find(&self, handle: Handle) -> Result<Option<Conversation>> {
         Ok(match handle.client() {
             Client::Claude => self.claude()?.find(handle.native_id())?,
-            Client::Codex => match Self::codex()? {
+            Client::Codex => match self.codex()? {
                 Some(mut server) => server.find(handle.native_id())?,
                 None => bail!(
                     "Codex is required to find Codex session {}",

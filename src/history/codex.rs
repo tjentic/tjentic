@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
@@ -206,12 +206,14 @@ pub struct AppServer {
 }
 
 impl AppServer {
-    /// Start the app server from the Codex command and complete the initialize handshake.
-    pub fn start(command: &[OsString], version: &str) -> Result<Self, ServerError> {
+    /// Start the app server from the Codex command on the Codex `profile`, and complete the
+    /// initialize handshake.
+    pub fn start(command: &[OsString], profile: &Path, version: &str) -> Result<Self, ServerError> {
         let (program, args) = command.split_first().ok_or(ServerError::Command)?;
         let mut child = Command::new(program)
             .args(args)
             .arg("app-server")
+            .env("CODEX_HOME", profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

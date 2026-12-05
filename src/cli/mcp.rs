@@ -258,6 +258,7 @@ impl Tools {
                     item,
                     &issue,
                     self.invocation.directory()?,
+                    false,
                 )
             }
             Name::Create => {

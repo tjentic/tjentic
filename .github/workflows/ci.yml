@@ -58,15 +58,15 @@ jobs:
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
       # uv runs the documentation standards' checker, which is Python; stage 7 decides its future.
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: runner.os == 'Linux'
         with:
-          version: "0.13.7"
+          version: "0.13.13"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
+          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
       # The Python scripts that stay until stage 7, which removes them, keep their format, lint,
       # types and tests, with the settings, tool versions and Python in scripts/.
       - name: Check the scripts

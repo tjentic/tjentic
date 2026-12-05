@@ -7,7 +7,7 @@
 | Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026, with R13's change accepted the same day |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |
 | Follows | [Core design](../core.md): §2.1 layout, §2.2 modules, §3.1's `Driver` and its "Claude's own screen" column, step 2g and step 2h |
-| Departs from | Core [delivery](#6-delivery)'s build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces (R16); §3.2's and step 2h's `plugins/cache/tj/` path, which gains the state folder's key, with step 2h's "Staged outside the plugin" case; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2. Each page carries a note marking it. |
+| Departs from | The core design's [build order](../core.md#6-build-order) and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces, and §3.2's disabling of every other plugin on a Codex thread (R16); §2.5's at-least-once delivery, which gains a claim and an uncertain outcome; §3.2's and step 2h's `plugins/cache/tj/` path, which gains the state folder's key, with step 2h's "Staged outside the plugin" case; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2, and the vision's line naming those keys; core's move of `lanes.toml` by `tj` and its §2.5 and step 2f at-least-once delivery. Each page carries a note marking it. |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
@@ -17,6 +17,8 @@
 - **Every command starts the same way.** `main` works out once which client and conversation is calling. The command then runs that client's side through core's `Driver` port. Every session loads exactly the pinned plugins, from TJ's own copies, or refuses to start and names the plugin.
 - **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it.
 - **The installers and self-update use `cargo`.**
+
+---
 
 ## 1. Boundary
 
@@ -68,7 +70,7 @@ This section states the routes decided and what each part guarantees. Each stage
   - tables, and `--json` where a command offers it;
   - errors as `tj: <message>`, followed by each source.
 - **Exit codes:** a command keeps its documented codes. `tj review` keeps 0, 1 for a blocking finding, and 2 when it didn't finish, as the review gate decided. `tj claude`, `tj codex` and `tj recover <id>` pass through the client's own exit code, or 128 plus the signal that ended it, as today. Every other command uses 0, or 1 when it fails, and `clap` exits 2 on a usage error.
-- **Commands keep their documented forms,** except resume. **`tj recover <session id or name>` is the one way to resume,** as [#151's L13](https://github.com/tjentic/tjentic/pull/151) decided ([R17](#3-decisions)): it finds the session's client and recorded folder itself. Every `--resume` flag goes, on `tj claude`, `tj codex` and `tj recover`.
+- **Commands keep their documented forms,** except resume. **`tj recover` takes the forms of [#151's L13](https://github.com/tjentic/tjentic/pull/151) that the switch needs** ([R17](#3-decisions)): `tj recover <session id>` is the one way to resume, finding the session's client and recorded folder itself; `tj recover --search TEXT` searches what a bare text searches today; and bare `tj recover` lists recent conversations, as today. L13's `--list`, `--open` and reopening unfinished work come with #151's session lifecycle after the switch, and a tab name with [#310](https://github.com/tjentic/tjentic/issues/310). Every `--resume` flag goes, on `tj claude`, `tj codex` and `tj recover`, with `tj recover`'s `--all` and `--project`.
 
 ### 2.2 One port, two clients
 
@@ -93,16 +95,22 @@ This section states the routes decided and what each part guarantees. Each stage
 | --- | --- | --- |
 | Conversation | `--session-id <id>` or `--resume <id>`, with `--system-prompt-snapshot off` | `--no-daemon`, `--cd` with the folder from step 4, and `resume <id>` when resuming. A new thread has no ID before launch. It is bound to its launch exactly, through a launch label in its instructions and its rollout, and never to a subagent's thread. A launch that can't be bound records a `Report`. |
 | TJ's instructions and conventions | `--append-system-prompt-file`, so no command-line limit applies, and `--disallowedTools` as today | `developer_instructions`, appended to the user's own, on a new thread and on resume. Codex applies text given on resume only after the thread's next compaction (core §3.2's measurement). Until then a resumed thread keeps its first conventions, and the plan records the gap. A text too long for the command line goes through a file if Codex has a route. Otherwise the start is refused with a `Report` ([question 4](#9-open-questions)). |
-| Plugins | `--plugin-dir` on each pinned revision. Claude's own copies of selected `@tjentic` plugins are turned off ([R4](#3-decisions)). | TJ's own copies ([plugins at their pins](#24-plugins-at-their-pins)), enabled with inline-table `-c` settings, as Python does, because Codex splits a `-c` key on every dot. Every other copy of each is disabled. In a folder Codex doesn't trust, TJ asks the trust question first and remembers the answer ([R14](#3-decisions)). TJ trusts the hooks of the plugins it loaded at their pins, so Codex never asks about them. Hooks from anywhere else stay Codex's choice. |
+| Plugins | `--plugin-dir` on each pinned revision. Claude's own copies of selected `@tjentic` plugins are turned off ([R4](#3-decisions)). | TJ's own copies ([plugins at their pins](#24-plugins-at-their-pins)), enabled with inline-table `-c` settings, as Python does, because Codex splits a `-c` key on every dot. Every other copy of each is disabled. In a folder Codex doesn't trust, TJ asks the trust question first. A yes is recorded in `trusted_folders`; on a no, Codex starts with no project selection, as for an untrusted folder today, and TJ asks again next time ([R14](#3-decisions)). TJ trusts the hooks of the plugins it loaded at their pins, so Codex never asks about them. Hooks from anywhere else stay Codex's choice. |
 | TJ's tools | `--mcp-config` naming `tj mcp` | `-c mcp_servers.tj.…` as dotted keys, as Python passes them, so the user's own servers stay. `tj mcp` gets the environment it needs to find the same folders, profiles and tokens as the session: Python's list, plus `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and the state and cache folders' variables. It keeps Python's 300-second tool timeout. |
 | Notices | TJ's monitor plugin, which runs `tj watch`, written per build of TJ, so an update never leaves it stale | 2.6 |
 | Model and effort | A handoff's lane through `domain::lane`. Otherwise the client's own default. | The same. The lane's family becomes Codex's newest model with that name ([R12](#3-decisions)). |
 
-**Conventions:** TJ composes the selected conventions from the pinned revisions with step 2c's `domain::standards`, because a client lists only a skill's name and description. That meets core step 8's "Standards discovery" case on the first request. None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, checked in Claude's plugin cache, so TJ's instructions are the conventions' only route, and each reaches a session once. Stage 5a updates `docs/project-standards/README.md`, which still describes publishers' hooks.
+**Conventions:** TJ composes the selected conventions from the pinned revisions with step 2c's `domain::standards`, because a client lists only a skill's name and description. That meets core step 8's "Standards discovery" case on the first request.
+
+None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, checked in Claude's plugin cache, so TJ's instructions are the conventions' only route, and each reaches a session once. Stage 5a updates `docs/project-standards/README.md`, which still describes publishers' hooks.
 
 **Permissions:** each client's own permission settings, such as your bypass mode, carry over unchanged, because `--settings` adds a layer and `-c` overrides only the keys it names.
 
-**Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it or TJ requires it, as it requires `design`, because a selection lives in the repository. Plugins from the replaced marketplaces, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, are left out of selections and their installed copies turned off, as `Marketplace::REPLACED` does today. Plugins from other marketplaces load as each client decides today, A plugin from another marketplace that a repository's settings enable is left out of TJ's selection and named, as a replaced one is, so the repository still launches ([R16](#3-decisions)), and `tj review` names it as not reviewed against, as today. Whether a TJ session should turn them off is the vision's open question, which is yours, and the switch doesn't change it.
+**Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it or TJ requires it, as it requires `design`, because a selection lives in the repository. Plugins from the replaced marketplaces, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, are left out of selections and their installed copies turned off, as `Marketplace::REPLACED` does today.
+
+Plugins from other marketplaces, enabled by you or by a repository, load as each client decides today, and TJ doesn't turn them off on a Codex thread ([R16](#3-decisions)). One that a repository enables is left out of TJ's selection and named, as a replaced one is, so the repository still launches, and `tj review` names it as not reviewed against, as today.
+
+Whether a TJ session should turn them off is the vision's open question, which is yours, and the switch doesn't change it.
 
 ### 2.4 Plugins at their pins
 
@@ -118,7 +126,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **`tj handoff` keeps every behaviour in the [workflows topic page](../../docs/workflows/README.md#hand-off-a-task)** and passes the routing cases from [PR #11](https://github.com/tjentic/tjentic/pull/11).
 - **The recipient runs on the sender's client, as today:** a handoff from Claude opens Claude, and one from Codex opens Codex. Both clients can hand off. Choosing the other client would be a new feature, outside the requirements.
 - **`tj workflow status ITEM` becomes `tj item status ITEM`.** It shows the item's owner, each transfer with its recipient and lane, the pull-request waits and each notice's receipts, as the workflows page describes. `hold` and `release` pause a workflow run between foreground runs, so they leave with `tj workflow` for #334, and a notice no longer checks a hold.
-- **`tj recover <session id or name>` reopens a session** through its recorded client's `Driver`, in its recorded folder.
+- **`tj recover <session id>` reopens a session** through its recorded client's `Driver`, in its recorded folder.
 - **The recipient opens in a Kitty tab through the `terminal` adapter**, on the lane's model and effort.
 - **Ownership and transfers are Rust tables, and their rules live in `domain::item`.** The `pr_eligible` view becomes a domain query with unit tests.
 
@@ -126,7 +134,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 - **A pull-request notice is a `message` row with receipts,** as core §2.5 says. `domain::delivery` folds into `domain::message`, which the audit found as a second copy.
 - **A notice reaches a connected session** without waiting for it to reconnect, for both clients.
-- **A delivery records its claim before it contacts the client.** An outcome TJ can't confirm is kept as uncertain, shown by `tj item status`, and never resent blindly, as the workflows page says today.
+- **A delivery records its claim before it contacts the client.** An outcome TJ can't confirm is kept as uncertain, shown by `tj item status`, and never resent blindly, as the workflows page says today. This departs from core §2.5, where a repeat is harmless and `receipts` record only delivered messages: a handoff's assignment isn't harmless twice. The claim and the outcome are columns of the baseline's `messages`, so stage 6b writes them and stage 6a shows them without waiting for each other.
 - **Claude:** the monitor plugin's `tj watch` shows the notice.
 - **Codex:** before any wake, TJ checks the thread with its own code: that it exists, that it is in the item's worktree, and that the pins match, by the same check as at launch. Which process runs the woken turn, with which plugins, is decided by a spike in stage 6b ([question 2](#9-open-questions)). The options are:
   - Codex's shared daemon, started with TJ's selection;
@@ -160,14 +168,14 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - a reset never happens while another TJ process has the store open, and no process ever writes to a file that was moved aside. Two processes opening at once take turns;
   - a reset never waits on a process you can't see. The new build stops an older runtime itself, so only sessions you can close remain.
 
-  Tables that Tommy declares stable, as #151 proposes for the session tables, migrate forward instead.
+  Tables that Tommy declares stable migrate forward instead. #151 asks him whether, from its step 2i, the whole store does (see #330).
 - **An owner change moves its waits.** When an item changes owner, its undecided pull-request waits move to the new owner, as the `pr_owner_changed` trigger does today, whether stage 1 keeps a trigger or a domain rule.
 - **The baseline's tables, each with typed columns:**
   - sessions: `sessions`, `launches`, `session_links`, `session_resumes`, `worktree_claims`, which stays as Rust has it until #151's later parts change it by migration;
   - items: `items`, with their titles; `item_requests`, `tracker_references`, `worktree_ids`;
   - handoff: `transfers`, `offers` (today's `terminal_offers`), `recipient_launches`, `lane_decisions`;
   - pull requests: `pr_waits`, `pr_decisions`;
-  - messages: `messages`, `receipts`;
+  - messages: `messages`, with each delivery's claim and its outcome, delivered or uncertain ([notices](#26-notices)); `receipts`;
   - `reports`;
   - `trusted_folders`, each folder you trusted for Codex (R14);
   - step 2h's plugin records, which stage 4 names.
@@ -244,6 +252,8 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 | Removed | Why |
 | --- | --- |
+| `--resume` on `tj claude`, `tj codex` and `tj recover`; `tj recover`'s `--all` and `--project` | Replaced by `tj recover`'s forms ([R17](#3-decisions)) |
+| `lanes.toml`, with its `tier` | `[lanes]` in `config.toml` replaces it; the switch copies any override by hand ([running it](#7-running-it)) |
 | `tj workflow`, with `hold` and `release` | Codex only, and redesigned for both clients in #334. Its `status` moves to `tj item status` ([handoff](#25-handoff)). |
 | `tj plugins update`, `tj plugins check` | The launch check replaces them (core §3.4) |
 | Every flag that names a folder, profile, interpreter, listener, marketplace or directory TJ can find itself: `--state`, `--config`, `--python`, `--claude-profile`, `--codex`, `--listener`, `--profile`, `selection --marketplace`, `selection --directory` and `item create --directory`, which run from that folder instead, `worktree --directory`, and `worktree` itself. `sessions --path` and `--cwd` stay: they name a session's folder, not TJ's own | `main` resolves them ([one entry: who is calling](#21-one-entry-who-is-calling)) |
@@ -290,8 +300,8 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 | R10 | Every TJ setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), written before stages 3 and 9. Each repository's `.tjentic/` files change once, at the switch. | Decided by Tommy, 4 Dec 2026 | **Only `[review]` now, the rest later:** every repository's settings would change twice, and stages 3 and 9 would be reshaped. Given up: stages 3 and 9 wait for the convention. |
 | R11 | The Python leaves the branch in stage 1. Stages read it on `main` as a reference. | Decided | **Delete it at the end:** every stage would have to keep it building and tested, which shapes the Rust around it, the exact failure this fixes |
 | R12 | The `codex` adapter hand-writes wire types for the app-server calls Python makes today: `initialize`, `config/read`, `model/list`, `skills/list`, `hooks/list`, `plugin/installed`, `thread/list`, `thread/read`, `thread/turns/list`, `thread/start`, `thread/resume`, `thread/name/set`, `thread/inject_items` and `turn/start`, in `codex::wire` | Decided | **Generated types (core's `typify` question):** they belong with step 3's full protocol, which core leaves open. Given up: fourteen calls written by hand, replaced at step 3. |
-| R14 | In a folder Codex doesn't trust, TJ asks the trust question and remembers the answer. TJ trusts the hooks of the plugins it loaded at their pins. | Decided by Tommy, 4 Dec 2026 | **Refuse the start:** rejected by Tommy. **Start without TJ's plugins, as Python does:** breaks goal 4. **Write Codex's `config.toml`:** TJ never writes a client's own settings. Given up: TJ keeps a trust record beside Codex's. |
-| R17 | `tj recover <session id or name>` is the only way to resume, and every `--resume` flag goes | Decided by Tommy, as [#151's L13](https://github.com/tjentic/tjentic/pull/151) records | **Three routes, as today** (`tj claude --resume`, `tj codex --resume`, `tj recover --resume`): redundant, and two need you to know the client. Given up: the old flags, which are rejected. |
+| R14 | In a folder Codex doesn't trust, TJ asks the trust question. A yes is recorded; a no starts Codex with no project selection, and TJ asks again next time. TJ trusts the hooks of the plugins it loaded at their pins. | Decided by Tommy, 4 Dec 2026 | **Refuse the start:** rejected by Tommy. **Start without TJ's plugins, as Python does:** breaks goal 4. **Write Codex's `config.toml`:** TJ never writes a client's own settings. Given up: TJ keeps a trust record beside Codex's. |
+| R17 | `tj recover <session id>` is the only way to resume, `--search TEXT` searches, bare `tj recover` lists as today, and every `--resume` flag goes. L13's other forms come with #151 after the switch. | Decided by Tommy, as [#151's L13](https://github.com/tjentic/tjentic/pull/151) records | **Three routes, as today** (`tj claude --resume`, `tj codex --resume`, `tj recover --resume`): redundant, and two need you to know the client. Given up: the old flags, which are rejected. |
 | R16 | A plugin from another marketplace that a repository's settings enable is left out of TJ's selection and named, as a replaced one is, and loads as the client decides, as today. TJ's pins and check cover the `@tjentic` plugins. | Decided, as the plan's gap row proposed; Tommy can reverse it | **Refuse them, as step 2b's rule does:** the repository wouldn't launch, which Python allows today. Given up: a session's other plugins aren't checked against pins. |
 | R15 | The plan in [plan: how TJ works once built](#2-plan-how-tj-works-once-built) decides routes and guarantees. Each stage's pull request designs its mechanism within them. | Decided by Tommy, 4 Dec 2026, as for #151 | **Every mechanism here:** the page grew past ten pages, and each review found more stage-level detail. Given up: each stage's pull request carries a design review of its own. |
 | R13 | Done-when 4 and the non-goal "reset, with a copy beside it" change: Rust never opens or moves Python's database, and the Python folders stay untouched for a rollback | Accepted by Tommy, 4 Dec 2026 | **As accepted:** Rust would have to know Python's file names and folders, including the old `tjterm` ones this machine uses, which shapes Rust around Python |
@@ -308,7 +318,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 | 4 | Parallel stages conflict | Stage 1 sets the final layout first. Each stage owns named modules ([delivery](#6-delivery)), and the baseline lists every table. |
 | 5 | The final `tj review` can't cover the whole branch | Each stage was reviewed. The final failure is put to you as the gate's owner, never bypassed. |
 | 6 | A session merges to `main` during the freeze | Freeze comments and messages went out. The final merge is checked against `main`'s head. |
-| 7 | The install fails and leaves no `tj` | The new `tj` is installed and checked before `uv tool uninstall tjentic`. `command -v tj` is checked in a fresh shell. Between the merge and the install, the Python `tj` sees itself behind and refuses its gated commands. Nothing needs it then: the agent installs the Rust `tj` straight after the merge, before any other pull request needs a review. |
+| 7 | The install fails and leaves no `tj` | The new `tj` is installed and checked before `uv tool uninstall tjentic`. `command -v tj` is checked in a fresh shell. Between the merge and the install, the Python `tj` sees itself behind and refuses its gated commands. Nothing needs it then: the agent installs the Rust `tj` straight after the merge, from the commit CI tested, before any other pull request needs a review. If that install fails, the rollback runs at once, with Tommy as the gate's owner. |
 | 8 | The old runtime keeps running | The switch stops the Python-era runtime for each state folder it ran in, `~/.local/state/tjterm` on this machine, after you close the sessions, and checks no process remains |
 | 9 | A reset moves a database other processes still use, or Windows can't rename it | A reset needs the exclusive lock, so no other TJ process holds the database. Python's files are never touched. |
 
@@ -318,7 +328,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 | Done when | Case | Tier |
 | --- | --- | --- |
-| 1 | CI on Ubuntu and Windows puts a `python` and `python3` that fail at the front of `PATH`, so any use of Python fails the job, and removes `uv`. It runs the installer from a fresh clone of the pull request's head, with clean profiles. On Linux, `tj claude` and `tj codex` start under `tmux`. On Windows, they start with a stub client first on `PATH` that records its arguments and exits, which exercises the installed entry point, update check, runtime start and launch arguments without a terminal. On both systems, `tests/native` starts each client through its `Driver` with the same arguments in print mode (`claude -p` with stream JSON, `codex exec --json`), and the start message lists the selected plugins at their pins. | CI, native |
+| 1 | CI on Ubuntu and Windows puts a `python` and `python3` that fail at the front of `PATH`, so any use of Python fails the job, and removes `uv`. It runs the installer from a fresh clone of the pull request's head, with clean profiles. On Linux, `tj claude` and `tj codex` start under `tmux`. On Windows, they start with a stub client first on `PATH` that records its arguments and exits, which exercises the installed entry point, update check, runtime start and launch arguments without a terminal. On both systems, `tests/it`'s `native` module starts each client through its `Driver` with the same arguments in print mode (`claude -p` with stream JSON, `codex exec --json`), and the start message lists the selected plugins at their pins. | CI, native |
 | 2 | PR #11's routing cases pass from a Claude session and from a Codex session, each opening its own client, and `tj item status` shows the recipient and lane | Integration, native |
 | 3 | No `tj-listener` name, no `pyproject.toml`, `uv.lock`, `MANIFEST.in` or `.python-version`, no `*.py` file, and no `python` or `uv` outside the names of the `python` plugin and the replaced `tjentic-python` marketplace, and the CI step that puts the failing `python` and `python3` first, in `src/`, `tests/`, `scripts/` or `.github/`. The docs check moves from `uv tool run` to documentation-standards' own action ([question 5](#9-open-questions)). | CI |
 | 4 | A fresh state folder gets a `store.sqlite3` with exactly the baseline's tables, and a `workflows.sqlite3` beside it is never opened or changed | Integration, real SQLite |
@@ -342,35 +352,39 @@ The order guarantees:
 - **Each stage leaves `rust-only` building, with CI green.**
 - **Each command's stage runs [tests](#5-tests) case 9 for it,** and the stage that removes a thing runs the case that checks it's gone.
 
-| Stage | Builds | After | Hours |
-| --- | --- | --- | --- |
-| 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and packaging, `AGENTS.md`'s instructions for them, and [the store](#28-the-store) | the accepted design | 5 |
-| 2a | The native test harness and its CI jobs, under `main`'s native check names | 1 | 3 |
-| 2b | Step 2g, process groups and the terminal, and the runtime's inherited environment and Windows handles | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | 3 |
-| 3 | Command module and resolver ([one entry](#21-one-entry-who-is-calling), [one port](#22-one-port-two-clients)), and [what goes](#210-what-goes) | 1, #38 | 4 |
-| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike | 1 | 5 |
-| 5a | `tj claude`, its conventions, `tj watch` and the monitor plugin | 2a, 2b, 3, 4, 5c, 8 | 4 |
-| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 |
-| 5c | `tj mcp` | 1, 3 | 2 |
-| 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 |
-| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 |
-| 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 |
-| 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 |
-| 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 |
-| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 |
+| Stage | Builds | After | Hours | State |
+| --- | --- | --- | --- | --- |
+| 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and packaging, `AGENTS.md`'s instructions for them, and [the store](#28-the-store) | the accepted design | 5 | Built ([PR #367](https://github.com/tjentic/tjentic/pull/367)) |
+| 2a | The native test harness and its CI jobs, under `main`'s native check names | 1 | 3 | Built ([PR #403](https://github.com/tjentic/tjentic/pull/403)) |
+| 2b | Step 2g, process groups and the terminal, and the runtime's inherited environment and Windows handles | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | 3 | Not started |
+| 3 | Command module and resolver ([one entry](#21-one-entry-who-is-calling), [one port](#22-one-port-two-clients)), and [what goes](#210-what-goes) | 1, #38 | 4 | Not started |
+| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike | 1 | 5 | Not started |
+| 5a | `tj claude`, its conventions, `tj watch` and the monitor plugin | 2a, 2b, 3, 4, 5c, 8 | 4 | Not started |
+| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 | Not started |
+| 5c | `tj mcp` | 1, 3 | 2 | Not started |
+| 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 | Not started |
+| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Not started |
+| 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 | Not started |
+| 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 | Not started |
+| 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 | Not started |
+| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 | Not started |
 
-Stage 10's settings change can't merge into `rust-only` first, because every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So stage 10 goes into `main`, and any fix after stage 9 goes into it. It also opens one pull request in each repository whose `.tjentic/` files change, merged right after the switch. `require-item.yml` reads both layouts until the last of them merges, then a follow-up removes the old reading, as `personal:replacements` asks of a consumer released separately. [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) is written alongside stages 1, 2, 4 and 8. The longest chain is 1, 2a, 2b, 5b, 6a, 10: about 25 hours end to end, plus any wait for #38. Up to four sessions run at once.
+Stage 10's settings change can't merge into `rust-only` first, because every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So stage 10 goes into `main`, and any fix after stage 9 goes into it.
+
+Stage 10 also opens one pull request in each repository whose `.tjentic/` files change, merged right after the switch. `require-item.yml` reads both layouts until the last of them merges, then a follow-up removes the old reading, as `personal:replacements` asks of a consumer released separately.
+
+[dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) is written alongside stages 1, 2, 4 and 8. The longest chain is 1, 2a, 2b, 5b, 6a, 10: about 25 hours end to end, plus any wait for #38. Up to four sessions run at once.
 
 ---
 
 ## 7. Running it
 
 - **Before the switch:** your installed Python `tj` keeps working on `~/.local/state/tjterm`. Development runs use scratch folders, as `AGENTS.md` says.
-- **Lane overrides:** `~/.config/tjterm/lanes.toml` holds exactly Rust's default ladder for L1 to L6, checked on 4 Dec 2026, so nothing needs converting. The switch checks it again.
+- **Lane overrides:** Rust never reads `lanes.toml` (done-when 4). Yours, the only install, holds exactly Rust's default ladder for L1 to L6, checked on 4 Dec 2026. The switch checks it again and copies any difference into `[lanes]` by hand. Stage 10 updates `docs/workflows/README.md`, which still describes `lanes.toml` and `tier`.
 - **The switch guarantees:**
   - your sessions are closed first, and reopened after with `tj recover`;
   - the old runtime is stopped first, and no Python-era process remains;
-  - you're never without a working `tj`. The Rust `tj` is installed straight after the merge, and checked by its commit and by `command -v tj` in a fresh shell, before anything else needs a review. The uv-installed `tj` goes only then;
+  - you're never without a working `tj`. The Rust `tj` is installed straight after the merge, from the commit CI built and tested, and checked by its commit and by `command -v tj` in a fresh shell, before anything else needs a review. The uv-installed `tj` goes only then. If the install still fails, the rollback runs at once, with you as the gate's owner, because the Python `tj` then refuses its gated commands;
   - the other repositories' settings and `require-item.yml` move in the same cutover;
   - one Claude and one Codex session are proven before you're handed back.
 - **The rollback guarantees:**
@@ -459,6 +473,8 @@ Stage 10's pull request writes the exact steps for both.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
+- 4 Dec 2026: `tj recover` takes only the L13 forms the switch needs; core's at-least-once delivery and plugin disabling are marked; a declined Codex trust starts without the selection and asks again; `lanes.toml` goes, copied by hand; native tests are a module of `tests/it`; stages show their state.
+- 4 Dec 2026: `tj recover` takes #151's L13 forms, search included; the delivery claim's departure from core §2.5 is marked and its columns join the baseline; other marketplaces' plugins aren't turned off on Codex threads, marked against core §3.2; a failed install after the merge rolls back at once.
 - 4 Dec 2026: `tj recover <id>` is the one way to resume, as #151's L13 decided (R17); delivery and running it state guarantees, and each stage's cases move to its sub-issue (Tommy).
 - 4 Dec 2026: the Rust `tj` is installed before the other repositories' pull requests; the rollback reverts the item check's follow-up first; stage 7 no longer claims the launch cases; stage 9 waits for the update check; other marketplaces' plugins are left out and named (R16).
 - 4 Dec 2026: other repositories' settings move in stage 10's cutover; the update check gates today's commands; replaced marketplaces stay turned off; delivery keeps its claim and uncertain state; clients start in the starting or recorded folder; other marketplaces load as today (R16).

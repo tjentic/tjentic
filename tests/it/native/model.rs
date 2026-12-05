@@ -301,7 +301,7 @@ fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Array(items) => items.iter().map(text).collect(),
-        Value::Object(fields) => fields.get("text").map(text).unwrap_or_default(),
+        Value::Object(fields) => fields.get("text").map_or_default(text),
         _ => String::new(),
     }
 }

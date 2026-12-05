@@ -1,0 +1,173 @@
+# Incidents and what prevents them
+
+| Fact | Value |
+| --- | --- |
+| Kind | Part of the [migration plan](PLAN.md): a working page, deleted with it |
+| Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
+| Scope | Every failure hit while developing TJentic with agents, 29 Nov to 5 Dec 2026 |
+| Updated | 5 Dec 2026 |
+| Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, Rust-only stage or design owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. |
+
+### In 30 seconds
+
+- TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([vision principles](../../VISION.md#3-principles)).
+- 48 incidents. 17 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 7 are [prevented now](#3-prevented-now).
+- Today's: a principle was recorded as a decision Tommy didn't make (G1), the hooks went before their replacement (G2), so no session has loaded conventions since 30 Nov (P1).
+- Most prevention waits for the Rust-only switch and core steps 3 to 9.
+- A new failure gets a row here and an acceptance case in the step that prevents it.
+
+---
+
+## 1. Gaps: no planned prevention
+
+| # | Date | What happened | Cause | Nearest prevention | Status |
+| --- | --- | --- | --- | --- | --- |
+| G1 | 29 Nov | Tommy said TJ must control the clients without reaching into hooks. An agent wrote that publishers' SessionStart hooks "go" ([cb7d04c], [PR #26]), dropping the old plan's order of removing them last, and [55705af] tagged the bullet "(Tommy, 29 November 2026)". | Agent error; harness gap | Nothing records Tommy's decisions outside text agents write. [#164] accepts stages only through Tommy's prompt; [#406] records asks and answers. | No plan yet |
+| G2 | 30 Nov | Another agent deleted the hooks across the publishers ([python-standards#12], [rust-standards 57c10c8]) before TJ's replacement existed. | Agent error; harness gap | Nothing refuses removing a capability before its replacement ships. The replacement is Rust-only stage 5a ([#356]), not started. | No plan yet |
+| G3 | 29 Nov | Agents proposed TJ Agents' config file, drafted a vendor report, didn't delegate and treated plugin selection as global, all against the vision. | Harness gap | Case: every session starts with the vision ([core rebuild](PLAN.md#core-rebuild)). How TJ delivers it is an [open question](../../VISION.md#8-open-questions). | No plan yet |
+| G4 | 1 Dec | A session rated a check L4, then sent it with `SendMessage` to a running L1 subagent, so the lane's model was never used. | Agent error | Case in the [delegation list](PLAN.md#core-rebuild); no step owns it | No plan yet |
+| G5 | 1 Dec | A subagent started its own reviewer with `claude -p` from its shell: a delegation with no lane. | Agent error | Case: a client started from an agent's shell is refused ([core rebuild](PLAN.md#core-rebuild)); no step owns it | No plan yet |
+| G6 | 1, 4 and 5 Dec | Sessions edited a repository whose plugins they hadn't loaded. A subagent's `dev:review` reviewed the parent's checkout. The handoff for dev-standards#38 ran in tjentic. Today's handoff for documentation-standards#31 ran in tjentic's `core-step-2a`. | Harness gap | [#341]; [#435] case 2. [#266] (draft) refuses Codex writes to another repository, not the wrong selection. | No plan yet |
+| G7 | 1 Dec | A session left its own pull requests as drafts and started new work. | Agent error | [#345]: list and refuse, to be designed after the switch | No plan yet |
+| G8 | 3 Dec | Three finished subagents left CI-watch loops running for up to 24 hours, so they looked busy and kept notifying. | Agent error; harness gap | [#258] | No plan yet |
+| G9 | 2 and 4 Dec | A handoff opened in the sender's worktree and switched its branch under another session. A worktree made by hand started from a stale `FETCH_HEAD`. | Harness gap | [#375], [#179] | No plan yet |
+| G10 | 4 Dec | An agent planned to put a delegation rule in Tommy's `~/AGENTS.md`. | Agent error | [#373]: refuse edits to global instruction files | No plan yet |
+| G11 | 4 Dec | Tommy changed `tj recover`'s form in one tab; another tab's design kept the old command until he noticed. | Harness gap | [#316] | No plan yet |
+| G12 | 4 Dec | A session resumed with Claude's printed `claude --resume` lost TJ's tools, with no notice. | Harness gap | [#312]. Stage 6a makes `tj recover <id>` TJ's resume route, but nothing flags a session running without TJ. | No plan yet |
+| G13 | 4 and 5 Dec | Stalled work went unnoticed: a tab waited overnight on one finding, a coordinator idled an hour with stages unblocked, and a CI job hung 2 h 50 min while the agent said it takes 10 to 15 minutes. | Harness gap | [#309], [#394], [#399] | No plan yet |
+| G14 | 4 Dec | Tabs ran builds, tests and reviews at once: load 16 to 20 on 12 cores, swap full, 47 leftover test processes. | Harness gap | [#291] | No plan yet |
+| G15 | 5 Dec | Up to ten Opus agents ran on one goal, against the design's limit of four. A usage-limit stop then halted every agent from 06:05 to 11:31. | Agent error; harness gap | [#433] caps them; [#434] tracks usage | No plan yet |
+| G16 | 4 and 5 Dec | Design pages grew with every review round: review-gate from 5,056 to 13,373 words, rust-only from 4,192 to 8,165. | Harness gap | [#390]: a length check | No plan yet |
+| G17 | 5 Dec | A process killed mid-write left plugin-cache markers that blocked every `tj review` until removed by hand. | Harness gap | [#419] | No plan yet |
+
+---
+
+## 2. Planned
+
+| # | Date | What happened | Cause | Prevented by | Status |
+| --- | --- | --- | --- | --- | --- |
+| P1 | 30 Nov to 5 Dec | After G2, conventions reached a session only if the agent opened a skill. Of Claude sessions since 30 Nov, 4 of 22 writing Python loaded a Python skill, and 21 of 28 writing Rust loaded a Rust skill, 8 of them `rust:domain-design`. Today a session wrote a Python package without `python:domain-design`. | Harness gap | Rust-only stages 5a ([#356]) and 5b ([#357]) put every selected convention in the instructions ([starting a session](../../designs/rust-only/design.md#23-starting-a-session)). A stopgap in [#435] needs Tommy to approve a change to frozen `main`. Audit: [#436]. | Planned, not started |
+| P2 | 29 Nov to 4 Dec | Sessions ran stale plugin copies: an old `rust` copy, so step 2a was written and reviewed against old rules; the 30 Nov copies from 1 to 4 Dec ([#331]); a `dev:design` that still said `docs/`; an old `agent` plugin under its replaced name. | Harness gap | Rust-only stage 4 ([#355]) loads only the pinned revision ([its case 5](../../designs/rust-only/design.md#5-tests)); core [step 4a](../../designs/core.md#step-4a-live-updates)'s "One copy of each standard" and "Identity change" | Partly prevented: `tj` updates itself before a session ([PR #175]) |
+| P3 | 29 Nov | Lane rules merged in agent-standards reached no session: nothing moved the pin ([PR #28]), and a running conversation kept the old skill. | Harness gap | Core steps [4a](../../designs/core.md#step-4a-live-updates) and [4b](../../designs/core.md#step-4b-opening-and-merging-pin-pull-requests) move pins and reload sessions; step 9 for Claude's main conversation | Partly prevented: Renovate moves pins about every 4 hours |
+| P4 | 29 Nov | The main conversation read files across repositories itself and filled its context. | Agent error | [#105]: when TJ delegates (D6), a design that gates [core step 5](../../designs/core.md#65-step-5-delegation-on-codex-and-tj-open) | Planned, not designed |
+| P5 | 1 Dec | `tj handoff` rated core step 2c L4 (Sonnet). Step 2a's Sonnet commits followed the design's "no new crate" over the Rust standards ([PR #39]). | Harness gap; prompt wording | `tj handoff` and `tj workflow run` require `--lane` and `--reason` ([PR #157]); [#346] adds the floor for structural core work in step 5 | Partly prevented: native subagents unenforced |
+| P6 | 3 Dec | `agent:lanes` became client-neutral ([agent-standards#25]), so nothing told agents where the lane table is. | Skill defect | TJ's `delegate` takes the model and effort from the lane: core [steps 5](../../designs/core.md#65-step-5-delegation-on-codex-and-tj-open) and [7](../../designs/core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) | Planned |
+| P7 | 30 Nov | The rule never to stop processes with `pkill -f`, which kills the agent's own shell, was filed as a skill ([agent-standards#11]), although `AGENTS.md`'s principle that TJ prevents such mistakes was loaded. Nothing guards it now. | Agent error; harness gap | TJ's process tool and refused pattern kills: core [steps 3](../../designs/core.md#63-step-3-codex-driver-and-relay), 6 and 7. plugin-template's kind gate fails a skill outside conventions and tasks. | Partly prevented |
+| P8 | 30 Nov to 2 Dec | Pull requests were called ready after half of `dev:review`. [PR #184] merged after its review ran in the wrong worktree ([PR #185] fixed the regression). Fixes reviewed only on their own range let a bug into [PR #196]. | Agent error; harness gap | The required `review` check of the exact head ([#187], [PR #189]). Core step 3's "Reviewed before ready". TJ's App so agents can't set `review` ([review gate step 5](../../designs/review-gate/design.md#7-delivery)). | Partly prevented |
+| P9 | 3 and 4 Dec | [PR #238] and [PR #280] merged before Tommy accepted their design changes. The review gate's design changed after he accepted it ([#222]). | Agent error; harness gap | [#164]'s cases "Design changes accepted before merge" and "Acceptance is Tommy's" ([plan](PLAN.md#requirements-and-design-before-code)), gating core step 3 | Planned, not designed |
+| P10 | 3 and 4 Dec | Findings marked "fix in this PR" were filed as issues instead: [PR #189], [PR #256], [PR #281] ([#297]), [PR #284] ([#288]). | Agent error; harness gap | Core step 3's merge tool refuses such a head | Planned |
+| P11 | 3 Dec | An agent ran both `tj review` and `dev:review` on one head; another ran only `dev:review`, leaving no status. | Agent error | `.tjentic/config.toml` names the procedure; core step 3's merge tool needs only the `tj review` status | Partly prevented: `review` is required |
+| P12 | 3 to 5 Dec | `tj review` rounds didn't settle: 12 on [PR #332], 11 on [PR #367], mostly on code later stages rebuild, 5 on [PR #266] about later steps. | Harness gap | [PR #374] (draft): review only what changed, cap and hand over ([#308], [#368]). [#292] and [#398] have no plan. | Planned, design in draft |
+| P13 | 1 Dec | Two core steps were designed, built and merged with no work item. | Agent error; harness gap | `require-item.yml` checks for a linked issue; core step 3's merge tool refuses; [#62] files items when a design is accepted | Partly prevented |
+| P14 | 2 and 3 Dec | The session owning [#150] handed its own item to a new tab and carried on with other work. The session owning [#187] filed five items in 24 hours and handed off none ([#260]). | Agent error; harness gap | `tj handoff` refuses an owned item ([PR #168], [#173]); [#265] and its design [PR #266] (draft) | Partly prevented |
+| P15 | 1 Dec | Step 2c added code no caller needs. TJentic didn't select `personal`, whose proportionate-implementation rule it broke ([#145]; removed by [#147]). | Harness gap | `personal` selected; core step 3's "Personal projects" refuses a launch without it; [#164]'s "Every selected convention in the design" | Partly prevented |
+| P16 | By 2 Dec | learning-standards wrote and revised a design in a repository that selected no design rule. | Harness gap | [#164]'s "Every repository": TJ loads `design` in every session | Planned |
+| P17 | 2 Dec | Launches refused on stale plugins: a handoff exited until `tj plugins update` was run by hand ([#160]), and a branch behind `main`'s selection exited and lost the terminal ([#181]). | Harness gap | Rust-only stage 4 replaces a mismatched folder from the pin; [step 2b](../../designs/core.md#step-2b-plugin-selections-and-the-marketplace)'s selection rule | Planned |
+| P18 | 1 to 4 Dec | Finished work wasn't closed out: step 2c's session and worktrees stayed ([#150]); an item whose PR was in another repository couldn't close ([#180]); a session merged without registering its watch and ended its turn as if done ([#347]). | Harness gap | [PR #151] (draft), the design of `tj finish`; [#347] names core steps 3, 6 and 9 | Planned, design in draft |
+| P19 | 1 Dec | An agent drafted a Claude Code feedback report for a TJ gap. | Agent error | `SendFeedback` disallowed in Claude sessions ([#43]), hand check pending; TJ's `report` tool in core steps 3, 6 and 7. Codex's feedback command is open. | Partly prevented |
+| P20 | Before 29 Nov | A merge failed on a short SHA, then deleting the base branch closed an open pull request. | Agent error | Core step 3's merge tool: full head, base first, stops on failure, deletes a branch only once merged (D1) | Planned |
+| P21 | Before 29 Nov | A bare "#14" in agent output reached the user as plain text. | Harness gap | TJ's own output uses full URLs ([step 2e](../../designs/core.md#step-2e-messages)); agent text gets links in core steps 3, 7 and 9 | Partly prevented |
+| P22 | 1 Dec | Step 2c's reviews, run in a worktree made by path, applied no conventions: Claude records installs per worktree. | Harness gap | [dev-standards#19] fixed the resolver; core step 3 delivers conventions itself ([step 2c gaps](PLAN.md#step-2c-conventions)) | Partly prevented |
+| P23 | 5 Dec | `tj review` failed repeatedly under load: "Claude plugin list timed out" ([#405]). | Harness gap | [#405] asks Rust-only stages 4 ([#355]) and 9 ([#363]) to carry it as an acceptance case | Planned |
+| P24 | 1 Dec | `tj handoff` printed "Claude lane assessment failed." with no reason, then worked on retry ([#77]). | Harness gap | Since [PR #157] the lane is stated and no model call assesses it; [#77] is still open | Partly prevented |
+
+---
+
+## 3. Prevented now
+
+| # | Date | What happened | Cause | Prevented by |
+| --- | --- | --- | --- | --- |
+| N1 | 29 Nov | A stale agent note made an agent propose TJ Agents' `.agents/repository.json`; a TJ Agents `tj approve` instruction failed against TJentic's `tj`. | Prompt wording | TJ Agents remnants deleted (29 Nov, 2 Dec); `AGENTS.md` and [vision §6](../../VISION.md#6-what-tj-never-does) forbid its configuration |
+| N2 | 1 and 2 Dec | Designs kept landing in `docs/`, where they read as fact. | Skill defect; agent error | `check-docs` in CI fails a design under `docs/`; designs live in `designs/` |
+| N3 | Before 3 Dec | Standards rules copied from TJ Agents told agents to preserve old code and re-review only a delta. | Skill defect | [personal-standards#18], [dev-standards#28]; [#255] audits the other 273 rules that cite only TJ Agents |
+| N4 | 4 Dec | `AGENTS.md` told every agent to run the full local checks; with about 10 tabs, load reached 8 to 13 on 12 cores. | Prompt wording | Removed in [PR #325] |
+| N5 | 4 Dec | Sessions in tjentic edited skills without `template`'s rules and put a source line in `design:levels` ([design-standards#17]). | Harness gap | tjentic selects `template` ([PR #343]); G6 covers the wrong-repository cause |
+| N6 | 29 Nov | An agent wrote `request_id(&text)`, a free function, against the Rust standard. | Agent error | The required `tj review` applies every selected convention; `check-rust-standards` runs in CI. A checker failing it before draft has no step ([roadmap item 2](PLAN.md#managed-workflow-roadmap)). |
+| N7 | 1 Dec | Resume was refused in a worktree whose branch predated the plugin selection ([#42]). | Harness gap | The launcher follows the default branch's selection |
+
+Sources, read 5 Dec 2026: [migration plan](PLAN.md), [vision](../../VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues to [#436], and Claude transcripts since 30 Nov for P1.
+
+[cb7d04c]: https://github.com/tjentic/tjentic/commit/cb7d04c
+[55705af]: https://github.com/tjentic/tjentic/commit/55705af
+[python-standards#12]: https://github.com/tjentic/python-standards/pull/12
+[rust-standards 57c10c8]: https://github.com/tjentic/rust-standards/commit/57c10c827352d2ecc7ee37545872aa2c87c5e6f4
+[agent-standards#11]: https://github.com/tjentic/agent-standards/pull/11
+[agent-standards#25]: https://github.com/tjentic/agent-standards/pull/25
+[dev-standards#19]: https://github.com/tjentic/dev-standards/pull/19
+[dev-standards#28]: https://github.com/tjentic/dev-standards/pull/28
+[personal-standards#18]: https://github.com/tjentic/personal-standards/pull/18
+[design-standards#17]: https://github.com/tjentic/design-standards/pull/17
+[PR #26]: https://github.com/tjentic/tjentic/pull/26
+[PR #28]: https://github.com/tjentic/tjentic/pull/28
+[PR #39]: https://github.com/tjentic/tjentic/pull/39
+[#147]: https://github.com/tjentic/tjentic/issues/147
+[PR #151]: https://github.com/tjentic/tjentic/pull/151
+[PR #157]: https://github.com/tjentic/tjentic/pull/157
+[PR #168]: https://github.com/tjentic/tjentic/pull/168
+[PR #175]: https://github.com/tjentic/tjentic/pull/175
+[PR #184]: https://github.com/tjentic/tjentic/pull/184
+[PR #185]: https://github.com/tjentic/tjentic/pull/185
+[PR #189]: https://github.com/tjentic/tjentic/pull/189
+[PR #196]: https://github.com/tjentic/tjentic/pull/196
+[PR #238]: https://github.com/tjentic/tjentic/pull/238
+[PR #256]: https://github.com/tjentic/tjentic/pull/256
+[PR #266]: https://github.com/tjentic/tjentic/pull/266
+[PR #280]: https://github.com/tjentic/tjentic/pull/280
+[PR #281]: https://github.com/tjentic/tjentic/pull/281
+[PR #284]: https://github.com/tjentic/tjentic/pull/284
+[PR #325]: https://github.com/tjentic/tjentic/pull/325
+[PR #332]: https://github.com/tjentic/tjentic/pull/332
+[PR #343]: https://github.com/tjentic/tjentic/pull/343
+[PR #367]: https://github.com/tjentic/tjentic/pull/367
+[PR #374]: https://github.com/tjentic/tjentic/pull/374
+[#42]: https://github.com/tjentic/tjentic/issues/42
+[#43]: https://github.com/tjentic/tjentic/issues/43
+[#62]: https://github.com/tjentic/tjentic/issues/62
+[#77]: https://github.com/tjentic/tjentic/issues/77
+[#105]: https://github.com/tjentic/tjentic/issues/105
+[#145]: https://github.com/tjentic/tjentic/issues/145
+[#150]: https://github.com/tjentic/tjentic/issues/150
+[#160]: https://github.com/tjentic/tjentic/issues/160
+[#164]: https://github.com/tjentic/tjentic/issues/164
+[#173]: https://github.com/tjentic/tjentic/issues/173
+[#179]: https://github.com/tjentic/tjentic/issues/179
+[#180]: https://github.com/tjentic/tjentic/issues/180
+[#181]: https://github.com/tjentic/tjentic/issues/181
+[#187]: https://github.com/tjentic/tjentic/issues/187
+[#222]: https://github.com/tjentic/tjentic/issues/222
+[#255]: https://github.com/tjentic/tjentic/issues/255
+[#258]: https://github.com/tjentic/tjentic/issues/258
+[#260]: https://github.com/tjentic/tjentic/issues/260
+[#265]: https://github.com/tjentic/tjentic/issues/265
+[#266]: https://github.com/tjentic/tjentic/pull/266
+[#288]: https://github.com/tjentic/tjentic/issues/288
+[#291]: https://github.com/tjentic/tjentic/issues/291
+[#292]: https://github.com/tjentic/tjentic/issues/292
+[#297]: https://github.com/tjentic/tjentic/issues/297
+[#308]: https://github.com/tjentic/tjentic/issues/308
+[#309]: https://github.com/tjentic/tjentic/issues/309
+[#312]: https://github.com/tjentic/tjentic/issues/312
+[#316]: https://github.com/tjentic/tjentic/issues/316
+[#331]: https://github.com/tjentic/tjentic/issues/331
+[#341]: https://github.com/tjentic/tjentic/issues/341
+[#345]: https://github.com/tjentic/tjentic/issues/345
+[#346]: https://github.com/tjentic/tjentic/issues/346
+[#347]: https://github.com/tjentic/tjentic/issues/347
+[#355]: https://github.com/tjentic/tjentic/issues/355
+[#356]: https://github.com/tjentic/tjentic/issues/356
+[#357]: https://github.com/tjentic/tjentic/issues/357
+[#363]: https://github.com/tjentic/tjentic/issues/363
+[#368]: https://github.com/tjentic/tjentic/issues/368
+[#373]: https://github.com/tjentic/tjentic/issues/373
+[#375]: https://github.com/tjentic/tjentic/issues/375
+[#390]: https://github.com/tjentic/tjentic/issues/390
+[#394]: https://github.com/tjentic/tjentic/issues/394
+[#398]: https://github.com/tjentic/tjentic/issues/398
+[#399]: https://github.com/tjentic/tjentic/issues/399
+[#405]: https://github.com/tjentic/tjentic/issues/405
+[#406]: https://github.com/tjentic/tjentic/issues/406
+[#419]: https://github.com/tjentic/tjentic/issues/419
+[#433]: https://github.com/tjentic/tjentic/issues/433
+[#434]: https://github.com/tjentic/tjentic/issues/434
+[#435]: https://github.com/tjentic/tjentic/issues/435
+[#436]: https://github.com/tjentic/tjentic/issues/436

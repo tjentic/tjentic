@@ -470,16 +470,16 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
 }
 
 #[test]
-fn an_update_keeps_the_three_newest_copies_and_never_a_resets_copy() {
+fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
     let root = tempfile::tempdir().unwrap();
-    let build = tj::domain::forge::Oid::parse(SHA).unwrap();
+    let build = |digit: char| tj::domain::forge::Oid::parse(&digit.to_string().repeat(40)).unwrap();
     let at = |minute| {
         chrono::DateTime::parse_from_rfc3339(&format!("2026-12-05T01:{minute:02}:00Z"))
             .unwrap()
             .to_utc()
     };
     assert_eq!(
-        Store::keep_before_update(root.path(), &build, at(0)).unwrap(),
+        Store::keep_before_update(root.path(), &build('a'), at(0)).unwrap(),
         None
     );
     drop(Store::open(root.path()).unwrap());
@@ -491,25 +491,25 @@ fn an_update_keeps_the_three_newest_copies_and_never_a_resets_copy() {
         .join("store.sqlite3.unversioned.20261205T000000.000000Z.bak");
     fs::write(&reset, "a reset's copy").unwrap();
 
+    // Four builds, then the last one's update tried again, which replaces its own copy.
     let mut kept = Vec::new();
-    for minute in 1..=4 {
+    for (minute, digit) in [(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'd')] {
         kept.push(
-            Store::keep_before_update(root.path(), &build, at(minute))
+            Store::keep_before_update(root.path(), &build(digit), at(minute))
                 .unwrap()
                 .unwrap(),
         );
     }
 
-    let newest = kept.last().unwrap().clone();
-    let mut expected = vec![reset];
-    expected.extend(kept.split_off(1));
+    let newest = kept[4].clone();
+    let mut expected = vec![reset, kept[1].clone(), kept[2].clone(), newest.clone()];
     expected.sort();
     assert_eq!(copies(root.path()), expected);
     assert!(
         newest
             .to_str()
             .unwrap()
-            .ends_with("store.sqlite3.20261205T010400.000000Z.aaaaaaaaaaaa.bak"),
+            .ends_with("store.sqlite3.20261205T010500.000000Z.dddddddddddd.bak"),
         "{}",
         newest.display()
     );

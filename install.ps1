@@ -136,11 +136,24 @@ try {
     }
     if (($built -split ' ')[-1] -ne $expected) { Fail "$tj --version printed '$built', not the commit it was built from, $expected" }
 
-    # Cargo's bin folder on PATH for new shells too.
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $entries = @($userPath -split ';' | Where-Object { $_ })
-    if ($entries -notcontains $bin) {
-        [Environment]::SetEnvironmentVariable('Path', (@($bin) + $entries) -join ';', 'User')
+    # Cargo's bin folder on PATH for new shells too. The user's Path is read and written as it
+    # is stored, so entries such as %JAVA_HOME%\bin keep following their variable.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $userPath = [string] $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        $entries = @($userPath -split ';' | Where-Object { $_ })
+        if ($entries -notcontains $bin) {
+            $key.SetValue('Path', ((@($bin) + $entries) -join ';'), 'ExpandString')
+            # Tell Explorer, as setting it through Environment would, so new shells see it.
+            Add-Type -Namespace TJentic -Name Broadcast -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+            $result = [UIntPtr]::Zero
+            [void][TJentic.Broadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+        }
+    } finally {
+        $key.Close()
     }
 
     # The Python tj, which uv installed, goes once the new one runs.
@@ -154,5 +167,9 @@ try {
     if ($found -ne $tj) { Fail "$found comes before $tj on PATH; remove it" }
     Write-Host "install.ps1: installed $built at $tj; open a new terminal to use it"
 } finally {
-    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    foreach ($name in $saved.Keys) {
+        # A $null would become an empty value instead of no variable.
+        if ($null -eq $saved[$name]) { Remove-Item "Env:\$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
 }

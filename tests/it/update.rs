@@ -19,6 +19,12 @@ const REVIEW: [&str; 4] = [
     "claude",
 ];
 
+/// The commit this `tj` was built from.
+const BUILT: &str = env!("TJ_COMMIT");
+
+/// The toolchain this `tj`'s source pins.
+const TOOLCHAIN: &str = env!("TJ_TOOLCHAIN");
+
 /// An install of `tj` in a scratch root, following `main` of a scratch repository, with
 /// scratch folders for everything `tj` reads.
 struct Install {
@@ -26,23 +32,26 @@ struct Install {
 }
 
 impl Install {
-    /// An install built from `main`'s first commit, A, with `main` at `behind` more commits.
+    /// An install built from commit A, the one this `tj` was built from, so it names it, with
+    /// `main` at `behind` more commits.
     fn new(behind: usize) -> Self {
         let install = Self {
             folder: tempfile::tempdir().unwrap(),
         };
-        let origin = install.origin();
-        fs::create_dir_all(&origin).unwrap();
-        install.git(&["init", "--quiet", "--initial-branch=main"]);
-        fs::write(
-            origin.join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"1.95.0\"\n",
-        )
-        .unwrap();
-        install.git(&["add", "."]);
-        install.git(&["commit", "--quiet", "-m", "A"]);
+        fs::create_dir_all(install.origin()).unwrap();
+        install.git(&["init", "--quiet", "--bare"]);
+        install.git(&[
+            "fetch",
+            "--quiet",
+            "--depth=1",
+            env!("CARGO_MANIFEST_DIR"),
+            BUILT,
+        ]);
+        install.git(&["update-ref", "refs/heads/main", BUILT]);
+        install.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         for _ in 0..behind {
-            install.git(&["commit", "--quiet", "--allow-empty", "-m", "next"]);
+            let next = install.git(&["commit-tree", "main^{tree}", "-p", "main", "-m", "next"]);
+            install.git(&["update-ref", "refs/heads/main", &next]);
         }
         for folder in ["root/bin", "home", "cache", "state", "config", "bin"] {
             fs::create_dir_all(install.path(folder)).unwrap();
@@ -86,7 +95,7 @@ impl Install {
 
     /// Commit A, which the install was built from.
     fn first(&self) -> String {
-        self.git(&["rev-list", "--max-parents=0", "main"])
+        BUILT.to_owned()
     }
 
     /// The commit `main` names now.
@@ -146,7 +155,10 @@ impl Install {
         );
         self.stand_in(
             "rustup",
-            &format!("[ \"$1\" = --version ] && exit 0\necho \"rustup $*\" >> '{log}'"),
+            &format!(
+                "[ \"$1\" = --version ] && exit 0\necho \"rustup $*\" >> '{log}'\n\
+                 if [ \"$1\" = run ]; then shift 2; exec \"$@\"; fi"
+            ),
         );
     }
 
@@ -225,14 +237,18 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
 
     let build = install.path("cache/tjentic/build");
     let (first, head) = (install.first(), install.head());
+    let cargo = format!(
+        "install --locked --root {} --git {} --branch main tj",
+        install.path("root").display(),
+        install.url(),
+    );
     assert_eq!(
         install.builds_run(),
         [
-            "rustup toolchain install 1.95.0 --profile minimal".to_owned(),
+            format!("rustup toolchain install {TOOLCHAIN} --profile minimal"),
+            format!("rustup run {TOOLCHAIN} cargo {cargo}"),
             format!(
-                "+1.95.0 install --locked --root {} --git {} --branch main tj|{}|{}|{}|{head}",
-                install.path("root").display(),
-                install.url(),
+                "{cargo}|{}|{}|{}|{head}",
                 build.display(),
                 build.join("tmp").display(),
                 build.join("target").display(),
@@ -278,6 +294,28 @@ fn a_current_build_goes_on_without_building() {
         "{}",
         stderr(&output)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_doesnt_name_the_recorded_commit_never_starts() {
+    // As after an update the check rejected: the record names `main`, the program doesn't.
+    let install = Install::new(1);
+    install.builds(0);
+    install.record(&format!(
+        "git+{}?branch=main#{}",
+        install.url(),
+        install.head()
+    ));
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains(&format!("doesn't name {} in its --version", install.head())),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(install.builds_run(), Vec::<String>::new());
 }
 
 #[test]
@@ -327,8 +365,7 @@ fn a_failed_build_refuses_naming_the_pinned_install() {
         "{said}"
     );
     assert!(said.contains(&format!(
-        "keep this build with: cargo +{} install --locked --root {} --git {} --rev {first} tj",
-        env!("TJ_TOOLCHAIN"),
+        "keep this build with: rustup run {TOOLCHAIN} cargo install --locked --root {} --git {} --rev {first} tj",
         install.path("root").display(),
         install.url()
     )));
@@ -475,15 +512,15 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
     assert_eq!(output.status.code(), Some(2));
     let said = stderr(&output);
     assert!(
-        said.contains(
-            "and Windows can't replace tj while it runs. Close every tj, then run: cargo "
-        ),
+        said.contains("and Windows can't replace tj while it runs. Close every tj, then run: "),
         "{said}"
     );
     // The toolchain the source pins, when rustup is there to provide it.
     let rustup = Command::new("rustup").arg("--version").output().is_ok();
     assert_eq!(
-        said.contains(" +1.95.0 install --locked --root "),
+        said.contains(&format!(
+            "then run: rustup run {TOOLCHAIN} cargo install --locked --root "
+        )),
         rustup,
         "{said}"
     );

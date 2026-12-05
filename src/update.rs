@@ -351,6 +351,7 @@ impl Check<'_> {
         cargo::Build {
             root: &install.root,
             source: &source,
+            commit: &head,
             channel: channel.as_deref(),
             folder: &folder,
         }

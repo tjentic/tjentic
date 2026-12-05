@@ -102,6 +102,8 @@ if ((Get-Command rustup -ErrorAction SilentlyContinue) -and $channel) {
 $from = if ($Path) { @('--path', $Path) }
     elseif ($Commit) { @('--git', $Repository, '--rev', $expected) }
     else { @('--git', $Repository, '--branch', $Branch) }
+# The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
+$env:TJ_EXPECTED_COMMIT = $expected
 Invoke cargo ($toolchain + @('install', '--locked', '--force') + $from + @('tj'))
 
 $root = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } else { $env:CARGO_HOME }

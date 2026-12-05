@@ -137,7 +137,7 @@ impl Install {
         self.stand_in(
             "cargo",
             &format!(
-                "printf '%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" >> '{log}'\n\
+                "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" \"$TJ_EXPECTED_COMMIT\" >> '{log}'\n\
                  sleep {pause}\n\
                  printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nexit 7\\n' > '{program}.new'\n\
                  chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
@@ -230,7 +230,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
         [
             "rustup toolchain install 1.95.0 --profile minimal".to_owned(),
             format!(
-                "+1.95.0 install --locked --root {} --git {} --branch main tj|{}|{}|{}",
+                "+1.95.0 install --locked --root {} --git {} --branch main tj|{}|{}|{}|{head}",
                 install.path("root").display(),
                 install.url(),
                 build.display(),

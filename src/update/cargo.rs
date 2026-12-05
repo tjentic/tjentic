@@ -13,6 +13,7 @@ use std::{
 use thiserror::Error;
 
 use super::{Reference, Source, git::Unattended};
+use crate::domain::forge::Oid;
 
 /// The package the source builds.
 const PACKAGE: &str = "tj";
@@ -57,6 +58,9 @@ pub(super) struct Build<'a> {
     pub(super) root: &'a Path,
     /// What to build.
     pub(super) source: &'a Source,
+    /// The commit the source names now, so the build names its own commit even when its files
+    /// match the last build's.
+    pub(super) commit: &'a Oid,
     /// The toolchain the source pins, when rustup is there to provide it.
     pub(super) channel: Option<&'a str>,
     /// Where the build's files and temporary files go, as `target` and `tmp`.
@@ -98,6 +102,7 @@ impl Build<'_> {
                 .current_dir(self.folder)
                 .env("CARGO_TARGET_DIR", &target)
                 .env("TMPDIR", &temporary)
+                .env("TJ_EXPECTED_COMMIT", self.commit.as_str())
                 .stdin(Stdio::null());
             unattended.apply(&mut command);
             command

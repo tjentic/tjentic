@@ -10,6 +10,11 @@ fn main() {
     // either knows its commit. A source without one, such as a packaged crate, doesn't.
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "(commit unknown)".to_owned());
     println!("cargo:rustc-env=TJ_COMMIT={commit}");
+    // In the target folder the installers and the update share, Cargo didn't run this script
+    // again for the checkout of a new, empty commit, so the program kept the previous commit.
+    // They set this to the commit they expect, which makes Cargo run it again; the commit is
+    // still read from Git.
+    println!("cargo:rerun-if-env-changed=TJ_EXPECTED_COMMIT");
     // A new commit moves `HEAD` or the branch it names, loose or packed.
     let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
     watched.extend(git(&["symbolic-ref", "--quiet", "HEAD"]));

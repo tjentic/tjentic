@@ -96,7 +96,8 @@ else
     set -- --git "$repository" --branch "$branch"
 fi
 # shellcheck disable=SC2086 # an empty toolchain is no argument
-cargo $toolchain install --locked --force "$@" tj
+# The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
+TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force "$@" tj
 
 root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
 tj=$root/bin/tj

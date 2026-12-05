@@ -107,7 +107,7 @@ Each decision's options, and why one was chosen, are in [the options behind each
 | [L12](decisions.md#12-l12-recording-a-sessions-pull-requests) | Recording a session's pull requests | TJ's `pull_request` tool, from step 3b for Codex and step 7 for Claude, and `gh pr create` disallowed once it exists | Tommy, 3 Dec 2026 |
 | [L13](decisions.md#13-l13-tj-recovers-forms-for-one-session-listing-and-search) | `tj recover`'s forms | `tj recover <session id>`, `--list` and `--search`; the bulk forms cover the sessions under the current folder; no `--resume`, `--project` or `--all` | Tommy, 4 Dec 2026 |
 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) | A judged finish when no fact decides | A short confined review TJ runs judges an idle Unfinished session with no pull request, no item and nothing left; it never overrides a fact, and `tj recover <session id>` undoes it. Built in step 3c. | Tommy, 4 Dec 2026 |
-| [L15](decisions.md#15-l15-tj-finish-with-no-argument) | `tj finish` with no argument | Finishes the session it runs in, found through its parent processes. Every `tj finish` makes L4's checks; only `--abandon`, from your own terminal, gives work up. Who ran it, its authority, holds and refusals are L15's. | Tommy, 4 Dec 2026 |
+| [L15](decisions.md#15-l15-tj-finish-with-no-argument) | `tj finish` with no argument | Finishes the session it runs in, found through its parent processes. Every `tj finish` makes L4's checks; only `--abandon`, from your own terminal, gives work up. Who ran it, its authority, holds and refusals are L15's. | Tommy, 4 Dec 2026, bare `tj finish`; this design, the checks on every `tj finish` and the `--abandon` rules |
 
 ### 4.1 Tommy's review, 2 December 2026
 
@@ -165,7 +165,7 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 **Order, for each part,** once [#330](https://github.com/tjentic/tjentic/issues/330)'s switch has made TJ Rust only:
 
 1. Before 2j installs, turn on GitHub's "Automatically delete head branches" on each tjentic repository ([L7](#4-decisions)). It was off on every one of them on 4 Dec 2026, and changing it is a repository setting that needs Tommy's approval.
-2. Build and verify against scratch folders only, as `AGENTS.md` requires: `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` pointed at empty folders. The tests use disposable repositories and never a real worktree.
+2. Build and verify against scratch folders only, as `AGENTS.md` requires: `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `APPDATA` and `XDG_CACHE_HOME` pointed at empty folders. The tests use disposable repositories and never a real worktree.
 
 **Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Each part that changes the store, 2i, 2j, 2k, 2l, 3b and 3c, is rolled back by reinstalling the previous Rust build, pinned to its commit, with [#330's installer](../rust-only/design.md#27-install-and-self-update), and restoring the backup taken before that part's migration, losing the rows recorded since, except what 2j's second guarantee below keeps. An Azure Boards transition already applied stays applied.
 
@@ -244,7 +244,8 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | The work | A look asks whether each watched branch has an open pull request, pages the rest, and treats anything unread as unknown; one rate budget for you, with a reserve | This design | [watching](tabs-and-work.md#3-watching-for-it) |
 | The work | The runtime stays running while a removal, a tracker transition or a wake turn waits; `watch_pull_request`'s closeout keeps setting the item's phase, and how ownership is released is [#334](https://github.com/tjentic/tjentic/issues/334)'s | This design | [watching](tabs-and-work.md#3-watching-for-it) |
 | The work | Before judging or ending a session automatically, TJ needs a look begun after its last turn ended; a `Finished` event belongs to its launch and expires with it | This design | [ending](tabs-and-work.md#4-ending-a-finished-session) |
-| `tj finish` | `tj finish` with no argument finishes the session it runs in; every form makes the checks; only `--abandon`, from your own terminal, gives work up | Tommy, 4 Dec 2026 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| `tj finish` | `tj finish` with no argument finishes the session it runs in | Tommy, 4 Dec 2026 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| `tj finish` | Every form makes the `finish` tool's checks; only `--abandon`, from your own terminal, gives work up | This design | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | `tj finish` | Who ran it is decided by ancestry; an agent finishes only its own session; a typed-turn hold is released by you or in a turn you typed | Tommy, 4 Dec 2026 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | `tj finish` | On Windows the walk ends normally past a terminal host or desktop shell | Tommy, 4 Dec 2026 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | `tj finish` | The launcher is a child subreaper; the walk stops at the shared daemon and passes a session's own app-server; PID namespaces are compared; `AncestryUnknown` refuses every form | This design | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |

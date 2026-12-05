@@ -265,7 +265,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 ## 15. L15: `tj finish` with no argument
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks and `--abandon` were added by this design, awaiting his acceptance. Built in step [2i](../core.md#step-2i-finished-work), after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, outside its stages; closed [#285](https://github.com/tjentic/tjentic/pull/285) is a reference implementation.
+**Bare `tj finish` decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks on every `tj finish` and the `--abandon` rules were added by this design, awaiting his acceptance. Built in step [2i](../core.md#step-2i-finished-work), after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, outside its stages; closed [#285](https://github.com/tjentic/tjentic/pull/285) is a reference implementation.
 
 | Rule | What it means |
 | --- | --- |

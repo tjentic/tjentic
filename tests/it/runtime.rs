@@ -63,7 +63,7 @@ fn two_sessions_starting_at_once_share_one_runtime() {
 fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started() {
     let root = TempDir::new().unwrap();
     let _reaper = Reaper(root.path());
-    let state = root.path().join("state");
+    let state = root.path().join("state").join("tjentic");
     let runtime = root.path().join("run");
     fs::create_dir(&runtime).unwrap();
 

@@ -870,7 +870,7 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
     assert_eq!(code(&design), 0, "{}", stderr(&design));
     let comment = forge.comments().pop().unwrap();
     assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1, for its design)."),
+        comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
         "{comment}"
     );
 }

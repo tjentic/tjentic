@@ -22,7 +22,7 @@ const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The prompt the wrapper gives Claude.
-const PROMPT: &str = "Check what this launch's first request carries.";
+const PROMPT: &str = "Check what the first request of this launch carries.";
 
 /// `tj claude` in `folder` for `profile`, with plugins from `github`, through a wrapper that
 /// starts the real `claude` in print mode with TJ's arguments, and the init event it printed.

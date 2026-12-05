@@ -387,22 +387,22 @@ The order guarantees:
 - **Each stage leaves `rust-only` building, with CI green.**
 - **Each command's stage runs [tests](#5-tests) case 9 for it,** and the stage that removes a thing runs the case that checks it's gone.
 
-| Stage | Builds | After | Hours |
-| --- | --- | --- | --- |
-| 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and packaging, `AGENTS.md`'s instructions for them, and [the store](#28-the-store) | the accepted design | 5 |
-| 2a | The native test harness and its CI jobs, under `main`'s native check names | 1 | 3 |
-| 2b | Step 2g, process groups and the terminal, and the runtime's inherited environment and Windows handles | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | 3 |
-| 3 | Command module and resolver ([one entry](#21-one-entry-who-is-calling), [one port](#22-one-port-two-clients)), and [what goes](#210-what-goes) | 1, #38 | 4 |
-| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike | 1 | 5 |
-| 5a | `tj claude`, its conventions, `tj watch` and the monitor plugin | 2a, 2b, 3, 4, 5c, 8 | 4 |
-| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 |
-| 5c | `tj mcp` | 1, 3 | 2 |
-| 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 |
-| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 |
-| 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 |
-| 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 |
-| 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 |
-| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 |
+| Stage | Builds | After | Hours | State |
+| --- | --- | --- | --- | --- |
+| 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and packaging, `AGENTS.md`'s instructions for them, and [the store](#28-the-store) | the accepted design | 5 | Built, [PR #367](https://github.com/tjentic/tjentic/pull/367) |
+| 2a | The native test harness and its CI jobs, under `main`'s native check names | 1 | 3 | Built, [PR #403](https://github.com/tjentic/tjentic/pull/403) |
+| 2b | Step 2g, process groups and the terminal, and the runtime's inherited environment and Windows handles | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | 3 | Built, [PR #407](https://github.com/tjentic/tjentic/pull/407) |
+| 3 | Command module and resolver ([one entry](#21-one-entry-who-is-calling), [one port](#22-one-port-two-clients)), and [what goes](#210-what-goes) | 1, #38 | 4 | Built, [PR #408](https://github.com/tjentic/tjentic/pull/408) |
+| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike | 1 | 5 | Not built |
+| 5a | `tj claude`, its conventions, `tj watch` and the monitor plugin | 2a, 2b, 3, 4, 5c, 8 | 4 | Not built |
+| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 | Not built |
+| 5c | `tj mcp` | 1, 3 | 2 | Not built |
+| 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 | Not built |
+| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Not built |
+| 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 | Not built |
+| 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 | Not built |
+| 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 | Not built |
+| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 | Not built |
 
 Stage 10's settings change can't merge into `rust-only` first, because every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So stage 10 goes into `main`, and any fix after stage 9 goes into it. It also opens one pull request in each repository whose `.tjentic/` files change, merged right after the switch. `require-item.yml` reads both layouts until the last of them merges, then a follow-up removes the old reading, as `personal:replacements` asks of a consumer released separately. [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) is written alongside stages 1, 2, 4 and 8. The longest chain is 1, 2a, 2b, 5b, 6a, 10: about 25 hours end to end, plus any wait for #38. Up to four sessions run at once.
 

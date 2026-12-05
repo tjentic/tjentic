@@ -2,11 +2,11 @@
 pub mod child;
 /// Ending a session's process groups, and those of a session process that died.
 pub mod ending;
-/// The signals that ask a session process to end.
-pub mod signals;
 /// The terminal's foreground, handed to the interactive client and taken back.
 #[cfg(unix)]
 pub mod foreground;
+/// The signals that ask a session process to end.
+pub mod signals;
 
 use std::collections::HashSet;
 

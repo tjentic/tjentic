@@ -9,6 +9,11 @@ from tjentic.plugins.startup import as_rows, native_matcher
 from tjentic.plugins.worktree import session_selection
 
 
+def prompt_rules(project: Path, env: dict[str, str]) -> dict[str, str]:
+    """None yet: `tj codex` puts no conventions in the prompt until stage 5b."""
+    return {}
+
+
 def selection(project: Path, env: dict[str, str]) -> list[str]:
     return session_selection(project, plugins.settings, env).plugins
 

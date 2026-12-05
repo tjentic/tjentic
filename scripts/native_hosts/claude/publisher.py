@@ -4,11 +4,21 @@ from pathlib import Path
 
 from native_hosts.registry import Commands
 from tjentic.hosts.claude import plugins
+from tjentic.hosts.host import Host
 from tjentic.plugins.worktree import session_selection
+from tjentic.standards import conventions
 
 
 def selection(project: Path, env: dict[str, str]) -> list[str]:
     return session_selection(project, plugins.settings, env).plugins
+
+
+def prompt_rules(project: Path, env: dict[str, str]) -> dict[str, str]:
+    """Each selected convention, as `tj` composes it into the system prompt."""
+    return {
+        f"claude/{convention.plugin}:{convention.name}": str(convention)
+        for convention in conventions(Host.CLAUDE, project, env).items
+    }
 
 
 def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:

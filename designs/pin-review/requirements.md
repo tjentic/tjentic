@@ -84,7 +84,7 @@ The first row that matches decides:
 
 ## 7. Links
 
-- Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure): neither the built-in review nor the conventions pass runs.
+- Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes requirement 1's checkout of the head, [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure): neither the built-in review nor the conventions pass runs.
 - Serves the [vision](../../VISION.md)'s "nothing is kept current by hand" and "deterministic work is TJ's code".
 - Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)).
 

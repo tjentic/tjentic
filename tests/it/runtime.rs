@@ -631,4 +631,44 @@ mod unix {
         assert_ne!(again.process(), link.process());
         assert_eq!(tokio.block_on(delivered(&mut again)), ["third"]);
     }
+
+    /// A process that started a runtime waits for it once it exits, so a caller that lives as
+    /// long as its session, such as `tj mcp`, leaves no zombie behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_that_exits_is_reaped_by_the_process_that_started_it() {
+        let rig = Rig::new();
+        // A "runtime" that exits at once, under a name no other test starts.
+        let program = rig.root.path().join("exits-at-once");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let error = tokio()
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap_err();
+
+        assert!(matches!(error, ConnectError::Timeout), "{error}");
+        let ours = std::process::id().to_string();
+        let zombies = || {
+            fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+                .filter(|stat| {
+                    // `pid (comm) state ppid ...`
+                    let Some((name, rest)) = stat.split_once(") ") else {
+                        return false;
+                    };
+                    let mut fields = rest.split_whitespace();
+                    name.ends_with("(exits-at-once")
+                        && fields.next() == Some("Z")
+                        && fields.next() == Some(ours.as_str())
+                })
+                .count()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while zombies() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(zombies(), 0);
+    }
 }

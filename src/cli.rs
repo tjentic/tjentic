@@ -25,7 +25,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
     ops::ControlFlow,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
@@ -67,8 +67,17 @@ pub(crate) struct Invocation {
     pub(crate) caller: Caller,
     /// TJ's folders and the clients' profiles.
     pub(crate) folders: Folders,
-    /// The folder the command runs from.
-    pub(crate) directory: PathBuf,
+    /// The folder the command runs from, which a command that doesn't use it may run without.
+    pub(crate) directory: std::io::Result<PathBuf>,
+}
+
+impl Invocation {
+    /// The folder the command runs from, for the commands that use it.
+    pub(crate) fn directory(&self) -> Result<&Path> {
+        self.directory
+            .as_deref()
+            .map_err(|error| anyhow::anyhow!("cannot read the current folder: {error}"))
+    }
 }
 
 /// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
@@ -514,7 +523,7 @@ impl Service {
                 let owner = owner.owner(invocation)?;
                 let issue = IssueRef::parse(&issue)?;
                 let name = ItemName::parse(&item)?;
-                let tree = Worktree::discover(&invocation.directory)?;
+                let tree = Worktree::discover(invocation.directory()?)?;
                 let links = self.github.read(&issue)?;
                 let candidate = Candidate::accept(&links, &tree.head()?)?;
                 let mut wait = db.bind(&Binding {
@@ -541,6 +550,8 @@ impl Service {
                         |_| "tj".to_owned(),
                         |path| path.to_string_lossy().shell_word(),
                     );
+                    // It names no folder or profile: the session runs it in the environment
+                    // that names them, as every command finds its folders (design §2.1, §2.10).
                     let watch = [
                         program.as_str(),
                         "watch",
@@ -605,6 +616,15 @@ fn credential() -> tj::azure::Credential {
 }
 
 impl Cli {
+    /// The exit code when what `main` resolves before the command fails: `tj review` keeps 1 for
+    /// a finding that blocks the merge, so a review that never ran exits as an unfinished one.
+    pub(crate) fn failure(&self) -> ExitCode {
+        match self.command {
+            Action::Review(_) => review::Review::unfinished(),
+            _ => ExitCode::FAILURE,
+        }
+    }
+
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();

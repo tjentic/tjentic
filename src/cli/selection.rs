@@ -15,10 +15,10 @@ use super::{
 /// Print the plugins the project of the current folder's worktree selects, each with its pin
 /// in the tjentic marketplace on GitHub through `api`, and a note for each plugin left out.
 pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
-    let directory = invocation
-        .caller
-        .worktree()
-        .unwrap_or(&invocation.directory);
+    let directory = match invocation.caller.worktree() {
+        Some(worktree) => worktree,
+        None => invocation.directory()?,
+    };
     let worktree = Worktree::discover(directory)
         .with_context(|| format!("{} selects no plugins", directory.display()))?;
     let selection = Checkout::new(worktree).selection()?;
@@ -41,22 +41,32 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
         writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
             .context("cannot print a note")?;
     }
-    // `tj selection` handles no Ctrl-C: the terminal's stops it and `gh` with it.
-    let upstream = api.upstream(&AtomicBool::new(false))?;
-    let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
-    if let Some(stale) = &reading.stale {
-        writeln!(
-            std::io::stderr().lock(),
-            "{}",
-            format!(
-                "used the tjentic marketplace at {}, as TJ last read it: {stale}",
-                reading.commit.as_str()
+    // A project that selects nothing needs no pins, so it needs no marketplace either.
+    let plugins = if selection.names().next().is_none() {
+        Vec::new()
+    } else {
+        // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
+        let upstream = api.upstream(&AtomicBool::new(false))?;
+        let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
+        if let Some(stale) = &reading.stale {
+            writeln!(
+                std::io::stderr().lock(),
+                "{}",
+                format!(
+                    "used the tjentic marketplace at {}, as TJ last read it: {stale}",
+                    reading.commit.as_str()
+                )
+                .for_terminal()
             )
-            .for_terminal()
-        )
-        .context("cannot print a note")?;
-    }
-    let plugins = reading.marketplace.resolve(&selection)?;
+            .context("cannot print a note")?;
+        }
+        reading
+            .marketplace
+            .resolve(&selection)?
+            .into_iter()
+            .cloned()
+            .collect()
+    };
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()
     } else {

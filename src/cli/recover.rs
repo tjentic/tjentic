@@ -135,7 +135,7 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
         .search
         .as_deref()
         .and_then(|text| Query::parse(text).ok());
-    let scope = Workspace::discover(&invocation.directory)?;
+    let scope = Workspace::discover(invocation.directory()?)?;
     let within = |conversation: &Conversation| scope.contains(conversation.directory());
     let profiles = Profiles::new(&invocation.folders);
     let mut conversations: Vec<Conversation> = profiles

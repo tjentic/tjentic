@@ -116,13 +116,13 @@ The work then goes through its stages:
 
 | Stage | What happens | Who |
 | --- | --- | --- |
-| 1. Level | The agent states the level `design:levels` gives, naming the factors that decide it | The agent states it; Tommy confirms a brief or full level |
+| 1. Level | The agent chooses the level as `design:levels` says, naming the factors that decide it | The agent; `design:levels` says who confirms it |
 | 2. Requirements | What and why, naming no module, type or file. Skipped at level none. | An agent writes them; Tommy accepts them |
 | 3. Design | How, answering each selected stack's design checklist. An independent reviewer checks it, with the selected standards as a primary dimension. Skipped at level none. | An agent writes it; a separate agent reviews it, on a lane TJ requires; Tommy accepts it |
 | 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built, where there is one. | Agents |
 | 5. Merge | An agent merges its own green pull request where the repository grants it; otherwise a person does | The agent, through TJ |
 
-Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes. Tommy accepts at the end, with the pull request, and agents don't stop work to ask him decision questions mid-build. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before the stage is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.
+Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes. Tommy accepts at the end, with the pull request, and agents don't stop work to ask him decision questions mid-build. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before each stage its level needs is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.
 
 Two rules hold at every stage:
 

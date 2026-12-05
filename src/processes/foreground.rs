@@ -84,10 +84,13 @@ impl Foreground {
     }
 
     /// Take the foreground back from `group` for TJ's process group and put back the settings
-    /// saved when it was handed over, if `group` holds it, or the group holding it has emptied,
-    /// as when `group` has exited: otherwise the terminal is the shell's or another job's, and
-    /// TJ leaves it alone.
+    /// saved when it was handed over, if TJ ever handed it over and `group` holds it, or the
+    /// group holding it has emptied, as when `group` has exited: otherwise the terminal is the
+    /// shell's or another job's, and TJ leaves it alone.
     pub(super) fn take_back(&self, group: u32) -> Result<(), TerminalError> {
+        let Some(saved) = &self.saved else {
+            return Ok(());
+        };
         let group = pid(group).map_err(TerminalError::new("take back"))?;
         let Ok(holder) = tcgetpgrp(&self.terminal) else {
             return Ok(());
@@ -97,10 +100,7 @@ impl Foreground {
         }
         quietly(|| {
             tcsetpgrp(&self.terminal, self.ours)?;
-            match &self.saved {
-                Some(saved) => tcsetattr(&self.terminal, SetArg::TCSANOW, saved),
-                None => Ok(()),
-            }
+            tcsetattr(&self.terminal, SetArg::TCSANOW, saved)
         })
         .map_err(TerminalError::new("take back"))
     }

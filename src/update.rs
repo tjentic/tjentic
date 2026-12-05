@@ -38,6 +38,9 @@ const LOCK: &str = ".tj-update.lock";
 /// How long the new build gets to name its commit.
 const VERSION: Duration = Duration::from_secs(30);
 
+/// The commit this build was built from, which `build.rs` reads from Git.
+const COMMIT: &str = env!("TJ_COMMIT");
+
 /// The toolchain this build's source pins, which `build.rs` reads from `rust-toolchain.toml`.
 const TOOLCHAIN: Option<&str> = option_env!("TJ_TOOLCHAIN");
 
@@ -307,6 +310,14 @@ impl Check<'_> {
                 },
             })?;
         if head == build {
+            // A build the update rejected sits behind the same record, so only a program that
+            // names the commit itself starts.
+            if COMMIT != head.as_str() {
+                return Err(CheckError::Version {
+                    program: self.program.to_owned(),
+                    commit: head,
+                });
+            }
             return Ok(Next::Start);
         }
         if cfg!(windows) {
@@ -463,9 +474,10 @@ impl Install {
     /// person runs it in.
     fn command(&self, source: &Source, commit: Option<&Oid>, channel: Option<&str>) -> String {
         let root = self.root.to_string_lossy();
-        let toolchain = channel.map(|channel| format!("+{channel}"));
-        let mut words = vec!["cargo"];
-        words.extend(toolchain.as_deref());
+        // `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another may come
+        // first on `PATH`.
+        let mut words = channel.map_or_else(Vec::new, |channel| vec!["rustup", "run", channel]);
+        words.push("cargo");
         words.extend(["install", "--locked", "--root", &root, "--git", &source.url]);
         match (commit, &source.reference) {
             (Some(commit), _) => words.extend(["--rev", commit.as_str()]),

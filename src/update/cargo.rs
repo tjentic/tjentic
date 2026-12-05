@@ -130,10 +130,16 @@ impl Build<'_> {
                 });
             }
         }
-        let mut cargo = command("cargo");
-        if let Some(channel) = self.channel {
-            cargo.arg(format!("+{channel}"));
-        }
+        // Through `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another,
+        // such as a distribution's, may come first on `PATH`.
+        let (program, mut cargo) = match self.channel {
+            Some(channel) => {
+                let mut rustup = command("rustup");
+                rustup.args(["run", channel, "cargo"]);
+                ("rustup", rustup)
+            }
+            None => ("cargo", command("cargo")),
+        };
         cargo
             .args(["install", "--locked", "--root"])
             .arg(self.root)
@@ -144,13 +150,10 @@ impl Build<'_> {
             Reference::Head => &mut cargo,
         };
         let status = cargo.arg(PACKAGE).status().map_err(|source| {
-            if source.kind() == io::ErrorKind::NotFound {
+            if source.kind() == io::ErrorKind::NotFound && program == "cargo" {
                 BuildError::Missing
             } else {
-                BuildError::Execute {
-                    program: "cargo",
-                    source,
-                }
+                BuildError::Execute { program, source }
             }
         })?;
         // A signal to `tj` alone leaves Cargo building, and a build that finished counts.

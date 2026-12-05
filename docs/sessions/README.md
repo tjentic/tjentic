@@ -35,7 +35,7 @@ Before a command that starts or resumes a session, `tj` compares the commit it w
 
 If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 
-The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the build that wrote the data. `tj` keeps the three newest, and never removes the copies a reset keeps. A copy that fails stops the update.
+The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the build that wrote the data. `tj` keeps the newest copy of each of the last three builds copied, and never removes the copies a reset keeps. A copy that fails stops the update.
 
 `tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `git` or `cargo` isn't on PATH, the build failed, or Cargo installed nothing new. On Windows, which can't replace a running program, it refuses a build that is behind and prints the `cargo install` command to run once every `tj` is closed; running `install.ps1` again does the same. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
 

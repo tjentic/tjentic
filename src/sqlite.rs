@@ -77,8 +77,8 @@ const COPY_TIME: &str = "%Y%m%dT%H%M%S%.6fZ";
 /// How many digits of the commit name a copy taken before an update.
 const COPY_COMMIT: usize = 12;
 
-/// How many copies taken before an update are kept: enough for a bad build found a couple of
-/// merges later.
+/// How many builds' copies taken before an update are kept, the newest of each: enough for a bad
+/// build found a couple of merges later.
 const UPDATE_COPIES: usize = 3;
 
 #[declare_sql_function]
@@ -559,7 +559,7 @@ impl StoreFile {
     }
 
     /// Copy the store beside itself before an update replaces `build`, the build that wrote it,
-    /// and keep the [`UPDATE_COPIES`] newest such copies, under the shared lock, so no reset
+    /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last, under the shared lock, so no reset
     /// runs meanwhile. A store that doesn't exist yet has nothing to copy.
     fn keep_before_update(
         &self,
@@ -571,9 +571,11 @@ impl StoreFile {
         }
         let lock = self.lock().map_err(CopyError::Lock)?;
         lock.lock_shared().map_err(CopyError::Lock)?;
+        // Read and write, so SQLite rolls back a write a stopped `tj` left in its journal, which
+        // a read-only connection can't do.
         let found = self
             .0
-            .read_only()
+            .connect()
             .and_then(|mut source| baseline::applied(&mut source))
             .map_err(CopyError::Read)?;
         let found = Recorded(found.into_iter().next());
@@ -595,43 +597,46 @@ impl StoreFile {
         Ok(Some(copy))
     }
 
-    /// Remove all but the [`UPDATE_COPIES`] newest copies taken before an update, leaving every
-    /// other file, a reset's copies included.
+    /// Keep, of the copies taken before an update, the newest for each of the [`UPDATE_COPIES`]
+    /// builds copied last, and remove the rest, leaving every other file, a reset's copies
+    /// included. An update tried again from one build so replaces its own copy instead of
+    /// pushing out the copies of the builds before it.
     fn prune(&self) -> std::io::Result<()> {
         let folder = self.0.parent().unwrap_or(Path::new("."));
-        let mut copies: Vec<PathBuf> = fs::read_dir(folder)?
+        let mut copies: Vec<(PathBuf, String)> = fs::read_dir(folder)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| Self::is_update_copy(path))
+            .filter_map(|path| Self::copied_build(&path).map(|build| (path, build)))
             .collect();
-        // The names sort by their time.
+        // The names sort by their time; newest first.
         copies.sort();
-        let surplus = copies.len().saturating_sub(UPDATE_COPIES);
-        for copy in copies.into_iter().take(surplus) {
-            fs::remove_file(copy)?;
+        copies.reverse();
+        let mut builds: Vec<String> = Vec::new();
+        for (copy, build) in copies {
+            if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
+                builds.push(build);
+            } else {
+                fs::remove_file(copy)?;
+            }
         }
         Ok(())
     }
 
-    /// Whether `path` names a copy [`Self::keep_before_update`] took: the store's name, the
-    /// time, the first [`COPY_COMMIT`] digits of a commit, then `.bak`. A reset's copy names the
-    /// schema before its time, so it never matches.
-    fn is_update_copy(path: &Path) -> bool {
-        let Some(rest) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix(FILE_NAME))
-            .and_then(|rest| rest.strip_prefix('.'))
-            .and_then(|rest| rest.strip_suffix(".bak"))
-        else {
-            return false;
-        };
-        let Some((time, commit)) = rest.rsplit_once('.') else {
-            return false;
-        };
-        NaiveDateTime::parse_from_str(time, COPY_TIME).is_ok()
+    /// The build's digits when `path` names a copy [`Self::keep_before_update`] took: the
+    /// store's name, the time, the first [`COPY_COMMIT`] digits of a commit, then `.bak`. A
+    /// reset's copy names the schema before its time, so it never matches.
+    fn copied_build(path: &Path) -> Option<String> {
+        let rest = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(FILE_NAME)?
+            .strip_prefix('.')?
+            .strip_suffix(".bak")?;
+        let (time, commit) = rest.rsplit_once('.')?;
+        (NaiveDateTime::parse_from_str(time, COPY_TIME).is_ok()
             && commit.len() == COPY_COMMIT
-            && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| commit.to_owned())
     }
 
     /// Build the store when it is behind this build, or copy and reset it when it holds a
@@ -718,7 +723,7 @@ pub struct Store {
 impl Store {
     /// Copy the store in the state folder `state` before an update replaces `build`, the build
     /// whose data it holds, as `store.sqlite3.<UTC time>.<commit>.bak` beside it, and keep the
-    /// three newest such copies. The copy is one committed snapshot, checked against the schema it
+    /// newest copy of each of the three builds copied last. The copy is one committed snapshot, checked against the schema it
     /// was taken from, and is taken under the store's shared lock, so no reset runs meanwhile.
     /// Returns the copy, or `None` when there is no store yet. A reset's own copies are left.
     pub fn keep_before_update(

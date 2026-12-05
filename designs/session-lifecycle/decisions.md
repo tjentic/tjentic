@@ -77,15 +77,13 @@ Given up: a tab closed by quitting Kitty, including by closing the last tab Kitt
 
 | Option | Chosen | Rejected because |
 | --- | --- | --- |
-| `.worktrees/`, and merged or recreated worktrees in the old sibling `<checkout>.worktrees/` folders; eleven gates; history-only commits saved as refs; Git's own check; `--force` only to finish a journalled removal that can hold nothing new | Yes | |
+| `.worktrees/`, and merged or recreated worktrees in the old sibling `<checkout>.worktrees/` folders; eleven gates; history-only commits saved as refs; Git's own check; a cut-off removal covered by the guarantees in [removal §4.1](removal.md#41-a-removal-cut-off), designed with 2j's stage | Yes | |
 | Only worktrees TJ created | | None exist until step 3b, so every worktree piling up until then would stay. The gates make the location rule enough. |
 | **A store removes in a repository only once Tommy has confirmed its preview there**, making it the removal owner, and there on evidence for every worktree | Yes | |
 | The first store to sweep a repository claims it | | A scratch or development store could become the owner of a real clone without Tommy seeing anything |
 | Only worktrees the runtime's own store recorded | | The old sibling folders' merged worktrees, which no session of the store used, would never go, against Tommy's acceptance of 2 Dec 2026 |
 | Any merged worktree, anywhere | | Would remove `~/projects/tjentic/tjentic`, a linked worktree whose pull request merged, and with it the `.worktrees/` inside it |
 | Keep a worktree whose history holds commits reachable nowhere else | | Every amend and rebase leaves such commits, so most worktrees would stay. A saved ref costs nothing and keeps them. |
-| `--force` to finish a cut-off removal after checking the worktree's identity | | Git can't prove identity: a worktree removed and added again at the same path looks the same. Allowing only deletions makes identity unnecessary. |
-| TJ deletes what a cut-off removal left once the `.git` file is gone | | Needs symlink-safe deletion, Git's content filters, exact file names and `git worktree prune`, which acts on every worktree of the repository. Keeping it is rare and safe. |
 
 Given up:
 
@@ -215,7 +213,7 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 
 | Form | What it does |
 | --- | --- |
-| `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. TJ doesn't fill a launch's recorded title today, so 2k matches IDs only, and names come with #310. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
+| `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. Only handoff recipients record a title today, so 2k matches IDs only, and names come with #310. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
 | `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape the list. |
 | `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too. #330's switch moves search here from the bare argument; 2k adds the scope. |
 | `--resume` | Gone at #330's switch, with no alias ([R17](../rust-only/design.md#3-decisions)). Every `tj recover --resume <session>` becomes `tj recover <session id>`. |

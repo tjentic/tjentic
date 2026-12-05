@@ -28,7 +28,7 @@ const SESSION: &str = "IT_SESSION";
 const ENDED_WITHIN: Duration = Duration::from_secs(6);
 
 /// How long a session process has to start its client and record its group.
-const READY_WITHIN: Duration = Duration::from_secs(60);
+const READY_WITHIN: Duration = Duration::from_mins(1);
 
 /// A session process the cases start: this binary running [`session_process`] alone.
 fn session_command(folder: &Path) -> Command {

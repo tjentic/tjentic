@@ -6,7 +6,7 @@
 | Level | Full: removing a worktree deletes what `git revert` can't bring back, and it changes the structure of the Rust core and the store |
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
 | Serves | The [vision](../../VISION.md): [the experience](../../VISION.md#2-the-experience), where `tj claude` or `tj codex` is the only thing you start by hand; the principles that [a mistake TJ could prevent is a TJ gap](../../VISION.md#3-principles) and that stopping processes is TJ's harness, not a standard's; and [who owns what](../../VISION.md#4-who-owns-what), where TJ owns sessions |
-| Scope | The first version of `tj finish`, which Tommy put straight after the [Rust-only switch](../rust-only/design.md) on 5 Dec 2026. The rest of #151 is [later stages](design.md#7-later-stages). |
+| Scope | The first version of the session lifecycle, which Tommy put, as `tj finish`, straight after the [Rust-only switch](../rust-only/design.md) on 5 Dec 2026. The rest of #151 is [later stages](design.md#7-later-stages). |
 
 ### In 30 seconds
 
@@ -19,7 +19,8 @@
 ## 1. Problem
 
 - Nothing ends a finished session or removes its worktree. About 40 worktrees had piled up by 1 Dec 2026, each removed by hand.
-- TJ Agents asked agents to close themselves and clean up, through hooks and skills. It failed in twenty ways, recorded in the [full design's cases](https://github.com/tjentic/tjentic/blob/9160b1a/designs/session-lifecycle/cases.md#1-tj-agents-failures-as-acceptance-cases): sessions closed mid-report, "done" reported with the folder still there, a late cleaner removing a worktree after a failure.
+- TJ Agents asked agents to close themselves and clean up, through hooks and skills.
+- It failed in twenty ways, recorded in the [full design's cases](https://github.com/tjentic/tjentic/blob/9160b1a/designs/session-lifecycle/cases.md#1-tj-agents-failures-as-acceptance-cases): sessions closed mid-report, "done" reported with the folder still there, a late cleaner removing a worktree after a failure.
 
 ---
 

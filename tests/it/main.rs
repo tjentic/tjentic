@@ -81,7 +81,7 @@ fn tj(root: &Path) -> Command {
 /// client's markers, so `command` runs as from a plain shell and never touches the developer's
 /// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
 /// `root/claude` and Codex's `root/codex`.
-fn scratch(command: &mut Command, root: &Path) -> &mut Command {
+fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     for marker in Caller::MARKERS {
         command.env_remove(marker);
     }

@@ -140,7 +140,7 @@ impl Review {
         // the item service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
             Ok(store) => (
-                self.backlog(
+                Self::backlog(
                     checkout.repository(),
                     &pull,
                     credential,
@@ -249,7 +249,6 @@ impl Review {
     /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
     /// pull request that repairs the selection can be reviewed and pass.
     fn backlog(
-        &self,
         repository: &Worktree,
         pull: &Pull,
         credential: azure::Credential,

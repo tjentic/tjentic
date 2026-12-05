@@ -12,7 +12,6 @@ use diesel::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Barrier,
     thread,
     time::{Duration, Instant},

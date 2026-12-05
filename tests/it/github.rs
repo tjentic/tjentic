@@ -1,9 +1,7 @@
 //! `tj item` against a GitHub CLI stand-in, as TJ's CLI and injected tools run it.
 
 use std::{
-    env,
-    ffi::OsString,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,

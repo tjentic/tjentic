@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{RunQueryDsl, sql_query};

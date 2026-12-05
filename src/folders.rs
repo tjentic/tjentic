@@ -245,8 +245,8 @@ mod tests {
         }
     }
 
-    fn path(text: &str) -> Result<&Path, UnknownError> {
-        Ok(Path::new(text))
+    fn path(text: &str) -> &Path {
+        Path::new(text)
     }
 
     #[cfg(unix)]
@@ -264,11 +264,11 @@ mod tests {
             "/home/me",
         )
         .folders();
-        assert_eq!(set.state(), path("/state/tjentic"));
-        assert_eq!(set.config(), path("/config/tjentic"));
-        assert_eq!(set.cache(), path("/cache/tjentic"));
-        assert_eq!(set.claude(), path("/claude"));
-        assert_eq!(set.codex(), path("/codex"));
+        assert_eq!(set.state(), Ok(path("/state/tjentic")));
+        assert_eq!(set.config(), Ok(path("/config/tjentic")));
+        assert_eq!(set.cache(), Ok(path("/cache/tjentic")));
+        assert_eq!(set.claude(), Ok(path("/claude")));
+        assert_eq!(set.codex(), Ok(path("/codex")));
         // Relative or empty variables count as unset.
         let unset = environment(
             false,
@@ -281,11 +281,11 @@ mod tests {
             "/home/me",
         )
         .folders();
-        assert_eq!(unset.state(), path("/home/me/.local/state/tjentic"));
-        assert_eq!(unset.config(), path("/home/me/.config/tjentic"));
-        assert_eq!(unset.cache(), path("/home/me/.cache/tjentic"));
-        assert_eq!(unset.claude(), path("/home/me/.claude"));
-        assert_eq!(unset.codex(), path("/home/me/.codex"));
+        assert_eq!(unset.state(), Ok(path("/home/me/.local/state/tjentic")));
+        assert_eq!(unset.config(), Ok(path("/home/me/.config/tjentic")));
+        assert_eq!(unset.cache(), Ok(path("/home/me/.cache/tjentic")));
+        assert_eq!(unset.claude(), Ok(path("/home/me/.claude")));
+        assert_eq!(unset.codex(), Ok(path("/home/me/.codex")));
         let tilde = environment(
             false,
             &[
@@ -295,8 +295,8 @@ mod tests {
             "/home/me",
         )
         .folders();
-        assert_eq!(tilde.claude(), path("/home/me/profiles/work"));
-        assert_eq!(tilde.codex(), path("/home/me/profiles/codex"));
+        assert_eq!(tilde.claude(), Ok(path("/home/me/profiles/work")));
+        assert_eq!(tilde.codex(), Ok(path("/home/me/profiles/codex")));
         let relative = environment(false, &[("CLAUDE_CONFIG_DIR", "work")], "/home/me").folders();
         assert_eq!(
             relative.claude(),
@@ -313,16 +313,16 @@ mod tests {
             r"C:\Users\me",
         )
         .folders();
-        assert_eq!(set.state(), path(r"C:\Local\tjentic"));
-        assert_eq!(set.config(), path(r"C:\Roaming\tjentic"));
-        assert_eq!(set.cache(), path(r"C:\Local\tjentic\cache"));
-        assert_eq!(set.codex(), path(r"C:\Users\me\.codex"));
+        assert_eq!(set.state(), Ok(path(r"C:\Local\tjentic")));
+        assert_eq!(set.config(), Ok(path(r"C:\Roaming\tjentic")));
+        assert_eq!(set.cache(), Ok(path(r"C:\Local\tjentic\cache")));
+        assert_eq!(set.codex(), Ok(path(r"C:\Users\me\.codex")));
         let unset = environment(true, &[], r"C:\Users\me").folders();
-        assert_eq!(unset.state(), path(r"C:\Users\me\AppData\Local\tjentic"));
-        assert_eq!(unset.config(), path(r"C:\Users\me\AppData\Roaming\tjentic"));
+        assert_eq!(unset.state(), Ok(path(r"C:\Users\me\AppData\Local\tjentic")));
+        assert_eq!(unset.config(), Ok(path(r"C:\Users\me\AppData\Roaming\tjentic")));
         assert_eq!(
             unset.cache(),
-            path(r"C:\Users\me\AppData\Local\tjentic\cache")
+            Ok(path(r"C:\Users\me\AppData\Local\tjentic\cache"))
         );
     }
 

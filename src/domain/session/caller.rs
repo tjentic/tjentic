@@ -130,8 +130,8 @@ mod tests {
         )
     }
 
-    fn handle(client: Client) -> Option<Handle> {
-        Some(Handle::new(client, Uuid::parse_str(ID).unwrap()))
+    fn handle(client: Client) -> Handle {
+        Handle::new(client, Uuid::parse_str(ID).unwrap())
     }
 
     #[test]
@@ -154,7 +154,7 @@ mod tests {
             let claude = caller(markers).unwrap();
 
             assert_eq!(claude.client(), Some(Client::Claude));
-            assert_eq!(claude.conversation(), handle(Client::Claude));
+            assert_eq!(claude.conversation(), Some(handle(Client::Claude)));
         }
     }
 
@@ -171,7 +171,7 @@ mod tests {
         let codex = caller(&[("CODEX_THREAD_ID", ID)]).unwrap();
 
         assert_eq!(codex.client(), Some(Client::Codex));
-        assert_eq!(codex.conversation(), handle(Client::Codex));
+        assert_eq!(codex.conversation(), Some(handle(Client::Codex)));
     }
 
     #[test]

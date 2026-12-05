@@ -45,7 +45,7 @@ impl<'a> Profiles<'a> {
 
     /// Codex's app server, or `None` when no `codex` is on PATH. It inherits `CODEX_HOME`, so it
     /// reads the profile `main` resolved.
-    pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
+    pub(crate) fn codex() -> Result<Option<AppServer>> {
         match AppServer::start(&[OsString::from("codex")], env!("CARGO_PKG_VERSION")) {
             Ok(server) => Ok(Some(server)),
             // The caller says what it does without Codex's history.
@@ -60,7 +60,7 @@ impl<'a> Profiles<'a> {
     fn find(&self, handle: Handle) -> Result<Option<Conversation>> {
         Ok(match handle.client() {
             Client::Claude => self.claude()?.find(handle.native_id())?,
-            Client::Codex => match self.codex()? {
+            Client::Codex => match Self::codex()? {
                 Some(mut server) => server.find(handle.native_id())?,
                 None => bail!(
                     "Codex is required to find Codex session {}",

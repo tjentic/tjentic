@@ -290,7 +290,7 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 
 /// `tj watch --once` for the trial's Claude session, whose profile is the trial's folder, run
 /// with `arguments` and `markers`.
-fn claude_watch(trial: &Trial, arguments: &[&str], markers: &[(&str, &str)]) {
+fn claude_watch(trial: &mut Trial, arguments: &[&str], markers: &[(&str, &str)]) {
     let root = trial.root.path();
     // Into files, not pipes: on Windows the runtime this starts inherits them, and a pipe
     // would stay open while it lives (#391).
@@ -315,17 +315,17 @@ fn claude_watch(trial: &Trial, arguments: &[&str], markers: &[(&str, &str)]) {
 
 #[test]
 fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
-    let trial = Trial::new("claude");
+    let mut trial = Trial::new("claude");
 
-    claude_watch(&trial, &["--host", "claude", "--thread", THREAD], &[]);
+    claude_watch(&mut trial, &["--host", "claude", "--thread", THREAD], &[]);
 }
 
 #[test]
 fn claude_watch_from_the_session_itself_watches_that_session() {
-    let trial = Trial::new("claude");
+    let mut trial = Trial::new("claude");
 
     claude_watch(
-        &trial,
+        &mut trial,
         &[],
         &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)],
     );

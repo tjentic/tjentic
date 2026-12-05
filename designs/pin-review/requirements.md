@@ -21,6 +21,33 @@
 - Renovate merges its pin pull requests through a ruleset bypass, only on a later run after CI passes. Each new pin rebases the pull request and restarts CI first. [marketplace#25](https://github.com/tjentic/marketplace/pull/25) opened at 01:02 on 4 Dec 2026, was rebased 6 times and merged at 23:05, only after a manual retry.
 - The bypass is for the Renovate app, not a diff: every Renovate pull request may skip the review.
 
+How marketplace#25 waited, in order:
+
+```mermaid
+sequenceDiagram
+    participant Pub as A publisher
+    participant Ren as Renovate
+    participant PR as Pin pull request
+    participant CI as CI
+    Pub->>Ren: 1 merges a change
+    Ren->>PR: 2 moves the pin
+    PR->>CI: 3 starts the checks
+    Pub->>Ren: 4 merges another change
+    Ren->>PR: 5 moves the pin again
+    PR->>CI: 6 restarts the checks
+    Note over Ren,CI: 4 to 6 repeated 6 times on 4 Dec 2026
+    CI-->>PR: 7 checks pass
+    Ren->>PR: 8 merges on its next run, through the bypass
+```
+
+| # | What happens |
+| --- | --- |
+| 1, 4 | A publisher such as dev-standards merges to `main` |
+| 2, 5 | Renovate rebases the pin pull request onto the new commit |
+| 3, 6 | The new head starts CI again; `review` never gets a status |
+| 7 | CI passes on the latest head |
+| 8 | Renovate merges only on a run after 7, skipping `review` through its bypass; on 4 Dec that run came only after a manual retry |
+
 It is for Tommy, whose sessions get a publisher's merge only once its pin merges; every public tjentic repository with Renovate's pin group; and TJ's own pin pull requests, once TJ opens them ([#55](https://github.com/tjentic/tjentic/issues/55)).
 
 ---

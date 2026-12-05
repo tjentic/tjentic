@@ -45,7 +45,7 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{Binding, Store},
+    sqlite::{Store, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;

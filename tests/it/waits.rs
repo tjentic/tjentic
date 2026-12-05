@@ -13,7 +13,10 @@ use tj::{
         owner::Owner,
         wait::{Candidate, ItemName, Wait},
     },
-    sqlite::{BindError, Binding, SaveOutcome, Store},
+    sqlite::{
+        Store,
+        waits::{BindError, Binding, SaveOutcome},
+    },
     worktree::Worktree,
 };
 use uuid::Uuid;

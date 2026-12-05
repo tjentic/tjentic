@@ -43,7 +43,7 @@ use tj::{
     },
     project::selection::Checkout,
     revisions::Tree,
-    sqlite::{Claim, Store, worker::Worker},
+    sqlite::{Store, waits::Claim, worker::Worker},
     worktree::Worktree,
 };
 

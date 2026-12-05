@@ -58,6 +58,8 @@ def private_state(
         "UV_TOOL_BIN_DIR",
     ):
         monkeypatch.setenv(name, str(root / name.lower()))
+    # A session start opens the dashboard's tab in the Kitty this names.
+    monkeypatch.delenv("KITTY_LISTEN_ON", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(root / "codex"))
     run = root / "run"

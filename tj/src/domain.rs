@@ -22,6 +22,8 @@ pub mod session;
 /// Short lowercase names shared by providers, roles and reasons.
 pub mod slug;
 pub mod standards;
+/// What each open agent tab is doing and what it needs from the developer.
+pub mod status;
 /// Provider-scoped tracker work item references.
 pub mod tracker;
 /// Decisions made while observing one accepted candidate.

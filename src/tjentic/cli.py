@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from tjentic import folders, review, standards
+from tjentic import dashboard, folders, review, standards
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
@@ -179,6 +179,7 @@ def main(
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
     review.add_command(commands)
+    dashboard.add_command(commands)
     recovery = commands.add_parser(
         "recover",
         help="find a saved Claude or Codex conversation or resume its exact session",
@@ -355,6 +356,8 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
+        if args.command == "dashboard":
+            return dashboard.run(args)
         if args.command == "review":
             workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
             return review.run(
@@ -384,6 +387,7 @@ def main(
             )
             if owner is None:
                 watch.ensure()
+                dashboard.ensure(os.environ)
             else:
                 # A watch waits for notices that only a runtime sends, so it can't go on
                 # without one.

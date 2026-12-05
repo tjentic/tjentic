@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from tjentic import folders, standards
+from tjentic import dashboard, folders, standards
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
@@ -80,6 +80,7 @@ def run(
                 folders.config(environment),
             )
             watch.ensure()
+            dashboard.ensure(environment)
             with lease(watch, receiver, env, directory=directory, title=title) as held:
                 standards.verify(provider, held.directory, env)
                 submitted = prompt.visible()

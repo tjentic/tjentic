@@ -1,3 +1,4 @@
+mod dashboard;
 mod items;
 mod lanes;
 mod recover;
@@ -115,6 +116,11 @@ enum Action {
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
+    /// Show every agent tab: what it's doing, its pull requests and what it needs from you.
+    ///
+    /// Opens the dashboard as the first tab of this Kitty window, or switches to it when it is
+    /// open. Outside Kitty, or with --here, it draws in this terminal.
+    Dashboard(dashboard::Dashboard),
     /// Review a pull request's head and set its review status.
     ///
     /// Review the whole pull request, from its merge base to its head, in a new detached
@@ -558,6 +564,7 @@ pub(crate) fn run() -> Result<ExitCode> {
         Action::Review(review) => Ok(review.run(args.state.as_deref(), credential())),
         Action::Worktree { directory } => describe(&directory).map(done),
         Action::Lanes => lanes::run().map(done),
+        Action::Dashboard(dashboard) => dashboard.run().map(done),
         Action::Selection(selection) => selection.run().map(done),
         Action::Report => report::run(&state()?).map(done),
         Action::Recover(recover) => {

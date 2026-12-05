@@ -52,8 +52,7 @@ const LAST_INTERVAL: Duration = Duration::from_mins(2);
 /// How long the poller waits for the starting session's request before its first round.
 const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
-/// `tj`'s arguments. Every command finds TJ's folders and the clients' profiles itself, from the
-/// environment, and learns which client and conversation runs it from `Caller`.
+// `tj`'s arguments: no doc comment, which clap would show as `tj --help`'s description.
 #[derive(Parser)]
 #[command(name = "tj", version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TJ_COMMIT")))]
 pub(crate) struct Cli {

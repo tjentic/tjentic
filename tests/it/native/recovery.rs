@@ -54,8 +54,10 @@ fn finds_a_conversation_by_its_id(client: Client) {
         shown
             .lines()
             .find_map(|line| line.trim().strip_prefix(name))
-            .map(str::trim)
-            .unwrap_or_else(|| panic!("tj sessions show has no {name}: {shown}"))
+            .map_or_else(
+                || panic!("tj sessions show has no {name}: {shown}"),
+                str::trim,
+            )
     };
     assert_eq!(row("session"), session);
     assert!(same_folder(row("folder").as_ref(), &project), "{shown}");

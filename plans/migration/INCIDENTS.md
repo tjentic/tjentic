@@ -11,7 +11,7 @@
 ### In 30 seconds
 
 - TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([vision principles](../../VISION.md#3-principles)).
-- 48 incidents. 17 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 7 are [prevented now](#3-prevented-now).
+- 49 incidents. 18 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 7 are [prevented now](#3-prevented-now).
 - Today's: a principle was recorded as a decision Tommy didn't make (G1), the hooks went before their replacement (G2), so no session has loaded conventions since 30 Nov (P1).
 - Most prevention waits for the Rust-only switch and core steps 3 to 9.
 - A new failure gets a row here and an acceptance case in the step that prevents it.

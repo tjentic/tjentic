@@ -132,6 +132,15 @@ fn settings(root: &Path) -> PathBuf {
     root.join("config").join("tjentic")
 }
 
+/// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
+fn cache(root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        state(root).join("cache")
+    } else {
+        root.join("cache").join("tjentic")
+    }
+}
+
 /// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
 fn tokio() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()

@@ -92,7 +92,8 @@ Full. The Rust core's item types and TJ's store schema change, which this reposi
 
 ## 8. Links
 
-- [Vision](../../VISION.md): standards hold conventions and tasks, and TJ holds the harness; standards are optional; a repository names the procedure TJ applies.
+- [Vision](../../VISION.md): standards hold conventions and tasks, and TJ holds the harness; standards are optional; a repository names the procedure TJ applies; TJ works in any repository that uses it (5 Dec 2026).
+- [The Rust-only design](../rust-only/design.md), on whose `tj` this is built, and the [configuration convention](https://github.com/tjentic/dev-standards/blob/main/plugins/dev/skills/conventions/configuration/SKILL.md) its settings follow.
 - [The review gate](../review-gate/design.md), whose filing of findings is a consumer.
 - [Creating items today](../../docs/items/README.md).
 

@@ -16,7 +16,7 @@ const PACKAGING: [&str; 5] = [
     "requirements.txt",
 ];
 /// Text that installs or runs Python or uv, or names Python's launcher.
-const RUNS_PYTHON: [&str; 16] = [
+const RUNS_PYTHON: &[&str] = &[
     "setup-python",
     "shell: python",
     "#!/usr/bin/env python",

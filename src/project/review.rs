@@ -238,8 +238,8 @@ mod tests {
         }
     }
 
-    fn skill(text: &str) -> Option<Skill> {
-        Some(Skill::parse(text).unwrap())
+    fn skill(text: &str) -> Skill {
+        Skill::parse(text).unwrap()
     }
 
     #[test]
@@ -254,16 +254,16 @@ mod tests {
         assert_eq!(
             settings.procedures,
             Procedures::new(
-                skill("dev:review"),
+                Some(skill("dev:review")),
                 None,
-                skill("documentation:review"),
+                Some(skill("documentation:review")),
                 None
             )
         );
         assert_eq!(settings.critical, CriticalPaths::parse(["src/**"]).unwrap());
         assert_eq!(
             settings.procedures.of(Subject::CriticalCode),
-            skill("dev:review").as_ref()
+            Some(&skill("dev:review"))
         );
     }
 

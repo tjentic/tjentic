@@ -812,10 +812,11 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .iter()
             .map(|identity| ((*identity).to_owned(), Value::Bool(true)))
             .collect();
-        let codex: String = identities
+        let codex = identities
             .iter()
             .map(|identity| format!("[plugins.\"{identity}\"]\nenabled = true\n"))
-            .collect();
+            .collect::<Vec<_>>()
+            .concat();
         (json!({"enabledPlugins": claude}).to_string(), codex)
     };
     let (claude, codex) = enable(&["dev@tjentic"]);

@@ -144,7 +144,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 ## Current limits
 
 - `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `tj`'s built-in lanes and its `lanes.toml`, and plugin selection from the Python `plugins` module.
-- Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. The Python `tj` composes the same text itself and puts it in each Claude session's system prompt at launch and resume ([what a session loads](../project-standards/README.md#what-a-session-loads)). A Codex session gets no convention text, only the plugins Codex loads, and `tj` says so when it opens one.
+- Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. The Python `tj` composes the same text itself and puts it in each Claude session's system prompt at launch and resume ([what a session loads](../project-standards/README.md#what-a-session-loads)). Claude's own subagents don't get it. A Codex session gets no convention text, only the plugins Codex loads, and `tj` says so when it opens one.
 - Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once. Review notices go through the listener's own outbox, not `messages`.
 - The runtime's poll of pull-request waits and its Codex notices block, on a thread of their own.

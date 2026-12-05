@@ -27,6 +27,7 @@ DISALLOW_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
 # Only `tj review` sets a pull request's `review` status. A guardrail, not a lock: the
 # shell holds your gh login, and only TJ's own GitHub App will close that.
 DISALLOW_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
+CONVENTIONS_FLAG = "--append-system-prompt-file="
 
 
 class Model(StrEnum):
@@ -61,8 +62,12 @@ def arguments(
         HANDOFF_HINT,
         # A selection can pass the 128 KiB limit on one argument. Claude takes this
         # beside the hint above: CI's native recovery job requires both in a request.
-        *([f"--append-system-prompt-file={conventions}"] if conventions else []),
+        *conventions_arguments(conventions),
     ]
+
+
+def conventions_arguments(conventions: Path | None) -> list[str]:
+    return [f"{CONVENTIONS_FLAG}{conventions}"] if conventions else []
 
 
 def conventions_file(directory: Path, environment: Mapping[str, str]) -> Path | None:

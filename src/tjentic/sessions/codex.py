@@ -33,10 +33,10 @@ _NO_CONVENTIONS = (
 )
 
 
-async def _check_selection(directory: Path, environment: Mapping[str, str]) -> None:
+def check_selection(directory: Path, environment: Mapping[str, str]) -> None:
     """Check the plugins a Codex session in `directory` loads before opening it, and
     say that it gets none of their conventions."""
-    if await asyncio.to_thread(standards.verified, Host.CODEX, directory, environment):
+    if standards.verified(Host.CODEX, directory, environment):
         print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
 
 
@@ -250,7 +250,7 @@ class Codex:
     async def create(
         self, directory: Path, model: Model | str, *, effort: str
     ) -> OpenedSession:
-        await _check_selection(directory, self.environment)
+        await asyncio.to_thread(check_selection, directory, self.environment)
         settings = ModelSettings(await self._model(model), effort)
         result = await self.request(
             "thread/start",
@@ -337,7 +337,7 @@ class Codex:
             raise TjenticError(
                 f"Codex session {identity} has a different or missing directory."
             )
-        await _check_selection(directory, self.environment)
+        await asyncio.to_thread(check_selection, directory, self.environment)
         result = await self.request(
             "thread/resume",
             {"threadId": str(identity), "cwd": str(directory), "excludeTurns": True},
@@ -514,7 +514,7 @@ async def terminal(
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:
-                await _check_selection(directory, environment)
+                await asyncio.to_thread(check_selection, directory, environment)
                 response = await codex.request("config/read", {"cwd": str(directory)})
                 config = response.get("config")
                 if not isinstance(config, dict):

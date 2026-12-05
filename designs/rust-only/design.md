@@ -12,7 +12,7 @@
 
 ### In 30 seconds
 
-- **One branch, fourteen stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built.
+- **One branch, fourteen stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built, with [one exception](#10-change-log) for #435.
 - **Rust has its own database and folders.** It never opens Python's. Your Python data stays where it is, untouched, for a rollback.
 - **Every command starts the same way.** `main` works out once which client and conversation is calling. The command then runs that client's side through core's `Driver` port. Every session loads exactly the pinned plugins, from TJ's own copies, or refuses to start and names the plugin.
 - **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it.
@@ -285,6 +285,8 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 Core step 8's "Standards discovery" case applies: the first request's instructions hold each selected publisher's conventions ([starting a session](#23-starting-a-session)). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
 
+Stages 5a and 6a also take the [conventions at session start](../../plans/migration/PLAN.md#conventions-at-session-start) cases ([#435](https://github.com/tjentic/tjentic/issues/435)).
+
 ---
 
 ## 6. Delivery
@@ -405,6 +407,7 @@ Stage 10's pull request writes the exact steps for both.
 - [ ] **3. Release binaries** for faster updates. (owner: Tommy, after the switch)
 - [ ] **4. Codex loading:** does Codex 0.172.0 load TJ's copies through an inline `-c marketplaces={…}` under TJ's own marketplace name, from what source, and only the generation TJ names? Does it take a folder's trust and a hook's trust through `-c`, and developer instructions from a file? If not, the fallback is that TJ checks Codex's own installed copy against the pin and refuses on a difference. (owner: stage 5b's spike; Tommy picks the fallback)
 - [ ] **5. The docs check:** documentation-standards has no action for it. If it has none by stage 7, does TJ wait for one or drop the check until it exists? (owner: Tommy, at stage 7)
+- [ ] **6. A handoff into another repository:** how does a handoff name the repository it changes ([#435](https://github.com/tjentic/tjentic/issues/435))? (owner: stage 6a)
 
 ---
 

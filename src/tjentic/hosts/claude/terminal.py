@@ -41,6 +41,21 @@ async def name_opened_tab(
     """Nothing to do: Claude takes its name from its launch arguments."""
 
 
+def check_recipient(
+    command: Sequence[str], directory: Path, environment: Mapping[str, str]
+) -> None:
+    """The sender wrote the conventions file, so the plugins can have moved since."""
+    expected = claude.conventions_arguments(
+        claude.conventions_file(directory, environment)
+    )
+    passed = [arg for arg in command if arg.startswith(claude.CONVENTIONS_FLAG)]
+    if passed != expected:
+        raise TjenticError(
+            "The selected conventions changed after this handoff was sent. Retry "
+            "the handoff from the sender."
+        )
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,

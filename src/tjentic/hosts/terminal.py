@@ -42,6 +42,15 @@ class Terminal(Protocol):
         """Name an existing recipient as its tab, if its launch arguments can't."""
         ...
 
+    def check_recipient(
+        self,
+        command: Sequence[str],
+        directory: Path,
+        environment: Mapping[str, str],
+    ) -> None:
+        """Check, in the recipient's tab, that `command` may still open its session."""
+        ...
+
     async def recipient(
         self,
         command: Sequence[str],

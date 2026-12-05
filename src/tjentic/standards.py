@@ -108,7 +108,10 @@ def conventions(
 ) -> Conventions:
     """The conventions of each plugin selected for `directory`, read from the installs
     `verified` checks. A plugin loaded only as another's dependency adds none."""
-    installs = verified(host, directory, environment)
+    return _collect(verified(host, directory, environment))
+
+
+def _collect(installs: Mapping[str, Installation]) -> Conventions:
     return Conventions.collect(
         chain.from_iterable(
             install.conventions(identity.partition("@")[0])
@@ -156,5 +159,10 @@ def run(
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False
         )
-        adapter.check_startup(catalog, directory.resolve(), plugins, environment)
+        installs = adapter.check_startup(
+            catalog, directory.resolve(), plugins, environment
+        )
+        if host is Host.CLAUDE:
+            # A launch also puts these together, and can refuse them.
+            _collect(installs)
         print(f"Verified {len(plugins)} {host} contributor plugins for {directory}.")

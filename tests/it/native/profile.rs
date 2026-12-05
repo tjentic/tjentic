@@ -29,9 +29,22 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a run waits for the output still in its pipes once its command has ended.
 const GRACE: Duration = Duration::from_secs(10);
 
-/// The prefixes of the variables a parent session or the developer's own setup may have set for
-/// a client or for TJ, which a scratch user starts without.
-const INHERITED: [&str; 5] = ["ANTHROPIC_", "CLAUDE", "CODEX_", "OPENAI_", "TJ_"];
+/// The prefixes of the variables a parent session, a Git hook or the developer's own setup may
+/// have set, which a scratch user starts without: a client's or TJ's; Git's, such as `GIT_DIR`,
+/// which would point the scratch project at another repository; and the trackers' credentials,
+/// GitHub's and Azure DevOps' tokens, as TJ's own reviews drop them.
+const INHERITED: [&str; 10] = [
+    "ANTHROPIC_",
+    "CLAUDE",
+    "CODEX_",
+    "OPENAI_",
+    "TJ_",
+    "GIT_",
+    "GH_",
+    "GITHUB_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AZURE_DEVOPS_",
+];
 
 pub(super) struct Profile {
     root: TempDir,

@@ -43,7 +43,8 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let root = TempDir::new().unwrap();
-        fs::create_dir(root.path().join("state")).unwrap();
+        // As `$XDG_STATE_HOME/tjentic`, so a runtime the tests start finds it from the variable.
+        fs::create_dir_all(root.path().join("state/tjentic")).unwrap();
         fs::create_dir(root.path().join("codex")).unwrap();
         let github = GitHub::start();
         github.marketplace(FIRST, &[("rust", RUST)]);
@@ -61,7 +62,7 @@ impl Rig {
     }
 
     fn state(&self) -> PathBuf {
-        fs::canonicalize(self.root.path().join("state")).unwrap()
+        fs::canonicalize(self.root.path().join("state/tjentic")).unwrap()
     }
 
     fn codex(&self) -> PathBuf {
@@ -580,20 +581,15 @@ mod runtime {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nXDG_RUNTIME_DIR='{}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\nXDG_RUNTIME_DIR='{}' XDG_STATE_HOME='{}' exec '{}' \"$@\"\n",
                 run.display(),
+                state.parent().unwrap().display(),
                 env!("CARGO_BIN_EXE_tj")
             ),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-        let arguments: Vec<OsString> = vec![
-            "--state".into(),
-            state.clone().into(),
-            "runtime".into(),
-            "--grace".into(),
-            "30".into(),
-        ];
+        let arguments: Vec<OsString> = vec!["runtime".into(), "--grace".into(), "30".into()];
         Connector::new(endpoint, script, arguments, state)
     }
 

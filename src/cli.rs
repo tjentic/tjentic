@@ -6,6 +6,7 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod update;
 
 use crate::hosts::{
     Transport,
@@ -22,6 +23,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
@@ -47,6 +49,7 @@ const LAST_INTERVAL: Duration = Duration::from_mins(2);
 const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TJ_COMMIT")))]
 struct Cli {
     /// TJ's state folder, holding its store [default: `$XDG_STATE_HOME/tjentic`, or
     /// `%LOCALAPPDATA%\tjentic` on Windows]
@@ -600,7 +603,17 @@ pub(crate) fn run() -> Result<ExitCode> {
     };
     let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Review(review) => Ok(review.run(state().ok().as_deref(), credential())),
+        Action::Review(review) => {
+            let state = state().ok();
+            // A refusal is a review that didn't finish.
+            let refused = ExitCode::from(tj::domain::review::Status::Error.exit_code());
+            if let ControlFlow::Break(code) =
+                update::require_current(state.as_deref(), "tj review", refused)
+            {
+                return Ok(code);
+            }
+            Ok(review.run(state.as_deref(), credential()))
+        }
         Action::Worktree { directory } => describe(&directory).map(done),
         Action::Lanes => lanes::run().map(done),
         Action::Selection(selection) => selection.run().map(done),

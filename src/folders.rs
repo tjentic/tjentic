@@ -22,6 +22,14 @@ pub fn config() -> Option<PathBuf> {
     Environment::current().config()
 }
 
+/// TJ's cache folder, for disposable data such as its builds: `$XDG_CACHE_HOME/tjentic`, or
+/// `~/.cache/tjentic` when that is unset, and `%LOCALAPPDATA%\tjentic\cache` on Windows. `None` when no
+/// absolute home folder is known.
+#[must_use]
+pub fn cache() -> Option<PathBuf> {
+    Environment::current().cache()
+}
+
 /// Claude Code's profile: `$CLAUDE_CONFIG_DIR`, or `~/.claude`. `None` when no absolute home
 /// folder is known.
 #[must_use]
@@ -68,6 +76,17 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                 .or_else(|| Some(self.home()?.join(".config")))
         };
         Some(base?.join("tjentic"))
+    }
+
+    fn cache(&self) -> Option<PathBuf> {
+        if self.windows {
+            Some(self.state()?.join("cache"))
+        } else {
+            let base = self
+                .folder("XDG_CACHE_HOME")
+                .or_else(|| Some(self.home()?.join(".cache")));
+            Some(base?.join("tjentic"))
+        }
     }
 
     /// Claude Code takes `CLAUDE_CONFIG_DIR` as given, so a relative one is resolved against
@@ -147,12 +166,14 @@ mod tests {
             &[
                 ("XDG_STATE_HOME", "/state"),
                 ("XDG_CONFIG_HOME", "/config"),
+                ("XDG_CACHE_HOME", "/cache"),
                 ("CLAUDE_CONFIG_DIR", "/claude"),
             ],
             "/home/me",
         );
         assert_eq!(set.state(), Some(PathBuf::from("/state/tjentic")));
         assert_eq!(set.config(), Some(PathBuf::from("/config/tjentic")));
+        assert_eq!(set.cache(), Some(PathBuf::from("/cache/tjentic")));
         assert_eq!(set.claude(), Some(PathBuf::from("/claude")));
         // Relative or empty variables count as unset.
         let unset = environment(
@@ -167,6 +188,10 @@ mod tests {
         assert_eq!(
             unset.config(),
             Some(PathBuf::from("/home/me/.config/tjentic"))
+        );
+        assert_eq!(
+            unset.cache(),
+            Some(PathBuf::from("/home/me/.cache/tjentic"))
         );
         assert_eq!(unset.claude(), Some(PathBuf::from("/home/me/.claude")));
         let tilde = environment(
@@ -195,6 +220,7 @@ mod tests {
         );
         assert_eq!(set.state(), Some(PathBuf::from(r"C:\Local\tjentic")));
         assert_eq!(set.config(), Some(PathBuf::from(r"C:\Roaming\tjentic")));
+        assert_eq!(set.cache(), Some(PathBuf::from(r"C:\Local\tjentic\cache")));
         let unset = environment(true, &[], r"C:\Users\me");
         assert_eq!(
             unset.state(),
@@ -211,6 +237,7 @@ mod tests {
         let relative = environment(cfg!(windows), &[], "project");
         assert_eq!(relative.state(), None);
         assert_eq!(relative.config(), None);
+        assert_eq!(relative.cache(), None);
         assert_eq!(relative.claude(), None);
     }
 

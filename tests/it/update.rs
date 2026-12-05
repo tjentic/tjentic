@@ -1,0 +1,497 @@
+//! The update check, through an installed copy of `tj`: Cargo's record beside it names a local
+//! repository it follows, and a stand-in `cargo` on `PATH` records each build and installs a
+//! stand-in new build, so no test builds, reaches the network or touches a real install.
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+use tempfile::TempDir;
+use url::Url;
+
+/// The command the tests gate: `tj review` runs the check before anything else.
+const REVIEW: [&str; 4] = [
+    "review",
+    "https://github.com/paper/widget/pull/17",
+    "--host",
+    "claude",
+];
+
+/// An install of `tj` in a scratch root, following `main` of a scratch repository, with
+/// scratch folders for everything `tj` reads.
+struct Install {
+    folder: TempDir,
+}
+
+impl Install {
+    /// An install built from `main`'s first commit, A, with `main` at `behind` more commits.
+    fn new(behind: usize) -> Self {
+        let install = Self {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        let origin = install.origin();
+        fs::create_dir_all(&origin).unwrap();
+        install.git(&["init", "--quiet", "--initial-branch=main"]);
+        fs::write(
+            origin.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.95.0\"\n",
+        )
+        .unwrap();
+        install.git(&["add", "."]);
+        install.git(&["commit", "--quiet", "-m", "A"]);
+        for _ in 0..behind {
+            install.git(&["commit", "--quiet", "--allow-empty", "-m", "next"]);
+        }
+        for folder in ["root/bin", "home", "cache", "state", "config", "bin"] {
+            fs::create_dir_all(install.path(folder)).unwrap();
+        }
+        let program = install.program();
+        fs::hard_link(env!("CARGO_BIN_EXE_tj"), &program)
+            .or_else(|_| fs::copy(env!("CARGO_BIN_EXE_tj"), &program).map(drop))
+            .unwrap();
+        let source = format!("git+{}?branch=main#{}", install.url(), install.first());
+        install.record(&source);
+        install
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn origin(&self) -> PathBuf {
+        self.path("origin")
+    }
+
+    fn url(&self) -> String {
+        Url::from_directory_path(self.origin()).unwrap().into()
+    }
+
+    fn program(&self) -> PathBuf {
+        self.path("root/bin")
+            .join(if cfg!(windows) { "tj.exe" } else { "tj" })
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(self.origin())
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Commit A, which the install was built from.
+    fn first(&self) -> String {
+        self.git(&["rev-list", "--max-parents=0", "main"])
+    }
+
+    /// The commit `main` names now.
+    #[cfg(unix)]
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "main"])
+    }
+
+    /// Write Cargo's record of `tj`, installed from the source ID `source`.
+    fn record(&self, source: &str) {
+        let record = serde_json::json!({
+            "installs": {
+                format!("tj 0.1.0 ({source})"): {
+                    "version_req": null,
+                    "bins": [self.program().file_name().unwrap().to_str().unwrap()],
+                    "features": [], "all_features": false, "no_default_features": false,
+                    "profile": "release",
+                }
+            }
+        });
+        fs::write(self.path("root/.crates2.json"), record.to_string()).unwrap();
+    }
+
+    /// Put a stand-in `name` first on `PATH`, a shell script with `body`.
+    #[cfg(unix)]
+    fn stand_in(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.path("bin").join(name);
+        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A stand-in `cargo` that records its arguments, folder and build folders, then sleeps
+    /// `pause` seconds and installs a stand-in `tj` at `main`'s commit, which records what it is
+    /// run with; and a `rustup` that records what it installs.
+    #[cfg(unix)]
+    fn builds(&self, pause: u32) {
+        let new = self.head();
+        let log = self.path("cargo.log");
+        let record = self.path("root/.crates2.json");
+        let first = self.first();
+        let started = self.path("started.log");
+        let program = self.program();
+        let program = program.display();
+        let log = log.display();
+        let record = record.display();
+        let started = started.display();
+        self.stand_in(
+            "cargo",
+            &format!(
+                "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"$PWD\" \"$TMPDIR\" \"$CARGO_TARGET_DIR\" \"$TJ_EXPECTED_COMMIT\" >> '{log}'\n\
+                 sleep {pause}\n\
+                 printf '#!/bin/sh\\nif [ \"$1\" = --version ]; then echo \"tj 0.1.0 {new}\"; exit 0; fi\\necho \"$*\" >> {started}\\nexit 7\\n' > '{program}.new'\n\
+                 chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
+                 sed 's/{first}/{new}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'"
+            ),
+        );
+        self.stand_in(
+            "rustup",
+            &format!("[ \"$1\" = --version ] && exit 0\necho \"rustup $*\" >> '{log}'"),
+        );
+    }
+
+    /// Run the installed `tj` with `arguments`, in scratch folders, with the stand-ins first
+    /// on `PATH`, and with the variables `extra`.
+    fn run(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Output {
+        self.command(arguments, extra).output().unwrap()
+    }
+
+    fn command(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Command {
+        let path = std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut command = Command::new(self.program());
+        command
+            .current_dir(self.folder.path())
+            .args(arguments)
+            .env("PATH", path)
+            .env("HOME", self.path("home"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("LOCALAPPDATA", self.path("state"))
+            .env("APPDATA", self.path("config"))
+            .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
+            .env("CODEX_HOME", self.path("home/.codex"));
+        for marker in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
+            command.env_remove(marker);
+        }
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        command
+    }
+
+    /// The lines the stand-in `cargo` and `rustup` recorded.
+    fn builds_run(&self) -> Vec<String> {
+        fs::read_to_string(self.path("cargo.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The commands the stand-in new build ran.
+    #[cfg(unix)]
+    fn started(&self) -> Vec<String> {
+        fs::read_to_string(self.path("started.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The state folder `tj` uses here.
+    #[cfg(unix)]
+    fn state(&self) -> PathBuf {
+        self.path("state/tjentic")
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
+    let install = Install::new(1);
+    install.builds(0);
+    let store = tj::sqlite::Store::open(&install.state()).unwrap();
+    drop(store);
+    let output = install.run(&REVIEW, &[]);
+
+    let build = install.path("cache/tjentic/build");
+    let (first, head) = (install.first(), install.head());
+    assert_eq!(
+        install.builds_run(),
+        [
+            "rustup toolchain install 1.95.0 --profile minimal".to_owned(),
+            format!(
+                "+1.95.0 install --locked --root {} --git {} --branch main tj|{}|{}|{}|{head}",
+                install.path("root").display(),
+                install.url(),
+                build.display(),
+                build.join("tmp").display(),
+                build.join("target").display(),
+            ),
+        ],
+        "{}",
+        stderr(&output)
+    );
+    // The new build ran the command, in this process's place, with its arguments.
+    assert_eq!(install.started(), [REVIEW.join(" ")]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains(&format!(
+            "this build ({}) is behind main at {} ({}). Updating before tj review starts",
+            &first[..7],
+            install.url(),
+            &head[..7]
+        )),
+        "{said}"
+    );
+    assert!(said.contains(&format!("updated to {}. Starting tj review.", &head[..7])));
+    let copies: Vec<String> = fs::read_dir(install.state())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(&format!(".{}.bak", &first[..12])))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_current_build_goes_on_without_building() {
+    let install = Install::new(0);
+    install.builds(0);
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+    assert_eq!(install.started(), Vec::<String>::new());
+    // The review itself goes on, and fails here for want of a clone.
+    assert!(
+        !stderr(&output).contains("Nothing started"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn an_unreachable_source_refuses_and_starts_nothing() {
+    let install = Install::new(1);
+    #[cfg(unix)]
+    install.builds(0);
+    let missing = Url::from_directory_path(install.path("missing")).unwrap();
+    install.record(&format!("git+{missing}?branch=main#{}", install.first()));
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
+    assert!(
+        said.starts_with(&format!(
+            "tj: can't tell whether this build ({}) is current: git ls-remote",
+            &install.first()[..7]
+        )),
+        "{said}"
+    );
+    assert!(said.contains("Check the network"), "{said}");
+    assert!(
+        said.ends_with("claude and codex still run on their own.\n"),
+        "{said}"
+    );
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_build_refuses_naming_the_pinned_install() {
+    let install = Install::new(1);
+    install.builds(0);
+    install.stand_in("cargo", "exit 101");
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
+    let (first, head) = (install.first(), install.head());
+    assert!(
+        said.contains(&format!(
+            "tj: the update from {} to {} failed, and {} is still installed: cargo exited with exit status: 101",
+            &first[..7],
+            &head[..7],
+            &first[..7]
+        )),
+        "{said}"
+    );
+    assert!(said.contains(&format!(
+        "keep this build with: cargo install --locked --root {} --git {} --rev {first} tj",
+        install.path("root").display(),
+        install.url()
+    )));
+    assert_eq!(install.started(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_installs_nothing_new_refuses() {
+    let install = Install::new(1);
+    install.builds(0);
+    install.stand_in("cargo", "exit 0");
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cargo finished, but tj is still at"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_in_a_session_tells_the_agent_to_report_it() {
+    let install = Install::new(1);
+    install.builds(0);
+    install.stand_in("cargo", "exit 101");
+    let output = install.run(&REVIEW, &[("CLAUDECODE", "1")]);
+
+    let said = stderr(&output);
+    assert!(said.ends_with("Report this to the user. Don't start claude or codex directly or reinstall tj to get round it.\n"), "{said}");
+    assert!(!said.contains("keep this build"), "{said}");
+    assert!(!said.contains("still run on their own"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_stops_the_update() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let install = Install::new(1);
+    install.builds(0);
+    drop(tj::sqlite::Store::open(&install.state()).unwrap());
+    fs::set_permissions(install.state(), fs::Permissions::from_mode(0o500)).unwrap();
+    let output = install.run(&REVIEW, &[]);
+    fs::set_permissions(install.state(), fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("can't copy TJ's store before updating"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn two_at_once_build_once() {
+    use std::process::Stdio;
+
+    let install = Install::new(1);
+    install.builds(2);
+    let first = install
+        .command(&REVIEW, &[])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A second state folder: the lock belongs to the install, not the state.
+    let second = install
+        .command(
+            &REVIEW,
+            &[("XDG_STATE_HOME", install.path("other").to_str().unwrap())],
+        )
+        .output()
+        .unwrap();
+    let first = first.wait_with_output().unwrap();
+
+    let cargo: Vec<String> = install
+        .builds_run()
+        .into_iter()
+        .filter(|line| !line.starts_with("rustup "))
+        .collect();
+    assert_eq!(cargo.len(), 1, "{cargo:?}");
+    assert_eq!(install.started().len(), 2);
+    for output in [first, second] {
+        assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    }
+}
+
+#[test]
+fn builds_that_follow_no_branch_start_with_a_notice() {
+    let install = Install::new(1);
+    install.record(&format!(
+        "git+{}?rev={}#{}",
+        install.url(),
+        &install.first()[..7],
+        install.first()
+    ));
+    let pinned = stderr(&install.run(&REVIEW, &[]));
+    install.record("path+file:///home/me/tjentic");
+    let folder = stderr(&install.run(&REVIEW, &[]));
+    fs::remove_file(install.path("root/.crates2.json")).unwrap();
+    let unrecorded = stderr(&install.run(&REVIEW, &[]));
+
+    assert!(
+        pinned.starts_with(&format!(
+            "tj: this build is pinned to {}, so it isn't updated.",
+            &install.first()[..7]
+        )),
+        "{pinned}"
+    );
+    assert!(
+        folder.starts_with(
+            "tj: this build was installed from file:///home/me/tjentic, so it isn't kept up to date."
+        ),
+        "{folder}"
+    );
+    assert!(!unrecorded.starts_with("tj: this build"), "{unrecorded}");
+    for said in [pinned, folder, unrecorded] {
+        assert!(!said.contains("Nothing started"), "{said}");
+    }
+}
+
+#[test]
+fn commands_that_start_no_session_never_check() {
+    let install = Install::new(1);
+    let missing = Url::from_directory_path(install.path("missing")).unwrap();
+    install.record(&format!("git+{missing}?branch=main#{}", install.first()));
+    let output = install.run(&["lanes"], &[]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_refuses_a_build_that_is_behind_with_the_command() {
+    let install = Install::new(1);
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
+    assert!(
+        said.contains("and Windows can't replace tj while it runs. Close every tj, then run: cargo install --locked --root"),
+        "{said}"
+    );
+    assert!(said.contains("--branch main tj"), "{said}");
+}
+
+#[test]
+fn version_names_the_commit_built_from() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let commit = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(commit.stdout).unwrap();
+    assert_eq!(printed, format!("tj 0.1.0 {}\n", commit.trim()));
+}

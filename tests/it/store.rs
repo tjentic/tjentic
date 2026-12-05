@@ -468,3 +468,58 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
             .unwrap();
     assert!(cleared);
 }
+
+#[test]
+fn an_update_keeps_the_three_newest_copies_and_never_a_resets_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let build = tj::domain::forge::Oid::parse(SHA).unwrap();
+    let at = |minute| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-12-05T01:{minute:02}:00Z"))
+            .unwrap()
+            .to_utc()
+    };
+    assert_eq!(
+        Store::keep_before_update(root.path(), &build, at(0)).unwrap(),
+        None
+    );
+    drop(Store::open(root.path()).unwrap());
+    sql(root.path())
+        .batch_execute("INSERT INTO reports(recorded_at, command, output, tj_version) VALUES('2026-12-05T01:00:00Z', 'tj', 'kept', '0')")
+        .unwrap();
+    let reset = root
+        .path()
+        .join("store.sqlite3.unversioned.20261205T000000.000000Z.bak");
+    fs::write(&reset, "a reset's copy").unwrap();
+
+    let mut kept = Vec::new();
+    for minute in 1..=4 {
+        kept.push(
+            Store::keep_before_update(root.path(), &build, at(minute))
+                .unwrap()
+                .unwrap(),
+        );
+    }
+
+    let newest = kept.last().unwrap().clone();
+    let mut expected = vec![reset];
+    expected.extend(kept.split_off(1));
+    expected.sort();
+    assert_eq!(copies(root.path()), expected);
+    assert!(
+        newest
+            .to_str()
+            .unwrap()
+            .ends_with("store.sqlite3.20261205T010400.000000Z.aaaaaaaaaaaa.bak"),
+        "{}",
+        newest.display()
+    );
+    let mut copy = read_only(&newest);
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT COUNT(*) FROM reports WHERE output = 'kept'"
+        ),
+        1
+    );
+    assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
+}

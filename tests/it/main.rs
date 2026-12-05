@@ -50,7 +50,9 @@ struct Reaper<'a>(&'a Path);
 
 impl Drop for Reaper<'_> {
     fn drop(&mut self) {
-        let mut system = System::new();
+        let Ok(mut system) = System::new() else {
+            return;
+        };
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,

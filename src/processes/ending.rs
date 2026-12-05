@@ -43,7 +43,7 @@ pub fn end(children: Vec<Child>) -> Result<Vec<Ended>, EndError> {
 impl Table {
     /// End `group`, which a session process that has since died started: as [`end`], checking
     /// first that its leader's ID isn't another process's. On Windows its job ended it when the
-    /// session process died, so it is gone.
+    /// session process died, so only a leader that somehow outlived it is killed, by its ID.
     pub fn end(&self, group: Group) -> Result<Ended, EndError> {
         imp::end_recorded(group, self)
     }
@@ -260,7 +260,31 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
     use super::{Child, EndError, Ended, Group, Table};
+    use crate::domain::session::{Standing, ports::Processes as _};
+
+    pub(super) fn end_recorded(group: Group, table: &Table) -> Result<Ended, EndError> {
+        if group.standing(table.started_at(group.leader())?) != Standing::Led {
+            return Ok(Ended::Gone);
+        }
+        let pid = Pid::from_u32(group.leader());
+        let mut system = System::new().map_err(|e| {
+            EndError::Table(crate::domain::session::ports::ProcessTableError(Box::new(
+                e,
+            )))
+        })?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(match system.process(pid) {
+            Some(process) if process.kill() => Ended::Killed,
+            _ => Ended::Gone,
+        })
+    }
 
     pub(super) fn end(children: Vec<Child>, _table: &Table) -> Result<Vec<Ended>, EndError> {
         let mut failure = None;
@@ -282,9 +306,5 @@ mod imp {
             let _ = child.try_wait();
         }
         failure.map_or(Ok(ended), Err)
-    }
-
-    pub(super) fn end_recorded(_group: Group, _table: &Table) -> Result<Ended, EndError> {
-        Ok(Ended::Gone)
     }
 }

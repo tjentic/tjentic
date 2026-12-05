@@ -136,6 +136,7 @@ impl Child {
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.exited.is_none() {
             self.exited = self.process.try_wait()?;
+            #[cfg(unix)]
             if self.exited.is_some() {
                 self.give_back();
             }
@@ -163,8 +164,8 @@ impl Child {
     }
 
     /// Take the terminal back, if it holds it. A failure leaves nothing more to try.
+    #[cfg(unix)]
     pub(super) fn give_back(&mut self) {
-        #[cfg(unix)]
         if let Some(terminal) = self.foreground.take() {
             let _ = terminal.take_back();
         }
@@ -181,6 +182,7 @@ impl Drop for Child {
             let _ = self.kill();
             let _ = self.process.wait();
         }
+        #[cfg(unix)]
         self.give_back();
     }
 }

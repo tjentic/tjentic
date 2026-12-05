@@ -1258,7 +1258,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 | Claude monitor plugin | `src/tjentic/watch/plugin/` | **Kept only while Claude's own screen is**, for notices ([Claude driver](#33-claude-driver)) |
 | Handoff and recipients | `src/tjentic/workflows/handoff.py`, `recipient.py` | **Rewritten** at cutover, with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11) |
 | Workflow runner and checks | `src/tjentic/workflows/runner.py`, `checks.py` | See [`tj workflow` at cutover](#7-open-questions) |
-| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Rewritten** in Rust as `tests/it/native` by the [Rust-only design](rust-only/design.md), under the same check names |
+| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Rewritten** in Rust as `tests/it/native` by the [Rust-only design](rust-only/design.md), under the same names with each system's suffix |
 
 ### 5.2 From TJ Agents
 
@@ -1322,7 +1322,7 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Nothing moved changed behaviour | Every existing Rust and Python test passes unchanged, and the native recovery and item-creation jobs pass | Existing |
-| Rulesets hold | A pull request without passing required checks cannot merge on any public `tjentic/*` repository, and TJ's merge check refuses the private ones | A script over GitHub's ruleset API, in CI |
+| Rulesets hold | A pull request without passing required checks cannot merge on any public `tjentic/*` repository, and TJ's merge check refuses the private ones | A case over GitHub's ruleset API, `tests/it/rulesets`, in CI |
 | One client pin | CI installs the versions in `clients.toml`, so Claude Code is no longer 2.1.296 in CI | CI |
 
 ### 6.2 Step 2: the shared foundation, in eight parts

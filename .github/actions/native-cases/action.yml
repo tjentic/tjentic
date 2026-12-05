@@ -12,7 +12,9 @@ runs:
     # Each step adds the folders it fills to this file, and the last step puts them first on PATH.
     - name: Install the clients clients.toml pins
       shell: bash
-      run: |
+      # npm installs exactly the versions clients.toml pins, the one place a client version is
+      # written, which the native jobs test.
+      run: | # zizmor: ignore[adhoc-packages]
         set -euo pipefail
         prefix="$RUNNER_TEMP/clients"
         specs=()
@@ -35,6 +37,10 @@ runs:
           # Windows finds a program only by its .exe name, as tj's own lookup does, not by npm's
           # .cmd shims, so the clients' own programs go on PATH.
           codex=$(find "$prefix/node_modules/@openai" -path '*/bin/codex.exe' | head -n 1)
+          if [[ -z $codex ]]; then
+            echo "::error file=.github/actions/native-cases/action.yml::npm installed no codex.exe under $prefix/node_modules/@openai"
+            exit 1
+          fi
           echo "$prefix/node_modules/@anthropic-ai/claude-code/bin" >> "$RUNNER_TEMP/native-path"
           dirname "$codex" >> "$RUNNER_TEMP/native-path"
         else

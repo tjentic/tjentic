@@ -538,13 +538,13 @@ fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_r
     rig.github.marketplace(SECOND, &[("rust", MOVED)]);
     let mut connection =
         SqliteConnection::establish(rig.state().join("store.sqlite3").to_str().unwrap()).unwrap();
-    for event in ["INSERT", "UPDATE"] {
-        sql_query(format!(
-            "CREATE TRIGGER refuse_{event} BEFORE {event} ON marketplace \
-             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"
-        ))
-        .execute(&mut connection)
-        .unwrap();
+    for trigger in [
+        "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplace \
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON marketplace \
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    ] {
+        sql_query(trigger).execute(&mut connection).unwrap();
     }
 
     let refused = rig.remote().read(&mut rig.store(), Utc::now()).unwrap_err();

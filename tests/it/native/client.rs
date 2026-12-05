@@ -9,7 +9,7 @@ use super::profile::{self, Profile};
 
 /// The variables the Codex launcher passes `tj mcp` beside `Folders::VARIABLES`, as the design's
 /// "TJ's tools" lists them: Codex passes a server only those it is told to.
-const CODEX_PASSES: [&str; 12] = [
+const CODEX_PASSES: [&str; 22] = [
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -22,6 +22,17 @@ const CODEX_PASSES: [&str; 12] = [
     "GITHUB_TOKEN",
     "AZURE_DEVOPS_EXT_PAT",
     "AZURE_CONFIG_DIR",
+    // A proxy or certificate authority that `gh` and the trackers' requests go through.
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
 #[derive(Clone, Copy, Debug)]

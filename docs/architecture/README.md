@@ -41,7 +41,7 @@ flowchart TB
 | 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
 | 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice stays pending until TJ checks a thread before waking it, which stage 6b builds. |
 | 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
-| 8 | A Claude or Codex session starts `tj mcp` as its `tj` MCP server. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. |
+| 8 | A Claude or Codex session can start `tj mcp` as its `tj` MCP server; nothing on this branch configures either client to yet, until the launchers of stages 5a and 5b. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. |
 
 ---
 
@@ -53,7 +53,7 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
 | `tj watch` | A Claude session | The session ends |
-| `tj mcp` | A Claude or Codex session, as its `tj` MCP server, from the session's folder | The session closes its input |
+| `tj mcp` | A Claude or Codex session configured to start it as its `tj` MCP server, from the session's folder; the launchers of stages 5a and 5b configure it | The session closes its input |
 | `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
 
 ### The runtime

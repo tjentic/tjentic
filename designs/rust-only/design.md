@@ -7,7 +7,7 @@
 | Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026, with R13's change accepted the same day |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |
 | Follows | [Core design](../core.md): §2.1 layout, §2.2 modules, §3.1's `Driver` and its "Claude's own screen" column, step 2g and step 2h |
-| Departs from | Core [delivery](#6-delivery)'s build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces (R16); §3.2's and step 2h's `plugins/cache/tj/` path, which gains the state folder's key, with step 2h's "Staged outside the plugin" case; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2. Each page carries a note marking it. |
+| Departs from | Core [delivery](#6-delivery)'s build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces (R16); §3.2's and step 2h's `plugins/cache/tj/` path, which becomes one marketplace per copy with the state folder's key, with step 2h's "Staged outside the plugin" and "Newest sorts last" cases; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2. Each page carries a note marking it. |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
@@ -74,7 +74,7 @@ This section states the routes decided and what each part guarantees. Each stage
 
 - **`domain::client::Client` is the only client type.** `domain::owner::Host` goes.
 - **The session service drives a client through core's `Driver` port.** This change gives `Driver` two operations, each with a reason:
-  - **`start`:** the client's own screen, with its arguments, environment, plugins and TJ's tools;
+  - **`start`:** the client's own screen, with its arguments, environment, plugins and TJ's tools ([how stage 5a built it](#23-starting-a-session));
   - **`deliver`:** a notice.
 
   `claude::Driver` and `codex::Driver` implement them. Core steps 3 and 6 add the other operations to the same port, so nothing here is thrown away later.
@@ -104,6 +104,46 @@ This section states the routes decided and what each part guarantees. Each stage
 
 **Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it or TJ requires it, as it requires `design`, because a selection lives in the repository. Plugins from the replaced marketplaces, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, are left out of selections and their installed copies turned off, as `Marketplace::REPLACED` does today. Plugins from other marketplaces load as each client decides today, A plugin from another marketplace that a repository's settings enable is left out of TJ's selection and named, as a replaced one is, so the repository still launches ([R16](#3-decisions)), and `tj review` names it as not reviewed against, as today. Whether a TJ session should turn them off is the vision's open question, which is yours, and the switch doesn't change it.
 
+**How stage 5a built it** ([#356](https://github.com/tjentic/tjentic/issues/356)):
+
+- **The port.** `domain::session::ports::Driver` is core's driver port with what a launch needs; 6b adds `deliver`. Its client is the associated constant `CLIENT`, and its `Error` type is the driver's own.
+  - `place()` says where the client loads plugin copies from, for `prepare`.
+  - `admits(folder)` says whether the repository's own selection may load there. Claude always admits; Codex asks the trust question here (R14). A folder not admitted, or outside Git, loads only the plugins TJ requires.
+  - `start(&Start) -> Screen` gives the client's own screen: its program, arguments and environment, and the conversation when the driver names it before the start. `Start` holds the launch's ID, the conversation (`Conversation::New` or `Resume(handle)`), the folder, the held plugin copies, the composed conventions, an optional lane setting, an optional title and a scratch folder the driver may write the screen's files into.
+  - `bind()` names the conversation a screen opened without naming it first, after the client exits; `None` when it can't be told.
+  - The operations are `async`, as `prepare`'s ports are, and the trait carries the crate's `async_fn_in_trait` expectation.
+- **The session service** is `cli::launch::open`, because it composes adapters: the update check, the runtime, the store, GitHub and the driver. Each launcher, and 6a's `tj recover <id>`, calls it with a driver and an `Opening`. In order:
+  1. The update check (stage 8's `require_current`), then the folder: a folder that is gone refuses the start.
+  2. Ending signals are taken, so a closed tab still ends what the launch started.
+  3. The runtime is reached and its link held for the whole session, so the runtime polls and sweeps what a killed launch leaves. It is reached before the store opens, so an older build's runtime retires first.
+  4. The selection, its notes as `tj selection` prints them, then `prepare` with the `gh auth token` token. A start from a marketplace read earlier says so.
+  5. The conventions are composed from the held copies' trees, once each.
+  6. The launch gets a scratch folder, `<state>/launches/<launch id>/`, removed however the launch ends.
+  7. `driver.start`, then `open_launch`: a session another live launch holds refuses the resume, naming the TJ process (`TakeOverError::Busy`).
+  8. The client runs in the foreground in its own process group, without any parent session's markers. Its group is recorded under TJ's process until `ending::end` has run, after a normal exit too.
+  9. `bind` when the screen named no conversation, then `end_launch` ("closed", or "not-started" when the client couldn't start). A launch that can't be bound records one `Report` and still ends.
+  - `tj` exits with the client's code, 128 plus the signal that ended it, or 143 when TJ itself was asked to end.
+- **Claude's screen** is `claude::Driver`, which finds `claude` on `PATH`:
+  - `--session-id` with a new ID, or `--resume <id>`, then `--system-prompt-snapshot off`, and Python's `--disallowedTools` (`SendFeedback`, and `gh api` on commit statuses).
+  - A title becomes `--name=<title>`, with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` so Claude keeps TJ's tab title.
+  - TJ's instructions, the handoff hint and then the conventions, go in `<scratch>/instructions.md`, passed with `--append-system-prompt-file`.
+  - `--plugin-dir` on each held copy, then on the monitor plugin.
+  - `--settings` with `enabledPlugins` set to `false` for each held plugin as `<plugin>@tjentic`, and for every plugin of the tjentic marketplace or one it replaced that the profile's `settings.json` or a project's `.claude/settings.json` or `settings.local.json` enables, from the folder up to its repository's root (R4). Other marketplaces' plugins are left to Claude.
+  - `--mcp-config` naming `tj mcp` with `alwaysLoad`, from the running program's own path.
+  - A lane's setting becomes `--model <family> --effort <effort>`.
+- **The monitor plugin** is written once per build to `<cache>/monitor/<hash>/`, where the hash is of the program's path: `.claude-plugin/plugin.json` and `monitors/monitors.json`, whose one monitor runs `<tj> watch`, the path shell-quoted. It is written into a staging folder and renamed into place, so no session sees half of it, and an update that moves the program gets a new folder.
+- **A killed launch.** When a session leaves the runtime, the runtime now clears plugin copies as well as reaping process groups. So the holds of a launch killed outright go at once, and then each folder only it used, rather than at the next hold (core's "A killed session's rows").
+- **The GitHub API** is `https://api.github.com`, or the URL `TJ_GITHUB_API` names, which the tests use for their local GitHub.
+- **Tests.** `tests/it/claude.rs` starts `tj claude` with a stand-in `claude` and a local GitHub: the folder, the arguments, each convention once, the markers, a refused download naming the plugin, the launch's rows and process group gone after it ends, and a launch killed with `SIGKILL` leaving no client, group or hold. `tests/it/native/delivery/launch.rs` starts the real Claude through `tj claude`, with a wrapper adding print mode, and checks case 1's start message lists the selected plugins at their pins, case 5's stale record of a deleted worktree, and core step 8's standards discovery on the first request.
+- **Awaiting Tommy:**
+  - the session service lives in `cli::launch` rather than in `domain::session::service`, because every step it orders is an adapter's;
+  - the Claude driver chooses a new conversation's ID;
+  - `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set only when TJ names the tab;
+  - TJ doesn't set `CLAUDE_CODE_SESSION_ID` for the monitor and `tj mcp`, which Claude gives its children;
+  - 143 when TJ is asked to end, and 1 for a Windows exit code above 255;
+  - the handoff hint is in the instructions before 6a ships `tj handoff`;
+  - `TJ_GITHUB_API` as the API override.
+
 ### 2.4 Plugins at their pins
 
 This is core step 2h, without the `reqwest` switch. It guarantees:
@@ -112,6 +152,23 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - what each folder should hold is recorded for as long as the folder exists, so a check after a reset or a crash can tell. A folder TJ can't vouch for is deleted and fetched again;
 - state folders that share one `CODEX_HOME` never share or delete each other's Codex copies. So their copies sit under a name that carries step 2f's key for the state folder, not core's `plugins/cache/tj/`;
 - TJ never writes Claude's `installed_plugins.json` or Codex's `config.toml`, so a stale record in either can't decide what a TJ session loads.
+
+TJ also loads `personal`, the user's own standards plugin, in every session, as it loads `design`, so the user's rules reach every repository and machine (Tommy, 4 Dec 2026, [#355](https://github.com/tjentic/tjentic/issues/355)). A repository that doesn't select it still gets it at its pin.
+
+**How stage 4 built it** ([#355](https://github.com/tjentic/tjentic/issues/355)):
+
+- **The required plugins.** `plugin::Selection` adds `design` and `personal` to every selection, each named as required by TJ rather than by a file. Outside Git a selection holds only these two.
+- **The marketplace at launch.** The session asks GitHub for `tjentic/marketplace`'s default-branch commit, `GET /repos/tjentic/marketplace/commits/HEAD` with the last `ETag` in `If-None-Match`, so an unchanged marketplace costs one 304. Only a new commit fetches its `.claude-plugin/marketplace.json`. The store's `marketplace` row keeps the commit, its `ETag` and its manifest. When GitHub can't be reached the session uses that row and records one `Report`; with no row it refuses. `Remote` and `Archives` send the token their caller gives, and none when it gives none; the launchers (stages 5a and 5b) pass the one `gh auth token` prints. This replaces Claude's registered copy of the marketplace and its `git` check, which stage 1 left without a deadline (#389); stage 9 removes that check with `tj review`'s installs.
+- **Sources.** Every marketplace entry is a GitHub repository, with the plugin at its root (`url`) or in one folder (`git-subdir`). Any other source is refused by name, as an unknown kind is today. Each revision is downloaded as the repository's tarball at the pin, through `GET /repos/<owner>/<name>/tarball/<commit>`.
+- **Only the runtime writes.** A session sends the runtime one `Hold` frame (protocol 2) naming its process, the place it loads from and each plugin's pin and source. The runtime does all the work holding `revisions.lock` in the state folder, on a blocking thread with its own store connection, so two sessions asking for one revision cause one download and get the same folder, and a retiring runtime finishes a copy before its successor clears. A session whose runtime leaves before it answers asks the successor. The successor's first sweep runs in the background, so no session waits for it to start. It makes a Codex profile's path canonical first, so one profile has one spelling. It answers `Held`, with each copy's folder, or `Refused`, naming the plugin, the pin and what was found.
+- **Copies and generations.** Each copy is a row of `copies`, naming the revision and the repository and folder its files came from, so a source the marketplace corrects at the same commit is fetched again; its `AUTOINCREMENT` number, which `SQLite` never reuses, is its generation. A revision is downloaded once into TJ's own folder, `<state>/revisions/<plugin>/<generation>-<short commit>/`, which Claude's `--plugin-dir` and `tj review` read. A Codex copy is copied from that verified folder, never downloaded again, to `$CODEX_HOME/plugins/cache/tj-<key>-<generation>/<plugin>/<short commit>/`, and Codex enables it as `<plugin>@tj-<key>-<generation>`, where `<key>` is step 2f's key for the state folder. One marketplace name per copy follows question 4's spike on [#357](https://github.com/tjentic/tjentic/issues/357): Codex can't be told a generation among several folders, and a declared marketplace makes Codex replace TJ's folders, so TJ declares none. A folder is never changed after it is written.
+- **Whole or nothing.** A tree is unpacked into a staging folder beside its place, `<state>/revisions-staging/` or `$CODEX_HOME/plugins/tj-staging-<key>/`, on the same file system and never under `cache/`. Its row and its file records are one transaction, written before the staging folder is renamed into place whole, so a folder never exists without its record. Unpacking keeps only regular files and folders: a symbolic or hard link is left out, as is any path outside the plugin's folder and any whose part isn't one plain name on every system, such as `C:store` or one with a backslash.
+- **What a folder should hold.** `copy_files` records each file's path, its SHA-256 and whether it is executable, as the tarball gave them. Before every hold, the runtime reads the folder again and compares it with that record: a file changed, missing, added or unreadable fails. A copy that fails is replaced by a new generation from the pin, once; the old folder stays for whoever uses it. If the new copy fails too, or the download fails, the hold is refused, and the session records the refusal as a `Report`.
+- **Holds.** A `loaded` row names a copy, the holding process and its start time, written in one transaction before the runtime answers, so no folder a session chose can go before its client loads it. A process that has exited, or whose ID another process now has, holds nothing.
+- **Clearing.** At each start and before each hold the runtime removes staging folders, folders of its places without a row, rows whose folder is gone, but not one it can't look at, and the holds of processes that have gone. It then deletes each copy no `loaded` row names unless it is the newest of its plugin in its place, folder first, then row. Clearing is best effort: what can't be removed is logged and left for the next sweep, so one stuck folder never refuses a hold. Copies in another state folder's places have another key, so it never sees them.
+
+  A reset of the store drops these rows, so the next sweep deletes every copy TJ can no longer vouch for, and the next hold fetches them again.
+- **What the launchers use.** `plugin::service::prepare` reads the pins, resolves the selection, asks the runtime for the copies and records a `Report` for an offline start or a refusal. Stages 5a, 5b and 9 call it: Claude passes `--plugin-dir` for each copy and turns off its own copies with `--settings` (R4), Codex enables each copy's marketplace name, and `tj review` reads the copies' conventions.
 
 ### 2.5 Handoff
 
@@ -150,6 +207,36 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - it refuses, saying why, when it can't check or update, and on Windows;
   - two `tj` never update at once: D8's guarantee stays, and only its lock's place, in uv's environment, is superseded;
   - a consistent copy of the store is kept before an update (D7).
+
+**How stage 8 built it** ([#362](https://github.com/tjentic/tjentic/issues/362)):
+
+- **The install record is Cargo's.** `cargo install` writes `.crates2.json` in its root, the folder above `bin`. `update::Install` reads the entry for package `tj` whose `bins` hold the running program's name. Cargo 1.100 records a branch install as `tj 0.1.0 (git+<url>?branch=main#<commit>)`, probed here, so the source ID says the kind, as `direct_url.json` did for D3:
+
+  | Source ID | `update::Origin` | The check |
+  | --- | --- | --- |
+  | `git+<url>?branch=<name>#<commit>`, `?tag=<name>`, or no query for the default branch | `Tracking` | Compares and updates |
+  | `git+<url>?rev=<rev>#<commit>` | `Pinned` | Starts, with a notice |
+  | `path+…` or any other | `Untracked` | Starts, with a notice naming it |
+  | No record lists the program, or it isn't in a `bin` folder | `InPlace` | Starts, silently |
+
+  `InPlace` is a build run where Cargo built it, such as `cargo run` and the tests, so D3's notice for "no record" goes: a Rust build can't tell a copied program from a checkout's.
+- **`tj --version` prints `tj 0.1.0 <commit>`.** `build.rs` runs `git rev-parse HEAD` in the package's folder and reruns when `HEAD` or its branch moves. Cargo's checkout of a Git source keeps its `.git`, probed on 1.100, so a Git install knows its commit too. A source with no `.git` prints `(commit unknown)`. The installers and the update share one target folder, and there, in CI's install job, Cargo didn't run `build.rs` again for the checkout of a new, empty commit, so the program kept the previous commit. They set `TJ_EXPECTED_COMMIT` to the commit they expect, which `build.rs` declares with `rerun-if-env-changed`, and the commit is still read from Git.
+- **The check, `update::Check::require_current`,** keeps self-update's steps, in this order:
+  1. Read the record in the folder above the program's `bin`, following a link to the program first. `InPlace`, `Pinned` and `Untracked` go on, as the table says.
+  2. Run `git ls-remote` at the recorded URL for the branch's or tag's full name, or `HEAD`, from `<cache>`, with D2's exact matching, a tag read through its `^{}` line, `GIT_TERMINAL_PROMPT=0`, SSH in batch mode unless you set an SSH command, and a 30-second limit. A missing branch or an unreachable source refuses.
+  3. The same commit goes on, if this program names it too; one that doesn't, such as a build step 9 rejected, which the record already names, refuses, with the `cargo install --force` that builds it again, since without `--force` Cargo sees nothing new.
+  4. On Windows, refuse with the `cargo install` command to run once every `tj` is closed (D10), through `rustup run <channel>` when rustup is there to read the toolchain the source pins, since only rustup's own `cargo` reads `+<channel>` and another may come first on `PATH`, and quoted for PowerShell and `cmd.exe`.
+  5. Take `.tj-update.lock` in the install root, beside Cargo's record, waiting and saying so while another `tj` holds it. Then read the record again: a different commit means another `tj` installed it, so this one starts it without building (D8).
+  6. Copy the store: `Store::keep_before_update` takes the store's shared lock, opens the store read-write, so SQLite rolls back a write a stopped `tj` left in its journal, writes a `VACUUM INTO` snapshot to a staging file of its own, syncs it, checks its schema, and renames it to `store.sqlite3.<UTC time>.<12 digits of the commit>.bak`. The newest copy of each of the three builds copied last is kept, so an update tried again from one build replaces its own copy instead of pushing out older builds'. A reset's copies name their schema before the time, so pruning never matches them (D7).
+  7. When `rustup` answers, fetch only the followed commit into `<cache>/build/source.git` and read its `rust-toolchain.toml`. `rustup toolchain install <channel> --profile minimal` provides it. Without rustup, the `cargo` on `PATH` builds, and fails below `rust-version`.
+  8. Run `[rustup run <channel>] cargo install --locked --root <root> --git <url> [--branch <name> | --tag <name>] tj` from `<cache>/build`, with `CARGO_TARGET_DIR` and `TMPDIR` under it, without Git's repository variables, so a `tj` started from a Git hook builds a program naming its own commit, and the output in the terminal (D5). No `--force`: Cargo rebuilds when the branch's commit moved and otherwise changes nothing, which step 9 refuses. Ctrl-C reaches Cargo too, and the check says the update stopped; a build that finished anyway counts.
+  9. The record must name a new commit, and the new program's `--version` must name it. Then the lock is released and the new build runs the command again with the same arguments, through `exec` on Unix (D9).
+- **Refusals** print `tj: <error and its causes>`, then the advice. At a plain shell that is "Nothing started" and that the clients still run on their own, with how to pin this build after a failed build, through the toolchain it was built with (`TJ_TOOLCHAIN`, which `build.rs` reads from `rust-toolchain.toml`). Inside a session, which a client's marker shows until stage 3's `Caller` replaces it, the agent is told to report it and work round nothing.
+- **The older runtime stops.** Cargo puts the new `bin/tj` in place by renaming it over the old one, probed here as a new inode. So the old build's runtime finds its program replaced when the new build's first `ensure` greets it, and retires (step 2f), and a reset no longer waits on it. Stage 5a's launch runs `ensure` straight after the check.
+- **Wiring.** `cli::update::require_current(state, command, refused)` reads the program, the cache folder, the clock and the markers, and breaks with the exit code to end with. Stages 5a, 5b and 6a call it first in their commands. `tj review` already calls it, before anything else, and a refusal exits 2, a review that didn't finish.
+- **The installers,** `install.sh` and `install.ps1`, take `--branch` (default `main`), `--commit` with all 40 digits, since Git fetches a commit only by its full ID, `--path` and `--repository`. They fetch only the commit to read its toolchain and `rust-version`, install rustup's minimal profile when neither rustup nor Cargo is there, run `cargo install --locked --force --root` with Cargo's root named, so Cargo's own `install.root` setting can't put it elsewhere, with the build under `<cache>/build/`, and check that `tj --version` names the commit: the fetched one, or for a branch the one Cargo recorded. Then they add Cargo's `bin` to `PATH` for new shells, as rustup does: `~/.profile`, `~/.bashrc`, `~/.bash_profile` and `~/.bash_login` where they exist, and zsh's `.zshenv` where zsh is installed, or the user's `Path` on Windows; uninstall a uv tool `tjentic`; and fail if another `tj` still comes first. `install.ps1` stops first without the MSVC build tools, naming the `winget` command, puts back the variables it set in the caller's PowerShell, and reads native commands' errors without Windows PowerShell 5.1 ending the script. A Windows install doesn't update itself, so you run `install.ps1` again.
+- **CI's `install` job** runs each installer from a fresh clone of the pull request's head on Ubuntu and Windows, with a failing `python` and `python3` first on `PATH`, no `uv`, and empty profiles, then checks in a new shell that `tj --version` names the head. On Ubuntu it then installs from a local bare repository with `--branch`, moves that branch, and checks that `tj review` rebuilds the install with a real `cargo install` and restarts as the new commit. Starting `tj claude` and `tj codex` from it joins the job with stages 5a and 5b.
+- **Tests.** `tests/it/update.rs` runs a copy of the built `tj` in a scratch install root whose record follows a local repository, with a stand-in `cargo` and `rustup` first on `PATH`, for self-update's cases that still apply: behind, current, offline, failed build, nothing new, the refusal in a session, the failed copy, two at once, the notices, an ungated command and Windows. `tests/it/store.rs` checks the copies against real `SQLite`. The end-to-end run with a real `cargo install` is recorded in the pull request; stage 7 makes it a check.
 
 ### 2.8 The store
 
@@ -205,8 +292,8 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - `offer_items` and `terminal_offers` became `offers`, one row per offered transfer, with `new_item`.
 - **Not yet built.**
   - The baseline has no plugin records: stage 4 names them.
-  - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it.
-  - On Windows a runtime that `tj register`, `tj ensure` or `tj watch` starts inherits that `tj`'s output pipes, as Windows gives a new process every inheritable handle, so whatever reads their output to its end waits for the runtime, which lives while a wait remains. The removed launcher gave these commands files. Clearing the handles' inherit flag needs `unsafe`, which the Rust standards forbid in every crate, so stage 5a, the runtime's launcher, starts the runtime without them ([#391](https://github.com/tjentic/tjentic/issues/391)); until then a Windows caller gives these commands files, as the tests do.
+  - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it: stage 8's update replaces the program, so the old runtime retires at the new build's first `ensure` ([install and self-update](#27-install-and-self-update)), which stage 5a's launch runs before it opens the store.
+  - On Windows a runtime that `tj register`, `tj ensure` or `tj watch` started inherited that `tj`'s output pipes, so whatever read their output to its end waited for the runtime. Stage 2b fixed it ([Windows handles](#213-process-groups-and-the-terminal), [#391](https://github.com/tjentic/tjentic/issues/391)).
   - The runtime's socket, lock and log, and the poller's lock, have names of their own, so a runtime of the build from `main`, which serves `workflows.sqlite3` in the same state folder, and this branch's never reach each other or wait on each other's locks.
   - `tj review` takes the pins from Claude's registered tjentic marketplace, refused unless it comes from tjentic/marketplace and its manifest is as committed, and accepts only the plugins the clone loads, its dependencies included, each a folder Claude's `installed_plugins.json` records at its pin, as the launcher's lookup did. It doesn't check that its files match the publisher's tree, as the launcher's `PackageTree.verify` did; stage 4's pinned revisions replace both.
   - The native harness's scripts under `scripts/` import the removed Python package, so they stay dead until stage 2a replaces them and stage 7 removes `scripts/`.
@@ -276,13 +363,71 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **The first cases** use only what stage 1 built. Later stages replace them with their own:
   - delivery: a client's first request carries the prompt and the project's `AGENTS.md` once. Stages 5a and 5b start the clients through their `Driver` and check the selected plugins at their pins, as [tests](#5-tests) case 1 says.
   - recovery: `tj sessions link` and `show` find a conversation each client held by its ID, with its folder (stage 3 removed `tj recover --resolve`), and `tj recover --json` lists a Claude one from its project. A print-mode Codex thread isn't listed, because Codex's `thread/list` leaves `exec` threads out by default. Stage 6a reopens a session through its `Driver` and lists its interactive Codex threads.
-  - items: the model asks the client's shell to run `tj item create`, which creates one issue in the `gh` stand-in, and the same request again returns the recorded item. Stage 5c calls TJ's `create_item` tool instead.
+  - items: stage 5c's cases, in [TJ's tools](#212-tjs-tools).
 - **CI.** One composite action, `.github/actions/native-cases`, serves every native job:
   - it installs the pinned clients with `npm`, reading the versions from `clients.toml`. On Windows it puts the clients' own `.exe` programs on `PATH` rather than npm's `.cmd` shims, which Windows finds only through a shell. TJ's own lookup has the same limit ([#389](https://github.com/tjentic/tjentic/issues/389), stage 6);
   - it puts programs that fail first on `PATH` as `python`, `python3`, `py` and `uv`, and checks they come first. Each records its use, which fails the job even when the caller ignored the failure, as [tests](#5-tests) case 1 asks;
   - it runs the area and fails when no case ran, so an emptied area can't pass.
 
   The jobs are in `ci.yml`, one per area with a matrix over both systems, and a job per check name passes only when both systems passed. Stage 7's one aggregate check can list them all in its `needs` and replace the three per-name jobs.
+
+### 2.12 TJ's tools
+
+- **`tj mcp` serves TJ's tools to the session that starts it,** over MCP on standard input and output, through `rmcp` ([R5](#3-decisions)): `watch_pull_request`, which waits for the pull request that closes an item, and `create_item`, which creates a tracker item. Their names, descriptions and argument schemas are Python's, so an agent sees the same tools.
+- **A tool is the command it stands for.** `watch_pull_request` runs `tj register`'s use case and `create_item` runs `tj item create`'s, in the same process, and answers with the text the command prints. A failure is the tool's answer, marked as an error, so the agent reads why.
+- **A wait is for the calling session, never one an argument names.**
+
+**How stage 5c built it** ([#358](https://github.com/tjentic/tjentic/issues/358)):
+
+- **Command.** `tj mcp` is hidden and lives in `cli::mcp`, beside `cli::runtime`, because its tools are `cli`'s own use cases: `Service::register` and `items::create` return the text `tj register` and `tj item create` print. It exits 1 before serving when it can't tell its client.
+- **Which session.**
+  - Claude Code 2.1.336 starts its servers in the session's folder with its own environment, plus `CLAUDECODE=1` and `CLAUDE_CODE_SESSION_ID` set to the session's ID, checked on 5 Dec 2026. So a Claude server's `Caller` names the conversation, and `tj mcp` takes no flag. A Claude call's `_meta` is ignored.
+  - Codex passes a server only the variables it is told to, and none of its markers, so its server is `tj mcp --host codex`. Each call's conversation is the `threadId` in the request's `_meta`, as Python read it. A call without one fails with "Codex did not supply the calling thread ID" before anything is recorded.
+  - Arguments outside a tool's schema are refused, so a model can't name another session.
+- **Folder.** A tool acts on the folder its server runs in. The Codex launcher starts Codex, and so its servers, in the folder [starting a session](#23-starting-a-session)'s step 4 names.
+- **What the launchers pass** (stages 5a and 5b), with the server named `tj`, so the tools are `mcp__tj__watch_pull_request` and `mcp__tj__create_item` (Python's server was `tj_watch`):
+  - Claude: `--mcp-config` with `command` the running `tj`, `args` `["mcp"]` and `"alwaysLoad": true`, as Python sets them.
+  - Codex: `command` and `args` `["mcp", "--host", "codex"]`; `tool_timeout_sec=300`, Python's, because creating an item can wait for another caller's create of the same request, then for each tracker request's own timeout; and `env_vars`: `Folders::VARIABLES`, every variable that decides TJ's folders and the profiles, plus `PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `XDG_RUNTIME_DIR`, `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`.
+- **Native cases** (`tests/it/native/items`, the Native item creation check). Each client is started as the launchers will start it, and the loopback model calls the tool: `create_item` creates one issue in the `gh` stand-in and the same request again returns the recorded item; on Unix, `watch_pull_request` records a wait for the conversation that called it, which checks Claude's environment and Codex's `_meta` against the real clients.
+- **Calls.** Each call runs on tokio's blocking pool and opens the store itself, so the server keeps reading requests while a tool waits on Git, `gh` or a tracker.
+- **Not yet built.** On Windows, a runtime that `watch_pull_request` starts inherits the server's output, as [#391](https://github.com/tjentic/tjentic/issues/391) says of `tj register`, so a client that reads the server's output to its end waits for the runtime. Stage 5a's launcher of the runtime fixes both.
+
+### 2.13 Process groups and the terminal
+
+This is core step 2g, with the runtime's environment and its Windows handles. It guarantees:
+- every process a session starts is ended when the session ends, however it ends, and a process ID the system has since reused is never signalled;
+- the interactive client reads the terminal as if started from the shell, and the tab is usable after it exits, also when it crashed in raw mode;
+- a signal that arrives while a session is ending never cuts the ending short;
+- the runtime takes no session's own variables, and on Windows holds none of its starter's output pipes, so whatever reads that starter's output to its end isn't kept waiting.
+
+**How stage 2b built it** ([#353](https://github.com/tjentic/tjentic/issues/353)):
+
+- **Starting.** `processes::child::Child::start` takes a command and its `Seat`: `Terminal` for the interactive client, `Apart` for the app-server, headless Claude and subagents, which use pipes. On Unix each child leads a process group of its own, through `process-wrap`'s `ProcessGroup`, and on Linux it gets `SIGTERM` when the thread that started it ends (`PropagateThreadDeath`), so a session process starts its children from its main thread. On Windows each child is in a job of its own, closed on drop and when TJ dies, with `CREATE_NEW_PROCESS_GROUP` for an `Apart` child; a `Terminal` child shares TJ's console group, so it gets Ctrl+C. `process-wrap` can't let a process break away from that job, so a session process connects to the runtime before it starts its client, which starts the runtime outside every job; a runtime a client's `tj` command starts later is the plan's gap.
+- **The terminal.** For a `Terminal` child, when standard input is a terminal, `processes::foreground::Foreground` saves its settings before the start, hands the child's group the foreground with `tcsetpgrp` and sends it `SIGCONT`, as core's [ending a session](../core.md#the-terminal-process-groups-and-ending-a-session) says, with `SIGTTOU` blocked on the calling thread. It takes the foreground back and restores the settings once the child is seen to exit, when it is ended, and when the `Child` is dropped. TJ waits on a `Terminal` child with `WUNTRACED`, so it sees the child stop, as on Ctrl+Z or on reading the terminal from the background: it takes the terminal back if the child's group holds it, and sends `SIGTSTP` to its own process group, so its shell sees the job stop and gets the terminal. Once continued, it hands the terminal back if its group holds the foreground, as after `fg`, and otherwise only continues the child, as after `bg`. Where no shell watches TJ's group, as when a `tmux` pane runs it, the system discards that `SIGTSTP`, and TJ continues the child at once. TJ started in the background hands the terminal over the same way, once its shell gives it the foreground. While ending, TJ only collects exits, so no stop suspends an ending. It touches the terminal only while its own group or the child's holds the foreground. Every call is `nix`'s safe function. On Windows there is nothing to hand over.
+- **Recording.** A session process records each child's `session::Group`, its leader's ID and start time and its Unix session, in the store's `process_groups` table, under its own `Wrapper`, its ID and start time, and forgets it once ended.
+- **Ending.** `processes::ending::end` ends a session's children together, whether each has exited or not, since a client that exits may leave processes it started running in its group. On Unix:
+  1. It reads each group's standing, as the next bullet says, and leaves alone any whose ID is another's. It lists each remaining group's descendants, but never a TJ runtime (`tj --state <folder> runtime`), which a client's `tj` command may have started and every session shares, by parent through the process table, from the leader and every process whose group is the leader's ID, with their start times.
+  2. It sends `SIGTERM` to every group, then `SIGCONT`, so a stopped member acts on it, and waits up to 5 seconds for the groups to empty, collecting its own children's exits.
+  3. It lists the descendants again, sends `SIGKILL` to every group left, and then to each listed descendant still alive with the start time it was listed with.
+
+  Listing before `SIGTERM` as well as before `SIGKILL` reaches a descendant in a session of its own whose parent exits on `SIGTERM` without ending it, which core's listing before `SIGKILL` alone would miss. On Windows it terminates each job.
+- **A reused process ID.** Before listing or signalling a group, `Group::standing` reads its leader's start time and the machine's boot time: a leader that started at another time is another process, and a group recorded before the machine last booted is gone, so neither the group nor anything under its ID is listed or signalled. A leader that is gone since the boot leaves a group that may still have members, and that group is signalled while a process with its ID as its group is in the Unix session recorded with it, because POSIX never reuses an ID that still names a process group, and a group's members are all in its session. A wall-clock step can make a live leader look like another process; that leaves its group alone rather than ending it.
+- **Killed outright.** The runtime's reaper thread, with a store connection of its own, ends every recorded group whose owner no longer runs, together, as `Table::end`, and forgets each that ended. A group that can't be read or signalled is logged and kept for the next sweep, and the others go on. It sweeps when the runtime starts and whenever a session's connection closes, so a session killed with `SIGKILL` loses its children within a second of its socket closing plus the 5-second grace, and a runtime started after both were killed sweeps first. On Windows the job ended them, so the sweep kills only a leader that somehow outlived it, by its ID and start time.
+- **Signals.** `processes::signals::Endings` takes `SIGHUP`, `SIGTERM` and `SIGINT` through `ctrlc`, which `tj` already uses, as one request to end. Further signals while the session ends change nothing, so the launch's end is always recorded, which [#306](https://github.com/tjentic/tjentic/issues/306)'s failure showed the Python launcher didn't guarantee. On Windows it ignores the console's Ctrl+C, which the client handles. The runtime leaves on the same signals as it does when it retires: it tells its sessions, closes its socket and lets its poller finish its round, which closes the plan's gap that `SIGTERM` left its socket behind.
+- **The runtime's environment.** The runtime is shared by every session of a state folder, so it starts with its starter's environment minus the variables that belong to one session: `CLAUDECODE`, every `CLAUDE_CODE_*`, every `CODEX_*` but `CODEX_HOME`, and every `TJ_*`. The user's own, such as `PATH`, `HOME`, `GH_TOKEN` and `GH_CONFIG_DIR`, stay, because the runtime acts for the user; whether a wait records a token of its own stays core step 3's.
+- **Windows handles** ([#391](https://github.com/tjentic/tjentic/issues/391)). Every `tj` starts by making its standard input, output and error not inheritable, through `filedescriptor`'s `redirect_stdio`, which puts a duplicate that isn't inheritable in each one's place. It duplicates all three before closing any original, and closes a handle passed as two streams once, as when a parent merges output and errors. A missing handle stays missing. Rust's standard library hands a child only the handles its `Stdio` names, duplicated as inheritable while it holds its lock on starting processes, so a runtime started from a `tj` whose output is a pipe no longer holds that pipe. Other inheritable handles `tj`'s own parent gave it, beyond the standard three, still pass on; only a handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) would stop those, and no crate that sets one safely is yet as widely used. `tj watch` and `tj register` can again be read to their end on Windows.
+- **Crates,** compared on crates.io on 5 Dec 2026 for Windows handles. The standard library's `CommandExt::inherit_handles` is unstable ([rust-lang/rust#146407](https://github.com/rust-lang/rust/issues/146407)), and its attribute list needs `unsafe`.
+
+  | Crate | Version | Updated | Dependents | Does |
+  | --- | --- | --- | --- | --- |
+  | `filedescriptor`, chosen | 0.8.3 | Feb 2025, commits Nov 2026 in wezterm | 78 | Swaps a standard handle safely, closing the original |
+  | `win-custody` | 0.1.6 | Nov 2026, first release Oct 2026 | 6 | Starts a process with a handle list |
+  | `windows-spawn` | 0.1.0 | Aug 2026, one release | 5 | Starts a process with a handle list |
+  | `win-handles-sys` | 0.1.1 | Oct 2026 | 4 | Sets a handle's flags |
+
+  The rest needs nothing new: `process-wrap` gains its `propagate-thread-death` feature, and `nix`, now for every Unix rather than Linux alone, its `signal` and `term` features. No `unsafe`.
+- **The store.** `process_groups` joins the baseline, whose folder is renamed to `2026-12-05-000000_baseline`, so a store from the earlier baseline is reset, as §2.8 says.
+- **Tests.** `tests/it/processes.rs` runs step 2g's cases against dummy clients, with this test binary run again as the session process. The foreground cases, a raw-mode client and one stopped with Ctrl+Z under an interactive `bash`, run in a `tmux` of their own on Unix, in the `checks` job, not a native one, since it needs no client.
 
 ---
 
@@ -293,7 +438,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 | R1 | Build on `rust-only`, one pull request per stage, then one merge into `main`: stage 10's pull request, from a branch built on `rust-only` | Decided | **Stages straight to `main`:** rejected, because self-update would ship a half-built switch to you. **One giant pull request:** rejected, because no review covers it in one pass. Given up: the final review's range is large ([risk 5](#4-what-could-go-wrong)). |
 | R2 | A new database file and folders, never Python's | Decided | **The same file with a version check (core §2.5):** rejected. Development runs would replace your live data, and rollback would lose it. |
 | R3 | The client is read once in `main` and routed through `Driver` | Decided | **Each command reads the environment:** that's how `tj workflow` ignored the resolver. **A separate `Screen` port:** rejected, because it would be scaffolding beside core's `Driver`. |
-| R4 | Claude's own copies of selected plugins are turned off with `--settings`'s `enabledPlugins` | Pending the stage 4 spike on Claude 2.1.332 | **`--setting-sources user`:** also works, but drops the repository's own settings, such as its permissions. **Removing Claude's records:** rejected, because TJ would write Claude's registry. **Refusing while a stale record exists:** the fallback, put to you if the spike fails. |
+| R4 | Claude's own copies of selected plugins are turned off with `--settings`'s `enabledPlugins` | Decided: stage 4's spike held on Claude 2.1.337 ([#355](https://github.com/tjentic/tjentic/issues/355)) | **`--setting-sources user`:** also works, but drops the repository's own settings, such as its permissions. **Removing Claude's records:** rejected, because TJ would write Claude's registry. **Refusing while a stale record exists:** the fallback, put to you if the spike fails. |
 | R5 | TJ's tools through `rmcp` | Decided | **Hand-written JSON-RPC:** rejected, because the official SDK tracks MCP's changes |
 | R6 | `cargo install`, through the installers | Decided | **Release binaries from CI:** faster updates, but they need publishing and signing ([question 3](#9-open-questions)) |
 | R7 | The crate becomes `tj` at the repository root in stage 1, before any parallel stage | Decided | **Moving it at the switch:** rejected, because every stage would build on paths that change at the end |
@@ -429,7 +574,7 @@ Stage 10's pull request writes the exact steps for both.
   - `CallerError`;
   - `HandoffError`;
   - `TransferError`;
-  - `UpdateError`, which keeps self-update's outcomes;
+  - `update::CheckError`, which keeps self-update's outcomes, with `record::ReadError`, `git::HeadError`, `git::ToolchainError` and `cargo::BuildError` as its sources, and the store's `CopyError`;
   - `OpenError`;
   - `ProceduresError::OldKey { key }`.
 
@@ -454,7 +599,7 @@ Stage 10's pull request writes the exact steps for both.
 
 ## 9. Open questions
 
-- [ ] **1. R4:** does `--settings` turn off a project's `enabledPlugins` on Claude 2.1.332? (owner: stage 4's spike; Tommy picks the fallback)
+- [x] **1. R4:** does `--settings` turn off a project's `enabledPlugins` on Claude 2.1.332? Yes, on 2.1.337: it keeps the project's other settings, and `--plugin-dir` then loads TJ's copy as `<plugin>@inline` ([#355](https://github.com/tjentic/tjentic/issues/355)).
 - [ ] **2. The Codex wake:** which process runs a woken Codex turn on TJ's plugins, for an open and for a closed session ([notices](#26-notices))? (owner: stage 6b's spike; Tommy decides whether a closed session's notice may be held)
 - [ ] **3. Release binaries** for faster updates. (owner: Tommy, after the switch)
 - [ ] **4. Codex loading:** does Codex 0.172.0 load TJ's copies through an inline `-c marketplaces={…}` under TJ's own marketplace name, from what source, and only the generation TJ names? Does it take a folder's trust and a hook's trust through `-c`, and developer instructions from a file? If not, the fallback is that TJ checks Codex's own installed copy against the pin and refuses on a difference. (owner: stage 5b's spike; Tommy picks the fallback)
@@ -467,7 +612,12 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 5a records how it built `tj claude` (§2.3): the `Driver` port's `start`, `admits` and `bind`, the session service in `cli::launch`, Claude's arguments, the monitor plugin per build, and the choices awaiting Tommy.
+- 5 Dec 2026: stage 5c records how it built `tj mcp` (§2.12): its tools are `register`'s and `item create`'s use cases, Claude's session comes from its servers' environment and Codex's from each call's `_meta`, and what the launchers pass.
 - 5 Dec 2026: stage 3 records how it built the command module and resolver (§2.10): `Caller`, `Folders` and `Invocation`, one client type, the removals, `tj recover`'s interim forms and what waits for stages 4, 6a and 9.
+- 5 Dec 2026: stage 2b records how it built step 2g (§2.13): children in process groups or jobs, the terminal's foreground, groups recorded under their session process and swept by the runtime, ending signals that can't cut an ending short, the runtime's environment without one session's variables, and standard handles that Windows children don't inherit. It lists descendants before `SIGTERM` as well as before `SIGKILL`. After review, it ends a session's groups after a client exits normally too, takes the terminal back and stops TJ as a job when the client is stopped, leaves a group alone when its leader's ID is another's or it predates the last boot, and sweeps dead sessions' groups together, row by row.
+- 5 Dec 2026: stage 4 records how it built plugins at their pins (§2.4): R4 holds on Claude 2.1.337, TJ loads `personal` in every session (Tommy), and Codex copies get one marketplace name each, after question 4's spike.
+- 5 Dec 2026: stage 8 records how it built the installers and the update check (§2.7): Cargo's `.crates2.json` is the install record, a program no record lists runs in place silently, the lock sits in Cargo's root, the toolchain comes from the followed commit through rustup, `tj review` runs the check now, and the update replacing the program is what retires the old runtime.
 - 5 Dec 2026: stage 2a records how it built the native checks (§2.11): `tests/it/native`, ignored outside its CI jobs, with a loopback model and scratch profiles, and its jobs under `main`'s check names on both systems.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
@@ -486,4 +636,4 @@ Stage 10's pull request writes the exact steps for both.
 
 </details>
 
-Not verified: R4, Codex's `tj` marketplace through inline `-c`, `yq`'s TOML input on GitHub's runners, the format of `.crates2.json`, and `cargo install`'s time on Windows. Code read at `f2ac792` on 4 Dec 2026.
+Not verified: Codex's `tj` marketplace through inline `-c`, `yq`'s TOML input on GitHub's runners, the format of `.crates2.json`, and `cargo install`'s time on Windows. Code read at `f2ac792` on 4 Dec 2026.

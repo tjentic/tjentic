@@ -1,15 +1,22 @@
 //! The plugins a project selects, and the commit the marketplace pins for each.
 
+/// The ports a session and the runtime reach plugin copies through.
+pub mod ports;
+/// The copies of pinned revisions on disk, and what each should hold.
+pub mod replica;
+/// Holding each selected plugin at its pin, and preparing a session's plugins.
+pub mod service;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use petgraph::{graphmap::DiGraphMap, visit::Dfs};
 use thiserror::Error;
 
-use super::forge::Oid;
+use super::forge::{Oid, Repository};
 
 /// A plugin's name in the `tjentic` marketplace: lowercase letters, digits and `-`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -148,21 +155,95 @@ impl fmt::Display for Revision {
     }
 }
 
+/// Where a plugin's files are published: a GitHub repository, with the plugin at its root or in
+/// one of its folders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Source {
+    repository: Repository,
+    folder: Option<String>,
+}
+
+/// The folder is not one inside the repository.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "{folder:?} is not a folder inside the repository: use a relative path such as plugins/rust"
+)]
+pub struct FolderError {
+    folder: String,
+}
+
+impl Source {
+    /// The plugin at the root of `repository`.
+    pub fn root(repository: Repository) -> Self {
+        Self {
+            repository,
+            folder: None,
+        }
+    }
+
+    /// The plugin in `folder` of `repository`, a relative path whose parts are `/`-separated
+    /// names, such as `plugins/rust`.
+    pub fn folder(repository: Repository, folder: &str) -> Result<Self, FolderError> {
+        let folder = folder.trim_end_matches('/');
+        let inside = !folder.is_empty()
+            && !folder.contains('\\')
+            && folder.split('/').all(|part| {
+                let mut components = Path::new(part).components();
+                matches!(
+                    (components.next(), components.next()),
+                    (Some(Component::Normal(_)), None)
+                )
+            });
+        if inside {
+            Ok(Self {
+                repository,
+                folder: Some(folder.to_owned()),
+            })
+        } else {
+            Err(FolderError {
+                folder: folder.to_owned(),
+            })
+        }
+    }
+
+    /// The repository that publishes it.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// Its folder in the repository, `/`-separated, or `None` at the root.
+    pub fn subfolder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+}
+
 /// One plugin the marketplace lists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Plugin {
     name: Name,
     pin: Pin,
+    source: Source,
     dependencies: BTreeSet<Name>,
 }
 
 impl Plugin {
-    pub(crate) fn new(name: Name, pin: Pin, dependencies: BTreeSet<Name>) -> Self {
+    pub(crate) fn new(name: Name, pin: Pin, source: Source, dependencies: BTreeSet<Name>) -> Self {
         Self {
             name,
             pin,
+            source,
             dependencies,
         }
+    }
+
+    /// Where its files are published.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// The revision the marketplace pins it to.
+    pub fn revision(&self) -> Revision {
+        Revision::new(self.name.clone(), self.pin.clone())
     }
 
     /// What the marketplace calls it.
@@ -202,8 +283,8 @@ pub enum ResolveError {
     Unknown {
         /// The selected name.
         plugin: Name,
-        /// The file that selects it.
-        named_in: Location,
+        /// What selects it.
+        named_in: Origin,
     },
     /// A listed plugin needs one that is not listed.
     #[error("{plugin} depends on {dependency}, which the marketplace does not list")]
@@ -227,6 +308,14 @@ impl Marketplace {
         "tjentic-learning",
     ];
 
+    /// Whether `identity`, a client's `plugin@marketplace`, is a plugin of this marketplace or of
+    /// one it replaced: one whose own copy a TJ session turns off.
+    pub(crate) fn covers(identity: &str) -> bool {
+        identity.rsplit_once('@').is_some_and(|(_, marketplace)| {
+            marketplace == Self::NAME || Self::REPLACED.contains(&marketplace)
+        })
+    }
+
     pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
         let mut listed = BTreeMap::new();
         for plugin in plugins {
@@ -235,6 +324,11 @@ impl Marketplace {
             }
         }
         Ok(Self { plugins: listed })
+    }
+
+    /// The plugin it lists by `name`.
+    pub fn plugin(&self, name: &Name) -> Option<&Plugin> {
+        self.plugins.get(name)
     }
 
     /// Every selected plugin and everything each one needs, once each, in name order.
@@ -432,10 +526,28 @@ impl Versions {
     }
 }
 
-/// The plugins a project's sessions load, each with the settings file that named it.
+/// What selects a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// A settings file names it.
+    File(Location),
+    /// TJ loads it in every session, whatever the project selects.
+    Required,
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(location) => location.fmt(f),
+            Self::Required => f.write_str("TJ"),
+        }
+    }
+}
+
+/// The plugins a project's sessions load, each with what selected it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Selection {
-    names: BTreeMap<Name, Location>,
+    names: BTreeMap<Name, Origin>,
     replaced: BTreeMap<String, Location>,
     others: BTreeMap<String, Location>,
     unread: Vec<Location>,
@@ -468,11 +580,16 @@ pub enum SelectError {
 }
 
 impl Selection {
+    /// The plugins TJ loads in every session, whatever the project selects: `design`, whose
+    /// rules for requirements and design hold wherever TJ runs, and `personal`, the user's own
+    /// rules (Tommy, 2 and 4 Dec 2026).
+    pub const REQUIRED: [&str; 2] = ["design", "personal"];
+
     /// Keeps the first file that names each plugin.
     fn new(entries: impl IntoIterator<Item = (Name, Location)>) -> Self {
         let mut names = BTreeMap::new();
         for (name, location) in entries {
-            names.entry(name).or_insert(location);
+            names.entry(name).or_insert(Origin::File(location));
         }
         Self {
             names,
@@ -508,20 +625,31 @@ impl Selection {
                 },
             )
             .collect::<Result<Vec<_>, _>>()?;
-        let mut selection = Self::new(ours.names.into_iter().chain(personal));
+        let mut selection = Self::new(ours.into_files().chain(personal));
         selection.replaced = replaced;
         selection.others = others;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
 
+    /// The plugins and the files that select them, before TJ adds the ones it requires.
+    fn into_files(self) -> impl Iterator<Item = (Name, Location)> {
+        self.names
+            .into_iter()
+            .filter_map(|(name, origin)| match origin {
+                Origin::File(location) => Some((name, location)),
+                Origin::Required => None,
+            })
+    }
+
     /// Refuse a plugin that `other`, the selection `theirs` gave, lacks.
     fn check_within(&self, other: &Self, theirs: &Versions) -> Result<(), SelectError> {
-        match self
-            .names
-            .iter()
-            .find(|(name, _)| !other.names.contains_key(name))
-        {
+        // Neither client's files select what TJ requires, so only a file's plugin can differ.
+        let missing = self.names.iter().find_map(|(name, origin)| match origin {
+            Origin::File(present_in) if !other.names.contains_key(name) => Some((name, present_in)),
+            _ => None,
+        });
+        match missing {
             None => Ok(()),
             Some((plugin, present_in)) => Err(SelectError::Differ {
                 plugin: plugin.clone(),
@@ -531,14 +659,39 @@ impl Selection {
         }
     }
 
+    /// What a session outside any project loads: only the plugins TJ requires.
+    pub fn required() -> Self {
+        Self::new([]).with_required()
+    }
+
+    /// This selection with the plugins TJ requires in every session, each kept as the file
+    /// that selects it names it, if one does.
+    #[must_use]
+    pub fn with_required(mut self) -> Self {
+        for required in Self::REQUIRED {
+            let name = Name(required.to_owned());
+            self.names.entry(name).or_insert(Origin::Required);
+        }
+        self
+    }
+
     /// The selected plugins, by name.
     pub fn names(&self) -> impl Iterator<Item = &Name> {
         self.names.keys()
     }
 
-    /// The file that selects the plugin, or `None` for a plugin that is not selected itself.
-    pub fn location(&self, name: &Name) -> Option<&Location> {
+    /// What selects the plugin, or `None` for a plugin that is not selected itself.
+    pub fn origin(&self, name: &Name) -> Option<&Origin> {
         self.names.get(name)
+    }
+
+    /// The file that selects the plugin, or `None` for one TJ requires or that is not selected
+    /// itself.
+    pub fn location(&self, name: &Name) -> Option<&Location> {
+        match self.names.get(name)? {
+            Origin::File(location) => Some(location),
+            Origin::Required => None,
+        }
     }
 
     /// The files that could not be read where the branch left the default branch, so that what
@@ -580,6 +733,7 @@ mod tests {
             Plugin::new(
                 name(plugin),
                 Pin::parse(PIN).unwrap(),
+                Source::root(Repository::parse(&format!("tjentic/{plugin}")).unwrap()),
                 dependencies.iter().copied().map(name).collect(),
             )
         }))
@@ -632,6 +786,20 @@ mod tests {
 
     fn selected(selection: &Selection) -> Vec<&str> {
         selection.names.keys().map(Name::as_str).collect()
+    }
+
+    #[test]
+    fn tj_requires_design_and_personal_beside_what_files_select() {
+        let selection = selection(&["rust", "personal"]).with_required();
+
+        assert_eq!(selected(&selection), ["design", "personal", "rust"]);
+        assert_eq!(selection.origin(&name("design")), Some(&Origin::Required));
+        assert_eq!(
+            selection.location(&name("personal")),
+            Some(&Location::new("settings".into())),
+            "a file that selects a required plugin is still named"
+        );
+        assert_eq!(selected(&Selection::required()), ["design", "personal"]);
     }
 
     #[test]
@@ -741,7 +909,7 @@ mod tests {
             error,
             ResolveError::Unknown {
                 plugin: name("rsut"),
-                named_in: Location::new("settings".into())
+                named_in: Origin::File(Location::new("settings".into()))
             }
         );
         assert_eq!(
@@ -767,7 +935,12 @@ mod tests {
 
     #[test]
     fn a_marketplace_listing_a_name_twice_is_refused() {
-        let plugin = Plugin::new(name("rust"), Pin::parse(PIN).unwrap(), BTreeSet::new());
+        let plugin = Plugin::new(
+            name("rust"),
+            Pin::parse(PIN).unwrap(),
+            Source::root(Repository::parse("tjentic/rust").unwrap()),
+            BTreeSet::new(),
+        );
 
         let error = Marketplace::new([plugin.clone(), plugin]).unwrap_err();
 
@@ -1015,5 +1188,24 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
+        for identity in [
+            "rust@tjentic",
+            "rust@tjentic-rust",
+            "learning@tjentic-learning",
+        ] {
+            assert!(Marketplace::covers(identity), "{identity}");
+        }
+        for identity in [
+            "rust@elsewhere",
+            "rust",
+            "tjentic@other",
+            "rust@tjentic-other",
+        ] {
+            assert!(!Marketplace::covers(identity), "{identity}");
+        }
     }
 }

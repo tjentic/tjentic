@@ -264,6 +264,69 @@ pub(crate) fn adapter(
     })
 }
 
+/// An item to create, as `item create`'s arguments or the `create_item` tool name it.
+pub(crate) struct Creation {
+    /// The project's name for the destination, when it selects several.
+    pub(crate) tracker: Option<String>,
+    /// What the new item is called.
+    pub(crate) title: String,
+    /// The request's UUID, which retries reuse.
+    pub(crate) request_id: Option<TypedUuid<Request>>,
+    /// The item's description, as plain text.
+    pub(crate) description: String,
+    /// Values for the fields the destination declares.
+    pub(crate) fields: Vec<(FieldName, String)>,
+    /// The item to create this one under, as `Reference::parse` reads it.
+    pub(crate) parent: Option<String>,
+}
+
+/// Create `creation`'s item once, in the tracker the project of the invocation's folder
+/// selects, and describe the request as one line of JSON.
+pub(crate) fn create(
+    creation: Creation,
+    invocation: &Invocation,
+    credential: azure::Credential,
+    clock: impl Fn() -> DateTime<Utc>,
+) -> Result<String> {
+    let Creation {
+        tracker,
+        title,
+        request_id,
+        description,
+        fields,
+        parent,
+    } = creation;
+    // Resolve the destination and check the draft before recording anything.
+    let project::Destination { name, tracker } =
+        project::Destination::select(invocation.directory()?, tracker.as_deref())?;
+    let title = Title::parse(&title)?;
+    let approvals = Approvals::new(invocation.folders.config()?);
+    let tracker = adapter(tracker, credential, &approvals)?;
+    let parent = parent
+        .as_deref()
+        .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
+        .transpose()?;
+    let draft = Draft::new(title, &description, fields, parent)?;
+    let Outcome { request, source } = service::create(
+        &mut Store::open(invocation.folders.state()?)?,
+        tracker.as_ref(),
+        draft,
+        request_id,
+        clock,
+    )
+    // The error, its causes, then what the caller can do.
+    .map_err(|error| match error.hint() {
+        Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+        None => error.into(),
+    })?;
+    Ok(Printed {
+        outcome: Some(source.as_str()),
+        tracker: Some(&name),
+        ..Printed::new(&request)
+    }
+    .line())
+}
+
 impl Items {
     /// Run the command against TJ's store, from the folder the invocation runs in.
     pub(crate) fn run(
@@ -282,38 +345,22 @@ impl Items {
                 description,
                 fields,
                 parent,
-            } => {
-                // Resolve the destination and check the draft before recording anything.
-                let project::Destination { name, tracker } =
-                    project::Destination::select(invocation.directory()?, tracker.as_deref())?;
-                let title = Title::parse(&title)?;
-                let description = description.read()?;
-                let tracker = adapter(tracker, credential, &approvals)?;
-                let parent = parent
-                    .as_deref()
-                    .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
-                    .transpose()?;
-                let fields = fields.into_iter().map(|field| (field.name, field.value));
-                let draft = Draft::new(title, &description, fields, parent)?;
-                let Outcome { request, source } = service::create(
-                    &mut Store::open(state)?,
-                    tracker.as_ref(),
-                    draft,
+            } => create(
+                Creation {
+                    tracker,
+                    title,
                     request_id,
-                    clock,
-                )
-                // The error, its causes, then what the caller can do.
-                .map_err(|error| match error.hint() {
-                    Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
-                    None => error.into(),
-                })?;
-                Printed {
-                    outcome: Some(source.as_str()),
-                    tracker: Some(&name),
-                    ..Printed::new(&request)
-                }
-                .line()
-            }
+                    description: description.read()?,
+                    fields: fields
+                        .into_iter()
+                        .map(|field| (field.name, field.value))
+                        .collect(),
+                    parent,
+                },
+                invocation,
+                credential,
+                clock,
+            )?,
             Command::Allow { url } => {
                 let server = Server::parse(&url)?;
                 approvals.approve(&server)?;

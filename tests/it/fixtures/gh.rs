@@ -1,5 +1,6 @@
 //! A GitHub CLI stand-in serving GitHub's issue and sub-issue REST endpoints from files, for the
-//! item creation tests. `once-create` or `once-link` beside the executable makes the next request
+//! item creation tests, and an issue's closing pull requests from `forge.json`, the GraphQL reply
+//! a wait reads. `once-create` or `once-link` beside the executable makes the next request
 //! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`. While
 //! a `signed-out` file exists, every call exits with status 4 before reading its input, as an
 //! unauthenticated CLI does.
@@ -139,7 +140,7 @@ fn main() {
                 words.next();
             }
             "--method" => method = words.next().unwrap().clone(),
-            "-f" => params.push(words.next().unwrap().clone()),
+            "-f" | "-F" => params.push(words.next().unwrap().clone()),
             other => path = other.to_owned(),
         }
     }
@@ -163,6 +164,10 @@ fn main() {
         .find_map(|p| p.strip_prefix("page="))
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
+        (_, ["graphql"]) => {
+            print!("{}", fs::read_to_string(directory.join("forge.json")).unwrap());
+            process::exit(0)
+        }
         ("POST", ["repos", owner, repo, "issues"]) => {
             let mode = once(directory, "create");
             match mode.as_deref() {

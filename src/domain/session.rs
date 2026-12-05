@@ -2,6 +2,7 @@
 pub mod ports;
 
 use std::{
+    ffi::OsString,
     fmt,
     path::{Component, Path, PathBuf},
 };
@@ -13,7 +14,10 @@ use uuid::Uuid;
 
 use super::{
     client::{self, Client},
+    lane,
+    plugin::replica::Replica,
     slug::{self, Slug},
+    standards::Conventions,
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -205,6 +209,76 @@ impl Wrapper {
         Ok(processes
             .started_at(self.pid)?
             .is_some_and(|started| (started - self.started_at).abs() <= SAME_PROCESS))
+    }
+}
+
+/// A process group a session started: its leader's process ID, which is the group's, when the
+/// leader started, and on Unix the session the group is in. On Windows, where the group is a
+/// job, the leader is the job's first process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Group {
+    leader: u32,
+    started_at: DateTime<Utc>,
+    session: Option<u32>,
+}
+
+/// What the process table says of a recorded group, by its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Standing {
+    /// The leader that started it still runs, so the group is this one.
+    Led,
+    /// The leader has gone since the machine last booted. Members may remain, and the ID still
+    /// names their group, since POSIX never reuses an ID that names a process group, while a
+    /// member is in the group's session; if none is, the group has emptied and the ID may name
+    /// another's.
+    Leaderless,
+    /// The group is gone and its ID may be someone else's: a process that started at another
+    /// time has the leader's ID, or the machine has booted since the leader started.
+    Reused,
+}
+
+impl Group {
+    /// The group led by the process `leader`, which started at `started_at`, in the Unix
+    /// session `session`.
+    pub fn new(leader: u32, started_at: DateTime<Utc>, session: Option<u32>) -> Self {
+        Self {
+            leader,
+            started_at,
+            session,
+        }
+    }
+
+    /// The leader's process ID, which is the group's.
+    pub fn leader(self) -> u32 {
+        self.leader
+    }
+
+    /// When the leader started.
+    pub fn started_at(self) -> DateTime<Utc> {
+        self.started_at
+    }
+
+    /// The Unix session the group is in, which each of its members shares; `None` on Windows.
+    pub fn session(self) -> Option<u32> {
+        self.session
+    }
+
+    /// Whether this group is still there to signal, given when the process now holding the
+    /// leader's ID started, or `None` when no process holds it, and when the machine last booted,
+    /// if known.
+    pub fn standing(
+        self,
+        leader_started_at: Option<DateTime<Utc>>,
+        booted_at: Option<DateTime<Utc>>,
+    ) -> Standing {
+        if booted_at.is_some_and(|booted| self.started_at + SAME_PROCESS < booted) {
+            return Standing::Reused;
+        }
+        match leader_started_at {
+            None => Standing::Leaderless,
+            Some(started) if (started - self.started_at).abs() <= SAME_PROCESS => Standing::Led,
+            Some(_) => Standing::Reused,
+        }
     }
 }
 
@@ -928,6 +1002,57 @@ impl Claim {
     }
 }
 
+/// Which conversation a launch opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Conversation {
+    /// A new one, which the driver names if its client takes a name before it starts.
+    New,
+    /// This saved one, in its recorded folder.
+    Resume(Handle),
+}
+
+/// What a launch opens a client's own screen with: the conversation, the folder it starts in,
+/// and what TJ loads into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The launch it is, which a client that names its conversation itself is told, so the
+    /// conversation can be bound to it.
+    pub launch: TypedUuid<Launch>,
+    /// The conversation it opens.
+    pub conversation: Conversation,
+    /// The folder the client starts in: the one `tj` started in, or on resume the session's
+    /// recorded folder.
+    pub folder: PathBuf,
+    /// Each plugin it loads, held at its pin where this client loads it.
+    pub plugins: Vec<Replica>,
+    /// The selected plugins' conventions, which go into TJ's instructions.
+    pub conventions: Conventions,
+    /// The model family and effort a delegation's lane gives it; `None` keeps the client's
+    /// default.
+    pub setting: Option<lane::Setting>,
+    /// The title TJ gave the session's tab, if it gave one.
+    pub title: Option<Title>,
+    /// A folder of this launch's own, for files the screen reads, which TJ removes once the
+    /// launch ends.
+    pub scratch: PathBuf,
+}
+
+/// A client's own screen, ready to start in [`Start::folder`]: the program, its arguments and
+/// what it adds to the environment. TJ removes every client's session markers before it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    /// The client's program.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub arguments: Vec<OsString>,
+    /// Variables it sets for the client, over those TJ was started with.
+    pub environment: Vec<(OsString, OsString)>,
+    /// The conversation it opens, when the driver named it before the start: a resumed one, or
+    /// a new one whose ID the driver chose. `None` for a new one the client names itself, which
+    /// is bound to the launch once known.
+    pub conversation: Option<Handle>,
+}
+
 /// Who runs a command: the client and conversation whose session it runs in, if any, and the Git
 /// worktree of the folder it runs from. `main` builds one, once, from the markers each client
 /// sets in every process it starts, so no command reads them itself. Outside a session it has no
@@ -1051,6 +1176,22 @@ mod tests {
         fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
             Ok(self.0.get(&pid).copied())
         }
+    }
+
+    #[test]
+    fn a_recorded_group_is_signalled_only_while_its_leader_s_id_is_not_another_process_s() {
+        let group = Group::new(4242, at(10), Some(4000));
+        let booted = Some(at(5));
+        assert_eq!(group.standing(Some(at(10)), booted), Standing::Led);
+        // The process table's start times are whole seconds.
+        assert_eq!(group.standing(Some(at(11)), booted), Standing::Led);
+        assert_eq!(group.standing(None, booted), Standing::Leaderless);
+        assert_eq!(group.standing(None, None), Standing::Leaderless);
+        assert_eq!(group.standing(Some(at(40)), booted), Standing::Reused);
+        assert_eq!(group.standing(Some(at(1)), booted), Standing::Reused);
+        // A group recorded before the machine last booted is gone, whoever has its ID now.
+        assert_eq!(group.standing(None, Some(at(50))), Standing::Reused);
+        assert_eq!(group.standing(Some(at(10)), Some(at(50))), Standing::Reused);
     }
 
     fn handle() -> Handle {

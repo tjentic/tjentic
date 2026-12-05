@@ -1,6 +1,9 @@
 //! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder or wherever a
 //! client installed it, and the conventions and task skills read from it.
 
+/// The copies of pinned revisions the runtime writes, and what each holds.
+pub mod copies;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

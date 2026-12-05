@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod azure;
+#[cfg(all(test, unix))]
+mod claude;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
@@ -15,9 +17,15 @@ mod items;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]
+mod mcp;
+#[cfg(test)]
 mod messages;
 #[cfg(test)]
 mod native;
+#[cfg(test)]
+mod plugins;
+#[cfg(test)]
+mod processes;
 #[cfg(test)]
 mod reports;
 #[cfg(test)]
@@ -30,6 +38,8 @@ mod selection;
 mod sessions;
 #[cfg(test)]
 mod store;
+#[cfg(test)]
+mod update;
 #[cfg(test)]
 mod waits;
 #[cfg(test)]

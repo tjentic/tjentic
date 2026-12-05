@@ -12,7 +12,14 @@ fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
     let arguments = cli::Cli::parse();
     let failure = arguments.failure();
-    match run(arguments) {
+    // Before any child starts, so none inherits this process's standard handles.
+    #[cfg(windows)]
+    let ran = tj::processes::withhold_standard_handles()
+        .map_err(anyhow::Error::new)
+        .and_then(|()| run(arguments));
+    #[cfg(not(windows))]
+    let ran = run(arguments);
+    match ran {
         Ok(code) => code,
         Err(error) => {
             // TJ shows this line to the developer; keep each cause on it.

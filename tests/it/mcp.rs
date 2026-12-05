@@ -1,0 +1,352 @@
+//! `tj mcp`, TJ's tools served over MCP to each client's session, driven through its standard
+//! input and output as the clients drive it.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::{ISSUE, THREAD};
+
+/// The markers Claude Code gives the servers it starts.
+const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)];
+
+/// How long a test waits for one reply.
+const REPLY: Duration = Duration::from_mins(1);
+
+/// A running `tj mcp`, past MCP's handshake.
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    replies: mpsc::Receiver<Value>,
+    next: u64,
+}
+
+impl Server {
+    /// Start `command` as a client starts its server, and initialize the session.
+    fn start(command: &mut Command) -> Self {
+        // Its errors go to the test's own output, so a full pipe never stops it.
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (sender, replies) = mpsc::channel();
+        thread::spawn(move || {
+            for line in output.lines() {
+                let Ok(line) = line else { break };
+                if sender.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut server = Self {
+            child,
+            input,
+            replies,
+            next: 0,
+        };
+        let initialized = server.request(
+            "initialize",
+            &json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            }),
+        );
+        assert_eq!(
+            initialized["result"]["serverInfo"]["name"], "tj",
+            "{initialized}"
+        );
+        server.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        server
+    }
+
+    fn send(&mut self, message: &Value) {
+        writeln!(self.input, "{message}").unwrap();
+        self.input.flush().unwrap();
+    }
+
+    /// The reply to a request.
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let reply = self.replies.recv_timeout(REPLY).expect("a reply in time");
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    }
+
+    /// Call `tool`: whether it failed, and its text.
+    fn call(&mut self, tool: &str, arguments: &Value, meta: Option<Value>) -> (bool, String) {
+        let mut params = json!({"name": tool, "arguments": arguments});
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let reply = self.request("tools/call", &params);
+        let result = &reply["result"];
+        assert!(result.is_object(), "{reply}");
+        (
+            result["isError"] == true,
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `tj mcp` with `arguments`, from `directory`, on scratch folders under `root`.
+fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
+    let mut command = super::tj(root);
+    command
+        .arg("mcp")
+        .args(arguments)
+        .current_dir(directory)
+        .stderr(Stdio::piped());
+    command
+}
+
+/// A Git repository with one commit, and its head.
+fn repository(path: &Path) -> String {
+    std::fs::create_dir_all(path).unwrap();
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+#[test]
+fn both_clients_are_offered_the_same_tools() {
+    let root = TempDir::new().unwrap();
+    for (arguments, markers) in [(&[][..], CLAUDE), (&["--host", "codex"][..], &[][..])] {
+        let mut server =
+            Server::start(mcp(root.path(), root.path(), arguments).envs(markers.iter().copied()));
+
+        let listed = server.request("tools/list", &json!({}));
+
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["watch_pull_request", "create_item"],
+            "{arguments:?}"
+        );
+        assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
+        assert_eq!(tools[1]["inputSchema"]["required"], json!(["title"]));
+        for tool in tools {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+    }
+}
+
+#[test]
+fn a_server_that_cant_tell_its_client_fails_before_serving() {
+    let root = TempDir::new().unwrap();
+
+    let output = mcp(root.path(), root.path(), &[])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("no client's session runs tj, so pass --host"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    repository(&project);
+    for (arguments, markers) in [
+        (&[][..], &[("CLAUDECODE", "1")][..]),
+        (&["--host", "codex"][..], &[][..]),
+    ] {
+        let mut server =
+            Server::start(mcp(root.path(), &project, arguments).envs(markers.iter().copied()));
+
+        let (failed, text) = server.call("create_item", &json!({"title": "Fix the login"}), None);
+
+        assert!(failed, "{text}");
+        assert!(text.contains("this project selects no tracker"), "{text}");
+        let (failed, text) =
+            server.call("create_item", &json!({"title": "A", "owner": "me"}), None);
+        assert!(failed, "{text}");
+        assert!(text.contains("unknown field `owner`"), "{text}");
+    }
+}
+
+#[test]
+fn a_codex_wait_needs_the_calling_thread_and_records_nothing_without_it() {
+    let root = TempDir::new().unwrap();
+    let mut server = Server::start(&mut mcp(root.path(), root.path(), &["--host", "codex"]));
+
+    let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(failed, "{text}");
+    assert_eq!(text, "Codex did not supply the calling thread ID");
+    assert!(!super::state(root.path()).join("store.sqlite3").exists());
+}
+
+#[test]
+fn an_unknown_tool_is_refused() {
+    let root = TempDir::new().unwrap();
+    let mut server = Server::start(mcp(root.path(), root.path(), &[]).envs(CLAUDE.iter().copied()));
+
+    let reply = server.request("tools/call", &json!({"name": "register", "arguments": {}}));
+
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+}
+
+/// A wait is registered for the session its client names, Codex in each call's `_meta` and
+/// Claude in the server's environment, and never for one a model names. Codex passes its
+/// servers only the variables it is told to: the Codex server here gets only those.
+#[cfg(unix)]
+#[test]
+fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
+    use std::os::unix::fs::PermissionsExt;
+    use tj::folders::Folders;
+
+    let root = TempDir::new().unwrap();
+    let _reaper = super::Reaper(root.path());
+    let project = root.path().join("project");
+    let head = repository(&project);
+    // A `gh` that answers the issue's closing links with one open pull request at the head.
+    let fixtures = root.path().join("bin");
+    std::fs::create_dir(&fixtures).unwrap();
+    let links = json!({"totalCount": 1, "nodes": [
+        {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
+    ]});
+    let forge =
+        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
+    std::fs::write(fixtures.join("forge.json"), forge.to_string()).unwrap();
+    let gh = fixtures.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncat '{}'\n",
+            fixtures.join("forge.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", fixtures.display(), std::env::var("PATH").unwrap());
+    let run = root.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let waits = || -> Vec<(String, String, String)> {
+        use diesel::{RunQueryDsl, dsl, sql_types::Text};
+        dsl::sql::<(Text, Text, Text)>("SELECT item, host, thread FROM pr_waits ORDER BY item")
+            .load(&mut super::sql(&super::state(root.path())))
+            .unwrap()
+    };
+
+    let mut codex = mcp(root.path(), &project, &["--host", "codex"]);
+    codex.env_clear();
+    super::scratch(&mut codex, root.path())
+        .env("PATH", &path)
+        .env("XDG_RUNTIME_DIR", &run);
+    for (name, value) in codex.get_envs() {
+        let name = name.to_str().unwrap();
+        assert!(
+            value.is_none()
+                || Folders::VARIABLES.contains(&name)
+                || ["PATH", "XDG_RUNTIME_DIR"].contains(&name),
+            "{name}"
+        );
+    }
+    let mut codex = Server::start(&mut codex);
+    let (failed, text) = codex.call(
+        "watch_pull_request",
+        &json!({"issue": ISSUE, "item": "gadget", "thread": super::NEXT}),
+        Some(json!({"threadId": THREAD})),
+    );
+    assert!(failed, "{text}");
+    assert!(text.contains("unknown field `thread`"), "{text}");
+    let (failed, text) = codex.call(
+        "watch_pull_request",
+        &json!({"issue": ISSUE, "item": "gadget"}),
+        Some(json!({"threadId": THREAD})),
+    );
+    assert!(!failed, "{text}");
+    assert!(text.contains("Registered gadget"), "{text}");
+
+    let mut claude = Server::start(
+        mcp(root.path(), &project, &[])
+            .envs(CLAUDE.iter().copied())
+            .env("PATH", &path)
+            .env("XDG_RUNTIME_DIR", &run),
+    );
+    // Claude names its session in the environment; a `_meta` thread is Codex's, and ignored.
+    let (failed, text) = claude.call(
+        "watch_pull_request",
+        &json!({"issue": ISSUE, "item": "gizmo"}),
+        Some(json!({"threadId": super::NEXT})),
+    );
+    assert!(!failed, "{text}");
+    assert!(text.contains("Registered gizmo"), "{text}");
+    assert!(
+        text.contains(&format!("watch --host claude --thread {THREAD}")),
+        "{text}"
+    );
+
+    let hosts: Vec<(String, String)> = waits()
+        .into_iter()
+        .map(|(_, host, thread)| (host, thread))
+        .collect();
+    assert_eq!(
+        hosts
+            .iter()
+            .filter(|(host, thread)| host == "codex" && thread == THREAD)
+            .count(),
+        1,
+        "{hosts:?}"
+    );
+    assert_eq!(
+        hosts
+            .iter()
+            .filter(|(host, thread)| host == "claude" && thread == THREAD)
+            .count(),
+        1,
+        "{hosts:?}"
+    );
+    assert_eq!(hosts.len(), 2, "{hosts:?}");
+}

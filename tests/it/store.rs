@@ -19,16 +19,21 @@ use std::{
 use tj::sqlite::{OpenError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 25] = [
     "__diesel_schema_migrations",
+    "copies",
+    "copy_files",
     "item_requests",
     "items",
     "lane_decisions",
     "launches",
+    "loaded",
+    "marketplace",
     "messages",
     "offers",
     "pr_decisions",
     "pr_waits",
+    "process_groups",
     "receipts",
     "recipient_launches",
     "reports",
@@ -466,4 +471,59 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
             .get_result(&mut db)
             .unwrap();
     assert!(cleared);
+}
+
+#[test]
+fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let build = |digit: char| tj::domain::forge::Oid::parse(&digit.to_string().repeat(40)).unwrap();
+    let at = |minute| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-12-05T01:{minute:02}:00Z"))
+            .unwrap()
+            .to_utc()
+    };
+    assert_eq!(
+        Store::keep_before_update(root.path(), &build('a'), at(0)).unwrap(),
+        None
+    );
+    drop(Store::open(root.path()).unwrap());
+    sql(root.path())
+        .batch_execute("INSERT INTO reports(recorded_at, command, output, tj_version) VALUES('2026-12-05T01:00:00Z', 'tj', 'kept', '0')")
+        .unwrap();
+    let reset = root
+        .path()
+        .join("store.sqlite3.unversioned.20261205T000000.000000Z.bak");
+    fs::write(&reset, "a reset's copy").unwrap();
+
+    // Four builds, then the last one's update tried again, which replaces its own copy.
+    let mut kept = Vec::new();
+    for (minute, digit) in [(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'd')] {
+        kept.push(
+            Store::keep_before_update(root.path(), &build(digit), at(minute))
+                .unwrap()
+                .unwrap(),
+        );
+    }
+
+    let newest = kept[4].clone();
+    let mut expected = vec![reset, kept[1].clone(), kept[2].clone(), newest.clone()];
+    expected.sort();
+    assert_eq!(copies(root.path()), expected);
+    assert!(
+        newest
+            .to_str()
+            .unwrap()
+            .ends_with("store.sqlite3.20261205T010500.000000Z.dddddddddddd.bak"),
+        "{}",
+        newest.display()
+    );
+    let mut copy = read_only(&newest);
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT COUNT(*) FROM reports WHERE output = 'kept'"
+        ),
+        1
+    );
+    assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
 }

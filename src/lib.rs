@@ -5,6 +5,8 @@
 pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod child;
+/// Claude Code's own screen, as TJ starts it.
+pub mod claude;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
@@ -26,7 +28,7 @@ pub mod installs;
 pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;
-/// The operating system's process table.
+/// The operating system's process table, and the process groups a session starts and ends.
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.
 pub mod project;
@@ -34,6 +36,8 @@ pub mod project;
 pub mod revisions;
 /// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
+/// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
+pub mod update;
 /// A project's registered Git worktrees.
 pub mod workspace;
 /// Registered Git worktrees, their filesystem identities and their default branch's files.

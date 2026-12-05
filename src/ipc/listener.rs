@@ -16,11 +16,19 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::Endpoint,
-    wire::{Down, Frames, Sink, Up},
+    wire::{Down, Frames, Held, Refusal, Sink, Up},
 };
-use crate::domain::{
-    message::Message,
-    session::{Handle, HandleError},
+use crate::{
+    domain::{
+        message::Message,
+        plugin::{
+            Plugin,
+            ports::HoldError,
+            replica::{Place, Replica},
+        },
+        session::{Handle, HandleError},
+    },
+    revisions::copies::Archives,
 };
 
 /// Why sessions can no longer reach a listener.
@@ -278,6 +286,34 @@ pub enum ReceiptError {
         /// Why it isn't one.
         source: newtype_uuid::ParseError,
     },
+    /// A hold named something that isn't a plugin at a pin, or an address that isn't one.
+    #[error("the session asked to hold a plugin TJ can't read: {reason}")]
+    Hold {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// What a session asks of the runtime after its greeting.
+#[derive(Debug)]
+pub enum Request {
+    /// The session's driver has the message.
+    Received(TypedUuid<Message>),
+    /// Hold these plugins at their pins for the session's process.
+    Hold(Box<Holding>),
+}
+
+/// A session's request to hold plugins at their pins.
+#[derive(Debug)]
+pub struct Holding {
+    /// The process that holds them.
+    pub process: u32,
+    /// Where they are wanted.
+    pub place: Place,
+    /// Where they are downloaded from.
+    pub archives: Archives,
+    /// Each plugin at its pin.
+    pub plugins: Vec<Plugin>,
 }
 
 impl Peer {
@@ -305,7 +341,7 @@ impl Peer {
                     session,
                 })
             }
-            Some(Ok(Up::Received { .. })) => Err(GreetingError::OutOfOrder),
+            Some(Ok(Up::Received { .. } | Up::Hold { .. })) => Err(GreetingError::OutOfOrder),
         }
     }
 
@@ -336,15 +372,66 @@ impl Peer {
         self.writer.send(&frame).await.map_err(ReplyError::Write)
     }
 
-    /// The next message the session says it has. Cancel-safe.
-    pub async fn receipt(&mut self) -> Result<TypedUuid<Message>, ReceiptError> {
+    /// The session's next request: a message it has, or plugins to hold. Cancel-safe.
+    pub async fn request(&mut self) -> Result<Request, ReceiptError> {
         match self.frames.next::<Up>().await {
             None => Err(ReceiptError::Closed),
             Some(Err(error)) => Err(ReceiptError::Frame(error)),
-            Some(Ok(Up::Received { id })) => {
-                id.parse().map_err(|source| ReceiptError::Id { id, source })
+            Some(Ok(Up::Received { id })) => id
+                .parse()
+                .map(Request::Received)
+                .map_err(|source| ReceiptError::Id { id, source }),
+            Some(Ok(Up::Hold {
+                process,
+                codex_home,
+                api,
+                token,
+                plugins,
+            })) => {
+                let invalid = |reason: String| ReceiptError::Hold { reason };
+                let api = url::Url::parse(&api).map_err(|error| invalid(error.to_string()))?;
+                let plugins = plugins
+                    .into_iter()
+                    .map(super::wire::Pinned::into_plugin)
+                    .collect::<Result<_, _>>()
+                    .map_err(invalid)?;
+                let place = match codex_home.map(std::path::PathBuf::from) {
+                    None => Place::Own,
+                    Some(home) if home.is_absolute() => Place::Codex(home),
+                    Some(home) => {
+                        return Err(invalid(format!(
+                            "the Codex profile {} isn't an absolute path",
+                            home.display()
+                        )));
+                    }
+                };
+                Ok(Request::Hold(Box::new(Holding {
+                    process,
+                    place,
+                    archives: Archives::new(api, token),
+                    plugins,
+                })))
             }
             Some(Ok(Up::Hello { .. })) => Err(ReceiptError::OutOfOrder),
         }
+    }
+
+    /// Answer a hold: the copies held, or why none are.
+    pub async fn answer_hold(
+        &mut self,
+        held: &Result<Vec<Replica>, HoldError>,
+    ) -> Result<(), ReplyError> {
+        let frame = match held {
+            Ok(replicas) => match replicas.iter().map(Held::new).collect() {
+                Ok(copies) => Down::Held { copies },
+                Err(cause) => Down::Refused {
+                    refusal: Refusal::Unavailable { cause },
+                },
+            },
+            Err(error) => Down::Refused {
+                refusal: Refusal::new(error),
+            },
+        };
+        self.writer.send(&frame).await.map_err(ReplyError::Write)
     }
 }

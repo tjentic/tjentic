@@ -267,8 +267,9 @@ impl Endpoint {
     }
 
     /// The key naming the runtime for `state`: stable across builds of this store, so each of
-    /// them finds the same runtime.
-    fn key(state: &Path) -> String {
+    /// them finds the same runtime. It also names the state folder's plugin copies in a Codex
+    /// profile that other state folders share.
+    pub fn key(state: &Path) -> String {
         let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
         id.simple().to_string()[..16].to_owned()
     }

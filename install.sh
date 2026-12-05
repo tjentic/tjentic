@@ -1,0 +1,147 @@
+#!/bin/sh
+# Install tj with Cargo, from main by default, a checkout's folder, or one commit, and leave it
+# the one tj on PATH. Run it from anywhere; it needs git, a C compiler, and curl when neither
+# rustup nor Cargo is installed.
+#
+#   ./install.sh                     follow main, so tj updates itself
+#   ./install.sh --branch NAME       follow another branch
+#   ./install.sh --commit COMMIT     pin one commit, all 40 digits, which tj never updates
+#   ./install.sh --path FOLDER       build a checkout as it is, which tj never updates
+#   ./install.sh --repository URL    install from another clone of the repository
+set -eu
+
+repository=https://github.com/tjentic/tjentic.git
+branch=main
+commit=
+folder=
+
+fail() {
+    printf 'install.sh: %s\n' "$*" >&2
+    exit 1
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --branch) branch=${2:?--branch needs a name}; shift 2 ;;
+        --commit) commit=${2:?--commit needs a commit}; shift 2 ;;
+        --path) folder=${2:?--path needs a folder}; shift 2 ;;
+        --repository) repository=${2:?--repository needs a URL}; shift 2 ;;
+        -h | --help) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        *) fail "unknown argument $1; see --help" ;;
+    esac
+done
+[ -n "${HOME:-}" ] || fail "HOME isn't set"
+# Git fetches a commit only by its full ID.
+case $commit in
+    '') ;;
+    *[!0-9a-f]*) fail "--commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone" ;;
+    *) [ ${#commit} -eq 40 ] || fail "--commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone" ;;
+esac
+command -v git >/dev/null || fail "git isn't on PATH"
+
+# The build and the C compiler's temporary files stay out of a small /tmp, under TJ's cache
+# folder, where self-update builds too, so a later update reuses this build's dependencies.
+case ${XDG_CACHE_HOME:-} in
+    /*) cache=$XDG_CACHE_HOME/tjentic ;;
+    *) cache=$HOME/.cache/tjentic ;;
+esac
+build=$cache/build
+mkdir -p "$build/tmp" "$build/target"
+export TMPDIR="$build/tmp" CARGO_TARGET_DIR="$build/target" GIT_TERMINAL_PROMPT=0
+
+# The files the build reads its toolchain from: the checkout's, or the fetched commit's.
+if [ -n "$folder" ]; then
+    folder=$(cd "$folder" && pwd) || fail "$folder isn't a folder"
+    [ -f "$folder/Cargo.toml" ] || fail "$folder isn't a checkout of tjentic"
+    expected=$(git -C "$folder" rev-parse HEAD) || fail "$folder isn't a Git checkout"
+    show() { cat "$folder/$1" 2>/dev/null; }
+else
+    source=$build/source.git
+    git init --quiet --bare --template= "$source"
+    wanted=${commit:-refs/heads/$branch}
+    git -C "$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" ||
+        fail "can't fetch $wanted from $repository"
+    expected=$(git -C "$source" rev-parse FETCH_HEAD)
+    show() { git -C "$source" show "FETCH_HEAD:$1" 2>/dev/null; }
+fi
+channel=$(show rust-toolchain.toml | sed -n 's/^channel *= *"\(.*\)".*/\1/p')
+minimum=$(show Cargo.toml | sed -n 's/^rust-version *= *"\(.*\)".*/\1/p')
+
+# The toolchain the source pins, through rustup, or any Cargo at or above its rust-version.
+# With neither, rustup is installed with its minimal profile.
+CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+export CARGO_HOME
+shell_path=$PATH
+PATH=$CARGO_HOME/bin:$PATH
+if ! command -v rustup >/dev/null && ! command -v cargo >/dev/null; then
+    command -v curl >/dev/null || fail "neither Cargo nor curl is on PATH; install rustup from https://rustup.rs"
+    echo "install.sh: installing rustup's minimal profile"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+        sh -s -- -y --quiet --profile minimal --default-toolchain none
+fi
+if command -v rustup >/dev/null && [ -n "$channel" ]; then
+    rustup toolchain install "$channel" --profile minimal
+    toolchain=+$channel
+elif command -v cargo >/dev/null; then
+    toolchain=
+    if [ -n "$minimum" ]; then
+        have=$(cargo --version | sed -n 's/^cargo \([0-9][0-9.]*\).*/\1/p')
+        lowest=$(printf '%s\n%s\n' "$minimum" "$have" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)
+        [ "$lowest" = "$minimum" ] || fail "cargo $have is older than $minimum, which tj needs; install rustup from https://rustup.rs"
+    fi
+else
+    fail "cargo isn't on PATH"
+fi
+
+# --locked builds exactly the dependencies CI tested.
+if [ -n "$folder" ]; then
+    set -- --path "$folder"
+elif [ -n "$commit" ]; then
+    set -- --git "$repository" --rev "$expected"
+else
+    set -- --git "$repository" --branch "$branch"
+fi
+# The root named, so Cargo's own install.root setting can't put tj where this script doesn't look.
+root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
+# The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
+# shellcheck disable=SC2086 # an empty toolchain is no argument
+TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force --root "$root" "$@" tj
+
+tj=$root/bin/tj
+built=$("$tj" --version) || fail "$tj doesn't run"
+if [ -z "$folder$commit" ]; then
+    # The branch can move between the fetch and Cargo's own; its record names what it built.
+    expected=$(sed -n 's/.*"tj [^ ]* (git+[^#]*#\([0-9a-f]*\))".*/\1/p' "$root/.crates2.json")
+fi
+[ "${built##* }" = "$expected" ] || fail "$tj --version printed '$built', not the commit it was built from, $expected"
+
+# Cargo's bin folder on PATH for new shells too.
+bin=$root/bin
+case :$shell_path: in
+    *":$bin:"*) ;;
+    *)
+        shell_path=$bin:$shell_path
+        line="export PATH=\"$bin:\$PATH\""
+        # As rustup does: ~/.profile, the bash files that exist, since a login bash with
+        # ~/.bash_profile skips ~/.profile, and zsh's ~/.zshenv wherever zsh is installed, since
+        # zsh never reads ~/.profile.
+        zshenv=${ZDOTDIR:-$HOME}/.zshenv
+        for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$zshenv"; do
+            case $profile in
+                "$HOME/.profile") ;;
+                "$zshenv") [ -f "$profile" ] || command -v zsh >/dev/null || continue ;;
+                *) [ -f "$profile" ] || continue ;;
+            esac
+            grep -qxF "$line" "$profile" 2>/dev/null || printf '\n# Added by tjentic install.sh\n%s\n' "$line" >>"$profile"
+        done
+        ;;
+esac
+
+# The Python tj, which uv installed, goes once the new one runs.
+if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^tjentic '; then
+    echo "install.sh: uninstalling the Python tj that uv installed"
+    uv tool uninstall tjentic
+fi
+found=$(PATH=$shell_path; command -v tj) || fail "tj isn't on PATH"
+[ "$found" = "$tj" ] || fail "$found comes before $tj on PATH; remove it"
+echo "install.sh: installed $built at $tj"

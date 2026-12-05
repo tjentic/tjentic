@@ -5,7 +5,10 @@ use std::io::Write;
 
 use anyhow::{Context, Result};
 use comfy_table::Table;
-use tj::{escape::StrExt, installs, marketplace, project::selection::Checkout, worktree::Worktree};
+use tj::{
+    domain::plugin::Selection, escape::StrExt, installs, marketplace, project::selection::Checkout,
+    worktree::Worktree,
+};
 
 use super::{Invocation, TableExt};
 
@@ -19,25 +22,7 @@ pub(super) fn run(invocation: &Invocation) -> Result<()> {
     let worktree = Worktree::discover(directory)
         .with_context(|| format!("{} selects no plugins", directory.display()))?;
     let selection = Checkout::new(worktree).selection()?;
-    let unread = selection.unread().iter().map(|location| {
-        format!(
-            "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
-        )
-    });
-    let left_out = selection.replaced().map(|(identity, location)| {
-        format!(
-            "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
-        )
-    });
-    let others = selection.others().map(|(identity, location)| {
-        format!(
-            "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
-        )
-    });
-    for note in unread.chain(left_out).chain(others) {
-        writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
-            .context("cannot print a note")?;
-    }
+    print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
     let manifest = if selection.names().next().is_none() {
         None
@@ -76,4 +61,29 @@ pub(super) fn run(invocation: &Invocation) -> Result<()> {
         table.aligned()
     };
     writeln!(std::io::stdout().lock(), "{printed}").context("cannot print the selection")
+}
+
+/// Print to standard error a note for each settings file of `selection` that couldn't be read
+/// and each plugin it left out, so whoever starts a session sees why it lacks them.
+pub(super) fn print_notes(selection: &Selection) -> Result<()> {
+    let unread = selection.unread().iter().map(|location| {
+        format!(
+            "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
+        )
+    });
+    let left_out = selection.replaced().map(|(identity, location)| {
+        format!(
+            "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
+        )
+    });
+    let others = selection.others().map(|(identity, location)| {
+        format!(
+            "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
+        )
+    });
+    let mut errors = std::io::stderr().lock();
+    for note in unread.chain(left_out).chain(others) {
+        writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
+    }
+    Ok(())
 }

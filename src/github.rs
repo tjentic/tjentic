@@ -7,11 +7,16 @@ pub mod issues;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
 
-use std::{io, process::Command};
+use std::{
+    io,
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::child::ChildExt as _;
 use crate::domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State};
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
@@ -52,6 +57,28 @@ pub enum ReadError {
 pub struct Client;
 
 impl Client {
+    /// How long `gh auth token` gets to answer.
+    const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// The token of your `gh` login on github.com, or `None` when `gh` has none, can't be run or
+    /// doesn't answer in time, so a caller goes on without one.
+    pub fn token(&self) -> Option<String> {
+        let mut command = Command::new("gh");
+        command
+            .args(["auth", "token", "--hostname", "github.com"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = command
+            .spawn()
+            .ok()?
+            .output_within(Self::TOKEN_TIMEOUT)
+            .ok()
+            .flatten()?;
+        let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (output.status.success() && !token.is_empty()).then_some(token)
+    }
+
     /// Query the tracker issue and validate the complete first page of closing links.
     pub fn read(&self, issue: &IssueRef) -> Result<Links, ReadError> {
         let output = Command::new("gh")

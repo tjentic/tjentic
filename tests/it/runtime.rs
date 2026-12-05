@@ -59,6 +59,27 @@ fn two_sessions_starting_at_once_share_one_runtime() {
     assert_eq!(starts(&state), 1);
 }
 
+#[test]
+fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started() {
+    let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
+    let state = root.path().join("state");
+    let runtime = root.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+
+    let asked = std::time::Instant::now();
+    // Piped, and read to their end: a runtime that inherited them would hold them open for its
+    // 30-second grace (#391).
+    let ensured = tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
+        .output()
+        .unwrap();
+    assert!(succeeded(&ensured));
+    // The runtime stays for its 30-second grace.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(20));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert!(!log.contains(" exited"), "{log}");
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{
@@ -375,7 +396,7 @@ mod unix {
         let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
         stream
             .write_all(
-                b"{\"hello\":{\"protocol\":1,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
+                b"{\"hello\":{\"protocol\":2,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
             )
             .unwrap();
         let mut answer = String::new();
@@ -413,7 +434,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 1,
+                ours: 2,
                 theirs: 99
             }
         ));

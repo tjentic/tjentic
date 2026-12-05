@@ -54,6 +54,19 @@ pub struct UnknownError {
 }
 
 impl Folders {
+    /// Every variable that decides the folders, on any platform, apart from the home folder's
+    /// own: a client that passes a process only the variables it is told to, as Codex does with
+    /// its MCP servers, passes these so that process finds the same folders.
+    pub const VARIABLES: [&str; 7] = [
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+    ];
+
     /// The folders this process's environment names.
     #[must_use]
     pub fn from_environment() -> Self {
@@ -382,6 +395,26 @@ mod tests {
                     folder.variable()
                 )
             );
+        }
+    }
+
+    #[test]
+    fn the_folders_are_decided_by_the_listed_variables_alone() {
+        for windows in [false, true] {
+            let read = std::cell::RefCell::new(Vec::new());
+            Environment {
+                windows,
+                variable: |name: &str| {
+                    read.borrow_mut().push(name.to_owned());
+                    None
+                },
+                home: Some(PathBuf::from("/home/me")),
+            }
+            .folders();
+
+            for name in read.into_inner() {
+                assert!(Folders::VARIABLES.contains(&name.as_str()), "{name}");
+            }
         }
     }
 

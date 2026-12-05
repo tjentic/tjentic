@@ -377,8 +377,11 @@ impl Worktree {
         let mut git = Command::new("git");
         git.arg("-C").arg(&self.root);
         let common = PathBuf::from(
-            Answer::ask(git, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?
-                .line()?,
+            Answer::ask(
+                git,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?
+            .line()?,
         );
         Ok((common.file_name() == Some(std::ffi::OsStr::new(".git")))
             .then(|| common.parent().map(|root| root.components().collect()))

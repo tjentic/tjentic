@@ -22,13 +22,6 @@ use crate::{
 #[error("Codex can't be given {}, which isn't Unicode text", .0.display())]
 pub struct NotTextError(PathBuf);
 
-impl NotTextError {
-    /// `path` isn't text.
-    pub(crate) fn new(path: &Path) -> Self {
-        Self(path.to_path_buf())
-    }
-}
-
 /// Whether Codex loads a folder's own settings, hooks and the plugins its repository selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
@@ -199,15 +192,15 @@ impl Screen {
             .map(Value::from)
             .collect();
         Ok(vec![
-            (
-                "mcp_servers.tj.command".to_owned(),
-                text(&self.tj)?.into(),
-            ),
+            ("mcp_servers.tj.command".to_owned(), text(&self.tj)?.into()),
             (
                 "mcp_servers.tj.args".to_owned(),
                 Value::Array(vec!["mcp".into(), "--host".into(), "codex".into()]),
             ),
-            ("mcp_servers.tj.env_vars".to_owned(), Value::Array(variables)),
+            (
+                "mcp_servers.tj.env_vars".to_owned(),
+                Value::Array(variables),
+            ),
             // Creating an item can wait for another caller's create, then for each tracker.
             ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
             // The tab keeps the title TJ gave it.
@@ -229,18 +222,17 @@ pub fn arguments(settings: &[(String, Value)]) -> Vec<OsString> {
 }
 
 /// `path` as text.
-fn text(path: &Path) -> Result<&str, NotTextError> {
-    path.to_str().ok_or_else(|| NotTextError(path.to_path_buf()))
+pub(crate) fn text(path: &Path) -> Result<&str, NotTextError> {
+    path.to_str()
+        .ok_or_else(|| NotTextError(path.to_path_buf()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        plugin::{
-            Name, Revision,
-            replica::{Generation, Place},
-        },
+    use crate::domain::plugin::{
+        Name, Revision,
+        replica::{Generation, Place},
     };
 
     fn copy(plugin: &str, marketplace: &str) -> Replica {

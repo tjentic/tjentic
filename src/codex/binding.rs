@@ -16,7 +16,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    server::{Server, ServerError},
+    server::{self, Server},
     wire::{Thread, ThreadList, ThreadPage},
 };
 
@@ -39,7 +39,7 @@ pub enum Found {
 pub enum SearchError {
     /// Codex didn't list them.
     #[error("cannot list Codex's threads")]
-    Server(#[from] ServerError),
+    Server(#[from] server::Error),
     /// Codex gave a page's cursor twice.
     #[error("Codex repeated the thread list's cursor {0}")]
     Cursor(String),
@@ -59,7 +59,7 @@ pub fn search(
 
 /// [`search`], with each page from `list`.
 fn search_pages(
-    mut list: impl FnMut(&ThreadList) -> Result<ThreadPage, ServerError>,
+    mut list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
     folder: &Path,
     since: i64,
     instructions: &str,
@@ -258,7 +258,7 @@ mod tests {
     }
 
     /// Pages of `threads`, two to a page, newest first.
-    fn pages(threads: Vec<Thread>) -> impl FnMut(&ThreadList) -> Result<ThreadPage, ServerError> {
+    fn pages(threads: Vec<Thread>) -> impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error> {
         let mut pages: Vec<Vec<Thread>> = Vec::new();
         let mut threads = threads.into_iter().peekable();
         while threads.peek().is_some() {

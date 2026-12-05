@@ -9,7 +9,6 @@ use std::{
 };
 
 use serde_json::Value;
-use thiserror::Error;
 
 use super::wire::{
     Call, Capabilities, ClientInfo, Failure, Incoming, Initialize, Initialized, Request,
@@ -30,8 +29,8 @@ const CLOSING: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
 
 /// The app-server didn't answer as its protocol says.
-#[derive(Debug, Error)]
-pub enum ServerError {
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
     /// It couldn't be started.
     #[error("cannot start Codex's app-server")]
     Start(#[source] StartError),
@@ -89,14 +88,14 @@ pub struct Server {
 impl Server {
     /// Start `codex`, with the settings it already has, as an app-server, and shake hands as
     /// this `version` of TJ. Its errors are dropped: TJ reads only its answers.
-    pub fn start(mut codex: Command, version: &str) -> Result<Self, ServerError> {
+    pub fn start(mut codex: Command, version: &str) -> Result<Self, Error> {
         codex
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = Child::start(codex, Seat::Apart).map_err(ServerError::Start)?;
-        let (input, output) = child.take_pipes().ok_or(ServerError::Pipes)?;
+        let mut child = Child::start(codex, Seat::Apart).map_err(Error::Start)?;
+        let (input, output) = child.take_pipes().ok_or(Error::Pipes)?;
         let (sender, lines) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(output).lines() {
@@ -132,7 +131,7 @@ impl Server {
 
     /// Send `call` and read its answer, skipping notifications. A request of the server's own
     /// fails the call, since none of TJ's calls should raise one.
-    pub fn call<C: Call>(&mut self, call: &C) -> Result<C::Answer, ServerError> {
+    pub fn call<C: Call>(&mut self, call: &C) -> Result<C::Answer, Error> {
         let method = C::METHOD;
         self.next += 1;
         let id = self.next;
@@ -150,17 +149,17 @@ impl Server {
             let line = match self.lines.recv_timeout(left) {
                 Ok(Ok(line)) => line,
                 Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ServerError::Exited(method));
+                    return Err(Error::Exited(method));
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(ServerError::Timeout(method)),
+                Err(RecvTimeoutError::Timeout) => return Err(Error::Timeout(method)),
             };
-            let invalid = |source| ServerError::Invalid { method, source };
+            let invalid = |source| Error::Invalid { method, source };
             let incoming: Incoming = serde_json::from_str(&line).map_err(invalid)?;
             match (incoming.id, incoming.method) {
-                (Some(_), Some(request)) => return Err(ServerError::Input { method, request }),
+                (Some(_), Some(request)) => return Err(Error::Input { method, request }),
                 (Some(Value::Number(answered)), None) if answered.as_u64() == Some(id) => {
                     if let Some(Failure { message }) = incoming.error {
-                        return Err(ServerError::Rejected { method, message });
+                        return Err(Error::Rejected { method, message });
                     }
                     return serde_json::from_value(incoming.result.unwrap_or(Value::Null))
                         .map_err(invalid);
@@ -175,8 +174,8 @@ impl Server {
         &mut self,
         method: &'static str,
         message: &impl serde::Serialize,
-    ) -> Result<(), ServerError> {
-        let send = |source| ServerError::Send { method, source };
+    ) -> Result<(), Error> {
+        let send = |source| Error::Send { method, source };
         let input = self
             .input
             .as_mut()

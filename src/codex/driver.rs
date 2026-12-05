@@ -15,7 +15,7 @@ use super::{
     Program,
     binding::{self, Found, SearchError},
     instructions::{self, TooLongError},
-    server::{Server, ServerError},
+    server::{self, Server},
     settings::{self, Loading, NotTextError, Screen as Settings, Trust},
     trust::{self, ReadError},
     wire::{ConfigRead, HooksList, ThreadResume},
@@ -56,7 +56,7 @@ pub enum Error {
     Text(#[from] NotTextError),
     /// Codex's app-server failed.
     #[error(transparent)]
-    Server(#[from] ServerError),
+    Server(#[from] server::Error),
     /// Another process writes the thread.
     #[error(
         "Codex already has session {0} loaded, in another Codex terminal or in its app-server daemon after that terminal closed. Close the other terminal. If none is open, run codex app-server daemon stop once no other Codex work is running, then retry."
@@ -155,13 +155,6 @@ impl<'a> Driver<'a> {
         Ok((root, candidates))
     }
 
-    /// The text of `path`, as the store keeps it.
-    fn text(path: &Path) -> Result<String, NotTextError> {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| NotTextError::new(path))
-    }
-
     /// The answer the user last gave TJ for `place` in the profile `profile`.
     async fn answered(&self, profile: String, place: String) -> Result<Option<bool>, Error> {
         self.worker
@@ -197,7 +190,7 @@ impl<'a> Driver<'a> {
             cwd: folder.to_path_buf(),
             exclude_turns: true,
         }) {
-            Err(ServerError::Rejected { message, .. }) if message.contains("active writer") => {
+            Err(server::Error::Rejected { message, .. }) if message.contains("active writer") => {
                 return Err(Error::Held(thread));
             }
             answer => answer?,
@@ -237,8 +230,8 @@ impl Port for Driver<'_> {
             self.trust = None;
             return Ok(true);
         }
-        let profile = Self::text(&self.home)?;
-        let place = Self::text(&asked)?;
+        let profile = settings::text(&self.home)?.to_owned();
+        let place = settings::text(&asked)?.to_owned();
         let trusted = if self.answered(profile.clone(), place.clone()).await? == Some(true) {
             true
         } else if let Some(answer) = (self.question)(&asked) {

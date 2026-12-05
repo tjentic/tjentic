@@ -10,6 +10,8 @@
 | Scope | The Rust core in `tj/`, as `tj-listener review`; a pass-through `tj review` in the Python launcher, which runs every command until [core step 8](../core.md#68-step-8-cutover-to-one-tj); `scripts/verify_rulesets.py`; each public tjentic repository's `main` ruleset; the Renovate preset |
 | Code read | `main` at `8a191a1`, 2 Dec 2026 |
 
+5 Dec 2026: re-reviews now follow [re-reviews.md](re-reviews.md), which departs from this page as its section 12 lists.
+
 ### In 30 seconds
 
 - `tj review <PR>` fetches only the pull request's head and its base branch's head from GitHub into a new, empty repository, checks the head out there, detached, and removes it afterwards. A review pass can see that and nothing else on this machine: Claude reads only that repository and has no shell. Codex can't be confined that way yet, so `tj review` refuses Codex.

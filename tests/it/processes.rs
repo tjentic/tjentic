@@ -18,7 +18,7 @@ use tj::{
     processes::{
         Table,
         child::{Child, Seat},
-        ending::{Ended, end},
+        ending::end,
         signals::Endings,
     },
     sqlite::Store,
@@ -215,6 +215,7 @@ mod unix {
             endpoint::Endpoint,
             link::{Connector, Link},
         },
+        processes::ending::Ended,
     };
 
     use super::*;

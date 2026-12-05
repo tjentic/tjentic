@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event
 
 import pexpect
+
 from native_hosts.registry import Fixture
 
 

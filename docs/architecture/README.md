@@ -1,6 +1,6 @@
 # How TJentic is built
 
-TJentic is one installed package with two programs: `tj`, a Python command you run, and `tj-listener`, a Rust program that `tj` calls for its store, recovery, trackers, pull-request waits and reviews. Claude Code and Codex run unmodified: `tj` launches them with TJ's tools and instructions added through each client's own options.
+On the `rust-only` branch, TJentic is one Rust program, `tj`, with its store, recovery, trackers, pull-request waits and reviews. The [Rust-only switch](../../designs/rust-only/design.md) builds the rest in stages: until stages 5a and 5b, nothing on this branch launches Claude Code or Codex, and until stage 8 nothing installs or updates `tj`. Claude Code and Codex run unmodified.
 
 ```mermaid
 ---
@@ -10,30 +10,22 @@ config:
     wrappingWidth: 400
 ---
 flowchart TB
-    You([You]):::outside
-    subgraph TJ[TJentic installation]
-        Tj[tj<br>Python command]:::inside
-        Tools[TJ's tool server<br>tjentic.watch.tools]:::inside
-        Listener[tj-listener<br>Rust]:::inside
-        Watcher[tj-listener runtime<br>background runtime]:::inside
-        Store[(workflows.sqlite3)]:::inside
+    You([You or an agent's shell]):::outside
+    subgraph TJ[TJentic]
+        Tj[tj]:::inside
+        Runtime[tj runtime<br>background runtime]:::inside
+        Store[(store.sqlite3)]:::inside
     end
     Client[Claude Code or Codex,<br>unmodified]:::outside
-    Market[Plugin marketplace<br>tjentic/marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
 
-    You -->|1 tj claude, tj codex,<br>tj handoff, tj item, tj review| Tj
-    Tj -->|2 launches it with TJ's<br>tools and instructions| Client
-    Client -->|3 tool calls| Tools
-    Tools -->|4 create an item,<br>register a wait| Listener
-    Tj -->|5 sessions, recovery,<br>items, ensure the runtime| Listener
-    Listener -->|6 reads and writes| Store
-    Listener -->|7 creates items, posts a review's<br>comment and status| Forge
-    Listener -->|8 ensure and register connect over<br>a local socket, starting it if none answers| Watcher
-    Watcher -->|9 reads each waited issue's<br>linked pull requests| Forge
-    Watcher -->|10 notices| Client
-    Client -->|11 installs the pinned plugins,<br>when tj plugins update asks| Market
-    Listener -->|12 runs a review's two<br>headless passes| Client
+    You -->|1 tj sessions, recover, item,<br>review, register, watch| Tj
+    Tj -->|2 reads and writes| Store
+    Tj -->|3 creates items, posts a review's<br>comment and status| Forge
+    Tj -->|4 ensure and register connect over<br>a local socket, starting it if none answers| Runtime
+    Runtime -->|5 reads each waited issue's<br>linked pull requests| Forge
+    Runtime -->|6 notices| Client
+    Tj -->|7 runs a review's two<br>headless passes| Client
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -41,18 +33,13 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | You start every session with `tj claude` or `tj codex`. `tj handoff`, `tj workflow`, `tj recover`, `tj sessions`, `tj item`, `tj plugins` and `tj review` run from a shell or from the agent's own shell. |
-| 2 | `tj claude` starts Claude Code's own screen with `--mcp-config` for TJ's tool server, `--plugin-dir` for TJ's monitor plugin, `--disallowedTools=SendFeedback`, `--disallowedTools=Bash(gh api *statuses*)` and an appended system prompt. `tj codex` starts Codex's terminal with TJ's tool server as an MCP server. For a new session it first reads Codex's configuration through `codex app-server` and adds TJ's text to the developer instructions; for a resumed one it adds the text to the thread through `codex app-server`. `tj handoff` and `tj workflow` drive `codex app-server` over standard input and output to start and message threads. |
-| 3 | The client calls `create_item` and `watch_pull_request` on the tool server, which runs as `python -m tjentic.watch.tools`. |
-| 4 | The tool server runs `tj-listener items` to create an item and `tj-listener register` to record a wait on a linked pull request. |
-| 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, before every session starts or resumes, which reaches the background runtime (8). |
-| 6 | Both programs use one SQLite database, as [where state lives](#where-state-lives) says. |
-| 7 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj-listener review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item the same way `tj item create` does, as far as it can, and fetches its base and head with `git` over HTTPS. |
-| 8 | `ensure`, before every session starts or resumes, and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch` fails, since it waits for notices only a runtime sends. |
-| 9 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
-| 10 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the runtime runs `codex queue` to add the notice to the thread. |
-| 11 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
-| 12 | `tj-listener review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
+| 1 | `tj` runs from a shell: `sessions` records a launch and leases its native session, `recover` finds saved conversations, `worktree` gives a worktree's identity, `item` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
+| 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
+| 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
+| 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. On Windows the runtime inherits the output of the `tj` that started it, so whatever reads `tj register`'s or `tj watch`'s output to its end waits for the runtime ([#391](https://github.com/tjentic/tjentic/issues/391)). |
+| 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
+| 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice stays pending until TJ checks a thread before waking it, which stage 6b builds. |
+| 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
 
 ---
 
@@ -60,57 +47,52 @@ flowchart TB
 
 | Process | Started by | Lives until |
 | --- | --- | --- |
-| `tj` | You, or an agent's shell | The command finishes. For `tj claude` and `tj codex`, the client's terminal closes. |
-| Claude Code or Codex's terminal | `tj claude` or `tj codex`, in the directory the session belongs to | You close it |
-| `codex app-server` | `tj` for each Codex operation that needs it, over standard input and output | That operation finishes |
-| TJ's tool server | The client, from the MCP options `tj` gave it | The client exits |
-| `tj-listener <command>` | `tj` or the tool server | The command finishes |
-| `claude -p`, a review pass | `tj-listener review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
-| `tj-listener runtime` | `tj-listener ensure` or `register` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
-| `tj watch` | Claude's monitor plugin, in a Claude session `tj` launched | The session ends |
-| `codex app-server daemon` | `tj-listener`, before it queues a notice for a Codex thread | Codex stops it |
+| `tj <command>` | You, or an agent's shell | The command finishes |
+| `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
+| `tj runtime` | `tj ensure` or `register` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
+| `tj watch` | A Claude session | The session ends |
+| `codex app-server` | `tj recover` and `tj sessions`, to read Codex's saved threads, through `codex` on PATH unless `--codex` names another command | That command finishes |
 
 ### The runtime
 
-`tj-listener runtime` is one process per state folder that every session reaches over a local socket. A session connects and says first which protocol it speaks; when nothing answers, it starts the runtime and tries again for up to 5 seconds. Two sessions starting at once both start one, one wins the lock and the other exits. Only the lock holder removes a socket file a killed runtime left. When a session connects after an update replaced the runtime's program, the runtime tells every open session it is leaving and exits, and that session starts the new build's runtime, so an update needs no other step. A session of another protocol is refused with "restart for updates". The runtime exits 30 seconds after the last session leaves when no wait remains, when its poller stops, and when its state folder is replaced, leaving the socket's path to that folder's runtime, or removed, taking its socket with it. When its socket file is gone, as when the end of a login session removes its folder, it binds again where a session would look and keeps polling. Leaving, it releases its socket and lock first, so a session arriving then starts the next runtime at once. Its poller holds `pr-listener.lock`, so it waits for the previous runtime's poller, or a `serve` from a build before the runtime, to finish rather than poll beside it. `XDG_RUNTIME_DIR` naming a folder that doesn't exist counts as unset.
+`tj runtime` is one process per state folder that every session reaches over a local socket. A session connects and says first which protocol it speaks; when nothing answers, it starts the runtime and tries again for up to 5 seconds. Two sessions starting at once both start one, one wins the lock and the other exits. Only the lock holder removes a socket file a killed runtime left. When a session connects after an update replaced the runtime's program, the runtime tells every open session it is leaving and exits, and that session starts the new build's runtime, so an update needs no other step, unless it changes the store's baseline: a runtime holds the store open, so the new build waits for it and gives up, as [current limits](#current-limits) says. A session of another protocol is refused with "restart for updates". The runtime exits 30 seconds after the last session leaves when no wait remains, when its poller stops, and when its state folder is replaced, leaving the socket's path to that folder's runtime, or removed, taking its socket with it. When its socket file is gone, as when the end of a login session removes its folder, it binds again where a session would look and keeps polling. Leaving, it releases its socket and lock first, so a session arriving then starts the next runtime at once. Its poller holds `pr-listener.lock`, so it waits for the previous runtime's poller, or a `serve` from a build before the runtime, to finish rather than poll beside it. `XDG_RUNTIME_DIR` naming a folder that doesn't exist counts as unset.
 
 ## Where state lives
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
-| The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
-| The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the database's `workflows.sqlite3.replace.lock`, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj-listener` |
-| `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
-| `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
-| The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
-| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
-| `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj-listener review` |
-| Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
+| `store.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, items and their worktree identities, item requests, handoffs with their offers, recipient launches and lane decisions, pull-request waits and their decisions, messages with their receipts, reports, and the folders trusted for Codex | `tj`, which builds it from the baseline under `migrations/`, refuses one a newer build wrote, and resets an older one, keeping a copy beside it and recording a report. It never opens `workflows.sqlite3`, the Python build's database. |
+| The same folder | The runtime's `store-runtime.log` and `store-runtime.lock`, the poller's `store-poller.lock`, the store's `store.sqlite3.lock`, which every process holds shared while it has the store open and exclusively while it builds or resets it, `store.sqlite3.items.lock`, held while an item request is worked on, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj` |
+| `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj runtime` and `ensure` |
+| `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `config.toml`, whose `[lanes]` table `tj lanes` and `tj review` read | `tj lanes`, `tj review` |
+| The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj review` reads at the base branch | `tj` |
+| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection` |
+| `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
+| Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj recover` |
 
-A `tj-listener` built for another schema replaces the database the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
+A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 
 ## Module map
 
-### The Rust crate, `tj/`
+### The Rust crate
 
-The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and installed beside `tj`. Each library module and each `domain` module is documented where it is declared or by its own `//!` comment, saying what it owns, and `cargo doc` shows it; this table is the map.
+The crate is `tj`, at the repository's root. Each library module and each `domain` module is documented where it is declared or by its own `//!` comment, saying what it owns, and `cargo doc` shows it; this table is the map.
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
-| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, `codex queue` for Codex |
+| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
+| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims |
-| `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj-listener` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
+| `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
 | `domain::message` | Messages: text for one session, named by its sender so sending again stores nothing new, pending until the session's driver records a receipt |
 | `domain::review` | A review of a pull request's exact head: its findings and status, what the review applies and what it held, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
-| `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests, reports and messages, and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
+| `sqlite` | The store: opening, building and resetting it, with `sqlite::baseline`, the embedded baseline and how a database's schema compares with it; waits, their eligibility and receipts, sessions, item requests, reports and messages; and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
 | `ipc` | The local socket between sessions and the runtime: where a state folder's runtime listens (`endpoint`), the runtime's side (`listener`), a session's side, which starts the runtime when none answers (`link`), and the frames, JSON lines that open with each side's protocol number |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
@@ -119,37 +101,26 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
+| `installs` | Claude Code's records of the plugin copies it installed and of its marketplaces, which `tj review` checks each `--plugin` folder and the tjentic marketplace's pins against |
+| `folders` | TJ's default state and configuration folders and Claude Code's profile, from the platform's variables and the home folder, and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do, and the binary wires both together.
 
-### The Python package, `src/tjentic/`
-
-| Module | Owns |
-| --- | --- |
-| `cli` | The `tj` command and its subcommands |
-| `sessions` | Launching and resuming `tj claude` and `tj codex`, the session lease, and the `codex app-server` client |
-| `hosts` | Each client's plugin commands, terminal launch and the options that add TJ's tools |
-| `standards`, `plugins` | `tj plugins update` and `tj plugins check`: the checkout's selection, the installed copies checked against the publisher's tree, and replaced marketplaces |
-| `watch` | TJ's tool server, the wrapper that calls `tj-listener`, the check before a Codex notice, and Claude's monitor plugin |
-| `workflows` | `tj handoff` and `tj workflow`: lanes, checks, deliveries and the recipient's launch |
-| `review` | `tj review`: checks the plugins and runs `tj-listener review` with them |
-| `tracker`, `listener` | Creating items through `tj-listener items`, and finding the installed `tj-listener` |
-| `folders`, `locking`, `terminal`, `errors` | TJ's state and settings folders, file locks, Kitty tabs for handoffs, and errors |
-
 ---
 
 ## Current limits
 
-- `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
-- Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. A session's conventions reach the model through the plugins each client loads itself.
-- Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
-- Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once. Review notices go through the listener's own outbox, not `messages`.
-- The runtime's poll of pull-request waits and its Codex notices block, on a thread of their own.
-- A new `tj handoff` opens its recipient in a Kitty tab, and refuses outside Kitty.
+- `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
+- Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
+- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone's sessions load, the copy Claude installed at the pin in Claude's own copy of the marketplace, and doesn't compare its files with the publisher's.
+- Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
+- Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
+- The runtime's poll of pull-request waits blocks, on a thread of its own.
+- A new build doesn't stop an older runtime before it resets the store, so the reset waits for that runtime and gives up after 10 seconds, saying so.
 - Nothing reads `merge` in `.tjentic/config.toml`. Agents merge with their own `gh`, and the repository's ruleset decides what may merge.
 
 ## Why it is built this way
 
-The Python `tj` came first, and TJ's core is being rebuilt in Rust. Meanwhile `tj` stays the command you run, and calls `tj-listener` for the parts already in Rust. The [core design](../../designs/core.md) records the rebuild, its build order and the options it weighed.
+The Python `tj` came first, and TJ's core was rebuilt in Rust beside it. The [Rust-only switch](../../designs/rust-only/design.md) removes Python and builds what it did in Rust, and the [core design](../../designs/core.md) records the rebuild, its build order and the options it weighed.

@@ -1,6 +1,7 @@
 from typing import Any
 
 import pytest
+
 import verify_rulesets
 
 RENOVATE = {

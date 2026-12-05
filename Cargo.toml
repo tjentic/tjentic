@@ -1,0 +1,72 @@
+[package]
+name = "tj"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[dependencies]
+anyhow = "1"
+atomic-write-file = "0.3"
+base64 = "0.22"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive"] }
+comfy-table = { version = "8", default-features = false }
+ctrlc = { version = "3.5", features = ["termination"] }
+diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sqlite"] }
+diesel_migrations = { version = "2.4", features = ["sqlite"] }
+dirs = "7"
+display_full_error = { version = "1.1", features = ["alloc"] }
+easy-ext = "1"
+enum-map = "3.1"
+file-id = "0.2.3"
+html-escape = "0.3"
+http = "1"
+interprocess = { version = "2", features = ["tokio"] }
+json-patch = { version = "5", default-features = false }
+# Diesel has no bundling feature: this compiles SQLite in, at a version Diesel 2.4 accepts
+# (>=0.17.2, <0.41), so `tj` has one SQLite library.
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+newtype-uuid = "1"
+percent-encoding = "2"
+petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
+process-wrap = { version = "11", default-features = false, features = ["std", "process-group", "process-session", "job-object", "creation-flags", "kill-on-drop"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_with = "3"
+shlex = "2"
+strum = { version = "0.28", features = ["derive"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", default-features = false, features = ["rt", "macros", "net", "io-util", "time", "sync"] }
+toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde", "std"] }
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+unicode-truncate = "3"
+ureq = { version = "3.1", default-features = false, features = ["rustls", "platform-verifier"] }
+url = "2.5.8"
+uuid = { version = "1", features = ["serde", "v5"] }
+wait-timeout = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# What `interprocess` takes a security descriptor's string in.
+widestring = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "deny"
+mod_module_files = "warn"
+module_name_repetitions = "warn"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["process"] }

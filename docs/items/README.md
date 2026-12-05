@@ -1,5 +1,7 @@
 # Create tracker items
 
+On the `rust-only` branch, which is rebuilding TJ in Rust, this page is rewritten stage by stage. It gives the store, `store.sqlite3`, and the commands as this branch builds them, and describes the rest as the `tj` installed from `main` does it; [how TJentic is built](../architecture/README.md) says what this branch's `tj` has so far.
+
 TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. The CLI and both hosts use the same request record in the local TJ workflow database.
 
 ## Select the project's tracker
@@ -62,4 +64,4 @@ tj item resolve REQUEST_ID --created 42
 
 Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item and finishes any outstanding parent link.
 
-A TJ build with a new database schema replaces TJ's workflow database the first time it runs. The old database stays beside it as a copy, for example `workflows.sqlite3.v4.bak`, and the new one starts empty, item requests included. To return to an earlier TJ build, restore that copy.
+A TJ build with a new baseline resets TJ's store the first time it opens it. The old store stays beside it as a copy, `store.sqlite3.<version>.<time>.bak`, and the new one starts empty, item requests included, as [when the store is reset](../sessions/README.md#when-the-store-is-reset) says. To return to an earlier TJ build, restore that copy.

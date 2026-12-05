@@ -1,0 +1,1217 @@
+use crate::{
+    child::Group,
+    domain::{
+        forge::{Oid, OidError, PullRef},
+        review::{
+            Candidate, Change, Held, Rendering,
+            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+        },
+    },
+};
+use easy_ext::ext;
+use file_id::FileId;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    hash::{Hash, Hasher},
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    string::FromUtf8Error,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use thiserror::Error;
+
+/// A checkout bound to the filesystem identity of its per-worktree Git directory. Two are equal
+/// when their folders and identity are, whatever stops their queries.
+#[derive(Debug, Clone)]
+pub struct Worktree {
+    root: PathBuf,
+    git_dir: PathBuf,
+    device: u64,
+    inode: u128,
+    /// Once set, stops its queries, which then run under [`LOCAL_TIMEOUT`].
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl PartialEq for Worktree {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.root, &self.git_dir, self.device, self.inode)
+            == (&other.root, &other.git_dir, other.device, other.inode)
+    }
+}
+
+impl Eq for Worktree {}
+
+impl Hash for Worktree {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.root, &self.git_dir, self.device, self.inode).hash(state);
+    }
+}
+
+/// A stored Git binding has no portable, absolute path representation.
+#[derive(Debug, Error)]
+#[error("worktree paths must be absolute UTF-8 paths")]
+pub struct PathError;
+
+/// A local Git query could not return its requested value.
+#[derive(Debug, Error)]
+pub enum GitError {
+    /// Git could not be invoked.
+    #[error("could not execute git")]
+    Execute(#[source] io::Error),
+    /// Git rejected the query.
+    #[error("git {command} failed: {message}")]
+    Rejected {
+        /// The command's arguments.
+        command: String,
+        /// Git's diagnostic.
+        message: String,
+    },
+    /// Git ran past its deadline and was stopped.
+    #[error("git {command} did not finish within {minutes} minutes")]
+    Timeout {
+        /// The command's arguments.
+        command: String,
+        /// The deadline.
+        minutes: u64,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped Git.
+    #[error("git {command} was stopped")]
+    Interrupted {
+        /// The command's arguments.
+        command: String,
+    },
+    /// The database and native clients require a Unicode path.
+    #[error("git returned a non-UTF-8 value")]
+    Encoding(#[source] FromUtf8Error),
+}
+
+/// A repository or its per-worktree identity could not be inspected.
+#[derive(Debug, Error)]
+pub enum DiscoverError {
+    /// The checkout root could not be located.
+    #[error("could not locate the Git worktree root")]
+    Root(#[source] GitError),
+    /// The per-worktree metadata directory could not be located.
+    #[error("could not locate the Git directory for this worktree")]
+    Directory(#[source] GitError),
+    /// The metadata directory could not be identified on disk.
+    #[error("could not identify the registered Git directory")]
+    Identity(#[source] io::Error),
+    /// Git returned paths which cannot be bound to a workflow.
+    #[error(transparent)]
+    Path(#[from] PathError),
+}
+
+/// A checked-out revision could not be compared with a pull request.
+#[derive(Debug, Error)]
+pub enum HeadError {
+    /// The checkout has no readable commit at HEAD.
+    #[error("could not read the checked-out Git revision")]
+    Git(#[source] GitError),
+    /// Git returned an invalid object identifier.
+    #[error(transparent)]
+    Oid(#[from] OidError),
+}
+
+/// The branch whose committed files a repository's sessions start from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Branch {
+    name: String,
+    commit: Oid,
+}
+
+impl Branch {
+    /// The ref it was read from, short enough to show.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn commit(&self) -> &Oid {
+        &self.commit
+    }
+}
+
+/// A query about commits got no answer.
+#[derive(Debug, Error)]
+pub enum QueryError {
+    /// Git failed.
+    #[error("git could not answer")]
+    Git(#[source] GitError),
+    /// Git named something that is not a commit.
+    #[error("git named no commit")]
+    Oid(#[source] OidError),
+}
+
+/// Why the default branch cannot be told.
+#[derive(Debug, Error)]
+pub enum DefaultBranchError {
+    /// The repository cannot be asked.
+    #[error("cannot ask the repository about its remotes")]
+    Query(#[source] QueryError),
+    /// A remote's `HEAD` names a branch that is gone, as after the remote renames its default.
+    #[error(
+        "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git fetch {remote}` and then `git remote set-head {remote} --auto`; a clone of a single branch needs `git remote set-branches {remote} \"*\"` first"
+    )]
+    Dangling {
+        /// The remote.
+        remote: String,
+        /// The ref its `HEAD` names.
+        target: String,
+    },
+}
+
+/// A remote's `HEAD`: the remote and the ref that its `HEAD` names.
+struct RemoteHead {
+    remote: String,
+    target: String,
+}
+
+/// A commit's file cannot be read.
+#[derive(Debug, Error)]
+pub enum FileError {
+    /// A query failed, as one does for contents that a partial clone hasn't fetched.
+    #[error("git could not read it; in a partial clone, `git show {object}` fetches it")]
+    Git {
+        /// The file, as `<commit>:<path>`.
+        object: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The path holds something other than a file, or passes through a symbolic link or a
+    /// submodule.
+    #[error("{at} is a link or a submodule there, or the wrong kind of entry")]
+    NotRegular {
+        /// The file, or the folder above it that is in the way.
+        at: String,
+    },
+}
+
+/// A Git command that has run.
+struct Answer {
+    command: String,
+    output: Output,
+}
+
+impl Answer {
+    /// Run `git` with `arguments` after the options it already has. The variables that point
+    /// Git at another repository, index, object store or history, as a hook's do, are
+    /// removed, so that the directory decides it.
+    fn ask(git: Command, arguments: &[&str]) -> Result<Self, GitError> {
+        let output = Self::prepare(git, arguments)
+            .output()
+            .map_err(GitError::Execute)?;
+        Ok(Self {
+            command: arguments.join(" "),
+            output,
+        })
+    }
+
+    /// As [`Self::ask`], in Git's own process group, killed with what it started after
+    /// `timeout` or once `stop` is set.
+    fn ask_until(
+        git: Command,
+        arguments: &[&str],
+        timeout: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Self, GitError> {
+        let command = arguments.join(" ");
+        let mut git = Self::prepare(git, arguments);
+        git.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = Group::new(git)
+            .spawn()
+            .and_then(|mut child| child.output_until(timeout, stop))
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    GitError::Interrupted {
+                        command: command.clone(),
+                    }
+                } else {
+                    GitError::Execute(error)
+                }
+            })?
+            .ok_or_else(|| GitError::Timeout {
+                command: command.clone(),
+                minutes: timeout.as_secs() / 60,
+            })?;
+        Ok(Self { command, output })
+    }
+
+    /// `git` with `arguments`, without [`REPOSITORY_VARIABLES`].
+    fn prepare(mut git: Command, arguments: &[&str]) -> Command {
+        for variable in REPOSITORY_VARIABLES {
+            git.env_remove(variable);
+        }
+        git.args(arguments);
+        git
+    }
+
+    /// What the command printed, or its diagnostic when it failed.
+    fn printed(self) -> Result<Vec<u8>, GitError> {
+        if self.output.status.success() {
+            Ok(self.output.stdout)
+        } else {
+            Err(GitError::Rejected {
+                command: self.command,
+                message: String::from_utf8_lossy(&self.output.stderr)
+                    .trim_end()
+                    .to_owned(),
+            })
+        }
+    }
+
+    /// [`Self::printed`], with `None` for exit status 1, by which a quiet query answers "none"
+    /// or "no".
+    fn found(self) -> Result<Option<Vec<u8>>, GitError> {
+        if self.output.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            self.printed().map(Some)
+        }
+    }
+
+    /// The one line the command printed.
+    fn line(self) -> Result<String, GitError> {
+        let mut value = String::from_utf8(self.printed()?).map_err(GitError::Encoding)?;
+        if value.ends_with('\n') {
+            value.pop();
+        }
+        Ok(value)
+    }
+}
+
+fn rev_parse(
+    directory: &Path,
+    option: &'static str,
+    stop: Option<&AtomicBool>,
+) -> Result<String, GitError> {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(directory);
+    let arguments = ["rev-parse", option];
+    match stop {
+        Some(stop) => Answer::ask_until(git, &arguments, LOCAL_TIMEOUT, stop),
+        None => Answer::ask(git, &arguments),
+    }?
+    .line()
+}
+
+impl Worktree {
+    /// Resolve the same binding from the root or any subdirectory of a linked checkout.
+    pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
+        Self::find(directory, None)
+    }
+
+    /// As [`Self::discover`], with each query, these and later ones, in Git's own process
+    /// group, under [`LOCAL_TIMEOUT`], stopped once `stop` is set.
+    pub(crate) fn discover_until(
+        directory: &Path,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, DiscoverError> {
+        Self::find(directory, Some(stop))
+    }
+
+    fn find(directory: &Path, stop: Option<Arc<AtomicBool>>) -> Result<Self, DiscoverError> {
+        let root = PathBuf::from(
+            rev_parse(directory, "--show-toplevel", stop.as_deref())
+                .map_err(DiscoverError::Root)?,
+        );
+        let git_dir = PathBuf::from(
+            rev_parse(directory, "--absolute-git-dir", stop.as_deref())
+                .map_err(DiscoverError::Directory)?,
+        );
+        let (device, inode) =
+            match file_id::get_file_id(&git_dir).map_err(DiscoverError::Identity)? {
+                FileId::Inode {
+                    device_id,
+                    inode_number,
+                } => (device_id, u128::from(inode_number)),
+                FileId::LowRes {
+                    volume_serial_number,
+                    file_index,
+                } => (u64::from(volume_serial_number), u128::from(file_index)),
+                FileId::HighRes {
+                    volume_serial_number,
+                    file_id,
+                } => (volume_serial_number, file_id),
+            };
+        // Git prints forward slashes on Windows. Bind the native spelling.
+        if !root.is_absolute() || !git_dir.is_absolute() {
+            return Err(DiscoverError::Path(PathError));
+        }
+        Ok(Self {
+            root: root.components().collect(),
+            git_dir: git_dir.components().collect(),
+            device,
+            inode,
+            stop,
+        })
+    }
+
+    /// Return the directory where the item is registered.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    /// Return this worktree's own Git metadata directory.
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+    /// Return the metadata directory's device number or volume serial number.
+    pub fn device(&self) -> u64 {
+        self.device
+    }
+    /// Return the metadata directory's inode or Windows file identifier.
+    pub fn inode(&self) -> u128 {
+        self.inode
+    }
+    /// Read the commit currently checked out in this worktree.
+    pub fn head(&self) -> Result<Oid, HeadError> {
+        Ok(Oid::parse(
+            &rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
+                .map_err(HeadError::Git)?,
+        )?)
+    }
+
+    /// The Git folder that every worktree of this clone shares.
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        let folder = self
+            .git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .line()?;
+        Ok(PathBuf::from(folder).components().collect())
+    }
+
+    /// The default branch of the remote that names one, `origin` where several do. The local
+    /// branch stands for it when it already contains it, as after a merge not yet pushed.
+    /// Without such a remote it is the primary worktree's commit, and there is none before the
+    /// first commit.
+    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
+        const PRIMARY: &str = "main-worktree/HEAD";
+        let Some(RemoteHead { remote, target }) =
+            self.remote_head().map_err(DefaultBranchError::Query)?
+        else {
+            let primary = self.commit(PRIMARY).map_err(DefaultBranchError::Query)?;
+            return Ok(primary.map(|commit| Branch {
+                name: PRIMARY.to_owned(),
+                commit,
+            }));
+        };
+        let Some(commit) = self.commit(&target).map_err(DefaultBranchError::Query)? else {
+            return Err(DefaultBranchError::Dangling { remote, target });
+        };
+        if let Some(branch) = target.strip_prefix(&format!("refs/remotes/{remote}/"))
+            && let Some(local) = self
+                .commit(&format!("refs/heads/{branch}"))
+                .map_err(DefaultBranchError::Query)?
+            && self
+                .is_ancestor(&commit, &local)
+                .map_err(|source| DefaultBranchError::Query(QueryError::Git(source)))?
+        {
+            return Ok(Some(Branch {
+                name: branch.to_owned(),
+                commit: local,
+            }));
+        }
+        Ok(Some(Branch {
+            name: target.trim_start_matches("refs/remotes/").to_owned(),
+            commit,
+        }))
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
+    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
+    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
+        let remotes = self
+            .git(&["remote"])
+            .and_then(Answer::printed)
+            .map_err(QueryError::Git)?;
+        let remotes = String::from_utf8(remotes)
+            .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        let mut heads = Vec::new();
+        for remote in remotes.lines() {
+            let head = format!("refs/remotes/{remote}/HEAD");
+            // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
+            // under such a name, and asking for one is an error.
+            if self
+                .git(&["check-ref-format", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?
+                .is_none()
+            {
+                continue;
+            }
+            // `for-each-ref` would leave out a `HEAD` whose branch is gone.
+            let Some(target) = self
+                .git(&["symbolic-ref", "--quiet", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?
+            else {
+                continue;
+            };
+            let head = RemoteHead {
+                remote: remote.to_owned(),
+                target: String::from_utf8_lossy(&target).trim_end().to_owned(),
+            };
+            if remote == "origin" {
+                return Ok(Some(head));
+            }
+            heads.push(head);
+        }
+        let last = heads.pop();
+        Ok(last.filter(|_| heads.is_empty()))
+    }
+
+    /// Where the checked-out branch left `commit`: every merge base of the two. There is none
+    /// before the first commit or between unrelated histories.
+    pub(crate) fn merge_bases(&self, commit: &Oid) -> Result<Vec<Oid>, QueryError> {
+        if self.commit("HEAD")?.is_none() {
+            return Ok(Vec::new());
+        }
+        let found = self
+            .git(&["merge-base", "--all", "HEAD", commit.as_str()])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?;
+        String::from_utf8_lossy(&found.unwrap_or_default())
+            .lines()
+            .map(|line| Oid::parse(line).map_err(QueryError::Oid))
+            .collect()
+    }
+
+    /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
+    /// `file` is relative to the root, with `/` between its parts.
+    pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
+        let unread = |source| FileError::Git {
+            object: format!("{}:{file}", commit.as_str()),
+            source,
+        };
+        let entry = self.entry_at(commit, file).map_err(unread)?;
+        if entry.is_empty() {
+            // `ls-tree` also prints nothing where a folder above the file is a link or a
+            // submodule, which a checkout reads through.
+            for (end, _) in file.match_indices('/') {
+                let above = self.entry_at(commit, &file[..end]).map_err(unread)?;
+                if !above.is_empty() && !above.starts_with("040000 tree ") {
+                    return Err(FileError::NotRegular {
+                        at: file[..end].to_owned(),
+                    });
+                }
+            }
+            return Ok(None);
+        }
+        let mut fields = entry.split([' ', '\t']);
+        let (Some("100644" | "100755"), Some("blob"), Some(object)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(FileError::NotRegular {
+                at: file.to_owned(),
+            });
+        };
+        self.git(&["cat-file", "blob", object])
+            .and_then(Answer::printed)
+            .map(Some)
+            .map_err(unread)
+    }
+
+    /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
+    fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
+        let entry = self
+            .git(&["ls-tree", "-z", commit.as_str(), "--", path])
+            .and_then(Answer::printed)?;
+        Ok(String::from_utf8_lossy(&entry).into_owned())
+    }
+
+    /// Run a query of this repository's history. It ignores replacement objects, and a partial
+    /// clone must not contact its promisor remote just to answer it.
+    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("--no-replace-objects")
+            .arg("-C")
+            .arg(&self.root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        match &self.stop {
+            Some(stop) => Answer::ask_until(git, arguments, LOCAL_TIMEOUT, stop),
+            None => Answer::ask(git, arguments),
+        }
+    }
+
+    /// The commit that `revision` names, if it names one.
+    fn commit(&self, revision: &str) -> Result<Option<Oid>, QueryError> {
+        let revision = format!("{revision}^{{commit}}");
+        self.git(&["rev-parse", "--verify", "--quiet", &revision])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?
+            .map(|line| {
+                Oid::parse(String::from_utf8_lossy(&line).trim_end()).map_err(QueryError::Oid)
+            })
+            .transpose()
+    }
+
+    /// Whether `descendant`'s history holds `ancestor`.
+    fn is_ancestor(&self, ancestor: &Oid, descendant: &Oid) -> Result<bool, GitError> {
+        let answer = self
+            .git(&[
+                "merge-base",
+                "--is-ancestor",
+                ancestor.as_str(),
+                descendant.as_str(),
+            ])?
+            .found()?;
+        Ok(answer.is_some())
+    }
+}
+
+/// How long a fetch, or the question before it, may take.
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long one local Git command of a review may take, such as the checkout of a large head.
+const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// The variables that point Git at another repository, index, object store or history, as
+/// `git rev-parse --local-env-vars` lists them (Git 2.56), without its settings variables.
+/// A hook or script can export any of them, and the review's repository must use none: with
+/// `GIT_INDEX_FILE`, its checkout would write the developer's index, and with
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` it would hold the developer's objects.
+pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// The change's binary files could not be written out for the reviewer.
+#[derive(Debug, Error)]
+pub enum RenderError {
+    /// Git could not read the head's files.
+    #[error("could not read the files of {head}")]
+    Read {
+        /// The head.
+        head: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// A rendering could not be written.
+    #[error("could not write {}", .folder.display())]
+    Write {
+        /// The folder of renderings.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped Git.
+    #[error("the review was stopped while rendering the pull request's binary files")]
+    Interrupted,
+}
+
+/// The review's checkout could not be made from the pull request's commits.
+#[derive(Debug, Error)]
+pub enum FetchError {
+    /// Its folder, or a file in it, could not be written.
+    #[error("could not write {}", .folder.display())]
+    Folder {
+        /// The folder.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Git could not make an empty repository there.
+    #[error("could not make a repository for the review")]
+    Init(#[source] GitError),
+    /// The repository could not be asked where the pull request's head is.
+    #[error("could not ask {url} for pull request {pull}")]
+    List {
+        /// The repository's address.
+        url: String,
+        /// The pull request, boxed to keep the error small.
+        pull: Box<PullRef>,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The head moved after GitHub reported it.
+    #[error(
+        "pull request {pull} moved while TJ fetched it: GitHub reported {reported}, the repository now has {current}; run tj review again"
+    )]
+    Moved {
+        /// The pull request, boxed to keep the error small.
+        pull: Box<PullRef>,
+        /// The head GitHub reported.
+        reported: String,
+        /// What the repository has instead.
+        current: String,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped the fetch or the checkout.
+    #[error("the review was stopped while fetching or checking out the pull request")]
+    Interrupted,
+    /// The commits could not be fetched.
+    #[error("could not fetch the pull request's commits from {url}")]
+    Fetch {
+        /// The repository's address.
+        url: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The merge base could not be asked for.
+    #[error("could not find where the pull request left its base")]
+    MergeBase(#[source] QueryError),
+    /// The head and the base share no commit.
+    #[error(
+        "the pull request's head {head} and its base {base} share no history, so there is no range to review"
+    )]
+    Unrelated {
+        /// The pull request's head.
+        head: String,
+        /// Its base branch's head.
+        base: String,
+    },
+    /// The head could not be checked out, or its change written down.
+    #[error("could not check out {head}")]
+    Checkout {
+        /// The commit it was asked for.
+        head: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The new repository could not be opened as a worktree.
+    #[error("could not open the review's repository")]
+    Open(#[source] DiscoverError),
+}
+
+/// The review's checkout: a new repository holding only a pull request's head and its base
+/// branch's head, fetched from GitHub and checked out at the head. A reviewer that reads it
+/// finds nothing of the developer's clone: no other branch, stash or unpushed commit.
+#[derive(Debug)]
+pub struct Detached {
+    repository: Worktree,
+    head: Oid,
+    /// What `git status` printed before any pass ran.
+    baseline: Vec<u8>,
+    /// Once set, stops its Git commands.
+    interrupted: Arc<AtomicBool>,
+}
+
+impl Detached {
+    /// Make the checkout at `folder` from pull request `pull`, fetched from `url`: its `head` and its
+    /// base branch's head `base`, as GitHub reported them. The head must still be the one
+    /// GitHub reported. The change from the merge base to the head is written to `diff`,
+    /// relative to the checkout's root, for passes that have no shell.
+    ///
+    /// Every Git command it runs, here and later, stops when `interrupted` is set, except the
+    /// check after a pass that the checkout is unchanged: a stop after the last pass only stops
+    /// the filing, and its findings still need that check.
+    pub fn fetch(
+        url: &str,
+        pull: &PullRef,
+        base: &Oid,
+        head: &Oid,
+        folder: &Path,
+        diff: &Path,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Result<(Candidate, Self), FetchError> {
+        fs::create_dir_all(folder).map_err(|source| FetchError::Folder {
+            folder: folder.to_owned(),
+            source,
+        })?;
+        let settings = Self::settings(folder);
+        fs::write(&settings, "").map_err(|source| FetchError::Folder {
+            folder: settings,
+            source,
+        })?;
+        let stopped = |error| {
+            if interrupted.load(Ordering::SeqCst) {
+                FetchError::Interrupted
+            } else {
+                error
+            }
+        };
+        let init = |arguments: &[&str]| {
+            Self::run(folder, arguments, interrupted)
+                .and_then(Answer::printed)
+                .map_err(|source| stopped(FetchError::Init(source)))
+        };
+        // No template: one could hold hooks.
+        init(&["init", "--quiet", "--template="])?;
+        // The reviewer's client reads the checkout's Git identity into its context; an empty
+        // one here hides the developer's.
+        for key in ["user.name", "user.email"] {
+            init(&["config", key, ""])?;
+        }
+        // A symbolic link the pull request commits is checked out as a plain file holding its
+        // target, so nothing in the checkout leads outside it.
+        init(&["config", "core.symlinks", "false"])?;
+        // Your own attributes file could mark the pull request's files binary in its diff.
+        let settings = Self::settings(folder);
+        init(&["config", "core.attributesFile", &settings.to_string_lossy()])?;
+        // Your own `core.longpaths` doesn't reach the checkout, and without it Windows refuses
+        // a path longer than 260 characters.
+        if cfg!(windows) {
+            init(&["config", "core.longpaths", "true"])?;
+        }
+        let pull_head = format!("refs/pull/{}/head", pull.number());
+        let listed = Self::network(folder, &["ls-remote", "--", url, &pull_head], interrupted)
+            .and_then(Answer::printed)
+            .map_err(|source| {
+                stopped(FetchError::List {
+                    url: url.to_owned(),
+                    pull: Box::new(pull.clone()),
+                    source,
+                })
+            })?;
+        let listed = String::from_utf8_lossy(&listed);
+        // A pattern matches any ref ending in it, such as a branch `x/refs/pull/7/head`.
+        let current = listed
+            .lines()
+            .find_map(|line| {
+                line.split_once('\t')
+                    .filter(|(_, name)| *name == pull_head)
+                    .map(|(id, _)| id.trim())
+            })
+            .unwrap_or_default();
+        if !current.eq_ignore_ascii_case(head.as_str()) {
+            return Err(FetchError::Moved {
+                pull: Box::new(pull.clone()),
+                reported: head.as_str().to_owned(),
+                current: if current.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    current.to_owned()
+                },
+            });
+        }
+        Self::network(
+            folder,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--",
+                url,
+                head.as_str(),
+                base.as_str(),
+            ],
+            interrupted,
+        )
+        .and_then(Answer::printed)
+        .map_err(|source| {
+            stopped(FetchError::Fetch {
+                url: url.to_owned(),
+                source,
+            })
+        })?;
+        let found = Self::run(
+            folder,
+            &["merge-base", base.as_str(), head.as_str()],
+            interrupted,
+        )
+        .and_then(Answer::found)
+        .map_err(|source| stopped(FetchError::MergeBase(QueryError::Git(source))))?
+        .ok_or_else(|| FetchError::Unrelated {
+            head: head.as_str().to_owned(),
+            base: base.as_str().to_owned(),
+        })?;
+        let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
+            .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
+        let candidate = Candidate::new(merge_base, head.clone());
+        let checkout = |source| {
+            stopped(FetchError::Checkout {
+                head: head.as_str().to_owned(),
+                source,
+            })
+        };
+        Self::run(
+            folder,
+            &["checkout", "--quiet", "--detach", head.as_str()],
+            interrupted,
+        )
+        .and_then(Answer::printed)
+        .map_err(checkout)?;
+        // Attributes come from the merge base, so a `.gitattributes` the pull request adds
+        // can't mark its own changes binary and hide them from the diff. Paths past the
+        // brief's list are named as they are, not in octal.
+        let printed = Self::run(
+            folder,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "--attr-source",
+                candidate.merge_base().as_str(),
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                &candidate.range(),
+            ],
+            interrupted,
+        )
+        .and_then(Answer::printed)
+        .map_err(checkout)?;
+        let written = folder.join(diff);
+        fs::write(&written, printed).map_err(|source| FetchError::Folder {
+            folder: written,
+            source,
+        })?;
+        let mut detached = Self {
+            repository: Worktree::discover_until(folder, Arc::clone(interrupted))
+                .map_err(|source| stopped(FetchError::Open(source)))?,
+            head: head.clone(),
+            baseline: Vec::new(),
+            interrupted: Arc::clone(interrupted),
+        };
+        // Line endings or a filter can show files as changed before any pass runs.
+        detached.baseline = detached.status(interrupted).map_err(checkout)?;
+        Ok((candidate, detached))
+    }
+
+    /// Where it is.
+    pub fn root(&self) -> &Path {
+        &self.repository.root
+    }
+
+    /// The repository, to read the pull request's change and its base's files.
+    pub fn repository(&self) -> &Worktree {
+        &self.repository
+    }
+
+    /// Every path `candidate` touches: a rename counts its old path and its new one.
+    /// Git runs isolated from your settings and the system's attributes, as for the diff, so
+    /// both list the same files as binary.
+    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+        // Attributes come from the merge base, as for the review's diff, so the pull request
+        // can't choose which of its files read as binary.
+        let listed = Self::run(
+            self.root(),
+            &[
+                "--attr-source",
+                candidate.merge_base().as_str(),
+                "diff",
+                "--numstat",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ],
+            &self.interrupted,
+        )
+        .and_then(Answer::printed)?;
+        let mut paths = Vec::new();
+        let mut binary = Vec::new();
+        // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
+        for record in listed
+            .split(|&byte| byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let mut fields = record.splitn(3, |&byte| byte == b'\t');
+            let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let shown = String::from_utf8_lossy(path).into_owned();
+            if added == b"-" {
+                binary.push(shown.clone());
+            }
+            paths.push(shown);
+        }
+        Ok(Change::new(paths).with_binary(binary))
+    }
+
+    /// `change`, with each of its binary files the head holds written out as escaped text
+    /// under [`RENDERINGS`], so the reviewer can read what the diff can't show: a text file
+    /// with a NUL byte reads as text. One over [`RENDERING_LIMIT`] goes unrendered, and one
+    /// whose content `candidate`'s merge base holds, as a moved file's, needs no rendering.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Read`] when Git can't read a file, [`RenderError::Interrupted`] when a
+    /// stop ended Git, or [`RenderError::Write`] when a rendering can't be written. Each
+    /// happens before `pending`.
+    pub fn render(&self, candidate: &Candidate, change: Change) -> Result<Change, RenderError> {
+        let root = self.root();
+        let failed = |source| {
+            if self.interrupted.load(Ordering::SeqCst) {
+                RenderError::Interrupted
+            } else {
+                RenderError::Read {
+                    head: self.head.as_str().to_owned(),
+                    source,
+                }
+            }
+        };
+        let folder = root.join(RENDERINGS);
+        let mut renderings = Vec::new();
+        let mut oversized = Vec::new();
+        if change.binary().is_empty() {
+            return Ok(change);
+        }
+        // Content the base already holds, as a moved file's is, was reviewed when it got there.
+        let held = Self::run(
+            root,
+            &[
+                "ls-tree",
+                "-r",
+                "-z",
+                "--format=%(objectname) %(path)",
+                candidate.merge_base().as_str(),
+            ],
+            &self.interrupted,
+        )
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        // `<object> <path>`, the first path holding each object.
+        let mut holders: HashMap<&[u8], String> = HashMap::new();
+        for entry in held.split(|&byte| byte == 0) {
+            if let Some(space) = entry.iter().position(|&byte| byte == b' ') {
+                holders
+                    .entry(&entry[..space])
+                    .or_insert_with(|| String::from_utf8_lossy(&entry[space + 1..]).into_owned());
+            }
+        }
+        let mut held = Vec::new();
+        // Files are read by object, since a name that isn't UTF-8 reaches TJ altered.
+        let raw = Self::run(
+            root,
+            &[
+                "diff",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ],
+            &self.interrupted,
+        )
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let binary: HashSet<&str> = change.binary().iter().map(String::as_str).collect();
+        // Each record is `:<old mode> <new mode> <old object> <new object> <status>` and its
+        // path, as two NUL-ended fields.
+        let mut fields = raw.split(|&byte| byte == 0);
+        while let (Some(record), Some(path)) = (fields.next(), fields.next()) {
+            let path = String::from_utf8_lossy(path).into_owned();
+            let record = String::from_utf8_lossy(record);
+            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            // A deleted file shows as it goes, and a submodule is no file.
+            if !binary.contains(path.as_str()) || status == "D" || mode == "160000" {
+                continue;
+            }
+            if let Some(from) = holders.get(object.as_bytes()) {
+                held.push(Held::new(path, from.clone()));
+                continue;
+            }
+            let size = Self::run(root, &["cat-file", "-s", object], &self.interrupted)
+                .and_then(Answer::line)
+                .map_err(failed)?;
+            if size
+                .parse::<u64>()
+                .map_or(true, |size| size > RENDERING_LIMIT)
+            {
+                oversized.push(path);
+                continue;
+            }
+            let bytes = Self::run(root, &["cat-file", "blob", object], &self.interrupted)
+                .and_then(Answer::printed)
+                .map_err(failed)?;
+            let file = format!("{RENDERINGS}/{}.txt", renderings.len());
+            fs::create_dir_all(&folder)
+                .and_then(|()| fs::write(root.join(&file), bytes.escaped()))
+                .map_err(|source| RenderError::Write {
+                    folder: folder.clone(),
+                    source,
+                })?;
+            renderings.push(Rendering::new(path, file));
+        }
+        Ok(change
+            .with_renderings(renderings, oversized)
+            .with_held(held))
+    }
+
+    /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout
+    /// holds the pull request's files, and a hook such as one that installs dependencies
+    /// would run them.
+    fn command(folder: &Path) -> Command {
+        let mut git = Command::new("git");
+        git.arg("-C")
+            .arg(folder)
+            .args(["-c", "core.fsmonitor=false", "-c"])
+            .arg(format!("core.hooksPath={}", Self::hooks(folder).display()));
+        git
+    }
+
+    /// Git in `folder` without the developer's global, system or environment settings,
+    /// whose filters, such as Git LFS's, would run on the pull request's files. Only the
+    /// fetch, in [`Self::network`], uses them, for credentials and address rewrites. It runs
+    /// under [`LOCAL_TIMEOUT`] and stops once `interrupted` is set.
+    fn run(
+        folder: &Path,
+        arguments: &[&str],
+        interrupted: &AtomicBool,
+    ) -> Result<Answer, GitError> {
+        let mut git = Self::command(folder);
+        git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
+        Answer::ask_until(git, arguments, LOCAL_TIMEOUT, interrupted)
+    }
+
+    /// Git in `folder` asking another repository, under a deadline, stopped once `interrupted`
+    /// is set, and without asking for a password.
+    fn network(
+        folder: &Path,
+        arguments: &[&str],
+        interrupted: &AtomicBool,
+    ) -> Result<Answer, GitError> {
+        let mut git = Self::command(folder);
+        git.env("GIT_TERMINAL_PROMPT", "0");
+        Answer::ask_until(git, arguments, NETWORK_TIMEOUT, interrupted)
+    }
+
+    /// Every changed, added and ignored file, stopped once `stop` is set.
+    fn status(&self, stop: &AtomicBool) -> Result<Vec<u8>, GitError> {
+        Self::run(
+            self.root(),
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ],
+            stop,
+        )
+        .and_then(Answer::printed)
+    }
+
+    /// A hooks folder that doesn't exist, beside `folder`.
+    fn hooks(folder: &Path) -> PathBuf {
+        folder.with_file_name("no-hooks")
+    }
+
+    /// An empty settings file, beside `folder`.
+    fn settings(folder: &Path) -> PathBuf {
+        folder.with_file_name("no-settings")
+    }
+}
+
+impl Checkout for Detached {
+    fn require_unchanged(&self) -> Result<(), CheckoutError> {
+        let unread = |source: GitError| CheckoutError::Unreadable(source.into());
+        // Not stopped: a stop after the last pass only stops the filing, so its findings
+        // still need this check.
+        let never = AtomicBool::new(false);
+        let head = Self::run(self.root(), &["rev-parse", "HEAD"], &never)
+            .and_then(Answer::line)
+            .map_err(unread)?;
+        let status = self.status(&never).map_err(unread)?;
+        if !head.eq_ignore_ascii_case(self.head.as_str()) || status != self.baseline {
+            return Err(CheckoutError::Changed);
+        }
+        Ok(())
+    }
+}
+
+/// The longest line a rendering holds, in characters: a longer one is broken where `⏎` ends
+/// it, so a reviewer's Read can take it in parts.
+const RENDERED_WIDTH: usize = 2_000;
+/// How many of one control character in a row a rendering escapes one by one: a longer run
+/// is its escape and its count, such as `\u{0}×4096`.
+const RUN: usize = 8;
+
+/// A binary file's bytes, as a reviewer reads them.
+#[ext(SliceExt)]
+impl [u8] {
+    /// The bytes as text: invalid UTF-8 as U+FFFD, each control character other than a line
+    /// break or tab as an escape, so a NUL shows as `\u{0}`, a run of one as its escape and
+    /// count, and no line over [`RENDERED_WIDTH`].
+    fn escaped(&self) -> String {
+        let text = String::from_utf8_lossy(self);
+        let line = |line: &str| {
+            let mut pieces = Vec::new();
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                pieces.push(if c.is_control() && c != '\t' {
+                    let mut count = 1;
+                    while chars.next_if_eq(&c).is_some() {
+                        count += 1;
+                    }
+                    let escape = c.escape_default().to_string();
+                    if count > RUN {
+                        format!("{escape}×{count}")
+                    } else {
+                        escape.repeat(count)
+                    }
+                } else {
+                    c.to_string()
+                });
+            }
+            let sizes: Vec<usize> = pieces.iter().map(|piece| piece.chars().count()).collect();
+            if sizes.iter().sum::<usize>() <= RENDERED_WIDTH {
+                return pieces.concat();
+            }
+            let mut rendered = String::new();
+            let mut width = 0;
+            for (piece, size) in pieces.iter().zip(sizes) {
+                // Room is kept for the `⏎` that ends a broken line.
+                if width > 0 && width + size >= RENDERED_WIDTH {
+                    rendered.push_str("⏎\n");
+                    width = 0;
+                }
+                rendered.push_str(piece);
+                width += size;
+            }
+            rendered
+        };
+        text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rendering_escapes_control_bytes_counts_their_runs_and_breaks_long_lines() {
+        assert_eq!(b"a\0b\tc\n".escaped(), "a\\u{0}b\tc\n");
+        let mut padded = b"head".to_vec();
+        padded.extend([0; 4096]);
+        assert_eq!(padded.escaped(), "head\\u{0}×4096");
+        assert_eq!([0u8; 3].escaped(), "\\u{0}\\u{0}\\u{0}");
+
+        let rendered = "x".repeat(RENDERED_WIDTH * 2 + 5).as_bytes().escaped();
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], format!("{}⏎", "x".repeat(RENDERED_WIDTH - 1)));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().count() <= RENDERED_WIDTH)
+        );
+        assert_eq!(lines[2], "x".repeat(7));
+        let full = "x".repeat(RENDERED_WIDTH);
+        assert_eq!(full.as_bytes().escaped(), full);
+    }
+}

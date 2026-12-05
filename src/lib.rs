@@ -1,0 +1,39 @@
+//! `tj`, `TJentic`'s command: its store of sessions, items, handoffs, linked-PR waits and messages,
+//! recovery of saved Claude and Codex conversations, trackers and reviews.
+
+/// Azure Boards work items through the Azure DevOps REST API.
+pub mod azure;
+/// Child processes the tracker adapters run to completion.
+mod child;
+pub mod config;
+/// Values and transitions shared by the native adapters.
+pub mod domain;
+/// Text from files and other programs, made safe to show on the developer's terminal.
+pub mod escape;
+/// One-line excerpts of text another program wrote, for error messages.
+mod excerpt;
+/// TJ's per-user state and configuration folders, created for their user alone.
+pub mod folders;
+/// GitHub's closing pull-request links.
+pub mod github;
+/// The clients' headless modes, as a review runs them.
+pub mod headless;
+/// Saved native conversations.
+pub mod history;
+/// The plugin copies a client installed, as its own record lists them.
+pub mod installs;
+pub mod ipc;
+/// The plugin marketplace's manifest.
+pub mod marketplace;
+/// The operating system's process table.
+pub mod processes;
+/// What a project selects in its own files: its plugins, and the trackers for new items.
+pub mod project;
+/// Each plugin revision's tree on disk.
+pub mod revisions;
+/// TJ's store, `store.sqlite3` in its state folder.
+pub mod sqlite;
+/// A project's registered Git worktrees.
+pub mod workspace;
+/// Registered Git worktrees, their filesystem identities and their default branch's files.
+pub mod worktree;

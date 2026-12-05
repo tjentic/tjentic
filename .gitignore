@@ -1,11 +1,7 @@
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-dist/
-build/
-*.egg-info/
+/target/
+# Left by the layout before stage 1 of the Rust-only switch.
 /tj/target/
+.venv/
 /.worktrees/
+# scripts/ keeps Python until stage 7 of the Rust-only switch.
+__pycache__/

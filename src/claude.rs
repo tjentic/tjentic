@@ -1,0 +1,450 @@
+//! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
+
+/// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
+mod monitor;
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::domain::{
+    client::Client,
+    plugin::{Marketplace, replica::Place},
+    session::{Conversation, Handle, Screen, Start, ports},
+};
+use monitor::Monitor;
+
+/// TJ's own instructions, ahead of the conventions: how to hand work to a new tab.
+const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
+--lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
+--title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
+and 50 characters; TJ puts a GitHub item's reference before it. LANE is the agent:lanes skill's \
+choice, L1 to L6: run it first. TJ sets the model and effort.";
+
+/// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
+/// takes errors; and setting a commit's status, which only `tj review` sets. The second is a
+/// guardrail, not a lock: the shell holds your `gh` login. The `=` form keeps each variadic flag
+/// from taking the next argument.
+const DISALLOWED: [&str; 2] = [
+    "--disallowedTools=SendFeedback",
+    "--disallowedTools=Bash(gh api *statuses*)",
+];
+
+/// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
+const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
+
+/// Claude Code's program could not be found.
+#[derive(Debug, Error)]
+#[error("Claude Code's `claude` is not on PATH: install Claude Code")]
+pub struct MissingError(#[source] which::Error);
+
+/// Claude's screen can't be made ready.
+#[derive(Debug, Error)]
+pub enum StartError {
+    /// TJ's instructions couldn't be written for Claude to read.
+    #[error("cannot write TJ's instructions to {}", .path.display())]
+    Instructions {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The monitor plugin couldn't be written.
+    #[error("cannot write TJ's monitor plugin in {}", .folder.display())]
+    Monitor {
+        /// Its folder.
+        folder: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// A settings file that enables plugins couldn't be read.
+    #[error("cannot read {}", .path.display())]
+    Settings {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+}
+
+/// Starts Claude Code's own screen with TJ's plugins at their pins, conventions and tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Driver {
+    /// Claude Code's program.
+    program: PathBuf,
+    /// The running `tj`, which serves TJ's tools and the monitor's notices.
+    tj: PathBuf,
+    /// Claude's profile, whose user settings may enable plugins.
+    profile: PathBuf,
+    /// TJ's cache folder, where the monitor plugin is written.
+    cache: PathBuf,
+}
+
+impl Driver {
+    /// Claude Code's program on `PATH`, started with `tj` for TJ's tools and the monitor, with
+    /// its profile at `profile` and the monitor plugin written under `cache`.
+    pub fn locate(tj: &Path, profile: &Path, cache: &Path) -> Result<Self, MissingError> {
+        let program = which::which("claude").map_err(MissingError)?;
+        Ok(Self::new(program, tj, profile, cache))
+    }
+
+    /// Claude Code's `program`, otherwise as [`Self::locate`].
+    pub fn new(program: PathBuf, tj: &Path, profile: &Path, cache: &Path) -> Self {
+        Self {
+            program,
+            tj: tj.to_path_buf(),
+            profile: profile.to_path_buf(),
+            cache: cache.to_path_buf(),
+        }
+    }
+
+    /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
+    /// every other plugin of the tjentic marketplace, or of one it replaced, that the profile's
+    /// settings or a project's settings enable, in the folder or above it up to its
+    /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
+    fn settings(&self, start: &Start) -> Result<Value, StartError> {
+        // The folder's own, and those of each folder above it up to its repository's root.
+        let project = start
+            .folder
+            .ancestors()
+            .position(|folder| folder.join(".git").exists())
+            .map_or(1, |root| root + 1);
+        let mut files = vec![SettingsFile(self.profile.join("settings.json"))];
+        for folder in start.folder.ancestors().take(project) {
+            files.extend(
+                PROJECT_SETTINGS
+                    .iter()
+                    .map(|name| SettingsFile(folder.join(".claude").join(name))),
+            );
+        }
+        let mut off = BTreeMap::new();
+        for plugin in &start.plugins {
+            off.insert(
+                format!("{}@{}", plugin.revision().plugin(), Marketplace::NAME),
+                false,
+            );
+        }
+        for file in files {
+            for identity in file.plugins()? {
+                if Marketplace::covers(&identity) {
+                    off.insert(identity, false);
+                }
+            }
+        }
+        Ok(json!({ "enabledPlugins": off }))
+    }
+
+    /// TJ's instructions for the session: its own, then the selected conventions.
+    fn instructions(start: &Start) -> String {
+        let conventions = start.conventions.to_string();
+        if conventions.is_empty() {
+            format!("{HANDOFF_HINT}\n")
+        } else {
+            format!("{HANDOFF_HINT}\n\n{conventions}")
+        }
+    }
+
+    /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
+    fn tools(&self) -> Value {
+        json!({
+            "mcpServers": {
+                "tj": {
+                    "command": self.tj,
+                    "args": ["mcp"],
+                    "alwaysLoad": true,
+                }
+            }
+        })
+    }
+}
+
+impl ports::Driver for Driver {
+    const CLIENT: Client = Client::Claude;
+
+    type Error = StartError;
+
+    /// TJ's own folder of revisions, which `--plugin-dir` reads.
+    fn place(&self) -> Place {
+        Place::Own
+    }
+
+    /// Claude asks nothing before loading a repository's plugins.
+    async fn admits(&mut self, _: &Path) -> Result<bool, StartError> {
+        Ok(true)
+    }
+
+    async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
+        let (flag, conversation) = match start.conversation {
+            Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
+            Conversation::Resume(handle) => ("--resume", handle),
+        };
+        let mut arguments: Vec<OsString> = vec![
+            flag.into(),
+            conversation.native_id().to_string().into(),
+            // Rebuild the system prompt on every launch, so a resume gets this launch's
+            // conventions.
+            "--system-prompt-snapshot".into(),
+            "off".into(),
+        ];
+        arguments.extend(DISALLOWED.iter().map(OsString::from));
+        let mut environment = Vec::new();
+        if let Some(title) = &start.title {
+            // The session list and cross-session messages show the tab's name. The `=` form
+            // keeps a title that starts with `-` a value.
+            arguments.push(format!("--name={}", title.as_str()).into());
+            // The tab keeps the title TJ gave it.
+            environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
+        }
+        let instructions = start.scratch.join("instructions.md");
+        fs::write(&instructions, Self::instructions(start)).map_err(|source| {
+            StartError::Instructions {
+                path: instructions.clone(),
+                source,
+            }
+        })?;
+        arguments.push("--append-system-prompt-file".into());
+        arguments.push(instructions.into_os_string());
+        for plugin in &start.plugins {
+            arguments.push("--plugin-dir".into());
+            arguments.push(plugin.folder().into());
+        }
+        let monitor = Monitor::new(&self.tj).write(&self.cache)?;
+        arguments.push("--plugin-dir".into());
+        arguments.push(monitor.into_os_string());
+        arguments.push("--settings".into());
+        arguments.push(self.settings(start)?.to_string().into());
+        arguments.push("--mcp-config".into());
+        arguments.push(self.tools().to_string().into());
+        if let Some(setting) = &start.setting {
+            arguments.push("--model".into());
+            arguments.push(setting.family().to_string().into());
+            arguments.push("--effort".into());
+            arguments.push(setting.effort().as_str().into());
+        }
+        Ok(Screen {
+            program: self.program.clone(),
+            arguments,
+            environment,
+            conversation: Some(conversation),
+        })
+    }
+
+    /// Claude takes the conversation's ID TJ gives it, so there is nothing to find.
+    async fn bind(&mut self) -> Result<Option<Handle>, StartError> {
+        Ok(None)
+    }
+}
+
+/// A Claude settings file, which may enable plugins.
+struct SettingsFile(PathBuf);
+
+impl SettingsFile {
+    /// The plugin identities, `plugin@marketplace`, it mentions under `enabledPlugins`, on or
+    /// off; none when there is no such file, or it isn't settings Claude would read.
+    fn plugins(&self) -> Result<Vec<String>, StartError> {
+        let text = match fs::read_to_string(&self.0) {
+            Ok(text) => text,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(source) => {
+                return Err(StartError::Settings {
+                    path: self.0.clone(),
+                    source,
+                });
+            }
+        };
+        // Claude refuses settings it can't read, and so starts without what they enable.
+        let settings: Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
+        Ok(settings
+            .get("enabledPlugins")
+            .and_then(Value::as_object)
+            .map(|plugins| plugins.keys().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use newtype_uuid::TypedUuid;
+
+    use super::*;
+    use crate::domain::{
+        client::{Effort, Family},
+        lane::Setting,
+        plugin::{
+            Name, Pin, Revision,
+            replica::{Generation, Replica},
+        },
+        session::Title,
+        standards::Conventions,
+    };
+
+    const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A user whose project folder enables `enabled` in its Claude settings.
+    struct Rig {
+        root: tempfile::TempDir,
+    }
+
+    impl Rig {
+        fn new(enabled: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let settings = root.path().join("project").join(".claude");
+            fs::create_dir_all(&settings).unwrap();
+            fs::write(
+                settings.join("settings.json"),
+                format!(r#"{{"enabledPlugins": {{{enabled}}}}}"#),
+            )
+            .unwrap();
+            fs::create_dir_all(root.path().join("scratch")).unwrap();
+            Self { root }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.root.path().join(name)
+        }
+
+        fn start(&self, conversation: Conversation) -> Start {
+            Start {
+                launch: TypedUuid::new_v4(),
+                conversation,
+                folder: self.path("project"),
+                plugins: vec![Replica::new(
+                    Generation::new(3).unwrap(),
+                    Revision::new(Name::parse("rust").unwrap(), Pin::parse(PIN).unwrap()),
+                    Place::Own,
+                    self.path("revisions/rust/0000000003-aaaaaaa"),
+                    None,
+                )],
+                conventions: Conventions::new([]),
+                setting: None,
+                title: None,
+                scratch: self.path("scratch"),
+            }
+        }
+
+        fn screen(&self, start: &Start) -> Screen {
+            let mut driver = Driver::new(
+                PathBuf::from("/usr/bin/claude"),
+                Path::new("/usr/bin/tj"),
+                &self.path("profile"),
+                &self.path("cache"),
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(ports::Driver::start(&mut driver, start))
+                .unwrap()
+        }
+    }
+
+    fn texts(screen: &Screen) -> Vec<String> {
+        screen
+            .arguments
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
+        let at = arguments
+            .iter()
+            .position(|argument| argument == flag)
+            .unwrap();
+        &arguments[at + 1]
+    }
+
+    #[test]
+    fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
+        let rig = Rig::new(
+            r#""rust@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+        );
+
+        let screen = rig.screen(&rig.start(Conversation::New));
+
+        let arguments = texts(&screen);
+        let id = after(&arguments, "--session-id");
+        assert_eq!(
+            screen
+                .conversation
+                .map(|handle| handle.native_id().to_string()),
+            Some(id.to_owned())
+        );
+        assert_eq!(after(&arguments, "--system-prompt-snapshot"), "off");
+        assert_eq!(
+            after(&arguments, "--plugin-dir"),
+            rig.path("revisions/rust/0000000003-aaaaaaa")
+                .to_string_lossy()
+        );
+        let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+        assert_eq!(
+            settings,
+            json!({"enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false}})
+        );
+        let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
+        assert_eq!(
+            tools,
+            json!({"mcpServers": {"tj": {"command": "/usr/bin/tj", "args": ["mcp"], "alwaysLoad": true}}})
+        );
+        let instructions =
+            fs::read_to_string(after(&arguments, "--append-system-prompt-file")).unwrap();
+        assert!(instructions.starts_with("tj handoff"), "{instructions}");
+        assert!(arguments.contains(&"--disallowedTools=SendFeedback".to_owned()));
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument == "--model" || argument.starts_with("--name"))
+        );
+    }
+
+    #[test]
+    fn a_resumed_conversation_keeps_its_id() {
+        let rig = Rig::new("");
+        let handle = Handle::new(Client::Claude, Uuid::new_v4());
+
+        let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
+
+        assert_eq!(
+            after(&texts(&screen), "--resume"),
+            handle.native_id().to_string()
+        );
+        assert_eq!(screen.conversation, Some(handle));
+    }
+
+    #[test]
+    fn a_lane_s_model_and_effort_and_a_tab_s_title_reach_claude() {
+        let rig = Rig::new("");
+        let mut start = rig.start(Conversation::New);
+        start.setting = Some(Setting::new(
+            Family::Opus,
+            Effort::new("high".to_owned()).unwrap(),
+        ));
+        start.title = Some(Title::parse("-fix the tabs").unwrap());
+
+        let screen = rig.screen(&start);
+
+        let arguments = texts(&screen);
+        assert_eq!(after(&arguments, "--model"), "opus");
+        assert_eq!(after(&arguments, "--effort"), "high");
+        assert!(arguments.contains(&"--name=-fix the tabs".to_owned()));
+        assert!(
+            screen
+                .environment
+                .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
+        );
+    }
+}

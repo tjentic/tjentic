@@ -60,7 +60,7 @@ struct State {
 
 /// A local GitHub REST API: the marketplace's default branch and manifests, and publishers'
 /// tarballs.
-struct GitHub {
+pub(super) struct GitHub {
     port: u16,
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
@@ -68,7 +68,7 @@ struct GitHub {
 }
 
 impl GitHub {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
@@ -95,7 +95,7 @@ impl GitHub {
         }
     }
 
-    fn api(&self) -> Url {
+    pub(super) fn api(&self) -> Url {
         Url::parse(&format!("http://127.0.0.1:{}/", self.port)).unwrap()
     }
 
@@ -104,7 +104,7 @@ impl GitHub {
     }
 
     /// The marketplace's default branch at `commit`, whose manifest pins `plugins`.
-    fn marketplace(&self, commit: &str, plugins: &[(&str, &str)]) {
+    pub(super) fn marketplace(&self, commit: &str, plugins: &[(&str, &str)]) {
         let entries: Vec<String> = plugins
             .iter()
             .map(|(name, pin)| {
@@ -126,7 +126,13 @@ impl GitHub {
 
     /// `plugin`'s publisher at `commit`, holding `files` under `plugins/<plugin>/`, and
     /// `links`, each a symbolic link in that folder to a path.
-    fn publish(&self, plugin: &str, commit: &str, files: &[(&str, &str)], links: &[(&str, &str)]) {
+    pub(super) fn publish(
+        &self,
+        plugin: &str,
+        commit: &str,
+        files: &[(&str, &str)],
+        links: &[(&str, &str)],
+    ) {
         let top = format!("tjentic-{plugin}-standards-{}", &commit[..7]);
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         let mut add = |path: String, body: &str| {
@@ -161,6 +167,13 @@ impl GitHub {
         self.state()
             .tarballs
             .insert(format!("tjentic/{plugin}-standards/{commit}"), tarball);
+    }
+
+    /// Take `plugin`'s tarball at `commit` away, so its download fails.
+    pub(super) fn unpublish(&self, plugin: &str, commit: &str) {
+        self.state()
+            .tarballs
+            .remove(&format!("tjentic/{plugin}-standards/{commit}"));
     }
 
     fn requests(&self, prefix: &str) -> Vec<u16> {

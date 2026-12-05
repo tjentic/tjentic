@@ -1,5 +1,6 @@
 mod items;
 mod lanes;
+mod launch;
 mod mcp;
 mod recover;
 mod report;
@@ -36,7 +37,7 @@ use tj::{
         client::Client,
         forge::IssueRef,
         owner::Owner,
-        session::Caller,
+        session::{Caller, Conversation},
         wait::{Candidate, ItemName},
     },
     folders::Folders,
@@ -155,6 +156,14 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Open Claude Code in the current folder, with the project's plugins at their pins, their
+    /// conventions and TJ's tools.
+    ///
+    /// The plugins are the ones the project selects, with those TJ loads in every session, at
+    /// the commits the tjentic marketplace pins. A plugin that can't be had at its pin stops the
+    /// start, naming it. Exits with Claude Code's own exit code. Resume a session with
+    /// `tj recover`.
+    Claude,
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Query recorded sessions, their tracker links and worktree claims.
@@ -664,6 +673,19 @@ impl Cli {
                     return Ok(code);
                 }
                 Ok(review.run(invocation, credential()))
+            }
+            Action::Claude => {
+                let driver = tj::claude::Driver::locate(
+                    &runtime::Upgrade::installed()?,
+                    invocation.folders.claude()?,
+                    invocation.folders.cache()?,
+                )?;
+                let opening = launch::Opening {
+                    conversation: Conversation::New,
+                    folder: invocation.directory()?.to_path_buf(),
+                    title: None,
+                };
+                launch::open(driver, opening, "claude", invocation)
             }
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection => selection::run(invocation).map(done),

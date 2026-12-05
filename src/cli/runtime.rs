@@ -90,9 +90,8 @@ impl Service {
         Ok(endpoint)
     }
 
-    /// Connect to this state folder's runtime, starting one when none answers, and check that it
-    /// speaks this build's protocol. A runtime whose program was replaced retires first.
-    pub(super) fn ensure(&self) -> Result<()> {
+    /// What connects a session to this state folder's runtime, starting one when none answers.
+    pub(super) fn connector(&self) -> Result<Connector> {
         let program = Upgrade::installed()?;
         // The runtime finds the same state folder from the environment it inherits, and runs
         // in it, given absolute but not canonical.
@@ -100,8 +99,13 @@ impl Service {
             .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
         let arguments: Vec<OsString> = vec!["runtime".into()];
         let endpoint = self.endpoint()?;
-        let connector = Connector::new(endpoint, program, arguments, state);
-        let link: Link = tokio()?.block_on(connector.connect(None))?;
+        Ok(Connector::new(endpoint, program, arguments, state))
+    }
+
+    /// Connect to this state folder's runtime, starting one when none answers, and check that it
+    /// speaks this build's protocol. A runtime whose program was replaced retires first.
+    pub(super) fn ensure(&self) -> Result<()> {
+        let link: Link = tokio()?.block_on(self.connector()?.connect(None))?;
         drop(link);
         Ok(())
     }
@@ -197,6 +201,9 @@ impl Service {
                     }
                     if left {
                         let _ = sweep.send(());
+                        // A session killed outright held plugin copies: its rows go now, and
+                        // then each folder only it used.
+                        writer.start_sweep();
                     }
                     if endings.as_ref().is_some_and(Endings::asked) {
                         eprintln!("asked to end; leaving");

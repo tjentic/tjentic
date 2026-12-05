@@ -74,7 +74,7 @@ This section states the routes decided and what each part guarantees. Each stage
 
 - **`domain::client::Client` is the only client type.** `domain::owner::Host` goes.
 - **The session service drives a client through core's `Driver` port.** This change gives `Driver` two operations, each with a reason:
-  - **`start`:** the client's own screen, with its arguments, environment, plugins and TJ's tools;
+  - **`start`:** the client's own screen, with its arguments, environment, plugins and TJ's tools ([how stage 5a built it](#23-starting-a-session));
   - **`deliver`:** a notice.
 
   `claude::Driver` and `codex::Driver` implement them. Core steps 3 and 6 add the other operations to the same port, so nothing here is thrown away later.
@@ -103,6 +103,46 @@ This section states the routes decided and what each part guarantees. Each stage
 **Permissions:** each client's own permission settings, such as your bypass mode, carry over unchanged, because `--settings` adds a layer and `-c` overrides only the keys it names.
 
 **Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it or TJ requires it, as it requires `design`, because a selection lives in the repository. Plugins from the replaced marketplaces, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, are left out of selections and their installed copies turned off, as `Marketplace::REPLACED` does today. Plugins from other marketplaces load as each client decides today, A plugin from another marketplace that a repository's settings enable is left out of TJ's selection and named, as a replaced one is, so the repository still launches ([R16](#3-decisions)), and `tj review` names it as not reviewed against, as today. Whether a TJ session should turn them off is the vision's open question, which is yours, and the switch doesn't change it.
+
+**How stage 5a built it** ([#356](https://github.com/tjentic/tjentic/issues/356)):
+
+- **The port.** `domain::session::ports::Driver` is core's driver port with what a launch needs; 6b adds `deliver`. Its client is the associated constant `CLIENT`, and its `Error` type is the driver's own.
+  - `place()` says where the client loads plugin copies from, for `prepare`.
+  - `admits(folder)` says whether the repository's own selection may load there. Claude always admits; Codex asks the trust question here (R14). A folder not admitted, or outside Git, loads only the plugins TJ requires.
+  - `start(&Start) -> Screen` gives the client's own screen: its program, arguments and environment, and the conversation when the driver names it before the start. `Start` holds the launch's ID, the conversation (`Conversation::New` or `Resume(handle)`), the folder, the held plugin copies, the composed conventions, an optional lane setting, an optional title and a scratch folder the driver may write the screen's files into.
+  - `bind()` names the conversation a screen opened without naming it first, after the client exits; `None` when it can't be told.
+  - The operations are `async`, as `prepare`'s ports are, and the trait carries the crate's `async_fn_in_trait` expectation.
+- **The session service** is `cli::launch::open`, because it composes adapters: the update check, the runtime, the store, GitHub and the driver. Each launcher, and 6a's `tj recover <id>`, calls it with a driver and an `Opening`. In order:
+  1. The update check (stage 8's `require_current`), then the folder: a folder that is gone refuses the start.
+  2. Ending signals are taken, so a closed tab still ends what the launch started.
+  3. The runtime is reached and its link held for the whole session, so the runtime polls and sweeps what a killed launch leaves. It is reached before the store opens, so an older build's runtime retires first.
+  4. The selection, its notes as `tj selection` prints them, then `prepare` with the `gh auth token` token. A start from a marketplace read earlier says so.
+  5. The conventions are composed from the held copies' trees, once each.
+  6. The launch gets a scratch folder, `<state>/launches/<launch id>/`, removed however the launch ends.
+  7. `driver.start`, then `open_launch`: a session another live launch holds refuses the resume, naming the TJ process (`TakeOverError::Busy`).
+  8. The client runs in the foreground in its own process group, without any parent session's markers. Its group is recorded under TJ's process until `ending::end` has run, after a normal exit too.
+  9. `bind` when the screen named no conversation, then `end_launch` ("closed", or "not-started" when the client couldn't start). A launch that can't be bound records one `Report` and still ends.
+  - `tj` exits with the client's code, 128 plus the signal that ended it, or 143 when TJ itself was asked to end.
+- **Claude's screen** is `claude::Driver`, which finds `claude` on `PATH`:
+  - `--session-id` with a new ID, or `--resume <id>`, then `--system-prompt-snapshot off`, and Python's `--disallowedTools` (`SendFeedback`, and `gh api` on commit statuses).
+  - A title becomes `--name=<title>`, with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` so Claude keeps TJ's tab title.
+  - TJ's instructions, the handoff hint and then the conventions, go in `<scratch>/instructions.md`, passed with `--append-system-prompt-file`.
+  - `--plugin-dir` on each held copy, then on the monitor plugin.
+  - `--settings` with `enabledPlugins` set to `false` for each held plugin as `<plugin>@tjentic`, and for every plugin of the tjentic marketplace or one it replaced that the profile's `settings.json` or a project's `.claude/settings.json` or `settings.local.json` enables, from the folder up to its repository's root (R4). Other marketplaces' plugins are left to Claude.
+  - `--mcp-config` naming `tj mcp` with `alwaysLoad`, from the running program's own path.
+  - A lane's setting becomes `--model <family> --effort <effort>`.
+- **The monitor plugin** is written once per build to `<cache>/monitor/<hash>/`, where the hash is of the program's path: `.claude-plugin/plugin.json` and `monitors/monitors.json`, whose one monitor runs `<tj> watch`, the path shell-quoted. It is written into a staging folder and renamed into place, so no session sees half of it, and an update that moves the program gets a new folder.
+- **A killed launch.** When a session leaves the runtime, the runtime now clears plugin copies as well as reaping process groups. So the holds of a launch killed outright go at once, and then each folder only it used, rather than at the next hold (core's "A killed session's rows").
+- **The GitHub API** is `https://api.github.com`, or the URL `TJ_GITHUB_API` names, which the tests use for their local GitHub.
+- **Tests.** `tests/it/claude.rs` starts `tj claude` with a stand-in `claude` and a local GitHub: the folder, the arguments, each convention once, the markers, a refused download naming the plugin, the launch's rows and process group gone after it ends, and a launch killed with `SIGKILL` leaving no client, group or hold. `tests/it/native/delivery/launch.rs` starts the real Claude through `tj claude`, with a wrapper adding print mode, and checks case 1's start message lists the selected plugins at their pins, case 5's stale record of a deleted worktree, and core step 8's standards discovery on the first request.
+- **Awaiting Tommy:**
+  - the session service lives in `cli::launch` rather than in `domain::session::service`, because every step it orders is an adapter's;
+  - the Claude driver chooses a new conversation's ID;
+  - `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` is set only when TJ names the tab;
+  - TJ doesn't set `CLAUDE_CODE_SESSION_ID` for the monitor and `tj mcp`, which Claude gives its children;
+  - 143 when TJ is asked to end, and 1 for a Windows exit code above 255;
+  - the handoff hint is in the instructions before 6a ships `tj handoff`;
+  - `TJ_GITHUB_API` as the API override.
 
 ### 2.4 Plugins at their pins
 
@@ -572,6 +612,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 5a records how it built `tj claude` (§2.3): the `Driver` port's `start`, `admits` and `bind`, the session service in `cli::launch`, Claude's arguments, the monitor plugin per build, and the choices awaiting Tommy.
 - 5 Dec 2026: stage 5c records how it built `tj mcp` (§2.12): its tools are `register`'s and `item create`'s use cases, Claude's session comes from its servers' environment and Codex's from each call's `_meta`, and what the launchers pass.
 - 5 Dec 2026: stage 3 records how it built the command module and resolver (§2.10): `Caller`, `Folders` and `Invocation`, one client type, the removals, `tj recover`'s interim forms and what waits for stages 4, 6a and 9.
 - 5 Dec 2026: stage 2b records how it built step 2g (§2.13): children in process groups or jobs, the terminal's foreground, groups recorded under their session process and swept by the runtime, ending signals that can't cut an ending short, the runtime's environment without one session's variables, and standard handles that Windows children don't inherit. It lists descendants before `SIGTERM` as well as before `SIGKILL`. After review, it ends a session's groups after a client exits normally too, takes the terminal back and stops TJ as a job when the client is stopped, leaves a group alone when its leader's ID is another's or it predates the last boot, and sweeps dead sessions' groups together, row by row.

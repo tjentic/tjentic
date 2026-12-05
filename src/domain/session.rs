@@ -2,6 +2,7 @@
 pub mod ports;
 
 use std::{
+    ffi::OsString,
     fmt,
     path::{Component, Path, PathBuf},
 };
@@ -13,7 +14,10 @@ use uuid::Uuid;
 
 use super::{
     client::{self, Client},
+    lane,
+    plugin::replica::Replica,
     slug::{self, Slug},
+    standards::Conventions,
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -996,6 +1000,57 @@ impl Claim {
     pub fn claimed_at(&self) -> DateTime<Utc> {
         self.claimed_at
     }
+}
+
+/// Which conversation a launch opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Conversation {
+    /// A new one, which the driver names if its client takes a name before it starts.
+    New,
+    /// This saved one, in its recorded folder.
+    Resume(Handle),
+}
+
+/// What a launch opens a client's own screen with: the conversation, the folder it starts in,
+/// and what TJ loads into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The launch it is, which a client that names its conversation itself is told, so the
+    /// conversation can be bound to it.
+    pub launch: TypedUuid<Launch>,
+    /// The conversation it opens.
+    pub conversation: Conversation,
+    /// The folder the client starts in: the one `tj` started in, or on resume the session's
+    /// recorded folder.
+    pub folder: PathBuf,
+    /// Each plugin it loads, held at its pin where this client loads it.
+    pub plugins: Vec<Replica>,
+    /// The selected plugins' conventions, which go into TJ's instructions.
+    pub conventions: Conventions,
+    /// The model family and effort a delegation's lane gives it; `None` keeps the client's
+    /// default.
+    pub setting: Option<lane::Setting>,
+    /// The title TJ gave the session's tab, if it gave one.
+    pub title: Option<Title>,
+    /// A folder of this launch's own, for files the screen reads, which TJ removes once the
+    /// launch ends.
+    pub scratch: PathBuf,
+}
+
+/// A client's own screen, ready to start in [`Start::folder`]: the program, its arguments and
+/// what it adds to the environment. TJ removes every client's session markers before it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    /// The client's program.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub arguments: Vec<OsString>,
+    /// Variables it sets for the client, over those TJ was started with.
+    pub environment: Vec<(OsString, OsString)>,
+    /// The conversation it opens, when the driver named it before the start: a resumed one, or
+    /// a new one whose ID the driver chose. `None` for a new one the client names itself, which
+    /// is bound to the launch once known.
+    pub conversation: Option<Handle>,
 }
 
 /// Who runs a command: the client and conversation whose session it runs in, if any, and the Git

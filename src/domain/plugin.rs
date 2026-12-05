@@ -308,6 +308,14 @@ impl Marketplace {
         "tjentic-learning",
     ];
 
+    /// Whether `identity`, a client's `plugin@marketplace`, is a plugin of this marketplace or of
+    /// one it replaced: one whose own copy a TJ session turns off.
+    pub(crate) fn covers(identity: &str) -> bool {
+        identity.rsplit_once('@').is_some_and(|(_, marketplace)| {
+            marketplace == Self::NAME || Self::REPLACED.contains(&marketplace)
+        })
+    }
+
     pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
         let mut listed = BTreeMap::new();
         for plugin in plugins {
@@ -1180,5 +1188,24 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
+        for identity in [
+            "rust@tjentic",
+            "rust@tjentic-rust",
+            "learning@tjentic-learning",
+        ] {
+            assert!(Marketplace::covers(identity), "{identity}");
+        }
+        for identity in [
+            "rust@elsewhere",
+            "rust",
+            "tjentic@other",
+            "rust@tjentic-other",
+        ] {
+            assert!(!Marketplace::covers(identity), "{identity}");
+        }
     }
 }

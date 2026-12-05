@@ -5,6 +5,10 @@
 
 use serde_json::Value;
 
+/// The Claude launcher's cases, through `tj claude`.
+#[cfg(unix)]
+mod launch;
+
 use super::{client::Client, model::Model, profile::Profile};
 
 /// A line only this project's instructions hold.

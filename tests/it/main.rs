@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod azure;
+#[cfg(all(test, unix))]
+mod claude;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]

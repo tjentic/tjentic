@@ -5,6 +5,8 @@
 pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod child;
+/// Claude Code's own screen, as TJ starts it.
+pub mod claude;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;

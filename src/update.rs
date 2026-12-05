@@ -1,9 +1,9 @@
 //! The update check that gates the commands that start or resume a session: an installed `tj`
 //! whose branch has moved rebuilds itself first, and starts nothing, saying why, when it can't.
 
-mod cargo;
-mod git;
-mod record;
+pub mod cargo;
+pub mod git;
+pub mod record;
 
 use std::{
     fmt,
@@ -26,9 +26,9 @@ use crate::{
     sqlite::{CopyError, Store},
 };
 
-pub use cargo::BuildError;
-pub use git::{GitError, HeadError, ToolchainError};
-pub use record::RecordError;
+use cargo::BuildError;
+use git::{GitError, HeadError, ToolchainError};
+use record::RecordError;
 
 /// The repository a person installs `tj` from to keep it current.
 const REPOSITORY: &str = "https://github.com/tjentic/tjentic.git";

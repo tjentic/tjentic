@@ -178,7 +178,11 @@ impl Source {
         let wanted = self.reference.full_name();
         let peeled = format!("{wanted}^{{}}");
         let listed = unattended
-            .run(folder, &["ls-remote", "--", &self.url, &wanted, &peeled], LIST)
+            .run(
+                folder,
+                &["ls-remote", "--", &self.url, &wanted, &peeled],
+                LIST,
+            )
             .map_err(HeadError::Git)?;
         let listed = String::from_utf8_lossy(&listed);
         let commit = |name: &str| {

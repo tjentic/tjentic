@@ -60,7 +60,7 @@ impl Install {
         fs::hard_link(env!("CARGO_BIN_EXE_tj"), &program)
             .or_else(|_| fs::copy(env!("CARGO_BIN_EXE_tj"), &program).map(drop))
             .unwrap();
-        let source = format!("git+{}?branch=main#{}", install.url(), install.first());
+        let source = format!("git+{}?branch=main#{}", install.url(), BUILT);
         install.record(&source);
         install
     }
@@ -91,11 +91,6 @@ impl Install {
             .unwrap();
         assert!(output.status.success(), "git {arguments:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    }
-
-    /// Commit A, which the install was built from.
-    fn first(&self) -> String {
-        BUILT.to_owned()
     }
 
     /// The commit `main` names now.
@@ -136,7 +131,7 @@ impl Install {
         let new = self.head();
         let log = self.path("cargo.log");
         let record = self.path("root/.crates2.json");
-        let first = self.first();
+        let first = BUILT;
         let started = self.path("started.log");
         let program = self.program();
         let program = program.display();
@@ -236,7 +231,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let output = install.run(&REVIEW, &[]);
 
     let build = install.path("cache/tjentic/build");
-    let (first, head) = (install.first(), install.head());
+    let (first, head) = (BUILT, install.head());
     let cargo = format!(
         "install --locked --root {} --git {} --branch main tj",
         install.path("root").display(),
@@ -324,7 +319,7 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
     #[cfg(unix)]
     install.builds(0);
     let missing = Url::from_directory_path(install.path("missing")).unwrap();
-    install.record(&format!("git+{missing}?branch=main#{}", install.first()));
+    install.record(&format!("git+{missing}?branch=main#{}", BUILT));
     let output = install.run(&REVIEW, &[]);
 
     assert_eq!(output.status.code(), Some(2));
@@ -332,7 +327,7 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
     assert!(
         said.starts_with(&format!(
             "tj: can't tell whether this build ({}) is current: git ls-remote",
-            &install.first()[..7]
+            &BUILT[..7]
         )),
         "{said}"
     );
@@ -354,7 +349,7 @@ fn a_failed_build_refuses_naming_the_pinned_install() {
 
     assert_eq!(output.status.code(), Some(2));
     let said = stderr(&output);
-    let (first, head) = (install.first(), install.head());
+    let (first, head) = (BUILT, install.head());
     assert!(
         said.contains(&format!(
             "tj: the update from {} to {} failed, and {} is still installed: cargo exited with exit status: 101",
@@ -464,8 +459,8 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
     install.record(&format!(
         "git+{}?rev={}#{}",
         install.url(),
-        &install.first()[..7],
-        install.first()
+        &BUILT[..7],
+        BUILT
     ));
     let pinned = stderr(&install.run(&REVIEW, &[]));
     install.record("path+file:///home/me/tjentic");
@@ -476,7 +471,7 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
     assert!(
         pinned.starts_with(&format!(
             "tj: this build is pinned to {}, so it isn't updated.",
-            &install.first()[..7]
+            &BUILT[..7]
         )),
         "{pinned}"
     );
@@ -496,7 +491,7 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
 fn commands_that_start_no_session_never_check() {
     let install = Install::new(1);
     let missing = Url::from_directory_path(install.path("missing")).unwrap();
-    install.record(&format!("git+{missing}?branch=main#{}", install.first()));
+    install.record(&format!("git+{missing}?branch=main#{}", BUILT));
     let output = install.run(&["lanes"], &[]);
 
     assert!(output.status.success(), "{}", stderr(&output));

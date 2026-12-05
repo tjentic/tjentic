@@ -16,8 +16,14 @@ const PACKAGING: [&str; 5] = [
     "requirements.txt",
 ];
 /// Text that installs or runs Python or uv, or names Python's launcher.
-const RUNS_PYTHON: [&str; 10] = [
+const RUNS_PYTHON: [&str; 16] = [
     "setup-python",
+    "shell: python",
+    "#!/usr/bin/env python",
+    "Command::new(\"python",
+    "Command::new(\"py\"",
+    "Command::new(\"uv",
+    "python3 scripts/",
     "setup-uv",
     "uv run",
     "uv tool",
@@ -26,6 +32,7 @@ const RUNS_PYTHON: [&str; 10] = [
     "pip install",
     "python -",
     "python3 -",
+    "python -m",
     "tj-listener",
 ];
 /// Lines that may run uv until the Rust-only design's question 5 decides the docs check: the

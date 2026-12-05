@@ -17,8 +17,8 @@ name: Require item
 # that are private elsewhere, aren't recognised. This check doesn't validate the pull request's
 # own tracker.toml, and nothing in CI does yet.
 #
-# The runner's yq reads the TOML, and CI's item check cases run the `linked` step on the fixtures
-# in `.github/tests/require-item`.
+# The runner's yq reads the TOML. Unlike TJ's parser, it accepts a repeated key, and the last one
+# counts. CI's item check cases run the `linked` step on the fixtures in `.github/tests/require-item`.
 #
 # The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
 # the caller's own run.

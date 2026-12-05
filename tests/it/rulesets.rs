@@ -209,13 +209,10 @@ fn gh(arguments: &[&str]) -> Value {
 
 /// The checks that ran on the head of the latest pull request merged into `branch`.
 fn checks_that_ran(repository: &str, branch: &str) -> Option<BTreeSet<String>> {
-    let pulls = api(&format!(
-        "repos/{ORGANIZATION}/{repository}/pulls?state=closed&base={branch}&sort=updated&direction=desc&per_page=30"
+    let pulls = listing(&format!(
+        "repos/{ORGANIZATION}/{repository}/pulls?state=closed&base={branch}&sort=updated&direction=desc&per_page=100"
     ));
-    let merged = pulls
-        .as_array()?
-        .iter()
-        .find(|pull| !pull["merged_at"].is_null())?;
+    let merged = pulls.iter().find(|pull| !pull["merged_at"].is_null())?;
     let commit = format!(
         "repos/{ORGANIZATION}/{repository}/commits/{}",
         merged["head"]["sha"].as_str()?

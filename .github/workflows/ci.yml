@@ -9,19 +9,23 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels its older run. Each push to a branch runs in a group of
-# its own, so no push to `main` or `rust-only` cancels another.
+# its own, keyed on the branch and commit, so no push to `main` or `rust-only` cancels another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: true
 
 jobs:
   # Decides from the files a pull request changes which gates it skips, never from a label. A
-  # gate skips only on a pull request whose every changed file is in its skip list, and the
-  # end-to-end gates' list holds only documents no build, test or installer reads.
+  # gate skips only on a pull request into a branch whose ruleset requires checks, when every
+  # changed file is in its skip list: the end-to-end gates' list holds only documents no build,
+  # test or installer reads. Changing a pull request's base doesn't run CI again, so a pull
+  # request into any other branch, which could later move to a protected one, runs every gate.
   changes:
     name: Decide which gates the change needs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       native-delivery: ${{ steps.decide.outputs.native-delivery }}
       native-recovery: ${{ steps.decide.outputs.native-recovery }}
@@ -37,10 +41,19 @@ jobs:
         id: decide
         if: github.event_name == 'pull_request'
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          protected=$(gh api "repos/$REPOSITORY/rules/branches/$(jq -rn --arg ref "$BASE_REF" '$ref | @uri')" \
+            --jq 'any(.[]; .type == "required_status_checks")')
+          if [[ $protected != true ]]; then
+            echo "$BASE_REF requires no checks, so every gate runs."
+            exit 0
+          fi
           # Without rename detection, a renamed file lists both its paths.
           git diff --no-renames --name-only -z "$(git merge-base "$BASE" "$HEAD")" "$HEAD" > "$RUNNER_TEMP/changed"
           if [[ ! -s $RUNNER_TEMP/changed ]]; then
@@ -105,21 +118,14 @@ jobs:
           cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
-
-  # The documentation standards publish their checker only as a Python package, run here by uv.
-  # Whether TJ waits for an action of theirs or drops the check is design question 5, Tommy's.
-  docs:
-    name: Documentation follows the documentation standards
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # The documentation standards publish their checker only as a Python package, run here by
+      # uv. Whether TJ waits for an action of theirs or drops it is design question 5, Tommy's.
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        if: runner.os == 'Linux'
         with:
           version: "0.13.7"
       - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
         run: uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
 
   workflows:
@@ -293,7 +299,6 @@ jobs:
     needs:
       - changes
       - checks
-      - docs
       - workflows
       - item-cases
       - native-delivery

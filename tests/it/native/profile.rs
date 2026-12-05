@@ -18,7 +18,7 @@ use wait_timeout::ChildExt;
 use super::model::Model;
 
 /// How long one command may run: a print-mode turn takes seconds.
-const DEADLINE: Duration = Duration::from_secs(120);
+const DEADLINE: Duration = Duration::from_mins(2);
 
 /// The prefixes of the variables a parent session or the developer's own setup may have set for
 /// a client or for TJ, which a scratch user starts without.

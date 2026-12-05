@@ -34,7 +34,7 @@ struct Call {
 }
 
 /// What a reply says, in either protocol.
-enum Turn {
+enum Reply {
     /// Run this shell command, as the call with this ID.
     Shell { call: String, line: String },
     /// End the turn with text.
@@ -135,41 +135,44 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (kind, reply) = if path.ends_with("/messages") {
-        let turn = turn(state, request.clone());
-        if request["stream"] == true {
-            ("text/event-stream", events(&messages(&turn)))
+    let (kind, payload) = if path.ends_with("/messages") {
+        // Only a streamed request is a turn of the conversation; one that isn't, such as a
+        // title, never takes the scripted call.
+        let streamed = request["stream"] == true;
+        let reply = reply(state, request, streamed);
+        if streamed {
+            ("text/event-stream", events(&messages(&reply)))
         } else {
-            ("application/json", message(&turn).to_string())
+            ("application/json", message(&reply).to_string())
         }
     } else if path.ends_with("/responses") {
-        let turn = turn(state, request);
-        ("text/event-stream", events(&responses(&turn)))
+        let reply = reply(state, request, true);
+        ("text/event-stream", events(&responses(&reply)))
     } else {
         ("application/json", "{}".to_owned())
     };
     let mut stream = stream;
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
     );
 }
 
-/// Records `request` and decides its reply: the scripted command's call until it's sent, then
-/// text.
-fn turn(state: &Mutex<State>, request: Value) -> Turn {
+/// Records `request` and decides its reply: the scripted call, once, if `scripted` allows it,
+/// and otherwise text.
+fn reply(state: &Mutex<State>, request: Value, scripted: bool) -> Reply {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
     state.requests.push(request);
     match &mut state.call {
-        Some(call) if !call.sent => {
+        Some(call) if scripted && !call.sent => {
             call.sent = true;
-            Turn::Shell {
+            Reply::Shell {
                 call: call.id.clone(),
                 line: call.line.clone(),
             }
         }
-        _ => Turn::Done,
+        _ => Reply::Done,
     }
 }
 
@@ -184,13 +187,13 @@ fn events(events: &[Value]) -> String {
 }
 
 /// A complete Messages reply, for a request that doesn't stream.
-fn message(turn: &Turn) -> Value {
-    let (content, stop) = match turn {
-        Turn::Shell { call, line } => (
+fn message(reply: &Reply) -> Value {
+    let (content, stop) = match reply {
+        Reply::Shell { call, line } => (
             json!([{"type": "tool_use", "id": call, "name": "Bash", "input": bash(line)}]),
             "tool_use",
         ),
-        Turn::Done => (json!([{"type": "text", "text": "Done."}]), "end_turn"),
+        Reply::Done => (json!([{"type": "text", "text": "Done."}]), "end_turn"),
     };
     json!({
         "id": format!("msg_{}", serial()),
@@ -209,20 +212,20 @@ fn bash(line: &str) -> Value {
 }
 
 /// A streamed Messages reply.
-fn messages(turn: &Turn) -> Vec<Value> {
-    let (block, delta, stop) = match turn {
-        Turn::Shell { call, line } => (
+fn messages(reply: &Reply) -> Vec<Value> {
+    let (block, delta, stop) = match reply {
+        Reply::Shell { call, line } => (
             json!({"type": "tool_use", "id": call, "name": "Bash", "input": {}}),
             json!({"type": "input_json_delta", "partial_json": bash(line).to_string()}),
             "tool_use",
         ),
-        Turn::Done => (
+        Reply::Done => (
             json!({"type": "text", "text": ""}),
             json!({"type": "text_delta", "text": "Done."}),
             "end_turn",
         ),
     };
-    let mut start = message(&Turn::Done);
+    let mut start = message(&Reply::Done);
     start["content"] = json!([]);
     start["stop_reason"] = Value::Null;
     vec![
@@ -236,17 +239,17 @@ fn messages(turn: &Turn) -> Vec<Value> {
 }
 
 /// A streamed Responses reply.
-fn responses(turn: &Turn) -> Vec<Value> {
+fn responses(reply: &Reply) -> Vec<Value> {
     let id = serial();
-    let item = match turn {
-        Turn::Shell { call, line } => json!({
+    let item = match reply {
+        Reply::Shell { call, line } => json!({
             "type": "function_call",
             "id": format!("fc_{id}"),
             "call_id": call,
             "name": "exec_command",
             "arguments": json!({"cmd": line}).to_string(),
         }),
-        Turn::Done => json!({
+        Reply::Done => json!({
             "type": "message",
             "id": format!("msg_{id}"),
             "role": "assistant",

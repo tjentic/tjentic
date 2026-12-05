@@ -59,7 +59,11 @@ fn no_python_file_or_packaging_is_tracked() {
         .into_iter()
         .filter(|path| {
             let name = path.rsplit('/').next().unwrap_or(path);
-            path.ends_with(".py") || PACKAGING.contains(&name) || path.starts_with("scripts/")
+            Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
+                || PACKAGING.contains(&name)
+                || path.starts_with("scripts/")
         })
         .collect();
 

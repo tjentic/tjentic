@@ -368,8 +368,8 @@ fn rules(checks: &[&str]) -> Vec<Value> {
     ]
 }
 
-fn ran(checks: &[&str]) -> Option<BTreeSet<String>> {
-    Some(checks.iter().map(|check| (*check).to_owned()).collect())
+fn ran(checks: &[&str]) -> BTreeSet<String> {
+    checks.iter().map(|check| (*check).to_owned()).collect()
 }
 
 const REQUIRED: [&str; 2] = ["CI complete", REVIEW];
@@ -379,7 +379,7 @@ fn a_branch_requiring_review_with_the_renovate_bypass_holds() {
     let branch = Branch {
         rules: rules(&REQUIRED),
         bypass: Some(vec![renovate()]),
-        ran: ran(&["CI complete"]),
+        ran: Some(ran(&["CI complete"])),
     };
 
     assert_eq!(branch.problems(), []);
@@ -392,7 +392,7 @@ fn a_missing_rule_review_or_check_is_a_problem() {
     let branch = Branch {
         rules: missing,
         bypass: Some(vec![renovate()]),
-        ran: ran(&["CI complete"]),
+        ran: Some(ran(&["CI complete"])),
     };
 
     assert_eq!(
@@ -416,7 +416,7 @@ fn any_bypass_but_the_renovate_app_for_pull_requests_is_a_problem() {
         let branch = Branch {
             rules: rules(&REQUIRED),
             bypass: Some(actors.clone()),
-            ran: ran(&["CI complete"]),
+            ran: Some(ran(&["CI complete"])),
         };
 
         assert_eq!(branch.problems(), [Problem::Bypass(actors)]);
@@ -428,7 +428,7 @@ fn a_token_that_cannot_read_bypass_actors_checks_the_rest() {
     let branch = Branch {
         rules: rules(&REQUIRED),
         bypass: None,
-        ran: ran(&["CI complete"]),
+        ran: Some(ran(&["CI complete"])),
     };
 
     assert_eq!(branch.problems(), []);
@@ -439,7 +439,7 @@ fn every_required_check_but_review_must_have_run_on_the_latest_merged_pull_reque
     let branch = Branch {
         rules: rules(&REQUIRED),
         bypass: Some(vec![renovate()]),
-        ran: ran(&[]),
+        ran: Some(ran(&[])),
     };
     let unmerged = Branch {
         rules: rules(&REQUIRED),
@@ -491,7 +491,7 @@ fn the_main_definition_requires_the_aggregate_check_the_item_check_and_review() 
     let branch = Branch {
         rules: definition["rules"].as_array().unwrap().clone(),
         bypass: Some(definition["bypass_actors"].as_array().unwrap().clone()),
-        ran: ran(&["CI complete", "Item / Linked item"]),
+        ran: Some(ran(&["CI complete", "Item / Linked item"])),
     };
 
     assert_eq!(

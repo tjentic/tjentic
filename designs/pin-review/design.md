@@ -56,7 +56,7 @@ TJ applies the requirements' [table](requirements.md#2-goals), plus one row for 
 | Row | How TJ tells |
 | --- | --- |
 | Targets another branch | The base isn't the default branch GitHub reports |
-| Comes from a fork | The head's repository isn't the base's. Only an account that can push, such as Renovate's app, makes a branch there. Normal review. |
+| Comes from a fork | The head's repository isn't the base's. Only an account that can push makes a branch there. |
 | Changes more than pins | Any commit fails [2.2](#22-what-counts-as-a-pin)'s rule |
 | Moves a pin backwards | [2.3](#23-forward-on-main-and-agreed) |
 | Moves a pin off main | [2.3](#23-forward-on-main-and-agreed); fails |
@@ -86,7 +86,7 @@ A pin is a full 40-character commit ID in one of these forms, naming a listed pu
 Each commit from the base branch's head to the pull request's head must only move pins:
 
 - **A commit with one parent** changes only the contents of regular files of those forms, with their modes unchanged. With every commit ID masked, each file is byte for byte its parent's, and each changed ID is a pin. A manifest's parsed JSON, with its pins put back, also equals its parent's. A comment beside a pin, such as `# v1.2`, must not change.
-- **A merge** counts as no change when one parent is on the base branch and `git merge-tree --write-tree` of its parents gives its own tree.
+- **A merge** counts as no change when one parent is on the base branch and `git merge-tree --write-tree` of its parents gives its own tree with no conflict.
 
 TJ fetches the base and the head by ID into a new bare repository, as the review gate's [§2.1](../review-gate/design.md#21-the-range-and-the-checkout) does. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs.
 
@@ -99,7 +99,7 @@ TJ keeps a clone of each publisher in its cache, without file contents, and fetc
 - **Backward:** the new commit is on main and the move isn't forward. The pull request gets the normal review. A new commit off main fails, naming the pin.
 - **Agreed:** at the head, each plugin the pull request moves has one commit in every manifest that lists it. Otherwise it fails, naming the plugin.
 
-TJ checks every move in every commit, and the comment lists each pin's move from base to head.
+TJ checks every move in every commit; the comment lists each pin's net move.
 
 ### 2.4 The verdict on GitHub
 
@@ -113,9 +113,9 @@ TJ checks every move in every commit, and the comment lists each pin's move from
 
 - **Which repositories:** each GitHub repository where a TJ session started or `tj review` ran. Each is an empty file named for it in a folder outside the store, so adding one loses no other and a schema reset keeps them. TJ skips one where your login can't push, and drops one only when GitHub answers 404.
 - **Each round, every 60 seconds:** TJ lists each repository's open pull requests, most recently updated first, 100 a page, with the last `ETag`. A new head moves its pull request to the first page. A 304 is free.
-- **Each head:** TJ skips a fork's, and one with `success` or `failure` for `review`. It checks a head only when every changed path matches a form, and judges each head once per base head. A failed check or post is tried again, waiting twice as long each time, up to an hour.
-- **Lifetime:** the runtime stays up while it watches a repository. At login, an XDG autostart entry on Linux and a `Run` entry on Windows run the installed `tj runtime ensure`, which starts it with your session's environment and default folders.
-- **Updates:** when its executable is replaced, the runtime releases its lock, then starts the new one. `install.ps1` asks it to retire first, since Windows can't replace a running program.
+- **Each head:** TJ skips a fork's, and checks one only when every changed path matches a form. Each round also reads the default branch's tip. When it moves, TJ judges every open head again, and replaces a pass it no longer gives with `error`, so auto-merge waits. A failed check or post is retried, waiting twice as long each time, up to an hour.
+- **Lifetime:** the runtime stays up while it watches a repository. The installers add an XDG autostart entry on Linux and a `Run` entry on Windows, which run `tj runtime ensure` at login in your session's environment.
+- **Updates:** each hour the runtime runs a gated command's update check. When `tj` is replaced, it releases its lock and starts the new one. `install.ps1` retires it first and starts the new one after.
 
 ### 2.6 Renovate and the rulesets
 
@@ -126,7 +126,7 @@ TJ checks every move in every commit, and the comment lists each pin's move from
 
 ## 3. Decisions
 
-Each is undecided until Tommy accepts this page.
+All are undecided until Tommy accepts.
 
 | # | Question | Chosen | Rejected because |
 | --- | --- | --- | --- |
@@ -141,7 +141,7 @@ Each is undecided until Tommy accepts this page.
 | P9 | The runtime's life (open question 1) | It stays up while it watches, and an autostart entry starts it at login | Only while a session is open: a pin waits for one. A systemd unit: it would fight sessions for the runtime's lock. |
 | P10 | When it ships (open question 3) | After the Rust-only switch | Now: built twice, and `main` is frozen |
 | P11 | A merge from the base | `merge-tree`'s tree equals the merge's | Any merge with a base parent: a merge can carry its own change |
-| P12 | A head already judged | Judge each head once per base head, retrying failures with back-off | Judge again: every round would post |
+| P12 | A head already judged | Judge a head again only when the base moves; retry failures with back-off | Judge again: every round would post |
 | P13 | A pull request that moves nothing | The normal review | Passing it: an empty commit would pass unreviewed |
 
 ---
@@ -151,12 +151,12 @@ Each is undecided until Tommy accepts this page.
 | Risk | What is done |
 | --- | --- |
 | No machine runs TJ | The pull request waits. The next runtime judges every open head when it starts (P9). |
-| Two machines post on one head | Each skips a head with a final status; a duplicate comment is accepted |
+| Two machines post on one head | A duplicate comment is accepted |
 | GitHub or `git` fails | No status, one report, and a retry with back-off |
 | Load on GitHub | A free 304 per repository a minute, and a fetch only for a likely pin pull request |
 | A publisher's main holds a bad commit | Pinned unreviewed, a non-goal; the publisher's own gate reviewed it |
 | The bypass goes before the watcher works | [Running it](#6-running-it) removes it last |
-| Auto-merge is off when Renovate rebuilds, or in a repository | Not verified. Renovate's own automerge still merges on its next run. |
+| Auto-merge is off when Renovate rebuilds, or in a repository | Renovate's own automerge still merges on its next run |
 
 ---
 
@@ -178,11 +178,11 @@ Each is undecided until Tommy accepts this page.
 
 1. Release the check and the watcher.
 2. Each repository using the gate adds `pin-publishers` in an ordinary pull request, whose `tj review` records it for the watcher.
-3. Turn on each repository's auto-merge, remove any repository's own `platformAutomerge`, and set it in the preset's pin group.
-4. Once a repository's own pin pull request has passed by code, remove its bypass with the script that replaces `require_review.py`, which saves its ruleset under a dated name first.
+3. Turn on each repository's auto-merge, drop its own `platformAutomerge`, and set it in the preset's pin group.
+4. Remove a repository's bypass once its own pin pull request passes by code, or at once if it pins no publisher. The script replacing `require_review.py` does it, saving the ruleset under a dated name first.
 5. Merge the rulesets check's change once each repository has merged a pull request with `review`.
 
-Rollback: that script restores step 4's save, and the preset, the rulesets check and each `pin-publishers` line are reverted, which stops every pass by code.
+Rollback: that script restores step 4's save, and the preset, the rulesets check and each `pin-publishers` line are reverted, which turns every open pass into `error`.
 
 ---
 

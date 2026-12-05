@@ -106,15 +106,9 @@ No repository needs a `.tjentic/` folder to use TJ. Without one, a person merges
 
 ## 5. How work happens
 
-Tommy works design first: before any code, a change has the requirements and design its blast radius calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for how much a change needs, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
+Tommy works design first: before any code, a change has the requirements and design its level calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for the level, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
 
-Each change has a level, chosen by blast radius, not size:
-
-| Level | When | Before any code |
-| --- | --- | --- |
-| none | `git revert` alone undoes it, nothing outside it depends on it or sees it before review, it changes no one's permissions, and the approach is obvious | Tommy confirms the level |
-| brief | It reverts cleanly, but something outside it depends on it or it reaches others before review, or there is more than one reasonable approach | One page, `designs/<change>.md`: the requirements, then the design. Tommy accepts it once. |
-| full | A one-way door: it can't simply be reverted, writes shared data or changes who may do what. Or a new subsystem. | `designs/<change>/requirements.md`, accepted first, then `designs/<change>/design.md`, accepted second |
+`design:levels` decides each change's level: none, brief or full.
 
 In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core under `tj/`, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
 
@@ -122,7 +116,7 @@ The work then goes through its stages:
 
 | Stage | What happens | Who |
 | --- | --- | --- |
-| 1. Level | The agent proposes none, brief or full, naming the factors that decide it | The agent proposes; Tommy confirms |
+| 1. Level | The agent states the level `design:levels` gives, naming the factors that decide it | The agent states it; Tommy confirms a brief or full level |
 | 2. Requirements | What and why, naming no module, type or file. Skipped at level none. | An agent writes them; Tommy accepts them |
 | 3. Design | How, answering each selected stack's design checklist. An independent reviewer checks it, with the selected standards as a primary dimension. | An agent writes it; a separate agent reviews it, on a lane TJ requires; Tommy accepts it |
 | 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built. | Agents |
@@ -204,7 +198,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Hook | Code a client runs at fixed moments, such as session start. TJ uses none. |
 | Lane | A capability rung that sets a subagent's model and effort, from L1 for consequential design to L6 for clerical work |
 | Layer | One of the three `config.toml` files: repository, clone or you |
-| Level | How much requirements and design a change needs before code: none, brief or full, chosen by blast radius |
+| Level | How much requirements and design a change needs before code: none, brief or full, decided by `design:levels` |
 | Marketplace | The list of plugins and where to get them. TJentic's is `tjentic/marketplace`, and every plugin is `<plugin>@tjentic`. |
 | Pin | The exact publisher commit the marketplace holds for a plugin. Every project uses it. |
 | Plugin | A package of skills a client loads, published by a publisher |

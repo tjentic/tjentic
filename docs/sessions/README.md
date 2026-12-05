@@ -4,13 +4,18 @@ On the `rust-only` branch, which is rebuilding TJ in Rust, this page is rewritte
 
 ## Install TJentic
 
-Install Git and the native CLI you intend to use (`claude` or `codex`), and TJentic from `main`, which needs uv and Python 3.12 or newer, and Cargo and a C compiler to build its bundled Rust listener:
+Install Git and the native CLI you intend to use (`claude` or `codex`). On Windows, also install the MSVC build tools; the installer names the `winget` command when they're missing. Then run the installer from a clone of this repository:
 
 ```sh
-uv tool install git+https://github.com/tjentic/tjentic.git@main
+./install.sh            # Linux and macOS
+.\install.ps1           # Windows
 ```
 
-The `rust-only` branch has no Python and no installer yet; stage 8 of the [Rust-only switch](../../designs/rust-only/design.md) builds one. To try its `tj` from a checkout, which needs Cargo and a C compiler, run `cargo run --locked -- --help`, with TJ's folders pointed at scratch folders as the [contributor instructions](../../AGENTS.md#verify-a-contribution) say. It doesn't launch sessions yet.
+It builds `tj` from `main` with Cargo, using the toolchain `main` pins through rustup, or any Cargo at or above the crate's `rust-version`, and installs rustup's minimal profile when there is neither. The build uses `--locked`, so it gets the dependencies CI tested, and keeps its files under TJ's cache folder (`$XDG_CACHE_HOME/tjentic/build`, normally `~/.cache/tjentic/build`, or `%LOCALAPPDATA%\tjentic\cache\build` on Windows) rather than a small `/tmp`. It puts Cargo's `bin` folder on `PATH` for new shells, removes a Python `tj` that uv installed once the new one runs, and checks that `tj --version` names the commit it built. `--branch NAME` follows another branch, `--commit COMMIT` pins one commit, `--path FOLDER` builds a checkout as it is, and `--repository URL` installs from another clone; `.\install.ps1` takes `-Branch`, `-Commit`, `-Path` and `-Repository`.
+
+Until the switch merges this branch into `main`, `main` holds the Python `tj`, so install this branch with `--branch rust-only`, and only with scratch folders, as the [contributor instructions](../../AGENTS.md#verify-a-contribution) say, since the installer removes a uv-installed `tj`.
+
+This branch's `tj` doesn't launch sessions yet. To try it from a checkout, run `cargo run --locked -- --help`, with TJ's folders pointed at scratch folders as the [contributor instructions](../../AGENTS.md#verify-a-contribution) say.
 
 ## Open a session
 
@@ -26,23 +31,23 @@ TJ titles no tab for `tj claude` or `tj codex`, so a session started that way ke
 
 ## Keep TJentic current
 
-This section describes the build installed from `main`. Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
+Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. On this branch `tj review` checks; `tj claude`, `tj codex`, `tj recover` with a session and `tj handoff` with a task, `--retry` or `--to` will when they're built. Other commands never check.
 
-If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A background runtime still running the old build retires when the next session connects and finds its program replaced, and that session starts the new build's runtime; until a session connects, the old one keeps polling.
+If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 
-The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named for the build that wrote the data. `tj` keeps the three newest. A copy that fails stops the update.
+The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the build that wrote the data. `tj` keeps the three newest, and never removes the copies a reset keeps. A copy that fails stops the update.
 
-`tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `uv` or `git` isn't on PATH, the build failed, uv changed nothing, or a uv tool didn't install it. On Windows it refuses a build that is behind and prints the command to run once every `tj` and `tj-listener` is closed. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
+`tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `git` or `cargo` isn't on PATH, the build failed, or Cargo installed nothing new. On Windows, which can't replace a running program, it refuses a build that is behind and prints the `cargo install` command to run once every `tj` is closed; running `install.ps1` again does the same. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
 
-Some builds start with a one-line notice, because none follows a branch: an install from a folder or wheel, one with no install record, and one pinned to a commit. A checkout run in place, such as `uv run tj`, starts as it is.
+A build installed from a folder or pinned to a commit starts with a one-line notice, because neither follows a branch. A build run where Cargo built it, such as `cargo run`, starts as it is.
 
-To roll back, close every `tj` tab, stop the background runtime with `pkill -f 'tj-liste[n]er.*(runtime|serve)'`, or on Windows, once no `tj review` is running, `taskkill /IM tj-listener.exe /F`, which stops every `tj-listener` since Windows can't replace a running one, and install the earlier build pinned to its commit:
+To roll back, close every `tj` tab and install the earlier build pinned to its commit:
 
 ```sh
-uv tool install --force 'git+https://github.com/tjentic/tjentic.git@COMMIT'
+./install.sh --commit COMMIT
 ```
 
-Delete `workflows.sqlite3-journal` if it exists, then copy the newest `.bak` for that commit over `workflows.sqlite3`. Anything written after the copy is lost. A pinned build isn't updated: install from `@main` to follow the branch again.
+Then copy the newest `.bak` for that commit over `store.sqlite3`, after deleting `store.sqlite3-journal` and `store.sqlite3-wal` if they exist. Anything written after the copy is lost. A pinned build isn't updated: run `./install.sh` to follow `main` again.
 
 ## Find a past conversation
 

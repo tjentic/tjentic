@@ -213,6 +213,11 @@ impl Oid {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The first seven digits, as Git abbreviates a commit for people to read.
+    pub fn short(&self) -> &str {
+        &self.0[..7]
+    }
 }
 
 /// The state of a linked pull request at the time GitHub answered.

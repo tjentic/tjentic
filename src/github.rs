@@ -91,7 +91,8 @@ impl Client {
     /// that hasn't answered within a minute is stopped, so a long-lived caller such as `tj mcp`
     /// or the runtime's poller isn't held by it.
     pub fn read(&self, issue: &IssueRef) -> Result<Links, ReadError> {
-        let output = Command::new("gh")
+        let mut command = Command::new("gh");
+        command
             .env("GH_REPO", format!("github.com/{}", issue.repository()))
             .args([
                 "api",
@@ -106,22 +107,28 @@ impl Client {
                 &format!("repo={}", issue.repository().name()),
                 "-F",
                 &format!("number={}", issue.number()),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(ReadError::Run)?
-            .output_within(TIMEOUT)
-            .map_err(ReadError::Run)?
-            .ok_or(ReadError::Timeout)?;
-        if !output.status.success() {
-            return Err(ReadError::Rejected(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            ));
-        }
-        Reply::decode(&output.stdout)
+            ]);
+        observe(command, TIMEOUT)
     }
+}
+
+/// Run `command`, a closing-links query, for up to `timeout`, and validate what it printed.
+fn observe(mut command: Command, timeout: Duration) -> Result<Links, ReadError> {
+    let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(ReadError::Run)?
+        .output_within(timeout)
+        .map_err(ReadError::Run)?
+        .ok_or(ReadError::Timeout)?;
+    if !output.status.success() {
+        return Err(ReadError::Rejected(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Reply::decode(&output.stdout)
 }
 
 #[derive(Deserialize)]
@@ -225,6 +232,19 @@ mod tests {
         json!({"data":{"repository":{"issue":{"closedByPullRequestsReferences":{
             "nodes": nodes, "totalCount": total
         }}}}})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_doesnt_answer_in_time_is_stopped() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let started = std::time::Instant::now();
+
+        let error = observe(command, Duration::from_millis(100)).unwrap_err();
+
+        assert!(matches!(error, ReadError::Timeout), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

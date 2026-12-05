@@ -1,5 +1,6 @@
 mod items;
 mod lanes;
+mod plugins;
 mod recover;
 mod report;
 mod review;
@@ -165,9 +166,9 @@ enum Action {
     /// .claude/settings.json and .codex/config.toml, which must enable the same plugins: those of
     /// the default branch, and those this branch adds. Plugins of marketplaces that tjentic
     /// replaced, and of other marketplaces, are left out and named. The plugins listed in
-    /// tjentic/config.toml in the repository's Git folder are added. Until TJ keeps its own copy
-    /// of the marketplace, the pins are read from Claude Code's copy of the tjentic marketplace.
-    Selection,
+    /// tjentic/config.toml in the repository's Git folder are added. The pins are the tjentic
+    /// marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
+    Selection(plugins::GitHubApi),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
@@ -620,7 +621,7 @@ impl Cli {
                 Ok(review.run(invocation, credential()))
             }
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
-            Action::Selection => selection::run(invocation).map(done),
+            Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation).map(done),
             Action::Sessions(command) => {

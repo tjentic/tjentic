@@ -91,6 +91,15 @@ impl Service {
     /// Connect to this state folder's runtime, starting one when none answers, and check that it
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
+        let connector = self.connector()?;
+        let link: Link = tokio()?.block_on(connector.connect(None))?;
+        drop(link);
+        Ok(())
+    }
+
+    /// What reaches this state folder's runtime, starting it from this build's program when
+    /// none answers.
+    pub(super) fn connector(&self) -> Result<Connector> {
         let program = Upgrade::installed()?;
         // The runtime finds the same state folder from the environment it inherits, and runs
         // in it, given absolute but not canonical.
@@ -98,10 +107,7 @@ impl Service {
             .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
         let arguments: Vec<OsString> = vec!["runtime".into()];
         let endpoint = self.endpoint()?;
-        let connector = Connector::new(endpoint, program, arguments, state);
-        let link: Link = tokio()?.block_on(connector.connect(None))?;
-        drop(link);
-        Ok(())
+        Ok(Connector::new(endpoint, program, arguments, state))
     }
 
     /// Run as the runtime until no session is connected and no wait remains for `grace`, or until

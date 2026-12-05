@@ -14,12 +14,12 @@ comfy-table = { version = "8", default-features = false }
 ctrlc = { version = "3.5", features = ["termination"] }
 diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sqlite"] }
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
-dirs = "7"
 display_full_error = { version = "1.1", features = ["alloc"] }
 easy-ext = "1"
 enum-map = "3.1"
 file-id = "0.2.3"
 flate2 = "1.1.11"
+glob = "0.3.4"
 html-escape = "0.3"
 http = "1"
 interprocess = { version = "2", features = ["tokio"] }

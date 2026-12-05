@@ -5,7 +5,9 @@ use std::fmt;
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use super::{DIFF, WHOLE_DIFF};
-use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
+use crate::domain::review::{
+    Candidate, Change, Counted, Part, Procedure, Standards, ports::RENDERING_LIMIT,
+};
 
 /// The most paths a list in the brief names: the diff names every one.
 const LISTED: usize = 300;
@@ -15,18 +17,23 @@ const LISTED: usize = 300;
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
     - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
-    - A change of Markdown files only gets the repository's `review-documents` procedure: \
-    the repository chooses that in its committed settings.\n\
-    - The base is the base branch's tip when the review starts, and the procedure is read \
-    there, so a pull request can't choose its own review.\n\
+    - TJ gives each changed path a subject by fixed rules: a design under designs/, critical \
+    code where the repository's critical-paths match, documents for Markdown, and code \
+    otherwise. The review runs on the most capable lane of its subjects, so the agent being \
+    reviewed can't choose its reviewer's model.\n\
+    - Each subject follows the procedure the repository's committed [review] table names for \
+    it; critical code without one follows code's, and any other subject without one follows \
+    TJ's own instructions, never another subject's procedure.\n\
+    - The base is the base branch's tip when the review starts, and the procedures and \
+    critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those of the tjentic marketplace that a session in the developer's \
-    clone loads, until TJ reads the plugins itself (core step 2h); the comment names a \
-    selected plugin of another marketplace as not reviewed against.";
+    - The conventions are those of the tjentic marketplace's plugins the base branch selects, \
+    plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
+    the comment names a selected plugin of another marketplace as not reviewed against.";
 
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
-/// and the procedure.
+/// and each subject's procedure.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Brief<'a> {
     candidate: &'a Candidate,
@@ -155,6 +162,58 @@ impl fmt::Display for Listing<'_> {
     }
 }
 
+/// Each part of the change, with the procedure its paths follow, and each procedure's text
+/// once.
+#[derive(Debug, Clone, Copy)]
+struct Parts<'a>(&'a [Part]);
+
+impl fmt::Display for Parts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "\n\nTJ gave each changed path a subject. Review each subject's paths as its \
+             procedure says, for everything except running the built-in reviewer and \
+             resolving conventions, which TJ did. A subject with TJ's default follows the \
+             instructions below.",
+        )?;
+        let mut followed: Vec<&Procedure> = Vec::new();
+        for part in self.0 {
+            let paths: Vec<String> = part
+                .paths()
+                .iter()
+                .map(|path| Spelling(path).to_string())
+                .collect();
+            let procedure = match part.procedure() {
+                Some(procedure) => {
+                    if !followed.iter().any(|each| each.skill() == procedure.skill()) {
+                        followed.push(procedure);
+                    }
+                    format!("the repository's procedure {}", procedure.skill())
+                }
+                None => "TJ's default".to_owned(),
+            };
+            write!(
+                f,
+                "\n\nThe {} ({}), with {procedure}:\n{}",
+                part.subject(),
+                Counted(paths.len(), "path"),
+                Listing {
+                    lines: &paths,
+                    capped: true,
+                }
+            )?;
+        }
+        for procedure in followed {
+            let name = procedure.skill();
+            write!(
+                f,
+                "\n\n<procedure name=\"{name}\">\n{}\n</procedure>",
+                Quote(procedure.text().trim())
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for Brief<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let paths: Vec<String> = self
@@ -264,16 +323,7 @@ impl fmt::Display for Brief<'_> {
                 Quote(conventions.trim_end())
             )?;
         }
-        if let Some(procedure) = self.standards.procedure() {
-            let name = procedure.skill();
-            write!(
-                f,
-                "\n\nFollow the repository's review procedure, {name}, for everything except \
-                 running the built-in reviewer and resolving conventions, which TJ did.\n\n\
-                 <procedure name=\"{name}\">\n{}\n</procedure>",
-                Quote(procedure.text().trim())
-            )?;
-        }
+        write!(f, "{}", Parts(self.standards.parts()))?;
         f.write_str(
             "\n\nVerify each built-in finding against the code, and apply each convention to \
              the changed behaviour. Return every finding that remains. Give each a kind: \
@@ -297,7 +347,7 @@ impl fmt::Display for Brief<'_> {
              you read them all. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
              review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
-             the conventions and the procedure, TJ shows each @ as ＠, so that no text there \
+             the conventions and the procedures, TJ shows each @ as ＠, so that no text there \
              attaches a file; on disk, a path's ＠ is @, and a path's control and invisible \
              characters are the escapes shown.",
         )?;
@@ -311,7 +361,7 @@ mod tests {
     use crate::domain::{
         forge::Oid,
         plugin::{self, Pin, Revision},
-        review::{Held, Procedure, Rendering, Skill},
+        review::{Held, Procedure, Rendering, Skill, Subject},
         standards::{Convention, Conventions},
     };
 
@@ -334,10 +384,14 @@ mod tests {
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
             )]),
-            Some(Procedure::new(
-                Skill::parse("dev:review").unwrap(),
-                "Steps. Read @AGENTS.md.\n".to_owned(),
-            )),
+            vec![Part::new(
+                Subject::Code,
+                vec!["src/a.rs".to_owned()],
+                Some(Procedure::new(
+                    Skill::parse("dev:review").unwrap(),
+                    "Steps. Read @AGENTS.md.\n".to_owned(),
+                )),
+            )],
         );
         let candidate = candidate();
         let change = Change::new(vec![
@@ -390,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_brief_without_standards_has_no_conventions_or_procedure() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
         let candidate = candidate();
         let change = Change::new(Vec::new());
         let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
@@ -399,8 +453,43 @@ mod tests {
     }
 
     #[test]
+    fn each_subject_names_its_paths_and_procedure_and_each_procedure_is_given_once() {
+        let review = || {
+            Some(Procedure::new(
+                Skill::parse("dev:review").unwrap(),
+                "Steps.".to_owned(),
+            ))
+        };
+        let standards = Standards::new(
+            Vec::new(),
+            Conventions::new([]),
+            vec![
+                Part::new(Subject::Code, vec!["install.sh".to_owned()], review()),
+                Part::new(Subject::Design, vec!["designs/a.md".to_owned()], None),
+                Part::new(Subject::CriticalCode, vec!["src/a.rs".to_owned()], review()),
+            ],
+        );
+        let candidate = candidate();
+        let change = Change::new(vec![
+            "designs/a.md".to_owned(),
+            "install.sh".to_owned(),
+            "src/a.rs".to_owned(),
+        ]);
+        let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
+
+        let design = text.find("The design (1 path), with TJ's default:\n- designs/a.md");
+        let critical = text.find(
+            "The critical code (1 path), with the repository's procedure dev:review:\n- src/a.rs",
+        );
+        let code = text.find("The code (1 path), with the repository's procedure dev:review:");
+        assert!(design < critical && critical < code, "{text}");
+        assert!(design.is_some());
+        assert_eq!(text.matches("<procedure name=\"dev:review\">").count(), 1);
+    }
+
+    #[test]
     fn a_brief_lists_so_many_paths_and_counts_the_rest() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
         let candidate = candidate();
         let change = Change::new((0..LISTED + 5).map(|index| format!("f{index}")).collect());
         let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
@@ -411,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_path_the_brief_spells_otherwise_is_known_by_its_spelling() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
         let candidate = candidate();
         let change =
             Change::new(vec!["it's@2x.bin".to_owned(), "a\tb".to_owned()]).with_held(vec![

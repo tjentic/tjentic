@@ -15,6 +15,8 @@ mod items;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]
+mod local_github;
+#[cfg(test)]
 mod messages;
 #[cfg(test)]
 mod plugins;

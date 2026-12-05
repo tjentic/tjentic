@@ -1,5 +1,5 @@
-//! `tj selection` against real repositories, worktrees and a marketplace folder, in a
-//! scratch user profile.
+//! `tj selection` against real repositories and worktrees, and the marketplace on a local
+//! GitHub, in a scratch user profile.
 
 use std::{
     fs,
@@ -10,6 +10,11 @@ use std::{
 use easy_ext::ext;
 use tempfile::TempDir;
 use url::Url;
+
+use crate::local_github::GitHub;
+
+/// The marketplace's commit on the local GitHub.
+const MARKETPLACE: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
 /// The fixture marketplace: each plugin, the digit its pin repeats and what it depends on.
 const PLUGINS: [(&str, char, &str); 7] = [
@@ -58,18 +63,26 @@ impl Path {
     }
 }
 
-/// A scratch user profile with a copy of the marketplace, so that a run reads nothing of the
-/// real one.
+/// A scratch user profile and a local GitHub holding the marketplace, so that a run reads
+/// nothing of the real one.
 struct Profile {
     home: TempDir,
+    github: GitHub,
 }
 
 impl Profile {
     fn new() -> Self {
         let profile = Self {
             home: tempfile::tempdir().unwrap(),
+            github: GitHub::start(),
         };
         profile.path("gitconfig").put("");
+        profile.github.manifest(MARKETPLACE, &Self::manifest());
+        profile
+    }
+
+    /// The fixture marketplace's manifest.
+    fn manifest() -> String {
         let entries: Vec<String> = PLUGINS
             .iter()
             .map(|(name, digit, dependencies)| {
@@ -79,24 +92,10 @@ impl Profile {
                 )
             })
             .collect();
-        profile
-            .path("marketplace/.claude-plugin/marketplace.json")
-            .put(&format!(
-                r#"{{"name": "tjentic", "plugins": [{}]}}"#,
-                entries.join(",")
-            ));
-        // Claude's registered copy of the tjentic marketplace, as its update leaves it.
-        let marketplace = profile.path("marketplace");
-        profile.git(&marketplace, &["init", "-q"]);
-        profile.commit(&marketplace);
-        profile.path("claude/plugins/known_marketplaces.json").put(
-            &serde_json::json!({"tjentic": {
-                "source": {"source": "git", "url": "https://github.com/tjentic/marketplace.git"},
-                "installLocation": marketplace,
-            }})
-            .to_string(),
-        );
-        profile
+        format!(
+            r#"{{"name": "tjentic", "plugins": [{}]}}"#,
+            entries.join(",")
+        )
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -165,7 +164,11 @@ impl Profile {
     /// `selection`, run from `directory`.
     fn selection(&self, directory: &Path) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_tj"));
-        command.arg("selection").current_dir(directory);
+        command
+            .arg("selection")
+            .arg("--github-api")
+            .arg(self.github.api().as_str())
+            .current_dir(directory);
         command
     }
 
@@ -795,26 +798,46 @@ fn a_manifest_saved_with_a_byte_order_mark_is_read() {
     let profile = Profile::new();
     let root = profile.repository("project");
     root.enable(&["rust@tjentic"]);
-    let manifest = profile.path("marketplace/.claude-plugin/marketplace.json");
-    let text = fs::read_to_string(&manifest).unwrap();
-    manifest.put(&format!("\u{feff}{text}"));
-    profile.commit(&profile.path("marketplace"));
+    profile.github.manifest(
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        &format!("\u{feff}{}", Profile::manifest()),
+    );
 
     assert_eq!(profile.selected(&root), ["rust"]);
 }
 
 #[test]
-fn a_marketplace_folder_without_a_manifest_is_refused_naming_the_file() {
+fn a_marketplace_tj_cannot_read_and_never_read_is_refused() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    fs::remove_dir_all(profile.path("marketplace/.claude-plugin")).unwrap();
-    profile.commit(&profile.path("marketplace"));
+    root.enable(&["rust@tjentic"]);
+    profile.github.state().manifests.clear();
 
     let refusal = profile.refusal(&root);
 
     assert!(
-        refusal.contains(&shown(".claude-plugin", "marketplace.json")),
+        refusal.contains("cannot read the tjentic marketplace, and TJ has never read it"),
         "{refusal}"
+    );
+}
+
+#[test]
+fn offline_the_pins_tj_last_read_are_used_and_named() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.enable(&["rust@tjentic"]);
+    profile.commit(&root);
+    assert_eq!(profile.selected(&root), ["rust"]);
+    profile.github.state().down = true;
+
+    let (table, notes) = profile.printed(&root);
+
+    assert!(table.contains(&"6".repeat(40)), "{table}");
+    assert!(
+        notes.contains(&format!(
+            "used the tjentic marketplace at {MARKETPLACE}, as TJ last read it"
+        )),
+        "{notes}"
     );
 }
 

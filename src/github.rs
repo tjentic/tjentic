@@ -7,12 +7,23 @@ pub mod issues;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
 
-use std::{io, process::Command};
+use std::{
+    io,
+    process::{Command, Stdio},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State};
+use crate::{
+    child::Group,
+    domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State},
+};
+
+/// Longest `gh auth token` may take to answer.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
 
@@ -46,6 +57,26 @@ pub enum ReadError {
     /// A merged response needs its merge commit before TJ can close the item.
     #[error("merged PR has no merge commit")]
     MissingMerge,
+}
+
+/// The token the GitHub CLI holds for github.com, which TJ sends with its own requests to
+/// GitHub's REST API, as it reads the marketplace and downloads plugins. None when `gh` holds
+/// none, can't be run or doesn't answer before its deadline or `stop`: GitHub then answers
+/// public reads without one, within a lower rate limit.
+pub fn token(stop: &AtomicBool) -> Option<String> {
+    let mut command = Command::new("gh");
+    command
+        .args(["auth", "token", "--hostname", "github.com"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = Group::new(command)
+        .spawn()
+        .ok()?
+        .output_until(TOKEN_TIMEOUT, stop)
+        .ok()??;
+    let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !token.is_empty()).then_some(token)
 }
 
 /// The GitHub CLI adapter used to observe exact closing relationships.

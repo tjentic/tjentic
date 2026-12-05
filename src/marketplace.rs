@@ -1,4 +1,4 @@
-//! The `tjentic` marketplace's manifest, read from a copy of its repository.
+//! The `tjentic` marketplace's manifest.
 //!
 //! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
 //! marketplace's own checks hold both clients' manifests to the same pins.
@@ -6,16 +6,10 @@
 /// The marketplace on GitHub, read at each launch.
 pub mod remote;
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
-
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    config::StrExt,
     domain::{
         forge::Repository,
         plugin::{
@@ -24,42 +18,6 @@ use crate::{
         },
     },
 };
-
-/// A folder holding a copy of the marketplace repository.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Folder(PathBuf);
-
-/// Why a folder gives no marketplace.
-#[derive(Debug, Error)]
-pub enum ReadError {
-    /// The manifest cannot be read.
-    #[error("cannot read the marketplace manifest {}", .path.display())]
-    Read {
-        /// The manifest.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// The manifest is not JSON in the expected shape.
-    #[error("cannot parse the marketplace manifest {}", .path.display())]
-    Parse {
-        /// The manifest.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: serde_json::Error,
-    },
-    /// The manifest lists something TJ refuses.
-    #[error("invalid marketplace manifest {}", .path.display())]
-    Manifest {
-        /// The manifest.
-        path: PathBuf,
-        /// What it lists, and why it is refused.
-        #[source]
-        source: ManifestError,
-    },
-}
 
 /// Why a manifest is not the marketplace's plugin list.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -243,27 +201,6 @@ impl TryFrom<Manifest> for Marketplace {
             .collect::<Result<Vec<_>, _>>()
             .map_err(ManifestError::Entry)?;
         Marketplace::new(plugins).map_err(ManifestError::Duplicate)
-    }
-}
-
-impl Folder {
-    /// The copy of the marketplace repository in `folder`.
-    pub fn new(folder: &Path) -> Self {
-        Self(folder.to_path_buf())
-    }
-
-    /// The marketplace's plugin list, from this copy's manifest.
-    pub fn read(&self) -> Result<Marketplace, ReadError> {
-        let path = self.0.join(".claude-plugin").join("marketplace.json");
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(source) => return Err(ReadError::Read { path, source }),
-        };
-        let manifest: Manifest = match serde_json::from_str(text.without_byte_order_mark()) {
-            Ok(manifest) => manifest,
-            Err(source) => return Err(ReadError::Parse { path, source }),
-        };
-        Marketplace::try_from(manifest).map_err(|source| ReadError::Manifest { path, source })
     }
 }
 

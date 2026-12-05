@@ -2,6 +2,8 @@
 //! clone of it with a second worktree, and `gh`, `claude` and `codex` stand-ins on PATH.
 
 use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -10,6 +12,8 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
+
+use crate::local_github::GitHub;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
@@ -79,11 +83,19 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, and the clone that reviews it.
+/// A pull request on a local GitHub, the clone that reviews it, and the tjentic marketplace and
+/// its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
     base: String,
     head: String,
+    github: GitHub,
+    /// Each plugin the marketplace pins, with its pin.
+    pins: RefCell<BTreeMap<String, String>>,
+    /// How many marketplace commits there have been.
+    marketplace: Cell<u32>,
+    /// The plugins of other marketplaces the base branch's Claude settings enable.
+    others: Vec<String>,
 }
 
 impl Forge {
@@ -139,17 +151,39 @@ impl Forge {
             bin.join(executable("codex")),
         )
         .unwrap();
-        for folder in ["gh", "reviewer", "cache", "config", "plugins"] {
+        for folder in ["gh", "reviewer", "cache", "config"] {
             fs::create_dir(path.join(folder)).unwrap();
         }
-        let forge = Self { root, base, head };
+        let forge = Self {
+            root,
+            base,
+            head,
+            github: GitHub::start(),
+            pins: RefCell::new(BTreeMap::new()),
+            marketplace: Cell::new(0),
+            others: Vec::new(),
+        };
         forge.clone_of(REPOSITORY);
         forge.write_pull();
+        // The plugins TJ loads in every session, whatever the repository selects.
+        for (name, commit) in [("design", 'd'), ("personal", 'e')] {
+            forge.pin(name, commit, &[(".claude-plugin/plugin.json", "{}")]);
+        }
         forge
     }
 
     fn path(&self) -> &Path {
         self.root.path()
+    }
+
+    /// Where the reviews' folders are: in TJ's cache folder, which the test's environment
+    /// names.
+    fn reviews(&self) -> PathBuf {
+        if cfg!(windows) {
+            self.path().join("state/tjentic/cache/reviews")
+        } else {
+            self.path().join("cache/tjentic/reviews")
+        }
     }
 
     fn author(&self) -> PathBuf {
@@ -212,74 +246,45 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in Claude's tjentic marketplace and
-    /// installed there with `files`. `name` is the plugin's identity, in the `tjentic`
-    /// marketplace unless it names another, which the clone's Claude settings enable instead.
-    fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
+    /// A plugin the clone loads, pinned at `commit` in the tjentic marketplace, whose publisher
+    /// holds `files` there. `name` is the plugin's identity, in the `tjentic` marketplace
+    /// unless it names another, which the base branch's Claude settings enable instead.
+    fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
             self.enable_elsewhere(name);
         } else {
-            self.pin(name, commit, &[]);
+            self.pin(name, commit, files);
             self.select(name);
         }
-        self.installed(name, commit, files);
     }
 
-    /// Have the clone's Claude settings enable `identity`, a plugin of another marketplace.
-    fn enable_elsewhere(&self, identity: &str) {
-        let settings = self
-            .path()
-            .join("other")
-            .join(".claude")
-            .join("settings.json");
-        fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let mut enabled: Value = fs::read_to_string(&settings).map_or_else(
-            |_| json!({"enabledPlugins": {}}),
-            |text| serde_json::from_str(&text).unwrap(),
-        );
-        enabled["enabledPlugins"][identity] = Value::Bool(true);
-        fs::write(settings, enabled.to_string()).unwrap();
+    /// Have the base branch's Claude settings enable `identity`, a plugin of another
+    /// marketplace.
+    fn enable_elsewhere(&mut self, identity: &str) {
+        self.others.push(identity.to_owned());
+        let enabled: serde_json::Map<String, Value> = self
+            .others
+            .iter()
+            .map(|identity| (identity.clone(), Value::Bool(true)))
+            .collect();
+        let settings = json!({"enabledPlugins": enabled}).to_string();
+        self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in Claude's copy of the tjentic marketplace, depending on
-    /// `dependencies`, and commit the manifest, as Claude's update leaves it.
-    fn pin(&self, name: &str, commit: char, dependencies: &[&str]) {
-        let copy = self.path().join("marketplace");
-        let manifest = copy.join(".claude-plugin").join("marketplace.json");
-        if !manifest.exists() {
-            fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-            git(&copy, &["init", "--quiet"]);
-            fs::write(&manifest, r#"{"name": "tjentic", "plugins": []}"#).unwrap();
-            let known = self
-                .path()
-                .join("claude")
-                .join("plugins")
-                .join("known_marketplaces.json");
-            fs::create_dir_all(known.parent().unwrap()).unwrap();
-            fs::write(
-                known,
-                json!({"tjentic": {
-                    "source": {"source": "git", "url": "https://github.com/tjentic/marketplace.git"},
-                    "installLocation": copy,
-                }})
-                .to_string(),
-            )
-            .unwrap();
-        }
-        let mut published: Value =
-            serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
-        let plugins = published["plugins"].as_array_mut().unwrap();
-        plugins.retain(|plugin| plugin["name"] != name);
-        plugins.push(json!({
-            "name": name,
-            "source": {"source": "url", "url": format!("https://github.com/tjentic/{name}.git"), "sha": commit.to_string().repeat(40)},
-            "dependencies": dependencies,
-        }));
-        commit_files(
-            &copy,
-            &[(".claude-plugin/marketplace.json", &published.to_string())],
-            "Pin",
-        );
+    /// Pin `name` at `commit` in a new commit of the tjentic marketplace, and publish it there
+    /// holding `files`.
+    fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
+        let pin = commit.to_string().repeat(40);
+        self.github.publish(name, &pin, files, &[]);
+        self.pins.borrow_mut().insert(name.to_owned(), pin);
+        self.marketplace.set(self.marketplace.get() + 1);
+        let pins = self.pins.borrow();
+        let plugins: Vec<(&str, &str)> = pins
+            .iter()
+            .map(|(name, pin)| (name.as_str(), pin.as_str()))
+            .collect();
+        self.github
+            .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
     /// Have the clone's sessions load `name` of the tjentic marketplace, through its personal
@@ -307,47 +312,6 @@ impl Forge {
         fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
     }
 
-    /// A copy Claude installed of `name` at `commit`, with `files`.
-    fn installed(&self, name: &str, commit: char, files: &[(&str, &str)]) {
-        let identity = if name.contains('@') {
-            name.to_owned()
-        } else {
-            format!("{name}@tjentic")
-        };
-        let folder = self
-            .path()
-            .join("plugins")
-            .join(format!("{}-{commit}", name.replace('@', "-")));
-        for (file, text) in files {
-            let path = folder.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-        fs::create_dir_all(&folder).unwrap();
-        // Claude's record of the copy it installed, which the review checks the folder against.
-        let record = self
-            .path()
-            .join("claude")
-            .join("plugins")
-            .join("installed_plugins.json");
-        fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let mut installs: Value = fs::read_to_string(&record).map_or_else(
-            |_| json!({"version": 2, "plugins": {}}),
-            |text| serde_json::from_str(&text).unwrap(),
-        );
-        let mut entries = installs["plugins"][&identity]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        entries.push(json!({
-            "scope": "user",
-            "installPath": folder,
-            "gitCommitSha": commit.to_string().repeat(40),
-        }));
-        installs["plugins"][&identity] = Value::Array(entries);
-        fs::write(&record, installs.to_string()).unwrap();
-    }
-
     fn command(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
@@ -355,6 +319,8 @@ impl Forge {
         let mut command = super::tj(self.path());
         command
             .arg("review")
+            .arg("--github-api")
+            .arg(self.github.api().as_str())
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
@@ -494,15 +460,11 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
             .unwrap()
             .contains("\n- feature.txt\n")
     );
-    // Windows has no variable for the cache folder, so only Unix's is the test's own.
-    if cfg!(unix) {
-        let reviews = forge.path().join("cache/tjentic/reviews");
-        let folders = fs::read_dir(reviews)
-            .unwrap()
-            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
-            .count();
-        assert_eq!(folders, 0);
-    }
+    let folders = fs::read_dir(forge.reviews())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+        .count();
+    assert_eq!(folders, 0);
     let clone = forge.path().join("clone");
     assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
     assert!(git(&clone, &["branch"]).contains("elsewhere"));
@@ -619,14 +581,22 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
     assert!(!brief.contains("<convention"));
     assert!(!brief.contains("<procedure"));
     assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
-    assert!(forge.comments()[0].contains("Procedure: TJ's default."));
-    assert!(forge.comments()[0].contains("Conventions: none selected."));
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
+        "{comment}"
+    );
+    // The plugins TJ loads in every session apply to every review.
+    assert!(
+        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
+        "{comment}"
+    );
 }
 
 #[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
-    forge.configure("review = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"dev:review\"\n");
     forge.plugin(
         "dev",
         'a',
@@ -656,14 +626,23 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     assert!(dev_at.unwrap() < python_at.unwrap(), "{brief}");
     assert!(brief.contains("<procedure name=\"dev:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
-    assert!(comment.contains("Procedure: dev:review."));
-    assert!(comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`, `python` at `bbbbbbbbbbbb`."));
+    assert!(
+        comment.contains("Procedures: code (2 paths, lane L4): dev:review."),
+        "{comment}"
+    );
+    assert!(
+        comment.contains(
+            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
+             `eeeeeeeeeeee`, `python` at `bbbbbbbbbbbb`."
+        ),
+        "{comment}"
+    );
 }
 
 #[test]
 fn a_finding_must_name_a_convention_the_review_applies() {
     for (convention, expected) in [("python:testing", 0), ("python:naming", 2)] {
-        let forge = Forge::new();
+        let mut forge = Forge::new();
         forge.plugin(
             "python",
             'b',
@@ -700,7 +679,7 @@ fn a_finding_must_name_a_convention_the_review_applies() {
 #[test]
 fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_status() {
     let mut forge = Forge::new();
-    forge.configure("review = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"dev:review\"\n");
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
@@ -718,14 +697,14 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
-    // In a clone that loads no plugin of the tjentic marketplace.
+    // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
-    forge.configure("review = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"dev:review\"\n");
     forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("its plugin comes from another marketplace"),
+        stderr(&output).contains("dev:review comes from another marketplace"),
         "{}",
         stderr(&output)
     );
@@ -734,60 +713,43 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 }
 
 #[test]
-fn a_review_without_a_copy_of_every_plugin_the_clone_loads_is_refused_before_any_status() {
-    let forge = Forge::new();
-    // The clone selects diesel, which needs rust.
-    forge.pin("diesel", '2', &["rust"]);
-    forge.pin("rust", '6', &[]);
-    forge.select("diesel");
-    forge.installed(
-        "diesel",
-        '2',
-        &[("skills/conventions/d/SKILL.md", "Diesel.")],
-    );
-    // A plugin of another marketplace the clone also enables is left out, not refused.
+fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
+    let mut forge = Forge::new();
+    // A plugin of another marketplace the base also enables is left out, not refused.
     forge.enable_elsewhere("design@claude-plugins-official");
-    let refused = |reason: &str| {
+    let refused = |forge: &Forge, reason: &str| {
         let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
         assert!(stderr(&output).contains(reason), "{}", stderr(&output));
     };
-    let missing = format!("rust at {}", "6".repeat(40));
-
-    refused(&missing);
-    // A copy at another commit than the pin isn't the pinned plugin.
-    forge.installed("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
-    refused(&missing);
-    forge.installed("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
-    // A pin in a manifest Claude's update didn't leave is refused.
-    let manifest = forge
-        .path()
-        .join("marketplace")
-        .join(".claude-plugin")
-        .join("marketplace.json");
-    let published = fs::read_to_string(&manifest).unwrap();
-    fs::write(
-        &manifest,
-        published.replace(&"6".repeat(40), &"7".repeat(40)),
-    )
-    .unwrap();
-    refused("isn't as tjentic/marketplace committed it");
-    fs::write(&manifest, &published).unwrap();
+    // The clone selects a plugin the marketplace doesn't list.
+    forge.select("ghost");
+    refused(&forge, "ghost");
+    // Pinned, but its publisher has nothing at the pin.
+    forge.pin("ghost", 'a', &[("skills/conventions/g/SKILL.md", "Ghost.")]);
+    forge
+        .github
+        .state()
+        .tarballs
+        .retain(|key, _| !key.starts_with("tjentic/ghost-"));
+    refused(&forge, &format!("cannot download ghost at its pin {}", "a".repeat(40)));
     assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 
+    forge.pin("ghost", 'a', &[("skills/conventions/g/SKILL.md", "Ghost.")]);
     let whole = forge.review(&[]);
 
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Conventions: `diesel` at `222222222222`, `rust` at `666666666666`."),
+        comment.contains(
+            "Conventions: `design` at `dddddddddddd`, `ghost` at `aaaaaaaaaaaa`, `personal` at \
+             `eeeeeeeeeeee`."
+        ),
         "{comment}"
     );
-    assert!(
-        !forge.calls()[1]["stdin"].as_str().unwrap().contains("Old."),
-        "the copy at another commit was applied"
-    );
-    // The clone's plugin of another marketplace is named.
+    assert!(forge.calls()[1]["stdin"].as_str().unwrap().contains("Ghost."));
+    // The base's plugin of another marketplace is named.
     assert!(
         comment.contains(
             "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
@@ -797,38 +759,126 @@ fn a_review_without_a_copy_of_every_plugin_the_clone_loads_is_refused_before_any
 }
 
 #[test]
-fn a_marketplace_registered_from_another_repository_is_refused() {
+fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
     let forge = Forge::new();
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
-    let known = forge
-        .path()
-        .join("claude")
-        .join("plugins")
-        .join("known_marketplaces.json");
-    let text = fs::read_to_string(&known).unwrap();
-    fs::write(
-        &known,
-        text.replace(
-            "github.com/tjentic/marketplace",
-            "github.com/someone/marketplace",
-        ),
-    )
-    .unwrap();
+    forge.github.state().down = true;
+
+    let refused = forge.review(&[]);
+
+    assert_eq!(code(&refused), 2, "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("cannot read the tjentic marketplace, and TJ has never read it"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    forge.github.state().down = false;
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.github.state().down = true;
+
+    let offline = forge.review(&[]);
+
+    assert_eq!(code(&offline), 0, "{}", stderr(&offline));
+    assert!(
+        stderr(&offline).contains("tj review used the tjentic marketplace at"),
+        "{}",
+        stderr(&offline)
+    );
+}
+
+#[test]
+fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
+    let mut forge = Forge::new();
+    forge.pin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Base rule.")]);
+    forge.pin(
+        "python",
+        'b',
+        &[("skills/conventions/y/SKILL.md", "Added rule.")],
+    );
+    let enable = |identities: &[&str]| {
+        let claude: serde_json::Map<String, Value> = identities
+            .iter()
+            .map(|identity| ((*identity).to_owned(), Value::Bool(true)))
+            .collect();
+        let codex: String = identities
+            .iter()
+            .map(|identity| format!("[plugins.\"{identity}\"]\nenabled = true\n"))
+            .collect();
+        (json!({"enabledPlugins": claude}).to_string(), codex)
+    };
+    let (claude, codex) = enable(&["dev@tjentic"]);
+    forge.settle(".claude/settings.json", &claude);
+    forge.settle(".codex/config.toml", &codex);
+    // The pull request drops dev and adds python.
+    let (claude, codex) = enable(&["python@tjentic"]);
+    forge.publish(&[(".claude/settings.json", &claude), (".codex/config.toml", &codex)]);
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 2);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(
-        stderr(&output).contains("not tjentic/marketplace"),
+        brief.contains("Base rule.") && brief.contains("Added rule."),
+        "{brief}"
+    );
+}
+
+#[test]
+fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+
+    // The pull request changes app.txt, which the base's settings make critical.
+    let critical = forge.review(&[]);
+
+    assert_eq!(code(&critical), 0, "{}", stderr(&critical));
+    let args = strings(&forge.calls()[1], "args");
+    assert_eq!(after(&args, "--model"), "opus");
+    assert_eq!(after(&args, "--effort"), "xhigh");
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
+        "{comment}"
+    );
+    assert!(
+        comment.contains(
+            "Procedures: critical code (1 path, lane L2): TJ's default; code (1 path, lane L4): \
+             TJ's default."
+        ),
+        "{comment}"
+    );
+
+    forge.publish(&[("designs/lanes.md", "# Design\n")]);
+    let design = forge.review(&[]);
+
+    assert_eq!(code(&design), 0, "{}", stderr(&design));
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1, for its design)."),
+        "{comment}"
+    );
+}
+
+#[test]
+fn the_old_review_keys_are_refused_before_any_status() {
+    let mut forge = Forge::new();
+    forge.configure("merge = \"agents\"\nreview = \"dev:review\"\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(".tjentic/config.toml:2: review was replaced by review.code"),
         "{}",
         stderr(&output)
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
-    let forge = Forge::new();
+    let mut forge = Forge::new();
     forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.plugin(
         "my_tool@team",
@@ -843,7 +893,10 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`."),
+        comment.contains(
+            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
+             `eeeeeeeeeeee`."
+        ),
         "{comment}"
     );
     assert!(
@@ -851,8 +904,8 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a clone that loads no plugin of the tjentic marketplace.
-    let forge = Forge::new();
+    // In a repository that selects no plugin of the tjentic marketplace, TJ's own still apply.
+    let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
         'b',
@@ -861,7 +914,10 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
-    assert!(comment.contains("Conventions: none applied."), "{comment}");
+    assert!(
+        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
+        "{comment}"
+    );
 }
 
 #[test]
@@ -2005,9 +2061,7 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
         assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
-        if cfg!(unix) {
-            assert!(state.starts_with(forge.path().join("cache/tjentic/reviews")));
-        }
+        assert!(state.starts_with(forge.reviews()), "{}", state.display());
     }
 }
 
@@ -2391,7 +2445,7 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
 #[test]
 fn a_rename_out_of_code_is_not_documentation_only() {
     let mut forge = Forge::new();
-    forge.configure("review = \"dev:review\"\nreview-documents = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["rm", "--quiet", "app.txt", "feature.txt"]);
@@ -2413,12 +2467,16 @@ fn a_rename_out_of_code_is_not_documentation_only() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(brief.contains("<procedure name=\"dev:review\">"), "{brief}");
+    assert!(
+        brief.contains("<procedure name=\"documentation:review\">"),
+        "{brief}"
+    );
 }
 
 #[test]
 fn documentation_alone_gets_the_documents_procedure() {
     let mut forge = Forge::new();
-    forge.configure("review = \"dev:review\"\nreview-documents = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["reset", "--quiet", "--hard", "main"]);
@@ -2443,6 +2501,7 @@ fn documentation_alone_gets_the_documents_procedure() {
             .contains("<procedure name=\"documentation:review\">\nDocuments review.\n</procedure>"),
         "{brief}"
     );
+    assert!(!brief.contains("<procedure name=\"dev:review\">"), "{brief}");
 }
 
 #[test]

@@ -5,8 +5,11 @@
 pub mod ports;
 /// The review itself, from `pending` to its result.
 pub mod service;
+mod subject;
 
-use std::{fmt, path::Path};
+pub use self::subject::{CriticalPaths, PatternError, Subject, Subjects};
+
+use std::fmt;
 
 use self::ports::FileError;
 
@@ -35,7 +38,7 @@ impl Candidate {
     }
 
     /// The commit the pull request left its base branch at.
-    pub(crate) fn merge_base(&self) -> &Oid {
+    pub fn merge_base(&self) -> &Oid {
         &self.merge_base
     }
 
@@ -717,40 +720,47 @@ impl Change {
         self.paths.is_empty()
     }
 
-    /// Whether every path is a Markdown file: its name ends in `.md`, in any case, as a file
-    /// named only `.md` does too.
-    pub(crate) fn is_documentation(&self) -> bool {
-        !self.paths.is_empty()
-            && self.paths.iter().all(|path| {
-                Path::new(path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".md"))
-            })
+    /// The subjects of the paths it touches, given the repository's `critical` patterns.
+    pub fn subjects(&self, critical: &CriticalPaths) -> Subjects {
+        Subjects::of(self.paths.iter().map(String::as_str), critical)
     }
 }
 
-/// The review procedures a repository names: one for every pull request, and one for a
-/// change of documentation only.
+/// The review procedures a repository names, one for each subject. One it doesn't name is TJ's
+/// default, except critical code's, which is code's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Procedures {
-    review: Option<Skill>,
+    code: Option<Skill>,
+    critical: Option<Skill>,
     documents: Option<Skill>,
+    design: Option<Skill>,
 }
 
 impl Procedures {
-    /// `review` for every pull request, and `documents` for documentation alone.
-    pub(crate) fn new(review: Option<Skill>, documents: Option<Skill>) -> Self {
-        Self { review, documents }
+    /// The procedures for `code`, `critical` code, `documents` and `design`.
+    pub(crate) fn new(
+        code: Option<Skill>,
+        critical: Option<Skill>,
+        documents: Option<Skill>,
+        design: Option<Skill>,
+    ) -> Self {
+        Self {
+            code,
+            critical,
+            documents,
+            design,
+        }
     }
 
-    /// The procedure `change` gets: `documents` for documentation when it is named, otherwise
-    /// `review`.
-    pub fn for_change(&self, change: &Change) -> Option<&Skill> {
-        if change.is_documentation() {
-            self.documents.as_ref().or(self.review.as_ref())
-        } else {
-            self.review.as_ref()
+    /// The procedure `subject` gets: its own, or for critical code the code's, because
+    /// critical code is code. None is TJ's default, never another subject's, so a design is
+    /// never reviewed as code.
+    pub fn of(&self, subject: Subject) -> Option<&Skill> {
+        match subject {
+            Subject::Design => self.design.as_ref(),
+            Subject::CriticalCode => self.critical.as_ref().or(self.code.as_ref()),
+            Subject::Code => self.code.as_ref(),
+            Subject::Documents => self.documents.as_ref(),
         }
     }
 }
@@ -778,28 +788,58 @@ impl Procedure {
     }
 }
 
-/// What the review applies: the selected plugins at their pins, their conventions and the
-/// procedure.
+/// The part of a change with one subject, and the procedure the second pass follows for it,
+/// or none for TJ's default.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Part {
+    subject: Subject,
+    paths: Vec<String>,
+    procedure: Option<Procedure>,
+}
+
+impl Part {
+    /// `subject`'s `paths`, reviewed as `procedure` says.
+    pub fn new(subject: Subject, paths: Vec<String>, procedure: Option<Procedure>) -> Self {
+        Self {
+            subject,
+            paths,
+            procedure,
+        }
+    }
+
+    pub(crate) fn subject(&self) -> Subject {
+        self.subject
+    }
+
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    pub(crate) fn procedure(&self) -> Option<&Procedure> {
+        self.procedure.as_ref()
+    }
+}
+
+/// What the review applies: the selected plugins at their pins, their conventions, and each
+/// part of the change with its procedure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Standards {
     revisions: Vec<Revision>,
     conventions: Conventions,
-    procedure: Option<Procedure>,
-    /// The selected plugins from another marketplace, which TJ doesn't read yet.
+    parts: Vec<Part>,
+    /// The selected plugins from another marketplace, which TJ doesn't read.
     skipped: Vec<String>,
 }
 
 impl Standards {
-    /// The `revisions` whose `conventions` apply, and the `procedure` the second pass follows.
-    pub fn new(
-        revisions: Vec<Revision>,
-        conventions: Conventions,
-        procedure: Option<Procedure>,
-    ) -> Self {
+    /// The `revisions` whose `conventions` apply, and each of the change's `parts`, in the
+    /// order of their subjects.
+    pub fn new(revisions: Vec<Revision>, conventions: Conventions, mut parts: Vec<Part>) -> Self {
+        parts.sort_by_key(Part::subject);
         Self {
             revisions,
             conventions,
-            procedure,
+            parts,
             skipped: Vec::new(),
         }
     }
@@ -826,9 +866,17 @@ impl Standards {
         &self.conventions
     }
 
-    /// The procedure the second pass follows.
-    pub(crate) fn procedure(&self) -> Option<&Procedure> {
-        self.procedure.as_ref()
+    /// Each part of the change, in the order of its subject.
+    pub(crate) fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The subject whose lane the review gets: the most capable of the parts'.
+    pub(crate) fn lead(&self) -> Option<Subject> {
+        self.parts
+            .iter()
+            .map(Part::subject)
+            .min_by_key(|subject| subject.lane())
     }
 }
 
@@ -1258,7 +1306,7 @@ mod tests {
             "sonnet".to_owned(),
             Effort::new("high".to_owned()).unwrap(),
         );
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
         let line = |findings: &Findings| {
             Report::new(
                 &candidate,
@@ -1334,19 +1382,41 @@ mod tests {
     }
 
     #[test]
-    fn documentation_gets_its_own_procedure_and_falls_back_to_review() {
-        let review = Skill::parse("dev:review").unwrap();
-        let documents = Skill::parse("documentation:review").unwrap();
-        let docs = Change::new(vec!["a.md".to_owned(), "b/c.md".to_owned()]);
-        let code = Change::new(vec!["a.md".to_owned(), "b.rs".to_owned()]);
-        let both = Procedures::new(Some(review.clone()), Some(documents.clone()));
-        assert_eq!(both.for_change(&docs), Some(&documents));
-        assert_eq!(both.for_change(&code), Some(&review));
-        let only = Procedures::new(Some(review.clone()), None);
-        assert_eq!(only.for_change(&docs), Some(&review));
-        assert_eq!(Procedures::default().for_change(&code), None);
-        assert!(!Change::new(Vec::new()).is_documentation());
-        assert!(Change::new(vec!["docs/.md".to_owned(), "A.MD".to_owned()]).is_documentation());
-        assert!(!Change::new(vec!["md".to_owned()]).is_documentation());
+    fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
+        let skill = |text| Some(Skill::parse(text).unwrap());
+        let code = Procedures::new(skill("dev:review"), None, None, None);
+        assert_eq!(code.of(Subject::Code), skill("dev:review").as_ref());
+        assert_eq!(code.of(Subject::CriticalCode), skill("dev:review").as_ref());
+        assert_eq!(code.of(Subject::Documents), None);
+        assert_eq!(code.of(Subject::Design), None);
+        let each = Procedures::new(
+            skill("dev:review"),
+            skill("rust:review"),
+            skill("documentation:review"),
+            skill("design:review"),
+        );
+        assert_eq!(each.of(Subject::CriticalCode), skill("rust:review").as_ref());
+        assert_eq!(
+            each.of(Subject::Documents),
+            skill("documentation:review").as_ref()
+        );
+        assert_eq!(each.of(Subject::Design), skill("design:review").as_ref());
+    }
+
+    #[test]
+    fn standards_lead_with_their_most_capable_subject() {
+        let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
+        let standards = Standards::new(
+            Vec::new(),
+            Conventions::new([]),
+            vec![part(Subject::Documents), part(Subject::CriticalCode)],
+        );
+        assert_eq!(standards.lead(), Some(Subject::CriticalCode));
+        let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
+        assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
+        assert_eq!(
+            Standards::new(Vec::new(), Conventions::new([]), Vec::new()).lead(),
+            None
+        );
     }
 }

@@ -264,21 +264,30 @@ impl Checkout {
         let claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
-        plugin::Selection::from_settings(&claude, &codex, personal.as_ref()).map_err(|source| {
-            let unread: Vec<String> = [&claude, &codex]
-                .into_iter()
-                .flat_map(|versions| versions.unread_behind(&source))
-                .map(Location::to_string)
-                .collect();
-            if unread.is_empty() {
-                ReadError::Select(source)
-            } else {
-                ReadError::SelectWithUnread {
-                    unread: unread.join(" and "),
-                    source: Box::new(source),
-                }
-            }
-        })
+        select(&claude, &codex, personal.as_ref())
+    }
+
+    /// The plugins a review of a pull request applies, from `repository`, which holds its
+    /// commits: what the base branch's head `base` selects, plus what the pull request's head
+    /// `head` adds since `merge_base`, so a pull request can't drop a plugin to escape its
+    /// rules, and then this clone's personal ones.
+    pub fn proposed(
+        &self,
+        repository: &Worktree,
+        base: &Oid,
+        merge_base: &Oid,
+        head: &Oid,
+    ) -> Result<plugin::Selection, ReadError> {
+        let versions = |file: &SettingsFile| -> Result<Versions, ReadError> {
+            let default = committed(repository, file, base, base.as_str())?;
+            let (inherited, unread) = inherited(repository, file, std::slice::from_ref(merge_base))?;
+            let head = committed(repository, file, head, head.as_str())?;
+            Ok(Versions::new(Some(default), inherited, unread, head))
+        };
+        let claude = versions(&CLAUDE)?;
+        let codex = versions(&CODEX)?;
+        let personal = self.personal()?;
+        select(&claude, &codex, personal.as_ref())
     }
 
     fn versions(
@@ -288,26 +297,9 @@ impl Checkout {
         bases: &[Oid],
     ) -> Result<Versions, ReadError> {
         let default = default
-            .map(|branch| self.committed(file, branch.commit(), branch.name()))
+            .map(|branch| committed(&self.0, file, branch.commit(), branch.name()))
             .transpose()?;
-        let mut base = BTreeSet::new();
-        let mut unread = Vec::new();
-        for commit in bases {
-            match self.committed(file, commit, commit.as_str()) {
-                Ok(listing) => base.extend(listing.into_enabled()),
-                // Nothing can repair an old commit, so a version TJ can't read there counts as
-                // enabling nothing. All the checkout enables in that file then counts as the
-                // branch's own, even what a client read through a link at the time.
-                Err(
-                    ReadError::Parse { location, .. }
-                    | ReadError::Committed {
-                        location,
-                        source: worktree::FileError::NotRegular { .. },
-                    },
-                ) => unread.push(location),
-                Err(error) => return Err(error),
-            }
-        }
+        let (base, unread) = inherited(&self.0, file, bases)?;
         let folder = self.0.root().join(file.folder);
         let path = folder.join(file.name);
         // A link would be read here, perhaps from outside the repository, and refused once
@@ -327,28 +319,6 @@ impl Checkout {
         Ok(Versions::new(default, base, unread, checkout))
     }
 
-    /// What `commit`, shown as `revision`, enables in the file. Nothing where it has no file.
-    fn committed(
-        &self,
-        file: &SettingsFile,
-        commit: &Oid,
-        revision: &str,
-    ) -> Result<Listing, ReadError> {
-        let tracked = file.tracked();
-        let location = Location::committed(PathBuf::from(&tracked), revision.to_owned());
-        let bytes = match self.0.file_at(commit, &tracked) {
-            Ok(bytes) => bytes.unwrap_or_default(),
-            Err(source) => return Err(ReadError::Committed { location, source }),
-        };
-        match String::from_utf8(bytes) {
-            Ok(text) => file.listing(&text, location),
-            Err(source) => Err(ReadError::Parse {
-                location,
-                source: ParseError::Encoding(source),
-            }),
-        }
-    }
-
     /// The personal layer's plugins, when the clone has one.
     fn personal(&self) -> Result<Option<Listing>, ReadError> {
         let path = self
@@ -363,6 +333,81 @@ impl Checkout {
         })?;
         text.map(|text| PERSONAL.listing(&text, Location::new(path)))
             .transpose()
+    }
+}
+
+/// What both clients' files and the personal layer select, naming the versions TJ couldn't
+/// read where they may be why an entry is refused.
+fn select(
+    claude: &Versions,
+    codex: &Versions,
+    personal: Option<&Listing>,
+) -> Result<plugin::Selection, ReadError> {
+    plugin::Selection::from_settings(claude, codex, personal).map_err(|source| {
+        let unread: Vec<String> = [claude, codex]
+            .into_iter()
+            .flat_map(|versions| versions.unread_behind(&source))
+            .map(Location::to_string)
+            .collect();
+        if unread.is_empty() {
+            ReadError::Select(source)
+        } else {
+            ReadError::SelectWithUnread {
+                unread: unread.join(" and "),
+                source: Box::new(source),
+            }
+        }
+    })
+}
+
+/// What the file enabled at any of `bases`, where a branch left the default branch, and the
+/// versions there TJ couldn't read.
+fn inherited(
+    worktree: &Worktree,
+    file: &SettingsFile,
+    bases: &[Oid],
+) -> Result<(BTreeSet<String>, Vec<Location>), ReadError> {
+    let mut base = BTreeSet::new();
+    let mut unread = Vec::new();
+    for commit in bases {
+        match committed(worktree, file, commit, commit.as_str()) {
+            Ok(listing) => base.extend(listing.into_enabled()),
+            // Nothing can repair an old commit, so a version TJ can't read there counts as
+            // enabling nothing. All the checkout enables in that file then counts as the
+            // branch's own, even what a client read through a link at the time.
+            Err(
+                ReadError::Parse { location, .. }
+                | ReadError::Committed {
+                    location,
+                    source: worktree::FileError::NotRegular { .. },
+                },
+            ) => unread.push(location),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((base, unread))
+}
+
+/// What `commit` of `worktree`'s repository, shown as `revision`, enables in the file. Nothing
+/// where it has no file.
+fn committed(
+    worktree: &Worktree,
+    file: &SettingsFile,
+    commit: &Oid,
+    revision: &str,
+) -> Result<Listing, ReadError> {
+    let tracked = file.tracked();
+    let location = Location::committed(PathBuf::from(&tracked), revision.to_owned());
+    let bytes = match worktree.file_at(commit, &tracked) {
+        Ok(bytes) => bytes.unwrap_or_default(),
+        Err(source) => return Err(ReadError::Committed { location, source }),
+    };
+    match String::from_utf8(bytes) {
+        Ok(text) => file.listing(&text, location),
+        Err(source) => Err(ReadError::Parse {
+            location,
+            source: ParseError::Encoding(source),
+        }),
     }
 }
 

@@ -327,12 +327,8 @@ From [step 2i](../core.md#step-2i-finished-work) for GitHub and [step 2l](../cor
 
 **Which merges owe a transition.**
 
-- A transition is owed for a pull request linked to a session TJ tracks, in either way [§2.1](#21-which-pull-requests-are-the-sessions) links one:
-  - **Recorded** by TJ's tools: owed only if the pull request was open when TJ recorded the link, a state `session_pulls` stores, so it merged later. One already merged when recorded owes nothing.
-  - **Corroborated:** owed when its commit list holds a commit recorded for that session, the corroboration the link already needs, whenever the merge or the link happened.
-
-  No time is compared.
-- It is never owed for a pull request no tool recorded open and with no such commit, such as one from a branch no tracked session used, or an old merge the first look finds whose commits no session recorded.
+- A transition is owed only for a pull request linked to a session TJ tracks, recorded by TJ's tools or [corroborated](#21-which-pull-requests-are-the-sessions), that a look saw open while 2l was installed and `complete = "allow"` was set, and a later look saw merged. No clock is compared.
+- It is never owed for a merge already done when 2l arrives or when the setting is turned on, so there is no backlog, nor for a pull request no tracked session is linked to, such as one from a branch no tracked session used.
 - Each is owed once, by pull request and item. If a person moves the item back afterwards, TJ doesn't move it again.
 
 TJ records each transition it owes as pending as soon as it sees the merge, and as applied once written, by pull request and item.

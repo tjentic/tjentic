@@ -6,7 +6,7 @@
 
 ### In 30 seconds
 
-- **Finished from facts ([L1](#1-l1-how-does-tj-learn-a-sessions-work-is-finished)):** a session's work finishes from TJ's commands, GitHub and the tracker, and a pull request is its own when TJ's tools recorded it or four sources agree.
+- **Finished from facts ([L1](#1-l1-how-does-tj-learn-a-sessions-work-is-finished)):** a session's work finishes from TJ's commands, GitHub and the tracker, and a pull request is its own when TJ's tools recorded it or three facts agree.
 - **Tab and work apart ([L2](#2-l2-what-does-a-tab-record-and-what-does-tj-recover-reopen)):** a tab counts as closed only on positive evidence; `tj recover` reopens unfinished work, and `--open` tabs that stopped while open.
 - **Ending between turns ([L5](#5-l5-how-does-a-finished-session-end)):** a finished session ends after a minute of quiet, never while its tab is in front, and a turn you type holds it.
 - **One session, listing and search ([L13](#13-l13-tj-recovers-forms-for-one-session-listing-and-search)):** `tj recover <session id>` reopens one session, `--list` and `--search` open nothing, all over the sessions under the current folder.
@@ -18,11 +18,11 @@ Each section below is one decision: the options, which was chosen and why, and w
 
 ## 1. L1: How does TJ learn a session's work is finished?
 
-**Recommended:** the outcomes, links and rules in [how TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished). Each outcome is a fact that TJ's commands, GitHub or the tracker record. Two judgements are left, as [§2](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) says: which pull requests are a session's, recorded by TJ's tools where they exist and otherwise made only when four independent sources agree; and, from step 3c, whether an unfinished session no fact can finish is done, [L14](#14-l14-a-judged-finish-when-no-fact-decides)'s judged finish.
+**Recommended:** the outcomes, links and rules in [how TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished). Each outcome is a fact that TJ's commands, GitHub or the tracker record. Two judgements are left, as [§2](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) says: which pull requests are a session's, recorded by TJ's tools where they exist and otherwise made only when three independent facts agree; and, from step 3c, whether an unfinished session no fact can finish is done, [L14](#14-l14-a-judged-finish-when-no-fact-decides)'s judged finish.
 
 | Option | Chosen | Rejected because |
 | --- | --- | --- |
-| Pull requests recorded by TJ's tools, else corroborated by four sources; nothing left for an automatic outcome, and nothing blocking for a declaration, whoever declares, through the `finish` tool or `tj finish` ([L15](#15-l15-tj-finish-with-no-argument)) | Yes | |
+| Pull requests recorded by TJ's tools, else corroborated by three facts; nothing left for an automatic outcome, and nothing blocking for a declaration, whoever declares, through the `finish` tool or `tj finish` ([L15](#15-l15-tj-finish-with-no-argument)) | Yes | |
 | Claims and a pull request number baseline: the first proposal | | A claim says who owned a worktree, not who did the work in it. A session placed in another's worktree became a guest that no merge could finish. Sessions from before step 2i needed settled claims. A pull request counted when its number was above a baseline or TJ had seen it open, so a review session finished when the pull request it reviewed merged. Ten review passes went into those edge cases. A session's own commits replace all of it with a fact Git already records. |
 | Recorded pull requests only | | Deterministic, but nothing finishes by a merge until step 3b for Codex and step 7 for Claude. Worktrees would keep piling up until then: on 1 Dec 2026, 14 were merged and idle. |
 | The agent's shell commands, such as `gh pr create` and `gh pr merge` | | TJ Agents parsed them and missed merges made in the browser or by auto-merge |
@@ -214,7 +214,7 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 | Form | What it does |
 | --- | --- |
 | `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. Only handoff recipients record a title today, so 2k matches IDs only, and names come with #310. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
-| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape the list. |
+| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape whichever form lists, `--list` or `--search`; given alone, they imply `--list`; with bare `tj recover` or `--open` they are a usage error. |
 | `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too. #330's switch moves search here from the bare argument; 2k adds the scope. |
 | `--resume` | Gone at #330's switch, with no alias ([R17](../rust-only/design.md#3-decisions)). Every `tj recover --resume <session>` becomes `tj recover <session id>`. |
 

@@ -26,7 +26,7 @@
 | The pin check in `tj review`, and its `--pins` flag | What changed in a publisher between two pins | GitHub, through `gh` |
 | The `pin-publishers` setting | Renovate's other pull requests ([#277](https://github.com/tjentic/tjentic/issues/277)) | `git`, for the pull request's commits and each publisher's history |
 | The `pin-review` action, and the workflow that calls it | TJ opening pin pull requests ([#55](https://github.com/tjentic/tjentic/issues/55)) | Renovate's preset, and each repository's ruleset |
-| The preset's auto-merge, the rulesets and their check | Who may post `review` ([#192](https://github.com/tjentic/tjentic/issues/192)) | |
+| Each repository's Renovate auto-merge, the rulesets and their check | Who may post `review` ([#192](https://github.com/tjentic/tjentic/issues/192)) | |
 
 ---
 
@@ -129,9 +129,9 @@ jobs:
 
 ### 2.6 Renovate and the rulesets
 
-- **Merging at once:** the preset's pin group sets `platformAutomerge`, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, and its ruleset requires its CI checks, since auto-merge waits for no other.
+- **Merging at once:** once its pin job works, each repository's own Renovate config sets `platformAutomerge` for the pin group, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, and its ruleset requires its CI checks, since auto-merge waits for no other.
 - **No exemption:** each ruleset loses its Renovate bypass, which skipped every rule, not only `review`. A repository that requires a linked item gives Renovate's pull requests one: its `renovate.json` sets `prBodyNotes` to `Refs #N`, a standing issue for updates.
-- **The check that keeps it:** "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`.
+- **The check that keeps it:** "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`. It reads the latest merge by `merged_at`.
 
 ---
 
@@ -194,9 +194,9 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 | 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge. One that requires a linked item also sets `prBodyNotes`. |
 | 3 | Once a repository's pin job has set `review` on a pin pull request, that repository's Renovate config sets `platformAutomerge` for the pin group |
 | 4 | Remove a repository's bypass once a pin pull request there has `review` set by the pin job and meets every other rule without the bypass: each required check green and no approval needed. A repository that pins no publisher shows the other rules with any Renovate pull request. Where the job can't work, that repository keeps its bypass and step 5 waits for it. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
-| 5 | Once each repository has merged a pull request with `review`, the rulesets check refuses any bypass |
+| 5 | Once each repository's latest merge carries `review`, the rulesets check refuses any bypass |
 
-Rollback: the script restores step 4's named save, and the preset, the rulesets check and each workflow are reverted. A pass already posted stands.
+Rollback: the script restores step 4's named save; each repository's `platformAutomerge` is removed and auto-merge turned off on its open pin pull requests; the rulesets check and each workflow are reverted. A pass already posted stands.
 
 ---
 

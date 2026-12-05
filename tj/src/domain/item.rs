@@ -359,13 +359,7 @@ impl Request {
             part(name.as_str());
             part(value);
         }
-        part(
-            &draft
-                .parent
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        );
+        part(&draft.parent.as_ref().map_or_default(ToString::to_string));
         TypedUuid::from_untyped_uuid(Uuid::new_v5(&REQUESTS, canonical.as_bytes()))
     }
 

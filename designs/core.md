@@ -1258,7 +1258,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 | Claude monitor plugin | `src/tjentic/watch/plugin/` | **Kept only while Claude's own screen is**, for notices ([Claude driver](#33-claude-driver)) |
 | Handoff and recipients | `src/tjentic/workflows/handoff.py`, `recipient.py` | **Rewritten** at cutover, with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11) |
 | Workflow runner and checks | `src/tjentic/workflows/runner.py`, `checks.py` | See [`tj workflow` at cutover](#7-open-questions) |
-| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Rewritten** in Rust as `tests/it/native` by the [Rust-only design](rust-only/design.md), under the same check names |
+| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Rewritten** in Rust as `tests/it/native` by the [Rust-only design](rust-only/design.md), under the same names with each system's suffix |
 
 ### 5.2 From TJ Agents
 

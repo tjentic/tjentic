@@ -65,6 +65,7 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          command -v taplo > /dev/null || { echo "::error::taplo isn't installed"; exit 1; }
           if [ -z "$NUMBER" ]; then
             echo "::error::Call this workflow from a pull_request_target event."
             exit 1
@@ -105,7 +106,11 @@ jobs:
           # `items` from config.toml text: "optional" when missing, "invalid" when unreadable.
           items() {
             local json
-            json=$(toml 2> /dev/null) || { echo invalid; return; }
+            if ! json=$(toml 2> "$RUNNER_TEMP/why"); then
+              echo "config.toml is unreadable: $(cat "$RUNNER_TEMP/why")" >&2
+              echo invalid
+              return
+            fi
             jq -r 'if has("items") | not then "optional"
               elif .items == "required" or .items == "optional" then .items
               else "invalid" end' <<<"$json"
@@ -123,7 +128,7 @@ jobs:
             jq -r '.trackers // {} | .[]
               | select(type == "object" and .provider == "github" and (.repository | type) == "string")
               | .repository | split("/")
-              | select(length == 2 and all(test("^[A-Za-z0-9._-]+$") and . != "." and . != ".."))
+              | select(length == 2 and all(test("^[A-Za-z0-9._-]+\\z") and . != "." and . != ".."))
               | join("/") | ascii_downcase' <<<"$json"
           }
 

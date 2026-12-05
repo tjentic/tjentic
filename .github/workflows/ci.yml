@@ -291,7 +291,8 @@ jobs:
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
           test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"
 
-  # The one check the rulesets require. It fails unless every gate passed, or was skipped because
+  # The check main.json's ruleset requires of CI, beside the item check and review; rust-only's
+  # requires the checks job instead. It fails unless every gate passed, or was skipped because
   # the changes job found the change didn't need it.
   ci-complete:
     name: CI complete

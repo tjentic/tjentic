@@ -732,7 +732,10 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
         .state()
         .tarballs
         .retain(|key, _| !key.starts_with("tjentic/ghost-"));
-    refused(&forge, &format!("cannot download ghost at its pin {}", "a".repeat(40)));
+    refused(
+        &forge,
+        &format!("cannot download ghost at its pin {}", "a".repeat(40)),
+    );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
 
@@ -748,7 +751,12 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
         ),
         "{comment}"
     );
-    assert!(forge.calls()[1]["stdin"].as_str().unwrap().contains("Ghost."));
+    assert!(
+        forge.calls()[1]["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("Ghost.")
+    );
     // The base's plugin of another marketplace is named.
     assert!(
         comment.contains(
@@ -789,7 +797,11 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 #[test]
 fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
     let mut forge = Forge::new();
-    forge.pin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Base rule.")]);
+    forge.pin(
+        "dev",
+        'a',
+        &[("skills/conventions/x/SKILL.md", "Base rule.")],
+    );
     forge.pin(
         "python",
         'b',
@@ -811,7 +823,10 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops dev and adds python.
     let (claude, codex) = enable(&["python@tjentic"]);
-    forge.publish(&[(".claude/settings.json", &claude), (".codex/config.toml", &codex)]);
+    forge.publish(&[
+        (".claude/settings.json", &claude),
+        (".codex/config.toml", &codex),
+    ]);
 
     let output = forge.review(&[]);
 
@@ -2501,7 +2516,10 @@ fn documentation_alone_gets_the_documents_procedure() {
             .contains("<procedure name=\"documentation:review\">\nDocuments review.\n</procedure>"),
         "{brief}"
     );
-    assert!(!brief.contains("<procedure name=\"dev:review\">"), "{brief}");
+    assert!(
+        !brief.contains("<procedure name=\"dev:review\">"),
+        "{brief}"
+    );
 }
 
 #[test]

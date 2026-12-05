@@ -184,7 +184,10 @@ impl fmt::Display for Parts<'_> {
                 .collect();
             let procedure = match part.procedure() {
                 Some(procedure) => {
-                    if !followed.iter().any(|each| each.skill() == procedure.skill()) {
+                    if !followed
+                        .iter()
+                        .any(|each| each.skill() == procedure.skill())
+                    {
                         followed.push(procedure);
                     }
                     format!("the repository's procedure {}", procedure.skill())

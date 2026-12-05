@@ -9,13 +9,11 @@ pub mod remote;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{
-    domain::{
-        forge::Repository,
-        plugin::{
-            DuplicateError, FolderError, Marketplace, Name, NameError, Pin, PinError, Plugin,
-            Source as Published,
-        },
+use crate::domain::{
+    forge::Repository,
+    plugin::{
+        DuplicateError, FolderError, Marketplace, Name, NameError, Pin, PinError, Plugin,
+        Source as Published,
     },
 };
 

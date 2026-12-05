@@ -107,7 +107,13 @@ impl GitHub {
 
     /// `plugin`'s publisher at `commit`, holding `files` under `plugins/<plugin>/`, and
     /// `links`, each a symbolic link in that folder to a path.
-    pub(crate) fn publish(&self, plugin: &str, commit: &str, files: &[(&str, &str)], links: &[(&str, &str)]) {
+    pub(crate) fn publish(
+        &self,
+        plugin: &str,
+        commit: &str,
+        files: &[(&str, &str)],
+        links: &[(&str, &str)],
+    ) {
         let top = format!("tjentic-{plugin}-standards-{}", &commit[..7]);
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         let mut add = |path: String, body: &str| {
@@ -250,4 +256,3 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
     drop(stream.write_all(sent));
     drop(stream.flush());
 }
-

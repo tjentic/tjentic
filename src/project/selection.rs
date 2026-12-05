@@ -280,7 +280,8 @@ impl Checkout {
     ) -> Result<plugin::Selection, ReadError> {
         let versions = |file: &SettingsFile| -> Result<Versions, ReadError> {
             let default = committed(repository, file, base, base.as_str())?;
-            let (inherited, unread) = inherited(repository, file, std::slice::from_ref(merge_base))?;
+            let (inherited, unread) =
+                inherited(repository, file, std::slice::from_ref(merge_base))?;
             let head = committed(repository, file, head, head.as_str())?;
             Ok(Versions::new(Some(default), inherited, unread, head))
         };

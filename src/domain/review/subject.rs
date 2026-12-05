@@ -226,7 +226,10 @@ mod tests {
             subjects.iter().collect::<Vec<_>>(),
             vec![
                 (Subject::CriticalCode, &["src/x.rs".to_owned()][..]),
-                (Subject::Documents, &["a.md".to_owned(), "b.md".to_owned()][..]),
+                (
+                    Subject::Documents,
+                    &["a.md".to_owned(), "b.md".to_owned()][..]
+                ),
             ]
         );
     }

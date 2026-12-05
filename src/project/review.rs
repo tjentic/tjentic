@@ -260,10 +260,7 @@ mod tests {
                 None
             )
         );
-        assert_eq!(
-            settings.critical,
-            CriticalPaths::parse(["src/**"]).unwrap()
-        );
+        assert_eq!(settings.critical, CriticalPaths::parse(["src/**"]).unwrap());
         assert_eq!(
             settings.procedures.of(Subject::CriticalCode),
             skill("dev:review").as_ref()
@@ -272,7 +269,12 @@ mod tests {
 
     #[test]
     fn no_table_and_an_empty_one_are_the_defaults() {
-        for text in ["", "merge = \"agents\"\n", "[review]\n", "\u{feff}[review]\n"] {
+        for text in [
+            "",
+            "merge = \"agents\"\n",
+            "[review]\n",
+            "\u{feff}[review]\n",
+        ] {
             let read = settings_of(text);
             assert_eq!(read, Settings::default(), "{text:?}");
         }
@@ -323,7 +325,10 @@ mod tests {
             refused("[review]\ncritical-paths = \"src/**\"\n"),
             ProceduresError::Table { .. }
         ));
-        assert!(matches!(refused("review = 3\n"), ProceduresError::Table { .. }));
+        assert!(matches!(
+            refused("review = 3\n"),
+            ProceduresError::Table { .. }
+        ));
         assert!(matches!(
             refused("[review]\ndesign = \"review\"\n"),
             ProceduresError::Skill {

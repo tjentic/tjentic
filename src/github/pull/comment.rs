@@ -672,7 +672,10 @@ mod tests {
             text.contains("**The review did not finish:** ` the reviewer changed the checkout")
         );
         assert!(text.contains("The `review` status is `error`"));
-        assert!(text.contains("\nProcedures: code (2 paths, lane L4): dev:review;"), "{text}");
+        assert!(
+            text.contains("\nProcedures: code (2 paths, lane L4): dev:review;"),
+            "{text}"
+        );
         assert!(
             text.contains("\nConventions: `dev` at `cccccccccccc`."),
             "{text}"

@@ -1395,7 +1395,10 @@ mod tests {
             skill("documentation:review"),
             skill("design:review"),
         );
-        assert_eq!(each.of(Subject::CriticalCode), skill("rust:review").as_ref());
+        assert_eq!(
+            each.of(Subject::CriticalCode),
+            skill("rust:review").as_ref()
+        );
         assert_eq!(
             each.of(Subject::Documents),
             skill("documentation:review").as_ref()

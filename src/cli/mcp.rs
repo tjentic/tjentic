@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -23,6 +23,7 @@ use tj::{
     domain::{
         client::Client,
         item::{FieldName, Request},
+        session::Caller,
     },
     sqlite::Store,
 };
@@ -30,7 +31,7 @@ use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    items::{self, Creation, Description},
+    items::{Creation, Description},
     tokio,
 };
 
@@ -106,6 +107,12 @@ enum Name {
 }
 
 impl Name {
+    /// This tool's arguments, refusing any its schema doesn't name.
+    fn decode<T: DeserializeOwned>(self, arguments: Option<JsonObject>) -> Result<T> {
+        serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
+            .with_context(|| format!("invalid arguments for {}", self.as_str()))
+    }
+
     const ALL: [Self; 2] = [Self::Watch, Self::Create];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
@@ -216,19 +223,13 @@ impl CreateArguments {
     }
 }
 
-/// A tool's arguments, refusing any its schema doesn't name.
-fn decode<T: DeserializeOwned>(tool: Name, arguments: Option<JsonObject>) -> Result<T> {
-    serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
-        .with_context(|| format!("invalid arguments for {}", tool.as_str()))
-}
-
 impl Tools {
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
     /// the request's `_meta` and Claude in the server's environment, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
         match tool {
             Name::Watch => {
-                let WatchArguments { issue, item } = decode(tool, arguments)?;
+                let WatchArguments { issue, item } = tool.decode(arguments)?;
                 let thread = match self.client {
                     Client::Codex => Some(
                         meta.get("threadId")
@@ -236,6 +237,11 @@ impl Tools {
                             .ok_or_else(|| anyhow!("Codex did not supply the calling thread ID"))?
                             .parse::<Uuid>()
                             .context("Codex's thread ID isn't a UUID")?,
+                    ),
+                    // Without it, the command's error would name a `--thread` the tool hasn't.
+                    Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
+                        "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
+                        Caller::CLAUDE_SESSION
                     ),
                     Client::Claude => None,
                 };
@@ -255,8 +261,10 @@ impl Tools {
                 )
             }
             Name::Create => {
-                let creation = decode::<CreateArguments>(tool, arguments)?.creation()?;
-                items::create(creation, &self.invocation, credential(), chrono::Utc::now)
+                let arguments: CreateArguments = tool.decode(arguments)?;
+                arguments
+                    .creation()?
+                    .create(&self.invocation, credential(), chrono::Utc::now)
             }
         }
     }

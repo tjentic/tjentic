@@ -192,7 +192,7 @@ fn a_server_that_cant_tell_its_client_fails_before_serving() {
 }
 
 #[test]
-fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
+fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
     let root = TempDir::new().unwrap();
     let project = root.path().join("project");
     repository(&project);
@@ -202,6 +202,12 @@ fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
     ] {
         let mut server =
             Server::start(mcp(root.path(), &project, arguments).envs(markers.iter().copied()));
+        if arguments.is_empty() {
+            // A Claude server Claude gave no conversation can't tell whose wait it is.
+            let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+            assert!(failed, "{text}");
+            assert!(text.contains("no conversation ID"), "{text}");
+        }
 
         let (failed, text) = server.call("create_item", &json!({"title": "Fix the login"}), None);
 
@@ -381,19 +387,27 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
             .env("XDG_RUNTIME_DIR", &run),
     );
     // Claude names its session in the environment; a `_meta` thread is Codex's, and ignored.
+    // With no item, the wait is for the issue itself.
     let (failed, text) = claude.call(
         "watch_pull_request",
-        &json!({"issue": ISSUE, "item": "gizmo"}),
+        &json!({"issue": ISSUE}),
         Some(json!({"threadId": super::NEXT})),
     );
     assert!(!failed, "{text}");
-    assert!(text.contains("Registered gizmo"), "{text}");
+    assert!(text.contains(&format!("Registered {ISSUE}")), "{text}");
     assert!(
         text.contains(&format!("watch --host claude --thread {THREAD}")),
         "{text}"
     );
 
-    let hosts: Vec<(String, String)> = waits()
+    let waits = waits();
+    assert!(
+        waits
+            .iter()
+            .any(|(item, host, _)| item == ISSUE && host == "claude"),
+        "{waits:?}"
+    );
+    let hosts: Vec<(String, String)> = waits
         .into_iter()
         .map(|(_, host, thread)| (host, thread))
         .collect();

@@ -40,7 +40,12 @@ It talks to the store's `items`, `transfers` and `pr_waits` tables, each client'
 
 ### 2.1 Ownership
 
-An item's owner is one session, `items.thread`, and a live item is one whose `phase` isn't `closed`. An item a handoff offered isn't its sender's for the gates while no offer of it was accepted: an open offer holds it, a declined one leaves it with the sender, and once its latest offer is cancelled nobody owns it, as the Python `tj` treats it today. A tab's binding of such an item records an accepted transfer to that tab in the same transaction, the record the Python `tj` reads, so both programs count it as the tab's, and its own handoff of it and a shell's are refused as for any owned item. A session's other links to items aren't ownership, such as the several items [one session can work on](../../docs/sessions/README.md).
+An item's owner is one session, `items.thread`, and a live item is one whose `phase` isn't `closed`. A session's other links to items aren't ownership, such as the several items [one session can work on](../../docs/sessions/README.md).
+
+An item a handoff offered, until an offer of it is accepted:
+- An open offer holds it.
+- A declined offer leaves it with its sender, as today.
+- Once its latest offer is cancelled, nobody owns it, as the Python `tj` treats it today. A tab's binding of it then records an accepted transfer to that tab in the same transaction, the record the Python `tj` reads. So both programs count it as the tab's, and its own handoff of it and a shell's are refused as for any owned item.
 
 A tab is the terminal that shows a session. Ownership follows the tab's main thread:
 
@@ -51,7 +56,10 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 | A Codex fork the tab doesn't show | Owns nothing |
 | Claude `/clear` on its own screen | Claude starts a conversation TJ doesn't see until step 9. TJ's tools keep the session the tab launched with, so its waits still bind as that session, which keeps its one item. A `/resume` on the screen that switches to another session's conversation still waits as the launch session, so that session's item is refused as another tab's. The plan records both until step 9. |
 
-On every Codex `/new`, `/fork` and `/resume`, the tab's new main thread gets the tab's separate-item filings too, and the thread it left keeps them, whether or not the binding moves or the tab owns an item. So neither the thread that filed an item nor a later main thread of its tab can take it back, even resumed in another tab, while a thread that left the tab before the filing is another tab for that item, which may bind it. No thread both owns an item and holds a filing of it: a new main thread doesn't get a filing of the item it owns, and the binding doesn't follow to a thread that holds a filing of it.
+A tab's separate-item filings on every Codex `/new`, `/fork` and `/resume`, whether or not the binding moves or the tab owns an item:
+- The new main thread gets them, and the thread it left keeps them. So neither the thread that filed an item nor a later main thread of its tab can take it back, even resumed in another tab.
+- A thread that left the tab before a filing is another tab for that item, and may bind it.
+- No thread both owns an item and holds a filing of it: a new main thread doesn't get a filing of the item it owns, and the binding doesn't follow to a thread that holds one.
 
 The rules:
 
@@ -119,8 +127,8 @@ A pull-request wait or merge is refused on evidence that the pull request is oth
 | --- | --- | --- | --- |
 | The pull request closes, or the wait names, an issue whose live item another tab owns | Every tab | `message_tab` | That item's work is its own tab's ([requirement 1](requirements.md#3-requirements)) |
 | It closes, or the wait names, an issue whose item an open handoff offers to another tab | Every tab | The open offer, which `tj status` shows with its recipient | The offer gives the item to its recipient ([ownership](#21-ownership)) |
-| It closes, or the wait names, an issue this tab filed as separate | Every tab | `tj handoff REFERENCE` | Filing it as separate said it isn't this tab's work, and doing it here is the #260 failure |
-| It closes, or the wait names, an issue another tab filed as separate | A tab whose item is untracked | `tj handoff REFERENCE` | Taking its reference would fold separate work into ITEM. A tab that owns nothing may take it, as a tab of its own. |
+| It closes, or the wait names, an issue this tab filed as separate, while no tab owns it and no offer holds it | Every tab | `tj handoff REFERENCE` | Filing it as separate said it isn't this tab's work, and doing it here is the #260 failure |
+| It closes, or the wait names, an issue another tab filed as separate, while no tab owns it and no offer holds it | A tab whose item is untracked | `tj handoff REFERENCE` | Taking its reference would fold separate work into ITEM. A tab that owns nothing may take it, as a tab of its own. |
 | It closes, or the wait names, an issue with a live item row that no tab owns or offers | A tab whose item is untracked | A tab of its own for that item | The issue already has an item ([requirement 1](requirements.md#3-requirements)) |
 | Its head branch is checked out in a worktree that only another tab's item uses | Every tab | `message_tab` | It was built there, so it is that item's work whatever it closes. A worktree this tab also uses, or two items share, is no evidence either way, until [#179](https://github.com/tjentic/tjentic/issues/179) gives each item its own. |
 | It closes an issue other than ITEM's | A tab whose item is tracked | Removing that issue's closing keyword or splitting the pull request, and a tab of its own for the issue | Work with its own tracker item is separate work ([requirement 5](requirements.md#3-requirements)) |
@@ -173,7 +181,7 @@ Two items can share one worktree until [#179](https://github.com/tjentic/tjentic
 Tabs work independently. When one needs another to know something, such as "I'm done with this PR", it calls `message_tab` with the item the other tab owns and one line of text. Because a tab owns one item, the item names the tab.
 
 - **Addressing.** The item is named by its tracker reference, or by its name and worktree while it is untracked. A name that matches items in several worktrees is refused, listing them. TJ finds the item's owner. It refuses when no tab owns the item, naming the tracker item instead; when the owning tab can't receive tab messages yet, naming that tab and its item; and when the item is the sender's own.
-- **What arrives.** The recipient sees, at its next turn, "From the tab that owns SENDER-ITEM: TEXT", or "From a tab in WORKTREE: TEXT" when the sender owns nothing, with each pull request or issue as a full link. A closed tab gets it when it resumes.
+- **What arrives.** The recipient sees, at its next turn, "From the tab that owns SENDER-ITEM: TEXT", or "From a tab in WORKTREE: TEXT" when the sender owns nothing, with each pull request or issue as a full link. A closed tab gets it when it resumes. On Codex the message waits for that turn and never starts one. On Claude's screen until step 9 it comes through the `tj watch` monitor, as a pull-request notice does, which can start a turn in an idle session ([O13](#3-decisions)). Step 9's view holds it for the next turn.
 - **Short and rare.** The text is one line of at most 200 characters ([O12](#3-decisions)). A longer one is refused, naming a handoff for new work and the tracker item for a record. TJ shows each message in both tabs' `tj status`, so a pair of tabs that talk often is visible.
 - **Not from subagents.** A subagent reports to its parent only, so `message_tab` is withheld from it.
 - **One route.** Each client's own cross-session messaging stays until `message_tab` reaches that client, then is withheld, as native subagents are.
@@ -228,11 +236,15 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | O17 | How an untracked item takes an existing issue's reference | Decided, this design | By the wait, or the merge of the one pull request that closes it, when the evidence rows allow it. A tab that owns ITEM can wait only for ITEM (requirement 1), so its wait is ITEM's. What is given up: the reference is taken implicitly, and in a worktree two items share TJ can't tell whose the issue is. That is bounded to one issue per untracked item, and [what could go wrong](#4-what-could-go-wrong) records it until #179, when the branch is required instead. | Evidence only, a pull request built in ITEM's own unshared worktree: until #179 every handoff recipient shares its sender's worktree, so none could link an existing issue. An argument of its own on the wait, like `create_item`'s `"this-tab"`: from a tab that owns ITEM it says nothing the tab's state doesn't. Asking Tommy: TJ can't tell a person's confirmation from an agent's (O7). |
 | O18 | Whether a tab whose item has closed may bind another | Decided, Tommy, 4 Dec 2026 | No. A tab binds once in its life, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says. The one-item check counts the session's closed item too, and requirement 1 reads "one item in its life". What is given up: an early pull request that closes the item by mistake leaves the rest of the work to a new tab, which the refusal names. | Rebinding after closeout: the tab carries on with new work, the 2 Dec failure |
 
-**The override O15 proposed, against how Tommy runs**, checked on 4 Dec 2026 before he rejected it:
+<details>
+<summary>The override O15 proposed, against how Tommy runs, checked on 4 Dec 2026 before he rejected it</summary>
+
 - **Today he is asked nothing.** His Codex `config.toml` sets `never`, `:danger-full-access` and `auto_review`.
 - **Under the rejected override**, his 83 Codex sessions of 25 to 30 Nov would have asked him about 700 times. About 450 of those are estimated from the commands the sessions ran.
 - **The rate.** The 31 sessions started in a repository would have asked 338 times in 28 active hours, about 12 an hour, with a median of 6 per session and a maximum of 94.
 - **The causes.** Most were edits and commits in other repositories and worktrees, notes written to `~/Documents`, and `git worktree add`. The prompt rules added `tj handoff`, `tj plugins update`, and `tj codex` or `tj claude`, mostly with `--help`.
+
+</details>
 
 There is no O16: where an agent learns its lane without standards is [an open question in the core design](../core.md#7-open-questions), which owns lanes.
 
@@ -242,6 +254,7 @@ There is no O16: where an agent learns its lane without standards is [an open qu
 
 | Risk | What is done about it |
 | --- | --- |
+| Two Claude tabs wake each other with tab messages until step 9 | Each message is one line an agent chose to send, and both tabs' `tj status` show it, so a pair that talks often is visible. Step 9's view holds a message for the next turn, and the plan records the gap until then. |
 | The Python handoff, `tj workflow start --thread` and `tj handoff --to` give a session a second item until step 8 | The one-item rule is a check in the Rust binding, which those routes bypass until step 8 removes them ([ownership](#21-ownership)). The plan records the gap. |
 | The confinement refuses legitimate work, such as a commit or a cache, or misses a route out, such as a socket, a clone, a Git hook or a compound command | Each step's cases name what must keep working and what must be refused, on Linux and Windows. What a step can't close goes in the plan with its next step before the step merges. |
 | An offer an older build saved still moves an item when its recipient accepts it | Its sender can't rerun it ([nothing moves an item](#22-nothing-moves-an-item-built-in-step-1)). None was outstanding on the maintainer's machine, TJ's only installation, when step 1 was built on 3 Dec 2026. |
@@ -359,6 +372,7 @@ Accepted 4 Dec 2026.
 | 5 Dec 2026 | From TJ's review at 3a7f6c6: a filing of the item a tab's new main thread owns is dropped. The gates say what a tab whose item has closed may do, and who is calling names each client's session markers. Step 3's docs keep sessions' links to several items, lane guidance without standards is an open question in the core design, the L13 links are pinned to a commit, and links name their subject. |
 | 5 Dec 2026 | From TJ's review at f61638a: a tab's new main thread gets its separate filings and the old thread keeps them, so neither can take one back. An offer-created item whose every offer was cancelled is unowned, as in the Python `tj`, and a session whose binding moved or was released is refused as a closed one is. The requirements return to Proposed for the lines changed after acceptance. |
 | 5 Dec 2026 | From TJ's review at c333afd and an independent review: a session is spent when it has bound an item and owns none now, so a `/resume` back ends it. No thread both owns an item and holds a filing of it. A binding of a cancelled offer's item records an accepted transfer, so the Python `tj` counts it too. `tj workflow run` binds a new thread, not the caller. A recipient's launch item and a reopened issue's handoff wait for step 8, and a Claude tab's waits keep its launch session. |
+| 5 Dec 2026 | From TJ's review at fca6fb5: a filing's refusal applies only while no tab owns the item and no offer holds it, so its route always works. On Claude's screen until step 9 a tab message can start a turn, through the monitor O13 chose, and §4 records the risk. The offered-item rules and the filing rules are lists, and the rejected override's figures fold away. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

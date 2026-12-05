@@ -3,5 +3,3 @@
 /tj/target/
 .venv/
 /.worktrees/
-# scripts/ keeps Python until stage 7 of the Rust-only switch.
-__pycache__/

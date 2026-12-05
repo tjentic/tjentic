@@ -17,9 +17,13 @@ mod messages;
 #[cfg(test)]
 mod native;
 #[cfg(test)]
+mod python;
+#[cfg(test)]
 mod reports;
 #[cfg(test)]
 mod review;
+#[cfg(test)]
+mod rulesets;
 #[cfg(test)]
 mod runtime;
 #[cfg(test)]

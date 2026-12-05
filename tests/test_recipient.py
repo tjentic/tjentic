@@ -2,11 +2,16 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
+from tjentic import standards
+from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.hosts.terminal import NATIVE
+from tjentic.sessions import claude
 from tjentic.workflows.recipient import run
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -112,3 +117,47 @@ def test_recipient_owns_the_session_until_its_native_process_exits(
             ]
             == "accepted"
         )
+
+
+@pytest.mark.parametrize(
+    ("passed", "selected"),
+    [
+        (["--append-system-prompt-file=/state/old.md"], "/state/new.md"),
+        ([], "/state/new.md"),
+        (["--append-system-prompt-file=/state/old.md"], None),
+    ],
+)
+def test_claude_recipient_refuses_conventions_that_changed_since_it_was_sent(
+    passed: list[str],
+    selected: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = Path(selected) if selected else None
+    monkeypatch.setattr(claude, "conventions_file", lambda *_: current)
+
+    with pytest.raises(TjenticError, match="conventions changed"):
+        NATIVE[Host.CLAUDE].check_recipient(["claude", *passed], tmp_path, {})
+
+
+def test_claude_recipient_opens_with_the_conventions_still_selected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = tmp_path / "rules.md"
+    monkeypatch.setattr(claude, "conventions_file", lambda *_: current)
+    command = ["claude", f"--append-system-prompt-file={current}"]
+
+    NATIVE[Host.CLAUDE].check_recipient(command, tmp_path, {})
+
+
+def test_codex_recipient_tab_says_it_gets_no_conventions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    installs = {"rust@tjentic": MagicMock()}
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value=installs))
+
+    NATIVE[Host.CODEX].check_recipient(["codex"], tmp_path, {})
+
+    assert "get no selected conventions" in capsys.readouterr().err

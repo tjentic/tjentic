@@ -81,6 +81,7 @@ flowchart TB
 | `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the database's `workflows.sqlite3.replace.lock`, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj-listener` |
+| `conventions/` in the state folder above | One file for each distinct convention text a Claude session was given, named by its SHA-256 and never removed | The Python `tj` writes it; Claude reads it at launch |
 | `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, where the Python `tj` reads a client's lanes in place of its built-in ones, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
@@ -129,9 +130,9 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 | Module | Owns |
 | --- | --- |
 | `cli` | The `tj` command and its subcommands |
-| `sessions` | Launching and resuming `tj claude` and `tj codex`, the session lease, and the `codex app-server` client |
+| `sessions` | Launching and resuming `tj claude`, with the file of selected conventions, and `tj codex`, the session lease, and the `codex app-server` client |
 | `hosts` | Each client's plugin commands, terminal launch and the options that add TJ's tools |
-| `standards`, `plugins` | `tj plugins update` and `tj plugins check`: the checkout's selection, the installed copies checked against the publisher's tree, and replaced marketplaces |
+| `standards`, `plugins` | `tj plugins update` and `tj plugins check`: the checkout's selection, the installed copies checked against the publisher's tree, and replaced marketplaces. Also the convention text a Claude session gets, read from those copies (`plugins.conventions`) |
 | `watch` | TJ's tool server, the wrapper that calls `tj-listener`, the check before a Codex notice, and Claude's monitor plugin |
 | `workflows` | `tj handoff` and `tj workflow`: lanes, checks, deliveries and the recipient's launch |
 | `review` | `tj review`: checks the plugins and runs `tj-listener review` with them |
@@ -143,7 +144,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 ## Current limits
 
 - `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `tj`'s built-in lanes and its `lanes.toml`, and plugin selection from the Python `plugins` module.
-- Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. A session's conventions reach the model through the plugins each client loads itself.
+- Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. The Python `tj` composes the same text itself and puts it in each Claude session's system prompt at launch and resume ([what a session loads](../project-standards/README.md#what-a-session-loads)). Claude's own subagents don't get it. A Codex session gets no convention text, only the plugins Codex loads, and `tj` says so when it opens one.
 - Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once. Review notices go through the listener's own outbox, not `messages`.
 - The runtime's poll of pull-request waits and its Codex notices block, on a thread of their own.

@@ -76,6 +76,10 @@ class Publisher(Protocol):
         self, project: Path, enabled: set[str], env: dict[str, str]
     ) -> Commands: ...
 
+    def prompt_rules(self, project: Path, env: dict[str, str]) -> dict[str, str]:
+        """Each text `tj` puts in the session's prompt itself, by a name for it."""
+        ...
+
 
 class Client(StrEnum):
     CODEX = "codex"

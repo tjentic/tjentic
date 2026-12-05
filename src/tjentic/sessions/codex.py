@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -26,6 +27,17 @@ from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
+_NO_CONVENTIONS = (
+    "tj: Codex sessions get no selected conventions until stage 5b of the Rust-only "
+    "switch."
+)
+
+
+def check_selection(directory: Path, environment: Mapping[str, str]) -> None:
+    """Check the plugins a Codex session in `directory` loads before opening it, and
+    say that it gets none of their conventions."""
+    if standards.verified(Host.CODEX, directory, environment):
+        print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
 
 
 class Model(StrEnum):
@@ -238,9 +250,7 @@ class Codex:
     async def create(
         self, directory: Path, model: Model | str, *, effort: str
     ) -> OpenedSession:
-        await asyncio.to_thread(
-            standards.verify, Host.CODEX, directory, self.environment
-        )
+        await asyncio.to_thread(check_selection, directory, self.environment)
         settings = ModelSettings(await self._model(model), effort)
         result = await self.request(
             "thread/start",
@@ -327,9 +337,7 @@ class Codex:
             raise TjenticError(
                 f"Codex session {identity} has a different or missing directory."
             )
-        await asyncio.to_thread(
-            standards.verify, Host.CODEX, directory, self.environment
-        )
+        await asyncio.to_thread(check_selection, directory, self.environment)
         result = await self.request(
             "thread/resume",
             {"threadId": str(identity), "cwd": str(directory), "excludeTurns": True},
@@ -506,9 +514,7 @@ async def terminal(
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:
-                await asyncio.to_thread(
-                    standards.verify, Host.CODEX, directory, environment
-                )
+                await asyncio.to_thread(check_selection, directory, environment)
                 response = await codex.request("config/read", {"cwd": str(directory)})
                 config = response.get("config")
                 if not isinstance(config, dict):

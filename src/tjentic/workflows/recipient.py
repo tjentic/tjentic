@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from tjentic import folders, standards
+from tjentic import folders
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
@@ -81,7 +81,7 @@ def run(
             )
             watch.ensure()
             with lease(watch, receiver, env, directory=directory, title=title) as held:
-                standards.verify(provider, held.directory, env)
+                native.check_recipient(command, held.directory, env)
                 submitted = prompt.visible()
                 # A previous launch can leave a valid receipt before TJ could record it.
                 argv = command[:-2] if submitted else command

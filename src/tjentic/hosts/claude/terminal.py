@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -40,6 +41,21 @@ async def name_opened_tab(
     """Nothing to do: Claude takes its name from its launch arguments."""
 
 
+def check_recipient(
+    command: Sequence[str], directory: Path, environment: Mapping[str, str]
+) -> None:
+    """The sender wrote the conventions file, so the plugins can have moved since."""
+    expected = claude.conventions_arguments(
+        claude.conventions_file(directory, environment)
+    )
+    passed = [arg for arg in command if arg.startswith(claude.CONVENTIONS_FLAG)]
+    if passed != expected:
+        raise TjenticError(
+            "The selected conventions changed after this handoff was sent. Retry "
+            "the handoff from the sender."
+        )
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,
@@ -60,6 +76,9 @@ async def recipient(
     directory = saved.directory if saved else root
     if saved and worktree(directory) != root:
         raise TjenticError("The recipient is in a different worktree.")
+    conventions = await asyncio.to_thread(
+        claude.conventions_file, directory, environment
+    )
     return RecipientLaunch(
         identity,
         directory,
@@ -67,7 +86,12 @@ async def recipient(
         settings,
         (
             *options(watch, directory, identity),
-            *claude.arguments(identity, resume=saved is not None, title=title),
+            *claude.arguments(
+                identity,
+                resume=saved is not None,
+                title=title,
+                conventions=conventions,
+            ),
             "--model",
             settings.model,
             "--effort",

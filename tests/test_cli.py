@@ -401,7 +401,7 @@ def test_every_codex_process_loads_the_current_selection_in_a_stale_branch(
 ) -> None:
     profile = {"CODEX_HOME": str(tmp_path / "codex-profile")}
     monkeypatch.setenv("CODEX_HOME", profile["CODEX_HOME"])
-    monkeypatch.setattr(standards, "verify", MagicMock())
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value={}))
     scenario = tmp_path / "stale.json"
     scenario.write_text(
         json.dumps({"pages": [[thread(session_id, stale_branch)]]}), encoding="utf-8"

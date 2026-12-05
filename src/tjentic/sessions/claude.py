@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from tjentic import standards
+from tjentic import folders, standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude.watch import options
 from tjentic.hosts.host import Host
@@ -27,6 +27,7 @@ DISALLOW_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
 # Only `tj review` sets a pull request's `review` status. A guardrail, not a lock: the
 # shell holds your gh login, and only TJ's own GitHub App will close that.
 DISALLOW_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
+CONVENTIONS_FLAG = "--append-system-prompt-file="
 
 
 class Model(StrEnum):
@@ -41,8 +42,11 @@ class SavedSession:
     transcript: Path
 
 
-def arguments(session: UUID, *, resume: bool, title: str | None) -> list[str]:
-    """`title` is the one TJ gave the session's tab, if it gave one."""
+def arguments(
+    session: UUID, *, resume: bool, title: str | None, conventions: Path | None
+) -> list[str]:
+    """`title` is the one TJ gave the session's tab, if it gave one, and `conventions`
+    the file of the selected conventions, if the project selects any."""
     return [
         "--resume" if resume else "--session-id",
         str(session),
@@ -56,7 +60,23 @@ def arguments(session: UUID, *, resume: bool, title: str | None) -> list[str]:
         DISALLOW_STATUS,
         "--append-system-prompt",
         HANDOFF_HINT,
+        # A selection can pass the 128 KiB limit on one argument. Claude takes this
+        # beside the hint above: CI's native recovery job requires both in a request.
+        *conventions_arguments(conventions),
     ]
+
+
+def conventions_arguments(conventions: Path | None) -> list[str]:
+    return [f"{CONVENTIONS_FLAG}{conventions}"] if conventions else []
+
+
+def conventions_file(directory: Path, environment: Mapping[str, str]) -> Path | None:
+    """The file of the conventions a session in `directory` loads, checked as at
+    launch. A project without a selection has none."""
+    conventions = standards.conventions(Host.CLAUDE, directory, environment)
+    if not conventions:
+        return None
+    return conventions.file(folders.state(environment) / "tjentic" / "conventions")
 
 
 def launch(
@@ -71,11 +91,16 @@ def launch(
     start = None if session_id else Path.cwd()
     with lease(watch, identity, environment, directory=start) as held:
         directory = held.directory
-        standards.verify(Host.CLAUDE, directory, environment)
+        conventions = conventions_file(directory, environment)
         with held.terminal(
             [
                 *command,
-                *arguments(identity, resume=session_id is not None, title=held.title),
+                *arguments(
+                    identity,
+                    resume=session_id is not None,
+                    title=held.title,
+                    conventions=conventions,
+                ),
                 *options(watch, directory, identity),
             ],
             Host.CLAUDE.child_environment(environment, identity),

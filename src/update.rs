@@ -7,7 +7,7 @@ pub mod record;
 
 use std::{
     fmt,
-    fs::{File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -227,6 +227,9 @@ pub enum CheckError {
         program: PathBuf,
         /// The commit Cargo recorded.
         commit: Oid,
+        /// The command that builds the followed source again over it, since Cargo sees nothing
+        /// new to install without `--force`.
+        reinstall: String,
     },
 }
 
@@ -243,6 +246,10 @@ impl CheckError {
                 build must not run. Check the network, then run the command again.\nclaude and \
                 codex still run on their own."
                 .to_owned(),
+            (Audience::Person, Self::Version { reinstall, .. }) => format!(
+                "Nothing started. Install it again over this one with: {reinstall}\nclaude and \
+                 codex still run on their own."
+            ),
             _ => audience.advice().to_owned(),
         }
     }
@@ -313,9 +320,11 @@ impl Check<'_> {
             // A build the update rejected sits behind the same record, so only a program that
             // names the commit itself starts.
             if COMMIT != head.as_str() {
+                let channel = cargo::Build::has_rustup().then_some(TOOLCHAIN).flatten();
                 return Err(CheckError::Version {
                     program: self.program.to_owned(),
                     commit: head,
+                    reinstall: install.reinstall(&source, channel),
                 });
             }
             return Ok(Next::Start);
@@ -394,6 +403,7 @@ impl Check<'_> {
             return Err(CheckError::Version {
                 program: self.program.to_owned(),
                 commit: installed,
+                reinstall: install.reinstall(&source, channel.as_deref()),
             });
         }
         drop(lock);
@@ -419,6 +429,12 @@ impl Install {
     /// The install of `program`, from the record in the folder above its `bin`. A program in
     /// any other folder runs in place.
     fn find(program: &Path) -> Result<Self, CheckError> {
+        // A link, such as one in `/usr/local/bin`, names no install; the program it leads to does.
+        let linked = fs::symlink_metadata(program)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            .then(|| fs::canonicalize(program).ok())
+            .flatten();
+        let program = linked.as_deref().unwrap_or(program);
         let (Some(folder), Some(name)) = (program.parent(), program.file_name()) else {
             return Ok(Self::in_place(program));
         };
@@ -508,6 +524,11 @@ impl Install {
         } else {
             shlex::try_join(words).unwrap_or_default()
         }
+    }
+
+    /// The `cargo install --force` that builds `source` again over this root's program.
+    fn reinstall(&self, source: &Source, channel: Option<&str>) -> String {
+        format!("{} --force", self.command(source, None, channel))
     }
 
     /// Whether the program, run with `--version`, names `commit`.

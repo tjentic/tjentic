@@ -305,10 +305,20 @@ fn a_program_that_doesnt_name_the_recorded_commit_never_starts() {
     let output = install.run(&REVIEW, &[]);
 
     assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
     assert!(
-        stderr(&output).contains(&format!("doesn't name {} in its --version", install.head())),
-        "{}",
-        stderr(&output)
+        said.contains(&format!("doesn't name {} in its --version", install.head())),
+        "{said}"
+    );
+    // Without --force, Cargo would see nothing new to install.
+    assert!(
+        said.contains(&format!(
+            "Install it again over this one with: rustup run {TOOLCHAIN} cargo install --locked \
+             --root {} --git {} --branch main tj --force",
+            install.path("root").display(),
+            install.url()
+        )),
+        "{said}"
     );
     assert_eq!(install.builds_run(), Vec::<String>::new());
 }

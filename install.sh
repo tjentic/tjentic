@@ -101,11 +101,12 @@ elif [ -n "$commit" ]; then
 else
     set -- --git "$repository" --branch "$branch"
 fi
+# The root named, so Cargo's own install.root setting can't put tj where this script doesn't look.
+root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
 # The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
 # shellcheck disable=SC2086 # an empty toolchain is no argument
-TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force "$@" tj
+TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force --root "$root" "$@" tj
 
-root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
 tj=$root/bin/tj
 built=$("$tj" --version) || fail "$tj doesn't run"
 if [ -z "$folder$commit" ]; then

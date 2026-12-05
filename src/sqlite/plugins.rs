@@ -15,7 +15,7 @@ use super::{
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        Name, Pin, Revision, Source,
+        Name, Pin, Plugin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
     session::Wrapper,
@@ -218,14 +218,13 @@ impl Store {
         Ok(contents)
     }
 
-    /// Record a new copy of `revision` from `source` holding `contents`, in `codex_home`'s
-    /// cache or in TJ's own folder for `None`, at the folder `folder` names for its generation,
-    /// in one transaction. Its generation is above `above`, the highest a folder in its place
+    /// Record a new copy of `plugin` at its pin, from its source, holding `contents`, in
+    /// `codex_home`'s cache or in TJ's own folder for `None`, at the folder `folder` names for
+    /// its generation, in one transaction. Its generation is above `above`, the highest a folder in its place
     /// already has.
     pub fn record_copy(
         &mut self,
-        revision: &Revision,
-        source: &Source,
+        plugin: &Plugin,
         codex_home: Option<&Path>,
         contents: &Contents,
         above: u64,
@@ -233,6 +232,8 @@ impl Store {
         at: DateTime<Utc>,
     ) -> Result<SavedCopy, StorageError> {
         let home = codex_home.map(text).transpose()?;
+        let revision = plugin.revision();
+        let source = plugin.source();
         let repository = source.repository().to_string();
         let above = i64::try_from(above)
             .map_err(|_| StorageError::Constraint("a generation out of range".into()))?;

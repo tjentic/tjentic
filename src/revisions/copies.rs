@@ -469,8 +469,7 @@ impl<'a> Copies<'a> {
         let record = self
             .store
             .record_copy(
-                &revision,
-                plugin.source(),
+                plugin,
                 None,
                 &contents,
                 above,
@@ -757,8 +756,7 @@ impl Shelf for Copies<'_> {
         let short = revision.pin().commit().as_str()[..7].to_owned();
         let above = self.highest_on_disk(place)?;
         let record = self.store.record_copy(
-            &revision,
-            plugin.source(),
+            plugin,
             Some(home),
             &contents,
             above,

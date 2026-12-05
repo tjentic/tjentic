@@ -792,10 +792,27 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
     )
     .unwrap();
     let folder = rig.state().join("revisions/rust/old");
+    {
+        let mut state = rig.github.state();
+        state.manifests.insert(
+            FIRST.to_owned(),
+            format!(
+                r#"{{"name": "tjentic", "plugins": [{{"name": "rust", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/rust-standards.git", "path": "plugins/old", "sha": "{RUST}"}}}}]}}"#
+            ),
+        );
+    }
+    let listed = rig
+        .remote()
+        .read(&mut store, Utc::now())
+        .unwrap()
+        .marketplace
+        .plugin(revision.plugin())
+        .cloned()
+        .unwrap();
+    assert_eq!(listed.source(), &old);
     store
         .record_copy(
-            &revision,
-            &old,
+            &listed,
             None,
             &Contents::default(),
             0,

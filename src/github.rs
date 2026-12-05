@@ -18,7 +18,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    child::{ChildExt as _, Group},
+    command::{ChildExt as _, Group},
     domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State},
 };
 

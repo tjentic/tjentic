@@ -25,7 +25,7 @@ use url::Url;
 
 use self::servers::Server;
 use crate::{
-    child::ChildExt,
+    command::ChildExt,
     domain::{
         item::{
             Created, Destination, Draft, FieldName,

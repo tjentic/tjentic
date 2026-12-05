@@ -372,6 +372,10 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     let mut connection = SqliteConnection::establish(uri)?;
     connection.set_busy_timeout(BUSY);
     connection.set_foreign_keys_enabled(true)?;
+    // The journal mode is deliberately the one the file has: SQLite's rollback journal for a store
+    // TJ builds. Changing it needs every other connection closed, which a session can't ensure
+    // while the runtime and other sessions hold theirs, and a reset copies the store with
+    // `VACUUM INTO`, which is consistent in either mode.
     Ok(connection)
 }
 

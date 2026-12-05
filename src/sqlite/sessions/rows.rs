@@ -12,7 +12,7 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{PathEncodingError, PathExt};
+use crate::folders::{NotUnicodeError, PathExt as _};
 use crate::{
     domain::{
         client::Client,
@@ -506,7 +506,7 @@ pub(in crate::sqlite) struct NewSession<'a> {
 }
 
 impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
-    type Error = PathEncodingError;
+    type Error = NotUnicodeError;
 
     fn try_from(session: &'a session::Session) -> Result<Self, Self::Error> {
         let handle = session.id();
@@ -559,7 +559,7 @@ impl<'a> NewLaunch<'a> {
     pub(in crate::sqlite) fn new(
         launch: &'a session::Launch,
         reference: Option<i64>,
-    ) -> Result<Self, PathEncodingError> {
+    ) -> Result<Self, NotUnicodeError> {
         let placement = launch.placement();
         let state = LaunchStateColumns::from(launch.state());
         Ok(Self {

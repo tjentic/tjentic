@@ -17,7 +17,7 @@ use super::{
     binding::{self, Found, SearchError},
     instructions::{self, TooLongError},
     server::{self, Server},
-    settings::{self, Loading, NotTextError, Screen as Settings, Trust},
+    settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
     wire::{ConfigRead, HooksList, Model, ModelList, ThreadResume},
 };
@@ -27,6 +27,7 @@ use crate::{
         plugin::replica::Place,
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
     },
+    folders::{NotUnicodeError, PathExt as _},
     sqlite::worker::Worker,
     worktree::{GitError, Worktree},
 };
@@ -52,9 +53,9 @@ pub enum Error {
     /// TJ's store couldn't be reached.
     #[error("cannot reach TJ's store")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A folder can't be passed to Codex.
-    #[error(transparent)]
-    Text(#[from] NotTextError),
+    /// A folder can't be passed to Codex, whose settings hold only text.
+    #[error("Codex can't be given a folder that isn't Unicode text")]
+    Text(#[from] NotUnicodeError),
     /// Codex's app-server failed.
     #[error(transparent)]
     Server(#[from] server::Error),
@@ -235,8 +236,8 @@ impl Port for Driver {
             self.trust = None;
             return Ok(true);
         }
-        let profile = settings::text(&self.home)?.to_owned();
-        let place = settings::text(&asked)?.to_owned();
+        let profile = self.home.text()?.to_owned();
+        let place = asked.text()?.to_owned();
         let trusted = if self.answered(profile.clone(), place.clone()).await? == Some(true) {
             true
         } else if let Some(answer) = (self.question)(&asked) {

@@ -3,12 +3,12 @@
 
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
-/// Child processes the tracker adapters run to completion.
-mod child;
 /// Claude Code's own screen, as TJ starts it.
 pub mod claude;
 /// Codex, as TJ starts it.
 pub mod codex;
+/// Child processes the tracker adapters run to completion.
+mod command;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;

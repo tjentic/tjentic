@@ -5,6 +5,7 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
 };
 
+use display_full_error::DisplayFullErrorExt as _;
 use interprocess::local_socket::{
     GenericFilePath, ListenerOptions, ToFsName,
     tokio::{Listener as Socket, Stream, prelude::*},
@@ -392,9 +393,9 @@ impl Peer {
                 let api = url::Url::parse(&api).map_err(|error| invalid(error.to_string()))?;
                 let plugins = plugins
                     .into_iter()
-                    .map(super::wire::Pinned::into_plugin)
+                    .map(Plugin::try_from)
                     .collect::<Result<_, _>>()
-                    .map_err(invalid)?;
+                    .map_err(|error| invalid(error.display_full().to_string()))?;
                 let place = match codex_home.map(std::path::PathBuf::from) {
                     None => Place::Own,
                     Some(home) if home.is_absolute() => Place::Codex(home),
@@ -422,10 +423,12 @@ impl Peer {
         held: &Result<Vec<Replica>, HoldError>,
     ) -> Result<(), ReplyError> {
         let frame = match held {
-            Ok(replicas) => match replicas.iter().map(Held::new).collect() {
+            Ok(replicas) => match replicas.iter().map(Held::try_from).collect() {
                 Ok(copies) => Down::Held { copies },
-                Err(cause) => Down::Refused {
-                    refusal: Refusal::Unavailable { cause },
+                Err(error) => Down::Refused {
+                    refusal: Refusal::Unavailable {
+                        cause: error.to_string(),
+                    },
                 },
             },
             Err(error) => Down::Refused {

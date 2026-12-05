@@ -1,21 +1,22 @@
 //! The frames on the socket: one JSON object per line.
 
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use display_full_error::DisplayFullErrorExt;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::FrameError;
-use crate::domain::{
-    forge::{Oid, Repository},
-    plugin::{
-        Name, Pin, Plugin, Revision, Source,
-        ports::HoldError,
-        replica::{Difference, Generation, Place, Replica},
+use crate::{
+    domain::{
+        forge::{Oid, Repository, RepositoryError},
+        plugin::{
+            FolderError, Name, NameError, Pin, PinError, Plugin, Revision, Source,
+            ports::HoldError,
+            replica::{Difference, Generation, GenerationError, Place, Replica},
+        },
     },
+    folders::{NotUnicodeError, PathExt as _},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 
@@ -157,46 +158,76 @@ impl Pinned {
             folder: source.subfolder().map(str::to_owned),
         }
     }
+}
 
-    /// The plugin this names, or why it names none.
-    pub(super) fn into_plugin(self) -> Result<Plugin, String> {
-        let name = Name::parse(&self.name).map_err(|error| error.to_string())?;
-        let pin = Pin::parse(&self.commit).map_err(|error| error.to_string())?;
-        let repository = Repository::parse(&self.repository).map_err(|error| error.to_string())?;
-        let source = match self.folder {
+/// A frame's plugin at its pin names no plugin.
+#[derive(Debug, Error)]
+pub(super) enum PluginError {
+    /// Its name isn't a plugin's.
+    #[error("the frame's plugin name is invalid")]
+    Name(#[source] NameError),
+    /// Its pin isn't a commit.
+    #[error("the frame's pin is invalid")]
+    Pin(#[source] PinError),
+    /// Its repository isn't one on GitHub.
+    #[error("the frame's repository is invalid")]
+    Repository(#[source] RepositoryError),
+    /// Its folder isn't one inside the repository.
+    #[error("the frame's plugin folder is invalid")]
+    Folder(#[source] FolderError),
+}
+
+impl TryFrom<Pinned> for Plugin {
+    type Error = PluginError;
+
+    /// The plugin `pinned` names.
+    fn try_from(pinned: Pinned) -> Result<Self, PluginError> {
+        let name = Name::parse(&pinned.name).map_err(PluginError::Name)?;
+        let pin = Pin::parse(&pinned.commit).map_err(PluginError::Pin)?;
+        let repository = Repository::parse(&pinned.repository).map_err(PluginError::Repository)?;
+        let source = match pinned.folder {
             None => Source::root(repository),
-            Some(folder) => {
-                Source::folder(repository, &folder).map_err(|error| error.to_string())?
-            }
+            Some(folder) => Source::folder(repository, &folder).map_err(PluginError::Folder)?,
         };
-        Ok(Plugin::new(name, pin, source, BTreeSet::new()))
+        Ok(Self::new(name, pin, source, BTreeSet::new()))
     }
 }
 
-/// A path as a frame carries it, which must be Unicode.
-pub(super) fn path_text(path: &Path) -> Result<String, String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("{} isn't Unicode", path.display()))
-}
+impl TryFrom<&Replica> for Held {
+    type Error = NotUnicodeError;
 
-impl Held {
     /// The frame for `replica`.
-    pub(super) fn new(replica: &Replica) -> Result<Self, String> {
+    fn try_from(replica: &Replica) -> Result<Self, NotUnicodeError> {
         Ok(Self {
             generation: replica.generation().get(),
             plugin: replica.revision().plugin().to_string(),
             commit: replica.revision().pin().commit().as_str().to_owned(),
-            folder: path_text(replica.folder())?,
+            folder: replica.folder().text()?.to_owned(),
             marketplace: replica.marketplace().map(str::to_owned),
         })
     }
+}
 
-    /// The copy this names, at `place`, or why it names none.
-    pub(super) fn into_replica(self, place: &Place) -> Result<Replica, String> {
-        let generation = Generation::new(self.generation).map_err(|error| error.to_string())?;
-        let name = Name::parse(&self.plugin).map_err(|error| error.to_string())?;
-        let pin = Pin::parse(&self.commit).map_err(|error| error.to_string())?;
+/// A frame's copy names no copy.
+#[derive(Debug, Error)]
+pub(super) enum ReplicaError {
+    /// Its generation is 0.
+    #[error("the frame's generation is invalid")]
+    Generation(#[source] GenerationError),
+    /// Its plugin name isn't a plugin's.
+    #[error("the frame's plugin name is invalid")]
+    Name(#[source] NameError),
+    /// Its pin isn't a commit.
+    #[error("the frame's pin is invalid")]
+    Pin(#[source] PinError),
+}
+
+impl Held {
+    /// The copy this names, at `place`. Not a `TryFrom`, since the frame doesn't carry the place.
+    pub(super) fn into_replica(self, place: &Place) -> Result<Replica, ReplicaError> {
+        let generation = Generation::new(self.generation).map_err(ReplicaError::Generation)?;
+        let name = Name::parse(&self.plugin).map_err(ReplicaError::Name)?;
+        let pin = Pin::parse(&self.commit).map_err(ReplicaError::Pin)?;
         Ok(Replica::new(
             generation,
             Revision::new(name, pin),

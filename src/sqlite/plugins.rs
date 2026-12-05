@@ -20,6 +20,7 @@ use crate::domain::{
     },
     session::Wrapper,
 };
+use crate::folders::PathExt as _;
 
 /// The marketplace as TJ last read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,12 +110,6 @@ fn number(generation: Generation) -> Result<i64, StorageError> {
     Ok(i64::try_from(generation.get())?)
 }
 
-/// A path as the store holds it, which must be Unicode.
-fn text(path: &Path) -> Result<&str, StorageError> {
-    path.to_str()
-        .ok_or_else(|| StorageError::Constraint(format!("{} isn't Unicode", path.display()).into()))
-}
-
 impl Store {
     /// The marketplace as TJ last read it, if it ever has.
     pub fn marketplace(&mut self) -> Result<Option<MarketplaceRead>, ReadError> {
@@ -194,7 +189,12 @@ impl Store {
         };
         let query = match codex_home {
             None => query.filter(copies::codex_home.is_null()),
-            Some(home) => query.filter(copies::codex_home.eq(text(home)?.to_owned())),
+            Some(home) => query.filter(
+                copies::codex_home.eq(home
+                    .text()
+                    .map_err(|error| StorageError::Constraint(error.into()))?
+                    .to_owned()),
+            ),
         };
         query
             .first::<CopyRow>(&mut self.connection)
@@ -231,7 +231,12 @@ impl Store {
         folder: impl FnOnce(Generation) -> PathBuf,
         at: DateTime<Utc>,
     ) -> Result<SavedCopy, StorageError> {
-        let home = codex_home.map(text).transpose()?;
+        let home = codex_home
+            .map(|home| {
+                home.text()
+                    .map_err(|error| StorageError::Constraint(error.into()))
+            })
+            .transpose()?;
         let revision = plugin.revision();
         let source = plugin.source();
         let repository = source.repository().to_string();
@@ -270,7 +275,11 @@ impl Store {
             let folder = folder(generation);
             let copy = number(generation)?;
             diesel::update(copies::table.filter(copies::generation.eq(copy)))
-                .set(copies::folder.eq(text(&folder)?))
+                .set(
+                    copies::folder.eq(folder
+                        .text()
+                        .map_err(|error| StorageError::Constraint(error.into()))?),
+                )
                 .execute(tx)?;
             let rows: Vec<_> = contents
                 .files()

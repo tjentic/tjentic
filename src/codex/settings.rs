@@ -2,25 +2,15 @@
 //! TOML. Codex splits a key on every dot, so a name that holds one, such as a folder or a
 //! plugin's marketplace, goes inside an inline table, which Codex merges with the user's own.
 
-use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
-use thiserror::Error;
 use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
     domain::plugin::{Marketplace, replica::Replica},
-    folders::Folders,
+    folders::{Folders, NotUnicodeError, PathExt as _},
 };
-
-/// A folder can't be given to Codex, whose settings hold only text.
-#[derive(Debug, Error)]
-#[error("Codex can't be given {}, which isn't Unicode text", .0.display())]
-pub struct NotTextError(PathBuf);
 
 /// Whether Codex loads a folder's own settings, hooks and the plugins its repository selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +87,7 @@ impl Loading {
     }
 
     /// The `-c` settings, in order.
-    pub fn settings(&self) -> Result<Vec<(String, Value)>, NotTextError> {
+    pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let mut settings = vec![
             // On whatever the user's settings say, for TJ's launch only (Tommy, 4 Dec 2026).
             ("features.plugins".to_owned(), Value::Boolean(true)),
@@ -107,7 +97,7 @@ impl Loading {
             let mut level = Table::new();
             level.insert("trust_level".to_owned(), trust.level().into());
             let mut projects = Table::new();
-            projects.insert(text(folder)?.to_owned(), Value::Table(level));
+            projects.insert(folder.text()?.to_owned(), Value::Table(level));
             settings.push(("projects".to_owned(), Value::Table(projects)));
         }
         if !self.plugins.is_empty() {
@@ -182,14 +172,14 @@ pub struct Screen {
 
 impl Screen {
     /// The `-c` settings, in order: TJ's tools as dotted keys, so the user's own servers stay.
-    pub fn settings(&self) -> Result<Vec<(String, Value)>, NotTextError> {
+    pub fn settings(&self) -> Result<Vec<(String, Value)>, NotUnicodeError> {
         let variables = Folders::VARIABLES
             .into_iter()
             .chain(TOOL_VARIABLES)
             .map(Value::from)
             .collect();
         Ok(vec![
-            ("mcp_servers.tj.command".to_owned(), text(&self.tj)?.into()),
+            ("mcp_servers.tj.command".to_owned(), self.tj.text()?.into()),
             (
                 "mcp_servers.tj.args".to_owned(),
                 Value::Array(vec!["mcp".into(), "--host".into(), "codex".into()]),
@@ -216,12 +206,6 @@ pub fn arguments(settings: &[(String, Value)]) -> Vec<OsString> {
         .iter()
         .flat_map(|(key, value)| ["-c".into(), format!("{key}={value}").into()])
         .collect()
-}
-
-/// `path` as text.
-pub(crate) fn text(path: &Path) -> Result<&str, NotTextError> {
-    path.to_str()
-        .ok_or_else(|| NotTextError(path.to_path_buf()))
 }
 
 #[cfg(test)]

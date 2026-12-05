@@ -223,9 +223,19 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
     }
 }
 
-/// Folders TJ creates for its user alone.
+/// Paths as TJ creates and records them.
 #[ext(PathExt)]
 pub impl Path {
+    /// This path as text, which TJ's store, frames and Codex's settings hold paths as.
+    ///
+    /// # Errors
+    ///
+    /// [`NotUnicodeError`] for a path that isn't Unicode.
+    fn text(&self) -> Result<&str, NotUnicodeError> {
+        self.to_str()
+            .ok_or_else(|| NotUnicodeError(self.to_path_buf()))
+    }
+
     /// Create this folder and any missing parents, on Unix readable only by their owner, since
     /// TJ's state holds sessions, messages and reports. An existing folder keeps its mode.
     fn create_private(&self) -> io::Result<()> {
@@ -236,6 +246,11 @@ pub impl Path {
         builder.create(self)
     }
 }
+
+/// A path isn't Unicode, so it can't be held as text.
+#[derive(Debug, Error)]
+#[error("{} isn't Unicode text", .0.display())]
+pub struct NotUnicodeError(PathBuf);
 
 #[cfg(test)]
 mod tests {

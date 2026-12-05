@@ -13,7 +13,7 @@ use std::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{child::Group, domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
+use crate::{command::Group, domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
 
 use super::{Reference, Source};
 

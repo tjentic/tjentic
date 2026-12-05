@@ -10,7 +10,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{child::Group, excerpt::StrExt as _};
+use crate::{command::Group, excerpt::StrExt as _};
 
 /// How long Kitty has to confirm a new tab.
 const TIMEOUT: Duration = Duration::from_secs(10);

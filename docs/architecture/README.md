@@ -112,7 +112,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `config` | The user's `config.toml` and its `[lanes]` table |
 | `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
-| `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
+| `processes`, `command`, `escape`, `excerpt` | The process table and the children a session starts, commands run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do, and the binary wires both together.
 

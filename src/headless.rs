@@ -32,7 +32,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    child::Reading,
+    command::Reading,
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError, Said},

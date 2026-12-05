@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::{
-    child::Group,
+    command::Group,
     domain::forge::Oid,
     folders::PathExt,
     sqlite::{CopyError, Store},

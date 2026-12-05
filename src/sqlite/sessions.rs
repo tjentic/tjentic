@@ -30,28 +30,15 @@ use crate::domain::{
     },
     tracker::Reference,
 };
+use crate::folders::NotUnicodeError;
 use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession};
-
-/// Stored paths must be UTF-8 so every TJ component reads the same text.
-#[derive(Debug, Error)]
-#[error("session paths must be valid UTF-8")]
-pub struct PathEncodingError;
-
-/// Paths as the session tables store them.
-#[ext(PathExt)]
-impl Path {
-    /// The stored text.
-    fn text(&self) -> Result<&str, PathEncodingError> {
-        self.to_str().ok_or(PathEncodingError)
-    }
-}
 
 /// A record could not be written.
 #[derive(Debug, Error)]
 pub enum WriteError {
     /// A path cannot be stored.
     #[error(transparent)]
-    Path(PathEncodingError),
+    Path(NotUnicodeError),
     /// The database refused or failed the write.
     #[error(transparent)]
     Storage(StorageError),

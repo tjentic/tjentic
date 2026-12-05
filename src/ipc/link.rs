@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use display_full_error::DisplayFullErrorExt as _;
 use easy_ext::ext;
 use interprocess::local_socket::{
     GenericFilePath, ToFsName,
@@ -26,7 +27,7 @@ use tokio::{
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::{Endpoint, SocketPath},
-    wire::{Down, Frames, Pinned, Sink, Up, path_text},
+    wire::{Down, Frames, Pinned, Sink, Up},
 };
 use crate::{
     domain::{
@@ -426,8 +427,11 @@ impl Link {
             Place::Codex(home) => {
                 match std::path::absolute(home)
                     .map_err(|error| error.to_string())
-                    .and_then(|home| path_text(&home))
-                {
+                    .and_then(|home| {
+                        home.text()
+                            .map(str::to_owned)
+                            .map_err(|error| error.to_string())
+                    }) {
                     Ok(home) => Some(home),
                     Err(cause) => return Ok(Err(unavailable(cause))),
                 }
@@ -449,7 +453,7 @@ impl Link {
                 .into_iter()
                 .map(|held| held.into_replica(place))
                 .collect::<Result<_, _>>()
-                .map_err(unavailable),
+                .map_err(|error| unavailable(error.display_full().to_string())),
             Some(Ok(Down::Refused { refusal })) => Err(refusal.into_error()),
             Some(Ok(Down::Retiring)) | None => return Err(Left),
             Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(unavailable(

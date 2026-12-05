@@ -13,7 +13,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::{
-    child::{Group, Writing},
+    command::{Group, Writing},
     excerpt::StrExt,
     worktree::REPOSITORY_VARIABLES,
 };

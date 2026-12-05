@@ -1,5 +1,5 @@
 use crate::{
-    child::Group,
+    command::Group,
     domain::{
         forge::{Oid, OidError, PullRef},
         review::{

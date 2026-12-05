@@ -45,7 +45,19 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -175,7 +175,7 @@
+@@ -120,9 +120,9 @@
+ 
+ diesel::table! {
+     process_groups (leader, leader_started_at) {
+-        leader -> Integer,
++        leader -> BigInt,
+         leader_started_at -> Text,
+-        owner -> Integer,
++        owner -> BigInt,
+         owner_started_at -> Text,
+     }
+ }
+@@ -184,7 +184,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -54,7 +66,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -215,7 +215,7 @@
+@@ -224,7 +224,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

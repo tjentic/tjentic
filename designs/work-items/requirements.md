@@ -47,7 +47,7 @@ Creating types, labels or fields in a tracker; judging content beyond required p
 ## 5. Constraints
 
 - Every tool works, on every tracker process, with no plugin selected.
-- No branch an agent edits can change the shape or the right to change items.
+- No file or branch an agent can write grants the right to change items. Where a remote exists, no branch an agent edits changes the shape either.
 - No client hooks. Azure DevOps Services and Server; Linux, macOS and Windows.
 - A create happens once, even if the shape changes before a retry.
 - What a tracker can't represent natively is a recorded gap.

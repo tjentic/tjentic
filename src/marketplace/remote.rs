@@ -230,7 +230,8 @@ impl Remote {
     }
 
     /// The marketplace at its default branch's commit now, or, when GitHub can't be asked or
-    /// its answer can't be read, as `store` kept it last, saying why.
+    /// its answer can't be read, as `store` kept it last, saying why. A manifest TJ refuses is
+    /// refused, naming why, and the last read isn't used instead.
     pub fn read(&self, store: &mut Store, now: DateTime<Utc>) -> Result<Reading, PinsError> {
         let last = store
             .marketplace()
@@ -241,6 +242,16 @@ impl Remote {
                 marketplace,
                 stale: None,
             }),
+            Err(error)
+                if error.downcast_ref::<GitHubError>().is_some_and(|error| {
+                    matches!(
+                        error,
+                        GitHubError::Parse { .. } | GitHubError::Manifest { .. }
+                    )
+                }) =>
+            {
+                Err(PinsError::Refused(error))
+            }
             Err(error) => {
                 let Some(last) = last else {
                     return Err(PinsError::Unavailable(error));

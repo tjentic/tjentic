@@ -16,6 +16,7 @@ use std::{
 };
 
 use chrono::Utc;
+use display_full_error::DisplayFullErrorExt;
 use flate2::{Compression, write::GzEncoder};
 use tempfile::TempDir;
 use tj::{
@@ -23,7 +24,7 @@ use tj::{
         forge::Repository,
         plugin::{
             Name, Pin, Plugin, Revision, Source,
-            ports::HoldError,
+            ports::{HoldError, PinsError},
             replica::{Contents, Place, Replica},
             service,
         },
@@ -696,6 +697,29 @@ fn offline_with_nothing_read_before_refuses() {
     rig.github.state().down = true;
 
     assert!(rig.remote().read(&mut rig.store(), Utc::now()).is_err());
+}
+
+#[test]
+fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
+    let rig = Rig::new();
+    let mut store = rig.store();
+    rig.remote().read(&mut store, Utc::now()).unwrap();
+    {
+        let mut state = rig.github.state();
+        state.head = SECOND.to_owned();
+        state.manifests.insert(
+            SECOND.to_owned(),
+            format!(
+                r#"{{"name": "tjentic", "plugins": [{{"name": "rust", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/rust-standards.git", "sha": "{MOVED}"}}}}]}}"#
+            ),
+        );
+    }
+
+    let refused = rig.remote().read(&mut store, Utc::now()).unwrap_err();
+
+    assert!(matches!(refused, PinsError::Refused(_)), "{refused:?}");
+    let why = refused.display_full().to_string();
+    assert!(why.contains("rust") && why.contains(SECOND), "{why}");
 }
 
 #[test]

@@ -39,7 +39,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use tj::domain::session::caller::Caller;
+use tj::domain::session::Caller;
 use url::Url;
 
 /// Ends, when a test ends however it ends, every runtime it started under `root`: they are

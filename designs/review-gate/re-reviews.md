@@ -60,14 +60,14 @@ flowchart TB
     Rev[The reviewer:<br>the built-in review<br>and the review skill]:::outside
 
     GH -->|1 the newest record<br>and its ticks| Read
-    Read -->|2| Wait
+    Read -->|2 the record,<br>ticks applied| Wait
     Wait -->|3 yes:<br>no reviewer| Post
-    Wait -->|4 no| New
+    Wait -->|4 no: the record| New
     New -->|5 no: carry, or set<br>the status again| Post
     New -->|6 yes: what changed,<br>and the open findings| Rev
     Rev -->|7 verdicts and<br>new findings| Cap
-    Cap -->|8 yes: hand over| Post
-    Cap -->|9 no| Post
+    Cap -->|8 yes: findings and<br>recommendations| Post
+    Cap -->|9 no: the round's<br>findings| Post
     Post -->|10 one comment<br>and the status| GH
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF

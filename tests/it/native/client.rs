@@ -66,8 +66,8 @@ impl Client {
         );
     }
 
-    /// Starts the client in print mode in `folder` with `prompt`, lets its shell tool run what
-    /// the model asks, and waits for the turn to end.
+    /// Starts the client in print mode in `folder` with `prompt`, and waits for the turn to end.
+    /// The loopback model can only call TJ's tools or answer, so a turn here only answers.
     pub(super) fn print(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
         self.run(profile, folder, prompt, false)
     }
@@ -95,11 +95,10 @@ impl Client {
                 // Last, since it takes every word after it.
                 command.args([
                     "--allowedTools",
-                    "Bash,mcp__tj__create_item,mcp__tj__watch_pull_request",
+                    "mcp__tj__create_item,mcp__tj__watch_pull_request",
                 ])
             }
-            // The scratch user has no sandbox to give, and the turn runs only the fixture's
-            // command.
+            // The scratch user has no sandbox to give, and the turn runs only TJ's tools.
             Self::Codex => {
                 command.args([
                     "exec",

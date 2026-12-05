@@ -79,13 +79,16 @@ try {
             if (Test-Path $file) { Get-Content -Raw $file }
         }
     } else {
+        # A fresh repository, so a fetch that was stopped leaves no lock in the way, named with
+        # --git-dir, since safe.bareRepository=explicit refuses one found from its folder.
         $source = Join-Path $build 'source.git'
+        if (Test-Path $source) { Remove-Item -Recurse -Force $source }
         Invoke git @('init', '--quiet', '--bare', '--template=', $source)
         $wanted = if ($Commit) { $Commit } else { "refs/heads/$Branch" }
-        Invoke git @('-C', $source, 'fetch', '--quiet', '--depth=1', '--no-tags', '--', $Repository, $wanted)
-        $expected = (git -C $source rev-parse FETCH_HEAD)
+        Invoke git @("--git-dir=$source", 'fetch', '--quiet', '--depth=1', '--no-tags', '--', $Repository, $wanted)
+        $expected = (git "--git-dir=$source" rev-parse FETCH_HEAD)
         function Show([string] $Name) {
-            $text = Quietly { git -C $source show "FETCH_HEAD:$Name" }
+            $text = Quietly { git "--git-dir=$source" show "FETCH_HEAD:$Name" }
             if ($LASTEXITCODE -eq 0) { $text -join "`n" }
         }
     }
@@ -103,10 +106,11 @@ try {
         Invoke-WebRequest -UseBasicParsing -Uri 'https://win.rustup.rs/x86_64' -OutFile $init
         Invoke $init @('-y', '--quiet', '--profile', 'minimal', '--default-toolchain', 'none')
     }
-    $toolchain = @()
+    # Through rustup run, since only rustup's own cargo reads +channel, and another may come first.
+    $cargo = @('cargo')
     if ((Get-Command rustup -ErrorAction SilentlyContinue) -and $channel) {
         Invoke rustup @('toolchain', 'install', $channel, '--profile', 'minimal')
-        $toolchain = @("+$channel")
+        $cargo = @('rustup', 'run', $channel, 'cargo')
     } elseif (Get-Command cargo -ErrorAction SilentlyContinue) {
         if ($minimum) {
             $have = [version]((cargo --version) -replace '^cargo ([0-9.]+).*', '$1')
@@ -124,7 +128,7 @@ try {
     $env:TJ_EXPECTED_COMMIT = $expected
     # The root named, so Cargo's own install.root setting can't put tj where this script doesn't look.
     $root = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } else { $env:CARGO_HOME }
-    Invoke cargo ($toolchain + @('install', '--locked', '--force', '--root', $root) + $from + @('tj'))
+    Invoke $cargo[0] (@($cargo | Select-Object -Skip 1) + @('install', '--locked', '--force', '--root', $root) + $from + @('tj'))
 
     $bin = Join-Path $root 'bin'
     $tj = Join-Path $bin 'tj.exe'

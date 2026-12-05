@@ -28,8 +28,13 @@ fn main() {
     // They set this to the commit they expect, which makes Cargo run it again; the commit is
     // still read from Git.
     println!("cargo:rerun-if-env-changed=TJ_EXPECTED_COMMIT");
-    // A new commit moves `HEAD` or the branch it names, loose or packed.
-    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    // A new commit moves `HEAD` or the branch it names, loose or packed, and adds to `HEAD`'s
+    // log, which covers a packed branch whose loose file doesn't exist yet.
+    let mut watched = vec![
+        "HEAD".to_owned(),
+        "packed-refs".to_owned(),
+        "logs/HEAD".to_owned(),
+    ];
     watched.extend(git(&["symbolic-ref", "--quiet", "HEAD"]));
     for name in watched {
         // A path that doesn't exist would rebuild every time.

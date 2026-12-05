@@ -130,6 +130,10 @@ impl Build<'_> {
                 });
             }
         }
+        // A stop that came while rustup worked, which rustup itself may not have seen.
+        if stopped.load(Ordering::SeqCst) {
+            return Err(BuildError::Stopped);
+        }
         // Through `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another,
         // such as a distribution's, may come first on `PATH`.
         let (program, mut cargo) = match self.channel {

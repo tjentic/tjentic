@@ -279,7 +279,15 @@ impl Check<'_> {
     /// `tj` updating this install takes turns; the store is copied; the source is rebuilt into
     /// this install with the toolchain it pins; and the new build must name the new commit.
     pub fn require_current(&self, messages: &mut impl Write) -> Result<Next, CheckError> {
-        let install = Install::find(self.program)?;
+        let install = match (Install::find(self.program), Install::place(self.program)) {
+            // Cargo rewrites its record as another `tj`'s update ends: read it again once that
+            // update is done.
+            (Err(CheckError::Record(_)), Some((_, root, _))) => {
+                drop(Install::lock_root(&root, messages)?);
+                Install::find(self.program)?
+            }
+            (found, _) => found?,
+        };
         let (source, build) = match install.origin.clone() {
             Origin::InPlace => return Ok(Next::Start),
             Origin::Pinned { commit } => {
@@ -320,6 +328,18 @@ impl Check<'_> {
             // A build the update rejected sits behind the same record, so only a program that
             // names the commit itself starts.
             if COMMIT != head.as_str() {
+                // Another `tj` may just have updated this install: once it is done, start the
+                // program it installed if that names the commit.
+                let lock = install.lock(messages)?;
+                if install.names(&head) {
+                    drop(lock);
+                    messages.say(&format!(
+                        "tj: another tj updated this install to {}. Starting {}.",
+                        head.short(),
+                        self.command
+                    ));
+                    return Ok(Next::Restart(self.program.to_owned()));
+                }
                 let channel = cargo::Build::has_rustup().then_some(TOOLCHAIN).flatten();
                 return Err(CheckError::Version {
                     program: self.program.to_owned(),
@@ -429,29 +449,34 @@ impl Install {
     /// The install of `program`, from the record in the folder above its `bin`. A program in
     /// any other folder runs in place.
     fn find(program: &Path) -> Result<Self, CheckError> {
+        let Some((program, root, name)) = Self::place(program) else {
+            return Ok(Self::in_place(program));
+        };
+        let origin = Origin::read(&root, &name).map_err(CheckError::Record)?;
+        Ok(Self {
+            program,
+            root,
+            origin,
+        })
+    }
+
+    /// Where `program` is installed: the program a link to it leads to, the root above its
+    /// `bin`, and its name; or `None` when it isn't in a `bin`.
+    fn place(program: &Path) -> Option<(PathBuf, PathBuf, String)> {
         // A link, such as one in `/usr/local/bin`, names no install; the program it leads to does.
         let linked = fs::symlink_metadata(program)
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
             .then(|| fs::canonicalize(program).ok())
             .flatten();
-        let program = linked.as_deref().unwrap_or(program);
-        let (Some(folder), Some(name)) = (program.parent(), program.file_name()) else {
-            return Ok(Self::in_place(program));
-        };
-        let (Some(root), Some(name)) = (
-            folder
-                .file_name()
-                .filter(|bin| *bin == "bin")
-                .and(folder.parent()),
-            name.to_str(),
-        ) else {
-            return Ok(Self::in_place(program));
-        };
-        Ok(Self {
-            program: program.to_owned(),
-            root: root.to_owned(),
-            origin: Origin::read(root, name).map_err(CheckError::Record)?,
-        })
+        let program = linked.unwrap_or_else(|| program.to_owned());
+        let folder = program.parent()?;
+        let name = program.file_name()?.to_str()?.to_owned();
+        let root = folder
+            .file_name()
+            .filter(|bin| *bin == "bin")
+            .and(folder.parent())?
+            .to_owned();
+        Some((program, root, name))
     }
 
     fn in_place(program: &Path) -> Self {
@@ -466,7 +491,12 @@ impl Install {
     /// and wait for it. The operating system releases it when its holder ends, even on a
     /// crash.
     fn lock(&self, messages: &mut impl Write) -> Result<File, CheckError> {
-        let path = self.root.join(LOCK);
+        Self::lock_root(&self.root, messages)
+    }
+
+    /// [`Self::lock`] for the install in `root`.
+    fn lock_root(root: &Path, messages: &mut impl Write) -> Result<File, CheckError> {
+        let path = root.join(LOCK);
         let failed = |error| CheckError::Lock(path.clone(), error);
         let file = OpenOptions::new()
             .create(true)

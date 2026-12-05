@@ -42,20 +42,78 @@ These come first, not last, so each is defined before it's used.
 ## 1. What one `tj review` run does
 
 ```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
 flowchart TB
-    Run([tj review runs]) --> Wait{Waiting for<br>your decision?}
-    Wait -- yes --> Stop[Stop.<br>No reviewer runs]
-    Wait -- no --> New{Anything new<br>pushed?}
-    New -- no --> Again[Set the status again.<br>No reviewer]
-    New -- only main merged in --> Carry[Move the record forward.<br>No reviewer]
-    New -- yes --> Review[The reviewer reads only the new changes,<br>and checks each earlier finding]
-    Review --> Cap{3rd failing round,<br>or no progress?}
-    Cap -- yes --> Hand[Hand over to you,<br>with tick boxes]
-    Cap -- no --> Post[Post the comment<br>and set the status]
+    start(["tj review runs, and<br>applies any ticked boxes"])
+    waiting{"Waiting for your decision?"}
+    stop("Stop. No reviewer runs")
+    new{"Anything new pushed?"}
+    again("Set the status<br>again. No reviewer")
+    carry("Move the record<br>forward. No reviewer")
+    review["The reviewer reads only the<br>new changes, and checks<br>each earlier finding"]
+    cap{"3rd failing round,<br>or no progress?"}
+    hand("Hand over to you,<br>with tick boxes")
+    post("Post the comment<br>and set the status")
+
+    start --> waiting
+    waiting -->|"yes"| stop
+    waiting -->|"no"| new
+    new -->|"no"| again
+    new -->|"only main merged in"| carry
+    new -->|"yes"| review
+    review --> cap
+    cap -->|"yes"| hand
+    cap -->|"no"| post
 ```
 
+<details>
+<summary>Diagram spec</summary>
+
+```toml
+kind = "decision-flow"
+start = { text = "tj review runs, and applies any ticked boxes", then = "waiting" }
+
+[questions.waiting]
+text = "Waiting for your decision?"
+answers = { yes = "stop", no = "new" }
+
+[questions.new]
+text = "Anything new pushed?"
+answers = { no = "again", "only main merged in" = "carry", yes = "review" }
+
+[steps.review]
+text = "The reviewer reads only the new changes, and checks each earlier finding"
+then = "cap"
+
+[questions.cap]
+text = "3rd failing round, or no progress?"
+answers = { yes = "hand", no = "post" }
+
+[outcomes.stop]
+text = "Stop. No reviewer runs"
+
+[outcomes.again]
+text = "Set the status again. No reviewer"
+
+[outcomes.carry]
+text = "Move the record forward. No reviewer"
+
+[outcomes.hand]
+text = "Hand over to you, with tick boxes"
+
+[outcomes.post]
+text = "Post the comment and set the status"
+```
+
+</details>
+
 - **Only one box runs a reviewer.** Everything else is TJ's own bookkeeping, which is quick and free.
-- **Ticks come first.** Before these questions, TJ applies any boxes you ticked: waived and filed findings stop counting.
+- **Ticks come first:** waived and filed findings stop counting before the questions.
 - **The first review** of a pull request has no record yet, so it goes straight to the reviewer and reads the whole pull request.
 
 ---
@@ -437,7 +495,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
-| 5 Dec 2026 | The run's flowchart redrawn as a plain decision flow: questions and outcomes, without the boundary style. Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
+| 5 Dec 2026 | The run's flowchart redrawn as a decision flow with `draw-diagram`, its spec beside it. Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
 | 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 

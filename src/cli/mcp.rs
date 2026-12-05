@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    items::{self, Creation},
+    items::{self, Creation, Description},
     tokio,
 };
 
@@ -205,7 +205,7 @@ impl CreateArguments {
                 .as_deref()
                 .map(Request::parse_id)
                 .transpose()?,
-            description: self.description.unwrap_or_default(),
+            description: Description::text(self.description.unwrap_or_default()),
             fields: self
                 .fields
                 .into_iter()

@@ -165,7 +165,7 @@ pub enum SelectError {
     },
     /// Several destinations and no default.
     #[error(
-        "this project selects several trackers ({}) and no default; choose one with --tracker",
+        "this project selects several trackers ({}) and no default; name one as the tracker",
         .names.join(", ")
     )]
     Ambiguous {

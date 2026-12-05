@@ -159,6 +159,7 @@ impl Session {
     }
 
     /// The groups recorded in its store.
+    #[cfg(unix)]
     fn recorded(&self) -> usize {
         Store::open(&self.folder().join("state"))
             .unwrap()

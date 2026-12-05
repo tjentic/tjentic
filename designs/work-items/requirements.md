@@ -7,6 +7,13 @@
 | Decided | Tommy, 4 Dec 2026: items must be told apart at a glance; the rules hold for any tracker; tracker-specific parts belong in TJ, not prose; a bug linked to the feature or story it affects is normal. Later that day: the shape comes from the project's selection, chosen as `.tjentic/config.toml` chooses the review procedure, and a company plugin's convention can replace dev's; one set of TJ tools serves both clients and every tracker: create, update, view and link. He also said "dev:work-items is the default"; goal 2 departs from that, as the first [open question](#9-open-questions) asks him to confirm. |
 | Design | [design.md](design.md) |
 
+### In 30 seconds
+
+- Every item TJ creates has a type, the sections its type needs and its links, rendered natively in GitHub Issues and Azure Boards.
+- The project's selected convention declares that shape. A company's can replace dev's; a repository with none gets TJ's minimal shape.
+- Agents get one set of TJ tools to create, view, update and link items, the same in Claude and Codex and for every tracker.
+- Proposed level: full.
+
 ---
 
 ## 1. The problem

@@ -120,17 +120,10 @@ mod imp {
             Pid::from_raw(i32::try_from(self.group.leader()).unwrap_or(i32::MAX))
         }
 
-        /// Collect its leader if it is this process's child and has exited, so the group can
-        /// empty.
-        fn collect(&mut self) {
-            if let Some(child) = &mut self.child {
-                let _ = child.try_collect();
-            }
-        }
-
-        /// What the process table says of the group now. A leader that is this process's own
-        /// child, not yet collected, leads it: no other process can hold its ID meanwhile,
-        /// whatever start time the table reads, as after a clock step.
+        /// What the process table says of the group now, once its leader, if it is this
+        /// process's child and has exited, is collected so the group can empty. A leader that is
+        /// this process's own running child leads it: no other process can hold its ID
+        /// meanwhile, whatever start time the table reads, as after a clock step.
         fn standing(
             &mut self,
             table: &Table,

@@ -1,5 +1,7 @@
 # TJentic migration plan
 
+Every failure hit with agents, and the TJ feature that prevents each: [incidents](INCIDENTS.md).
+
 ## Current checkpoint
 
 **3 December 2026: reviewed before ready, and no compatibility.**

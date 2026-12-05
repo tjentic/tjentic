@@ -68,7 +68,7 @@ Each commit the pull request adds to the base branch's tip must only move pins:
 - **A manifest's** parsed JSON, with its pins put back, also equals its parent's. A comment beside a pin, such as `# v1.2`, must not change.
 - **A merge** counts as no change when one parent is on the base branch and `git merge-tree --write-tree` of its parents exits 0 with the merge's own tree.
 
-TJ fetches the base's tip and the head by ID into a new bare repository, from the address the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) uses. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs.
+TJ fetches the base's tip and the head by ID into a new bare repository, from the address the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) uses. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs. Every git command after the fetch runs isolated as the review gate's are, with no global, system or environment config, attributes or merge drivers.
 
 ### 2.3 On main, forward and agreed
 
@@ -131,7 +131,7 @@ jobs:
 
 - **Merging at once:** once its pin job works, each repository's own Renovate config sets `platformAutomerge` for the pin group, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, and its ruleset requires its CI checks, since auto-merge waits for no other.
 - **No exemption:** each ruleset loses its Renovate bypass, which skipped every rule, not only `review`. A repository that requires a linked item gives Renovate's pull requests one: its `renovate.json` sets `prBodyNotes` to `Refs #N`, a standing issue for updates.
-- **The check that keeps it:** "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`. It reads the latest merge by `merged_at`.
+- **The check that keeps it:** from step 5, "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`. It reads the latest merge by `merged_at`.
 
 ---
 
@@ -196,7 +196,7 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 | 4 | Remove a repository's bypass once a pin pull request there has `review` set by the pin job and meets every other rule without the bypass: each required check green and no approval needed. A repository that pins no publisher shows the other rules with any Renovate pull request. Where the job can't work, that repository keeps its bypass and step 5 waits for it. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
 | 5 | Once each repository's latest merge carries `review`, the rulesets check refuses any bypass |
 
-Rollback: the script restores step 4's named save; each repository's `platformAutomerge` is removed and auto-merge turned off on its open pin pull requests; the rulesets check and each workflow are reverted. A pass already posted stands.
+Rollback: the script restores step 4's named save; each repository's `pin-publishers` and `platformAutomerge` are removed and auto-merge turned off on its open pin pull requests; the rulesets check and each workflow are reverted. A pass already posted stands.
 
 ---
 

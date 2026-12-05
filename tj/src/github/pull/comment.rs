@@ -463,14 +463,13 @@ impl<'a> Comment<'a> {
                         let advice = tracked
                             .recommendation()
                             .filter(|_| !verdict.fixed())
-                            .map(|recommendation| {
+                            .map_or_else(String::new, |recommendation| {
                                 format!(
                                     " Recommend: {}, {}",
                                     recommendation.action(),
                                     recommendation.reason()
                                 )
-                            })
-                            .unwrap_or_default();
+                            });
                         format!("{said}: {}{advice}", verdict.evidence())
                     },
                 );

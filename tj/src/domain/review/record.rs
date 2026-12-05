@@ -356,8 +356,7 @@ impl Tracked {
     fn raised(id: FindingId, finding: &Finding, checkout: &[String]) -> Self {
         let convention = finding
             .convention()
-            .map(|convention| format!(" · {convention}"))
-            .unwrap_or_default();
+            .map_or_else(String::new, |convention| format!(" · {convention}"));
         Self {
             id,
             wording: Wording {

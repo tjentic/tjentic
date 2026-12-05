@@ -549,17 +549,15 @@ impl<R: Requests> Filing<'_, R> {
         };
         let recommendation = tracked
             .recommendation()
-            .map(|recommendation| {
+            .map_or_else(String::new, |recommendation| {
                 format!(
                     "- Recommendation: {}, {}\n",
                     recommendation.action(),
                     shown(recommendation.reason())
                 )
-            })
-            .unwrap_or_default();
+            });
         let earlier = earlier
-            .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
-            .unwrap_or_default();
+            .map_or_else(String::new, |earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
         let why = if tracked.effect().in_change() {
             format!(
                 "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \

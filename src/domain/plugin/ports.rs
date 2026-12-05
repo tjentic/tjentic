@@ -19,12 +19,21 @@ pub struct Reading {
     pub stale: Option<String>,
 }
 
-/// The marketplace couldn't be read, and none was read before.
+/// No marketplace TJ can use: none could be read and none was read before, the one GitHub gave
+/// is refused, or the store can't keep it.
 #[derive(Debug, Error)]
 pub enum PinsError {
     /// Neither GitHub nor the store gave a marketplace.
     #[error("cannot read the tjentic marketplace, and TJ has never read it")]
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
+    /// GitHub gave a manifest TJ refuses, such as one naming a source outside GitHub. The last
+    /// read isn't used instead, so a refused pin is never passed over in silence.
+    #[error("TJ refuses the tjentic marketplace's manifest")]
+    Refused(#[source] Box<dyn Error + Send + Sync>),
+    /// TJ's store couldn't read or keep the marketplace. The last read isn't used instead, so
+    /// pins GitHub has moved are never passed over in silence.
+    #[error("cannot keep the tjentic marketplace in TJ's store")]
+    Store(#[source] Box<dyn Error + Send + Sync>),
 }
 
 /// The marketplace's pins: its default branch's commit, or the one last read.

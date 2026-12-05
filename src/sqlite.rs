@@ -494,6 +494,24 @@ pub enum SaveOutcome {
 /// The store's file in a TJ state folder.
 struct StoreFile(PathBuf);
 
+/// The store's lock, held shared without a connection. While it lives no build resets the
+/// store, so the rows that vouch for a session's plugin copies and its holds stay.
+#[derive(Debug)]
+pub struct Lease {
+    _lock: fs::File,
+}
+
+impl Lease {
+    /// Hold the lock of the store in the state folder `state` shared, waiting while another
+    /// process builds or resets the store.
+    pub fn take(state: &Path) -> std::io::Result<Self> {
+        state.create_private()?;
+        let lock = StoreFile::new(state).lock()?;
+        lock.lock_shared()?;
+        Ok(Self { _lock: lock })
+    }
+}
+
 impl StoreFile {
     fn new(state: &Path) -> Self {
         Self(state.join(FILE_NAME))

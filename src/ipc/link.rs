@@ -40,6 +40,7 @@ use crate::{
     },
     folders::PathExt as _,
     revisions::copies::Archives,
+    sqlite::Lease,
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -461,18 +462,26 @@ impl Link {
 
 /// The plugin copies, as a session reaches them: through its state folder's runtime, the only
 /// process that writes them.
+///
+/// It holds the store's lock shared for as long as it lives, so no newer build resets the
+/// store, forgetting the holds that keep these copies, while the session uses them. A launcher
+/// keeps it until its client exits.
 pub struct Copies {
     connector: Connector,
     archives: Archives,
+    _lease: Lease,
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`.
-    pub fn new(connector: Connector, archives: Archives) -> Self {
-        Self {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`, once no other
+    /// process is building or resetting the store.
+    pub fn new(connector: Connector, archives: Archives) -> io::Result<Self> {
+        let lease = Lease::take(&connector.folder)?;
+        Ok(Self {
             connector,
             archives,
-        }
+            _lease: lease,
+        })
     }
 
     /// A new link to the runtime, starting one when none answers.

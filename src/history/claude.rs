@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Conversation, Query};
 use crate::domain::{
-    owner::Host,
+    client::Client,
     session::{
         Handle,
         ports::{ProcessTableError, Processes},
@@ -271,7 +271,7 @@ impl Profile {
             return Ok(None);
         }
         Ok(Some(Conversation::new(
-            Handle::new(Host::Claude, id),
+            Handle::new(Client::Claude, id),
             cwd,
             title,
             path.modified_at()?,

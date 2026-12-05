@@ -42,6 +42,22 @@ impl Client {
             })
     }
 
+    /// The client's name, as settings, the store and TJ's output spell it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The product's name, as people know it.
+    pub fn product(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
     /// What a lane gets on this client when no setting overrides it.
     pub(crate) fn default_setting(self, lane: Lane) -> Setting {
         let (family, effort) = match (self, lane) {
@@ -170,6 +186,13 @@ mod tests {
     fn every_client_parses_from_its_name() {
         for &client in Client::VARIANTS {
             assert_eq!(Client::parse(&client.to_string()), Ok(client));
+        }
+    }
+
+    #[test]
+    fn every_clients_name_is_the_one_it_parses_from() {
+        for &client in Client::VARIANTS {
+            assert_eq!(Client::parse(client.as_str()), Ok(client));
         }
     }
 

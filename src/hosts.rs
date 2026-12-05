@@ -1,7 +1,7 @@
 use std::error::Error;
 use tj::domain::{
+    client::Client,
     delivery::{Notice, Submission},
-    owner::Host,
 };
 
 pub(crate) mod claude {
@@ -12,7 +12,7 @@ pub(crate) mod codex {
 }
 
 pub(crate) trait Transport {
-    const HOST: Host;
+    const HOST: Client;
     type PreflightError: Error + Send + Sync + 'static;
     type SendError: Error + Send + Sync + 'static;
 

@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod azure;
 #[cfg(test)]
+mod commands;
+#[cfg(test)]
 mod conventions;
 #[cfg(test)]
 mod dispatch;
@@ -34,27 +36,46 @@ mod waits;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tj::domain::session::Caller;
 use url::Url;
 
 /// Ends, when a test ends however it ends, every runtime it started under `root`: they are
-/// detached, so nothing else would.
+/// detached, so nothing else would. A runtime runs as `tj runtime` in its state folder, so it is
+/// found by its folder as well as by a command line naming `root`.
 struct Reaper<'a>(&'a Path);
 
 impl Drop for Reaper<'_> {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
-        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
-        // names the folder too.
-        #[cfg(windows)]
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command"])
-            .arg(format!(
-                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
-                self.0.display()
-            ))
-            .status();
+        let Ok(mut system) = System::new() else {
+            return;
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always),
+        );
+        let root = self.0.to_string_lossy();
+        let own = sysinfo::get_current_pid().ok();
+        for (pid, process) in system.processes() {
+            let under = process
+                .cwd()
+                .is_some_and(|folder| folder.starts_with(self.0));
+            let naming = process
+                .cmd()
+                .iter()
+                .any(|argument| argument.to_string_lossy().contains(&*root));
+            if Some(*pid) != own && (under || naming) {
+                process.kill();
+            }
+        }
     }
 }
 
@@ -64,6 +85,61 @@ const ISSUE: &str = "https://github.com/paper/widget/issues/7";
 const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
+fn tj(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, root);
+    command
+}
+
+/// Point TJ's folders and both clients' profiles at folders under `root`, and remove every
+/// client's markers, so `command` runs as from a plain shell and never touches the developer's
+/// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
+/// `root/claude` and Codex's `root/codex`.
+fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
+    for marker in Caller::MARKERS {
+        command.env_remove(marker);
+    }
+    command
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("LOCALAPPDATA", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("CODEX_HOME", root.join("codex"))
+}
+
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+/// its other folders under that.
+fn tj_at(state: &Path) -> Command {
+    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    let mut command = tj(state);
+    command
+        .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
+        .env("LOCALAPPDATA", state.parent().expect("a parent folder"));
+    command
+}
+
+/// TJ's state folder under a scratch `root`.
+fn state(root: &Path) -> PathBuf {
+    root.join("state").join("tjentic")
+}
+
+/// TJ's settings folder under a scratch `root`.
+fn settings(root: &Path) -> PathBuf {
+    root.join("config").join("tjentic")
+}
+
+/// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
+fn cache(root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        state(root).join("cache")
+    } else {
+        root.join("cache").join("tjentic")
+    }
+}
 
 /// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
 fn tokio() -> tokio::runtime::Runtime {

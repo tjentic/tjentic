@@ -7,26 +7,108 @@ use std::{
 };
 
 use easy_ext::ext;
+use strum::Display;
+use thiserror::Error;
 
-/// TJ's state folder: `$XDG_STATE_HOME/tjentic`, or `~/.local/state/tjentic` when that is unset,
-/// and `%LOCALAPPDATA%\tjentic` on Windows. `None` when no absolute home folder is known.
-#[must_use]
-pub fn state() -> Option<PathBuf> {
-    Environment::current().state()
+/// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
+/// resolves them once, from the variables a scratch profile sets, so no command takes a folder
+/// as a flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    state: Option<PathBuf>,
+    config: Option<PathBuf>,
+    cache: Option<PathBuf>,
+    claude: Option<PathBuf>,
+    codex: Option<PathBuf>,
 }
 
-/// TJ's configuration folder: `$XDG_CONFIG_HOME/tjentic`, or `~/.config/tjentic` when that is
-/// unset, and `%APPDATA%\tjentic` on Windows. `None` when no absolute home folder is known.
-#[must_use]
-pub fn config() -> Option<PathBuf> {
-    Environment::current().config()
+/// One of the folders [`Folders`] resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+pub enum Folder {
+    /// TJ's state folder, holding its store.
+    #[strum(to_string = "TJ's state folder")]
+    State,
+    /// TJ's settings folder.
+    #[strum(to_string = "TJ's settings folder")]
+    Config,
+    /// TJ's cache folder.
+    #[strum(to_string = "TJ's cache folder")]
+    Cache,
+    /// Claude Code's profile.
+    #[strum(to_string = "Claude Code's profile folder")]
+    Claude,
+    /// Codex's profile.
+    #[strum(to_string = "Codex's profile folder")]
+    Codex,
 }
 
-/// Claude Code's profile: `$CLAUDE_CONFIG_DIR`, or `~/.claude`. `None` when no absolute home
-/// folder is known.
-#[must_use]
-pub fn claude() -> Option<PathBuf> {
-    Environment::current().claude()
+/// No variable names the folder as an absolute one, and no absolute home folder is known.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "{folder} isn't known: set {variable} to an absolute folder, or leave it unset with an \
+     absolute HOME"
+)]
+pub struct UnknownError {
+    folder: Folder,
+    variable: &'static str,
+}
+
+impl Folders {
+    /// The folders this process's environment names.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        Environment::current().folders()
+    }
+
+    /// TJ's state folder: `$XDG_STATE_HOME/tjentic`, or `~/.local/state/tjentic` when that is
+    /// unset, and `%LOCALAPPDATA%\tjentic` on Windows.
+    pub fn state(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.state.as_deref(), Folder::State)
+    }
+
+    /// TJ's settings folder: `$XDG_CONFIG_HOME/tjentic`, or `~/.config/tjentic` when that is
+    /// unset, and `%APPDATA%\tjentic` on Windows.
+    pub fn config(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.config.as_deref(), Folder::Config)
+    }
+
+    /// TJ's cache folder: `$XDG_CACHE_HOME/tjentic`, or `~/.cache/tjentic` when that is unset,
+    /// and `%LOCALAPPDATA%\tjentic\cache` on Windows.
+    pub fn cache(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.cache.as_deref(), Folder::Cache)
+    }
+
+    /// Claude Code's profile: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+    pub fn claude(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.claude.as_deref(), Folder::Claude)
+    }
+
+    /// Codex's profile: `$CODEX_HOME`, or `~/.codex`.
+    pub fn codex(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.codex.as_deref(), Folder::Codex)
+    }
+
+    fn known(folder: Option<&Path>, which: Folder) -> Result<&Path, UnknownError> {
+        folder.ok_or(UnknownError {
+            folder: which,
+            variable: which.variable(),
+        })
+    }
+}
+
+impl Folder {
+    /// The variable that names this folder, or its parent, on this platform.
+    fn variable(self) -> &'static str {
+        match (self, cfg!(windows)) {
+            (Self::State | Self::Cache, true) => "LOCALAPPDATA",
+            (Self::Config, true) => "APPDATA",
+            (Self::State, false) => "XDG_STATE_HOME",
+            (Self::Config, false) => "XDG_CONFIG_HOME",
+            (Self::Cache, false) => "XDG_CACHE_HOME",
+            (Self::Claude, _) => "CLAUDE_CONFIG_DIR",
+            (Self::Codex, _) => "CODEX_HOME",
+        }
+    }
 }
 
 /// What decides the folders: the platform, the environment's variables and the home folder.
@@ -48,10 +130,19 @@ impl Environment<fn(&str) -> Option<OsString>> {
 }
 
 impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
+    fn folders(&self) -> Folders {
+        Folders {
+            state: self.state(),
+            config: self.config(),
+            cache: self.cache(),
+            claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
+            codex: self.profile("CODEX_HOME", ".codex"),
+        }
+    }
+
     fn state(&self) -> Option<PathBuf> {
         let base = if self.windows {
-            self.folder("LOCALAPPDATA")
-                .or_else(|| Some(self.home()?.join("AppData").join("Local")))
+            self.local()
         } else {
             self.folder("XDG_STATE_HOME")
                 .or_else(|| Some(self.home()?.join(".local").join("state")))
@@ -70,18 +161,37 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
         Some(base?.join("tjentic"))
     }
 
-    /// Claude Code takes `CLAUDE_CONFIG_DIR` as given, so a relative one is resolved against
-    /// the current folder and a leading `~/` against the home folder, as a shell would.
-    fn claude(&self) -> Option<PathBuf> {
-        match (self.variable)("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
+    fn cache(&self) -> Option<PathBuf> {
+        if self.windows {
+            Some(self.local()?.join("tjentic").join("cache"))
+        } else {
+            let base = self
+                .folder("XDG_CACHE_HOME")
+                .or_else(|| Some(self.home()?.join(".cache")))?;
+            Some(base.join("tjentic"))
+        }
+    }
+
+    /// `%LOCALAPPDATA%`, or its usual place under the home folder.
+    fn local(&self) -> Option<PathBuf> {
+        self.folder("LOCALAPPDATA")
+            .or_else(|| Some(self.home()?.join("AppData").join("Local")))
+    }
+
+    /// A client's profile: the folder `variable` names, or `default` under the home folder. A
+    /// leading `~/` is the home folder, as a shell would expand it. A relative one names none:
+    /// the client resolved it against the folder it started in, which TJ can't know, and two
+    /// commands run from different folders would each find another profile.
+    fn profile(&self, variable: &str, default: &str) -> Option<PathBuf> {
+        match (self.variable)(variable).filter(|value| !value.is_empty()) {
             Some(value) => {
                 let value = PathBuf::from(value);
                 match value.strip_prefix("~") {
                     Ok(rest) => Some(self.home()?.join(rest)),
-                    Err(_) => std::path::absolute(&value).ok(),
+                    Err(_) => Some(value).filter(|path| path.is_absolute()),
                 }
             }
-            None => Some(self.home()?.join(".claude")),
+            None => Some(self.home()?.join(default)),
         }
     }
 
@@ -139,6 +249,10 @@ mod tests {
         }
     }
 
+    fn path(text: &str) -> &Path {
+        Path::new(text)
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_folders_follow_xdg_and_fall_back_to_the_home_folder() {
@@ -147,42 +261,77 @@ mod tests {
             &[
                 ("XDG_STATE_HOME", "/state"),
                 ("XDG_CONFIG_HOME", "/config"),
+                ("XDG_CACHE_HOME", "/cache"),
                 ("CLAUDE_CONFIG_DIR", "/claude"),
+                ("CODEX_HOME", "/codex"),
             ],
             "/home/me",
-        );
-        assert_eq!(set.state(), Some(PathBuf::from("/state/tjentic")));
-        assert_eq!(set.config(), Some(PathBuf::from("/config/tjentic")));
-        assert_eq!(set.claude(), Some(PathBuf::from("/claude")));
+        )
+        .folders();
+        assert_eq!(set.state(), Ok(path("/state/tjentic")));
+        assert_eq!(set.config(), Ok(path("/config/tjentic")));
+        assert_eq!(set.cache(), Ok(path("/cache/tjentic")));
+        assert_eq!(set.claude(), Ok(path("/claude")));
+        assert_eq!(set.codex(), Ok(path("/codex")));
         // Relative or empty variables count as unset.
         let unset = environment(
             false,
-            &[("XDG_STATE_HOME", "state"), ("XDG_CONFIG_HOME", "")],
+            &[
+                ("XDG_STATE_HOME", "state"),
+                ("XDG_CONFIG_HOME", ""),
+                ("XDG_CACHE_HOME", "cache"),
+                ("CODEX_HOME", ""),
+            ],
             "/home/me",
-        );
-        assert_eq!(
-            unset.state(),
-            Some(PathBuf::from("/home/me/.local/state/tjentic"))
-        );
-        assert_eq!(
-            unset.config(),
-            Some(PathBuf::from("/home/me/.config/tjentic"))
-        );
-        assert_eq!(unset.claude(), Some(PathBuf::from("/home/me/.claude")));
+        )
+        .folders();
+        assert_eq!(unset.state(), Ok(path("/home/me/.local/state/tjentic")));
+        assert_eq!(unset.config(), Ok(path("/home/me/.config/tjentic")));
+        assert_eq!(unset.cache(), Ok(path("/home/me/.cache/tjentic")));
+        assert_eq!(unset.claude(), Ok(path("/home/me/.claude")));
+        assert_eq!(unset.codex(), Ok(path("/home/me/.codex")));
         let tilde = environment(
             false,
-            &[("CLAUDE_CONFIG_DIR", "~/profiles/work")],
+            &[
+                ("CLAUDE_CONFIG_DIR", "~/profiles/work"),
+                ("CODEX_HOME", "~/profiles/codex"),
+            ],
             "/home/me",
-        );
-        assert_eq!(
-            tilde.claude(),
-            Some(PathBuf::from("/home/me/profiles/work"))
-        );
-        let relative = environment(false, &[("CLAUDE_CONFIG_DIR", "work")], "/home/me");
-        assert_eq!(
-            relative.claude(),
-            Some(env::current_dir().unwrap().join("work"))
-        );
+        )
+        .folders();
+        assert_eq!(tilde.claude(), Ok(path("/home/me/profiles/work")));
+        assert_eq!(tilde.codex(), Ok(path("/home/me/profiles/codex")));
+    }
+
+    #[test]
+    fn a_relative_profile_gives_no_profile_and_names_its_variable() {
+        let relative = environment(
+            cfg!(windows),
+            &[("CLAUDE_CONFIG_DIR", "work"), ("CODEX_HOME", "./codex")],
+            if cfg!(windows) {
+                r"C:\Users\me"
+            } else {
+                "/home/me"
+            },
+        )
+        .folders();
+        for (found, variable) in [
+            (relative.claude(), "CLAUDE_CONFIG_DIR"),
+            (relative.codex(), "CODEX_HOME"),
+        ] {
+            assert_eq!(
+                found.unwrap_err().to_string(),
+                format!(
+                    "{}'s profile folder isn't known: set {variable} to an absolute folder, or \
+                     leave it unset with an absolute HOME",
+                    if variable == "CODEX_HOME" {
+                        "Codex"
+                    } else {
+                        "Claude Code"
+                    }
+                )
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -192,26 +341,48 @@ mod tests {
             true,
             &[("LOCALAPPDATA", r"C:\Local"), ("APPDATA", r"C:\Roaming")],
             r"C:\Users\me",
-        );
-        assert_eq!(set.state(), Some(PathBuf::from(r"C:\Local\tjentic")));
-        assert_eq!(set.config(), Some(PathBuf::from(r"C:\Roaming\tjentic")));
-        let unset = environment(true, &[], r"C:\Users\me");
+        )
+        .folders();
+        assert_eq!(set.state(), Ok(path(r"C:\Local\tjentic")));
+        assert_eq!(set.config(), Ok(path(r"C:\Roaming\tjentic")));
+        assert_eq!(set.cache(), Ok(path(r"C:\Local\tjentic\cache")));
+        assert_eq!(set.codex(), Ok(path(r"C:\Users\me\.codex")));
+        let unset = environment(true, &[], r"C:\Users\me").folders();
         assert_eq!(
             unset.state(),
-            Some(PathBuf::from(r"C:\Users\me\AppData\Local\tjentic"))
+            Ok(path(r"C:\Users\me\AppData\Local\tjentic"))
         );
         assert_eq!(
             unset.config(),
-            Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\tjentic"))
+            Ok(path(r"C:\Users\me\AppData\Roaming\tjentic"))
+        );
+        assert_eq!(
+            unset.cache(),
+            Ok(path(r"C:\Users\me\AppData\Local\tjentic\cache"))
         );
     }
 
     #[test]
-    fn a_relative_home_folder_gives_no_folder() {
-        let relative = environment(cfg!(windows), &[], "project");
-        assert_eq!(relative.state(), None);
-        assert_eq!(relative.config(), None);
-        assert_eq!(relative.claude(), None);
+    fn a_relative_home_folder_gives_no_folder_and_names_the_variable_that_would() {
+        let relative = environment(cfg!(windows), &[], "project").folders();
+        for (found, folder) in [
+            (relative.state(), Folder::State),
+            (relative.config(), Folder::Config),
+            (relative.cache(), Folder::Cache),
+            (relative.claude(), Folder::Claude),
+            (relative.codex(), Folder::Codex),
+        ] {
+            let error = found.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{folder} isn't known: set {} to an absolute folder, or leave it unset with \
+                     an absolute HOME",
+                    folder.variable()
+                )
+            );
+        }
     }
 
     #[cfg(unix)]

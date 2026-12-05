@@ -188,7 +188,7 @@ What each state looks like, and what you do:
 | New commits after the last reviewed commit | Only what the author changed since, with the whole pull request for context |
 | The author merged the base branch in | The same: the base branch's changes drop out |
 | A rebase, or the last reviewed commit can't be fetched | The whole pull request again |
-| A retarget to another base branch | The whole pull request again |
+| A retarget to another base branch, even with nothing pushed | The whole pull request again |
 | A merge of the base that needed conflicts resolved | The whole pull request again |
 | Nothing new | Nothing: no reviewer runs |
 
@@ -226,7 +226,7 @@ What each state looks like, and what you do:
 | A round fixed none of the blockers it started with, and found a new one | Hand over early |
 | Waiting, and a push arrives | Status `failure`, waiting for a decision. No reviewer |
 | Some boxes ticked, others not | The next comment has fresh boxes for what's left |
-| "Allow another round" ticked | The cap grows by one, so one more failing round runs |
+| "Allow another round" ticked | Exactly one more failing round runs, whether the handover came at the cap or early |
 | A round after the cap that still fails | Hand over again |
 
 - **The cap** is 3. It becomes a setting in the `[review]` table at the Rust-only switch, when every repository's settings change once, as the [Rust-only design's settings rule (R10)](../rust-only/design.md) decides.
@@ -358,7 +358,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
-- `failing` counts failing rounds and never resets. The cap is `cap` plus `extra`, which "Allow another round" raises by one.
+- `failing` counts failing rounds and never resets. The limit is `cap` plus `extra`. "Allow another round" sets it to the failing count at the tick plus one, so exactly one more failing round runs.
 - `in_change` says the finding is about code the pull request changed. Only those are tracked.
 - `label` is shown, never read, so step 2 can hand "what blocks" to the review skill without changing the record.
 - Every `-` in its strings is written as the JSON escape `\u002d`, so nothing in it can end the hidden block.
@@ -423,7 +423,7 @@ stateDiagram-v2
 | Ports | `Forge` gains `record` and `newer`. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one tracked finding with a marker from the pull request, its ID and its comment |
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
 | Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RecordError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
-| Crates compared | The record uses `serde_json`, already a dependency. For the hunks, `unidiff` and `patch` parse whole diffs; TJ reads only the `@@` lines of one path at a time, so a line parser of about 30 lines is enough |
+| Crates compared | The record uses `serde_json`, already a dependency. For the hunks: `unidiff` 0.4.1 (released 18 Jul 2026, 11 dependents) and `patch` 0.7.0 (last released 28 Dec 2022, 18 dependents) each parse whole diffs, read on crates.io 5 Dec 2026. TJ reads only the `@@` headers of one path at a time, so a line parser of about 30 lines is enough, and `patch` is unmaintained |
 | Tests | Unit tests beside the record's module; integration tests in `tj/tests/it/review.rs`, as [the tests](#7-tests) say |
 | Storage, panics, toolchain | Unchanged. The lock is a file in TJ's state, beside the filing lock |
 
@@ -462,12 +462,12 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 
 | Date | Change |
 | --- | --- |
-| 4 Dec 2026 | Proposed. Two independent L1 reviews; every finding fixed (listed in [#374](https://github.com/tjentic/tjentic/pull/374)). Rewritten for readability, and renamed from `rounds.md` |
+| 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
 | 5 Dec 2026 | From the build: `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
-| 5 Dec 2026 | From a third independent L1 review: boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
+| 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
-- **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026 by the reviewer.
+- **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.
 - **Not verified:** the open questions above.
 - Code read at `main` `7ca816c`, 4 Dec 2026.
 

@@ -45,6 +45,8 @@ cargo test --locked --all-features
 check-rust-standards --root .
 ```
 
+The native cases in `tests/it/native` need Claude Code and Codex at the versions `clients.toml` pins, so `cargo test` skips them and CI's native jobs run them. To run them locally, install those versions with `npm` in a scratch folder and put its `node_modules/.bin` first on `PATH` for `cargo test --locked --test it -- --ignored native::`. Each case makes its own scratch profiles.
+
 CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins. A change to the store's baseline under `migrations/` regenerates `src/sqlite/schema.rs`, as `diesel.toml` says, and CI fails when it is stale.
 
 Verify the installed entry point when a change affects a provider or a user’s terminal.

@@ -17,6 +17,9 @@ name: Require item
 # that are private elsewhere, aren't recognised. This check doesn't validate the pull request's
 # own tracker.toml, and nothing in CI does yet.
 #
+# The runner's yq reads the TOML, and CI's item check cases run the `linked` step on the fixtures
+# in `.github/tests/require-item`.
+#
 # The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
 # the caller's own run.
 on:
@@ -37,6 +40,7 @@ jobs:
     steps:
       # Reads everything through the API at run time, so a re-run sees the latest description.
       - name: Check that the pull request links an issue when the project requires one
+        id: linked
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -64,38 +68,45 @@ jobs:
             text=""
           }
 
-          # `items` from config.toml text: "optional" when missing, "invalid" when unreadable.
-          items() {
-            python3 -c '
-          import sys, tomllib
-          try:
-              value = tomllib.loads(sys.stdin.buffer.read().decode("utf-8-sig")).get("items", "optional")
-          except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-              value = None
-          print(value if value in ("required", "optional") else "invalid")'
+          # TOML text from standard input as JSON, after any byte-order mark. Fails, saying why on
+          # standard error, when the text isn't valid UTF-8 or TOML.
+          toml() {
+            local file="$RUNNER_TEMP/settings.toml"
+            cat > "$file"
+            if ! iconv -f UTF-8 -t UTF-8 "$file" > /dev/null 2>&1; then
+              echo "it is not valid UTF-8" >&2
+              return 1
+            fi
+            sed -i '1s/^\xEF\xBB\xBF//' "$file"
+            if ! yq --input-format toml --output-format json '. // {}' "$file" 2> "$RUNNER_TEMP/yq-error"; then
+              echo "it is not valid TOML ($(paste -sd ' ' "$RUNNER_TEMP/yq-error"))" >&2
+              return 1
+            fi
           }
 
-          # Each repository that tracker.toml text selects for GitHub issues, in lower case. Exits
-          # nonzero, saying why on standard error, when the text can't be read.
+          # `items` from config.toml text: "optional" when missing, "invalid" when unreadable.
+          items() {
+            local json
+            json=$(toml 2> /dev/null) || { echo invalid; return; }
+            jq -r 'if has("items") | not then "optional"
+              elif .items == "required" or .items == "optional" then .items
+              else "invalid" end' <<<"$json"
+          }
+
+          # Each repository that tracker.toml text selects for GitHub issues, in lower case. Fails,
+          # saying why on standard error, when the text can't be read.
           trackers() {
-            python3 -c '
-          import re, sys, tomllib
-          try:
-              trackers = tomllib.loads(sys.stdin.buffer.read().decode("utf-8-sig")).get("trackers", {})
-          except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-              sys.exit(f"it is not valid UTF-8 TOML ({error})")
-          if not isinstance(trackers, dict):
-              sys.exit("its trackers value is not a table")
-          part = re.compile(r"[A-Za-z0-9._-]+")
-          selected = []
-          for tracker in trackers.values():
-              if not isinstance(tracker, dict) or tracker.get("provider") != "github":
-                  continue
-              repository = tracker.get("repository")
-              parts = repository.split("/") if isinstance(repository, str) else []
-              if len(parts) == 2 and all(part.fullmatch(p) and p not in (".", "..") for p in parts):
-                  selected.append(repository.lower())
-          print("\n".join(selected))'
+            local json
+            json=$(toml) || return 1
+            if [ "$(jq -r 'if has("trackers") then .trackers | type else "object" end' <<<"$json")" != object ]; then
+              echo "its trackers value is not a table" >&2
+              return 1
+            fi
+            jq -r '.trackers // {} | .[]
+              | select(type == "object" and .provider == "github" and (.repository | type) == "string")
+              | .repository | split("/")
+              | select(length == 2 and all(test("^[A-Za-z0-9._-]+$") and . != "." and . != ".."))
+              | join("/") | ascii_downcase' <<<"$json"
           }
 
           read_file .tjentic/config.toml "$base"
@@ -130,21 +141,15 @@ jobs:
 
           # GitHub renders each real reference as a link that says whether it is an issue or a
           # pull request; code, comments and anchors are not rendered as links. A markdown link
-          # with its own text has no `data-url`, only `href`.
+          # with its own text has no `data-url`, only `href`. GitHub quotes every attribute and
+          # escapes `>` inside one, so a tag ends at the first `>`.
           linked=$(gh api "repos/$REPOSITORY/issues/$NUMBER" \
             -H "Accept: application/vnd.github.full+json" --jq '.body_html // ""' \
-            | python3 -c '
-          import sys
-          from html.parser import HTMLParser
-
-          class Issues(HTMLParser):
-              def handle_starttag(self, tag, attrs):
-                  link = dict(attrs)
-                  if tag == "a" and link.get("data-hovercard-type") == "issue":
-                      url = link.get("data-url") or link.get("href") or ""
-                      print(url.split("#")[0].split("?")[0])
-
-          Issues().feed(sys.stdin.read())')
+            | tr '\n' ' ' \
+            | { grep -oE '<a [^>]*>' || true; } \
+            | { grep -E ' data-hovercard-type="issue"[ />]' || true; } \
+            | sed -nE 's/^.* data-url="([^"]*)".*$/\1/p; t; s/^.* href="([^"]*)".*$/\1/p' \
+            | sed -E 's/[#?].*$//')
           for url in $linked; do
             issue_repository=$(sed -E 's|^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$|\1|' <<<"$url")
             if grep -qxF "${issue_repository,,}" <<<"$accepted"; then

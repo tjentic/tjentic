@@ -1,11 +1,11 @@
-//! Native item creation: an item created from inside a client's session. Until TJ's tools reach
-//! a session through `tj mcp`, the case proves the harness's scripted tool call: the model asks
-//! the client's own shell tool to run `tj item create`, the item is created once in a stand-in
-//! GitHub, and the same request again returns the recorded item.
+//! Native item creation: TJ's tools called from inside a client's session, served by `tj mcp`.
+//! `create_item` creates an item once in a stand-in GitHub, and the same request again returns
+//! the recorded item. `watch_pull_request` records a wait for the session that called it, as its
+//! client names it.
 
 use std::{env, fs, path::Path, process::Command};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{client::Client, model::Model, profile::Profile};
 
@@ -28,7 +28,7 @@ fn gh(bin: &Path) {
     assert!(status.success(), "compile the gh stand-in");
 }
 
-/// The item record `tj item create` printed, in the text the client's shell tool returned.
+/// The item record `create_item` returned.
 fn record(output: &str) -> Value {
     output
         .lines()
@@ -37,24 +37,25 @@ fn record(output: &str) -> Value {
         .unwrap_or_else(|| panic!("no item record in the tool's output:\n{output}"))
 }
 
-fn creates_an_item_once_through_the_clients_shell(client: Client) {
+fn creates_an_item_once_through_tjs_tool(client: Client) {
     let model = Model::start();
     let profile = Profile::new(&model);
     gh(&profile.bin());
     let project = profile.project("project", &[(".tjentic/tracker.toml", SELECTION)]);
     let request = "019a0000-0000-7000-8000-00000000c0de";
-    let line = format!(
-        "tj item create --tracker issues --request-id {request} --title {}-native-item",
-        client.name()
-    );
+    let arguments = json!({
+        "tracker": "issues",
+        "request_id": request,
+        "title": format!("{}-native-item", client.name()),
+    });
 
     let mut outcomes = Vec::new();
     for _ in 0..2 {
-        let call = model.run_shell(&line);
-        client.print(&profile, &project, "Create the fixture's item.");
+        let call = model.call_tj("create_item", arguments.clone());
+        client.print_with_tools(&profile, &project, "Create the fixture's item.");
         let output = model
             .output(&call)
-            .unwrap_or_else(|| panic!("{client:?} returned no result for {line}"));
+            .unwrap_or_else(|| panic!("{client:?} returned no result for create_item"));
         let item = record(&output);
         assert_eq!(item["ref"], "github:github.com/paper/widget:1", "{item:#}");
         assert_eq!(item["request"], request, "{item:#}");
@@ -72,12 +73,85 @@ fn creates_an_item_once_through_the_clients_shell(client: Client) {
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn a_claude_session_creates_an_item_once_through_tj_item_create() {
-    creates_an_item_once_through_the_clients_shell(Client::Claude);
+fn a_claude_session_creates_an_item_once_through_create_item() {
+    creates_an_item_once_through_tjs_tool(Client::Claude);
 }
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn a_codex_session_creates_an_item_once_through_tj_item_create() {
-    creates_an_item_once_through_the_clients_shell(Client::Codex);
+fn a_codex_session_creates_an_item_once_through_create_item() {
+    creates_an_item_once_through_tjs_tool(Client::Codex);
+}
+
+/// A wait is recorded for the conversation that called the tool: Claude names it in the
+/// environment it gives `tj mcp`, and Codex in each call's `_meta`. Unix only: on Windows a
+/// runtime the tool starts inherits the server's output (#391) until stage 5a's launcher of the
+/// runtime.
+#[cfg(unix)]
+fn waits_for_the_calling_conversation(client: Client) {
+    use diesel::{RunQueryDsl, dsl, sql_types::Text};
+
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let root = profile.folder("");
+    let _reaper = super::super::Reaper(&root);
+    gh(&profile.bin());
+    let project = profile.project("project", &[]);
+    let mut git = profile.command("git");
+    git.args([
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "start",
+    ])
+    .current_dir(&project);
+    super::profile::succeeded(&super::profile::run(git), "git commit");
+    let mut head = profile.command("git");
+    head.args(["rev-parse", "HEAD"]).current_dir(&project);
+    let head = super::profile::succeeded(&super::profile::run(head), "git rev-parse");
+    let links = json!({"totalCount": 1, "nodes": [
+        {"url": super::super::PR, "headRefOid": head.trim(), "state": "OPEN", "mergeCommit": null}
+    ]});
+    let forge =
+        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
+    fs::write(profile.bin().join("forge.json"), forge.to_string()).unwrap();
+
+    let call = model.call_tj(
+        "watch_pull_request",
+        json!({"issue": super::super::ISSUE, "item": "widget"}),
+    );
+    let turn = client.print_with_tools(&profile, &project, "Wait for the fixture's PR.");
+    let output = model
+        .output(&call)
+        .unwrap_or_else(|| panic!("{client:?} returned no result for watch_pull_request"));
+
+    assert!(output.contains("Registered widget"), "{output}");
+    let store = profile
+        .folder("state")
+        .join("tjentic")
+        .join("store.sqlite3");
+    let waits: Vec<(String, String)> =
+        dsl::sql::<(Text, Text)>("SELECT host, thread FROM pr_waits")
+            .load(&mut super::super::read_only(&store))
+            .unwrap();
+    assert_eq!(waits, [(client.name().to_owned(), turn.session)]);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_claude_sessions_wait_is_for_its_own_conversation() {
+    waits_for_the_calling_conversation(Client::Claude);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_codex_sessions_wait_is_for_its_own_thread() {
+    waits_for_the_calling_conversation(Client::Codex);
 }

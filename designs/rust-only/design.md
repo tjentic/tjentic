@@ -276,7 +276,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **The first cases** use only what stage 1 built. Later stages replace them with their own:
   - delivery: a client's first request carries the prompt and the project's `AGENTS.md` once. Stages 5a and 5b start the clients through their `Driver` and check the selected plugins at their pins, as [tests](#5-tests) case 1 says.
   - recovery: `tj sessions link` and `show` find a conversation each client held by its ID, with its folder (stage 3 removed `tj recover --resolve`), and `tj recover --json` lists a Claude one from its project. A print-mode Codex thread isn't listed, because Codex's `thread/list` leaves `exec` threads out by default. Stage 6a reopens a session through its `Driver` and lists its interactive Codex threads.
-  - items: the model asks the client's shell to run `tj item create`, which creates one issue in the `gh` stand-in, and the same request again returns the recorded item. Stage 5c calls TJ's `create_item` tool instead.
+  - items: stage 5c's cases, in [TJ's tools](#212-tjs-tools).
 - **CI.** One composite action, `.github/actions/native-cases`, serves every native job:
   - it installs the pinned clients with `npm`, reading the versions from `clients.toml`. On Windows it puts the clients' own `.exe` programs on `PATH` rather than npm's `.cmd` shims, which Windows finds only through a shell. TJ's own lookup has the same limit ([#389](https://github.com/tjentic/tjentic/issues/389), stage 6);
   - it puts programs that fail first on `PATH` as `python`, `python3`, `py` and `uv`, and checks they come first. Each records its use, which fails the job even when the caller ignored the failure, as [tests](#5-tests) case 1 asks;
@@ -299,8 +299,9 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - Arguments outside a tool's schema are refused, so a model can't name another session.
 - **Folder.** A tool acts on the folder its server runs in. The Codex launcher starts Codex, and so its servers, in the folder [starting a session](#23-starting-a-session)'s step 4 names.
 - **What the launchers pass** (stages 5a and 5b), with the server named `tj`, so the tools are `mcp__tj__watch_pull_request` and `mcp__tj__create_item` (Python's server was `tj_watch`):
-  - Claude: `--mcp-config` with `command` the running `tj` and `args` `["mcp"]`.
+  - Claude: `--mcp-config` with `command` the running `tj`, `args` `["mcp"]` and `"alwaysLoad": true`, as Python sets them.
   - Codex: `command` and `args` `["mcp", "--host", "codex"]`; `tool_timeout_sec=300`, Python's, because creating an item can wait for another caller's create of the same request, then for each tracker request's own timeout; and `env_vars`: `Folders::VARIABLES`, every variable that decides TJ's folders and the profiles, plus `PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `XDG_RUNTIME_DIR`, `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`.
+- **Native cases** (`tests/it/native/items`, the Native item creation check). Each client is started as the launchers will start it, and the loopback model calls the tool: `create_item` creates one issue in the `gh` stand-in and the same request again returns the recorded item; on Unix, `watch_pull_request` records a wait for the conversation that called it, which checks Claude's environment and Codex's `_meta` against the real clients.
 - **Calls.** Each call runs on tokio's blocking pool and opens the store itself, so the server keeps reading requests while a tool waits on Git, `gh` or a tracker.
 - **Not yet built.** On Windows, a runtime that `watch_pull_request` starts inherits the server's output, as [#391](https://github.com/tjentic/tjentic/issues/391) says of `tj register`, so a client that reads the server's output to its end waits for the runtime. Stage 5a's launcher of the runtime fixes both.
 

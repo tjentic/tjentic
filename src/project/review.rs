@@ -283,7 +283,8 @@ mod tests {
     fn settings_of(text: &str) -> Settings {
         match read(text.without_byte_order_mark()) {
             Ok(settings) => settings,
-            Err(_) => panic!("refused {text:?}"),
+            Err(Unread::Toml(error)) => panic!("{text:?} is not TOML: {error}"),
+            Err(Unread::Settings(error)) => panic!("refused {text:?}: {error}"),
         }
     }
 

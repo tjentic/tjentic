@@ -39,9 +39,9 @@ flowchart TB
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 4 | `ensure`, and `register` and the `watch_pull_request` tool after they record a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. The runtime inherits none of the starting `tj`'s output, so whatever reads `tj register`'s, `tj watch`'s or `tj mcp`'s output to its end needn't wait for the runtime, on Windows too ([#391](https://github.com/tjentic/tjentic/issues/391)). |
 | 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
-| 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice stays pending until TJ checks a thread before waking it, which stage 6b builds. |
+| 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice is held until the session is next opened through TJ, which adds it to the session's first prompt. |
 | 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
-| 8 | A Claude or Codex session can start `tj mcp` as its `tj` MCP server; nothing on this branch configures either client to yet, until the launchers of stages 5a and 5b. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. |
+| 8 | Each session `tj claude` or `tj codex` opens runs `tj mcp` as its `tj` MCP server. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. |
 
 ---
 
@@ -53,8 +53,8 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
 | `tj watch` | A Claude session | The session ends |
-| `tj mcp` | Nothing on this branch yet. Once stages 5a and 5b build the launchers, each Claude or Codex session they start runs it as its `tj` MCP server, from the session's folder | The session closes its input |
-| `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
+| `tj mcp` | Each Claude or Codex session TJ opens, as its `tj` MCP server, from the session's folder | The session closes its input |
+| `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through the `codex` program `tj codex` finds | That command finishes |
 
 ### The runtime
 
@@ -91,11 +91,11 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` and the hidden `mcp`, TJ's tools, in `cli::mcp` |
-| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
+| `cli`, in the binary | Each subcommand: `claude` and `codex`, which open a session through `cli::launch`, `handoff`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` and the hidden `mcp`, TJ's tools, in `cli::mcp` |
+| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits for the session's next start through TJ |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any, and its worktree |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
-| `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
+| `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, provider-scoped item references, and in `domain::item::handoff` an item's owner and each offer of it to a recipient |
 | `domain::client`, `lane` | `Client`, the only client type, its model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
@@ -104,6 +104,8 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `sqlite` | The store: opening, building and resetting it, with `sqlite::baseline`, the embedded baseline and how a database's schema compares with it; waits, their eligibility and receipts, sessions, item requests, reports and messages; and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
 | `ipc` | The local socket between sessions and the runtime: where a state folder's runtime listens (`endpoint`), the runtime's side (`listener`), a session's side, which starts the runtime when none answers (`link`), and the frames, JSON lines that open with each side's protocol number |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
+| `claude`, `codex` | Each client's driver: the screen TJ starts it with, on TJ's plugins at their pins, its conventions and tools, and for Codex its app-server, trust and models |
+| `terminal` | Kitty: the tab a handoff opens for its recipient |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `[review]` table of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
 | `marketplace` | The marketplace's manifest, and `marketplace::remote`, its pins read from GitHub at each start |
@@ -120,10 +122,8 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 ## Current limits
 
-- `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
-- Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
-- Only `tj review` holds plugin copies at their pins through the runtime until the launchers are built. `tj selection` reads the pins from GitHub, or as TJ last read them.
-- Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
+- Reports are recorded by a store reset and by a launch that can't be bound to its conversation; step 3's `report` tool adds the agent's own. `tj report` lists what is recorded.
+- TJ wakes no Codex session: a Codex notice waits for the session's next start through TJ.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.
 - A new build doesn't stop an older runtime before it resets the store, so the reset waits for that runtime and gives up after 10 seconds, saying so.

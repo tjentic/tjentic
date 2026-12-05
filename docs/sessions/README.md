@@ -13,7 +13,7 @@ It builds `tj` from `main` with Cargo, using the toolchain `main` pins through r
 
 ## Open a session
 
-From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. The launcher uses that host's executable on your PATH, account and settings. If your project selects contributor plugins, install and check them for the host you plan to use. [Set up contributor plugins](../project-standards/README.md)
+From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. The launcher uses that host's executable on your PATH, account and settings. As the session starts, TJ loads the plugins your project selects, at their pins. [Set up contributor plugins](../project-standards/README.md)
 
 To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
@@ -38,7 +38,7 @@ A build installed from a folder or pinned to a commit starts with a one-line not
 To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced:
 
 ```sh
-pkill -f 'tj --state .* runtime$'   # Linux and macOS
+pkill -f 'tj runtime$'                # Linux and macOS
 taskkill /IM tj.exe /F              # Windows, once no tj review is running
 ```
 
@@ -74,7 +74,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
-Recovery was verified on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332 from an installed wheel, after stopping every TJ, Claude and Codex process. Native recovery on Windows remains unverified; its automated tests run in CI.
+Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332, with the Python `tj`. CI's native session recovery jobs run the Rust `tj`'s recovery against the pinned clients on Linux and Windows.
 
 ## Link a session to a tracker item
 

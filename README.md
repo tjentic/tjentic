@@ -25,7 +25,7 @@ flowchart TB
     Tj -->|4 records sessions,<br>items and waits| Store
     Tj -->|5 creates items, follows<br>linked pull requests| Forge
     Tj -->|6 notices| Client
-    Client -->|7 installs the repository's<br>plugins at their pins| Market
+    Tj -->|7 copies the repository's<br>plugins at their pins| Market
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -39,7 +39,7 @@ flowchart TB
 | 4 | `store.sqlite3`, one SQLite database in your state folder |
 | 5 | Through your own `gh` sign-in, and Azure Boards' REST API |
 | 6 | A notice reaches the session when a watched pull request needs attention |
-| 7 | `tj plugins update` installs the plugins the repository selects, at the marketplace's pins |
+| 7 | As each session starts, TJ reads the marketplace's pins and loads a copy of each plugin the repository selects, at its pin |
 
 [How TJentic is built](docs/architecture/README.md) has the detail.
 

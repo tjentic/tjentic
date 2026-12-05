@@ -654,7 +654,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 
 **The rollback:**
 
-1. Close every TJ tab, then stop the Rust runtime: `pkill -f 'tj runtime'`.
+1. Close every TJ tab, then stop the Rust runtime: `pkill -f 'tj runtime$'`.
 2. Revert the switch's merge commit with a pull request, which the Rust `tj review` still reviews. Revert design-standards#25 and dev-standards#48 too, since the Python `tj` reads only `review-documents`. If the Rust review is what broke, merge the revert yourself, as the gate's owner.
 3. Put the old ruleset back, with the required checks it had before step 4.
 4. Reinstall the Python `tj` from the reverted `main`, the way it was installed before. Python's state in `~/.local/state/tjterm` was never touched, so it continues where it stopped.

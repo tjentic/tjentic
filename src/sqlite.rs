@@ -502,12 +502,11 @@ pub struct Lease {
 }
 
 impl Lease {
-    /// Hold the lock of the store in the state folder `state` shared, waiting while another
-    /// process builds or resets the store.
-    pub fn take(state: &Path) -> std::io::Result<Self> {
-        state.create_private()?;
-        let lock = StoreFile::new(state).lock()?;
-        lock.lock_shared()?;
+    /// Hold the lock of the store in the state folder `state` shared, once the store is
+    /// current: it is opened as [`Store::open`] opens it, building or resetting it first, so the
+    /// lease never keeps the runtime from building a new store.
+    pub fn take(state: &Path) -> Result<Self, OpenError> {
+        let Store { _lock: lock, .. } = Store::open(state)?;
         Ok(Self { _lock: lock })
     }
 }

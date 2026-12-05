@@ -40,7 +40,7 @@ use crate::{
     },
     folders::PathExt as _,
     revisions::copies::Archives,
-    sqlite::Lease,
+    sqlite::{Lease, OpenError},
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -473,9 +473,9 @@ pub struct Copies {
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`, once no other
-    /// process is building or resetting the store.
-    pub fn new(connector: Connector, archives: Archives) -> io::Result<Self> {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`, once the store is
+    /// current and no other process is building or resetting it.
+    pub fn new(connector: Connector, archives: Archives) -> Result<Self, OpenError> {
         let lease = Lease::take(&connector.folder)?;
         Ok(Self {
             connector,

@@ -633,6 +633,31 @@ fn plain(part: &str) -> bool {
         )
 }
 
+/// What a Codex copy's marketplace folder, `<marketplace>/<plugin>/<short commit>`, holds
+/// besides the copy `folder`: each other entry, as a path from the marketplace folder.
+fn beside(folder: &Path) -> Result<Vec<String>, ShelfError> {
+    let (Some(plugin), Some(marketplace)) =
+        (folder.parent(), folder.parent().and_then(Path::parent))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for (parent, keep) in [(marketplace, plugin), (plugin, folder)] {
+        let read = |source| ShelfError::Read {
+            path: parent.to_path_buf(),
+            source,
+        };
+        for entry in fs::read_dir(parent).map_err(read)? {
+            let entry = entry.map_err(read)?.path();
+            if entry != keep {
+                let name = entry.strip_prefix(marketplace).unwrap_or(&entry);
+                found.push(name.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// What the folder `root` holds now.
 fn read_contents(root: &Path) -> Result<Contents, ShelfError> {
     let mut contents = Contents::default();
@@ -697,6 +722,14 @@ impl Shelf for Copies<'_> {
     ) -> Result<Option<Difference>, Box<dyn Error + Send + Sync>> {
         if !replica.folder().is_dir() {
             return Ok(Some(Difference::gone()));
+        }
+        // Codex loads whatever its copy's marketplace folder holds, such as a `<plugin>/local/`
+        // it prefers, so anything there beside the copy is a change too.
+        if let Place::Codex(_) = replica.place() {
+            let beside = beside(replica.folder())?;
+            if !beside.is_empty() {
+                return Ok(Some(Difference::new(Vec::new(), Vec::new(), beside)));
+            }
         }
         let recorded = self.store.contents(replica.generation())?;
         match read_contents(replica.folder()) {

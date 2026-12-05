@@ -8,6 +8,8 @@ use std::{
 };
 
 use chrono::Utc;
+use diesel::{Connection as _, RunQueryDsl as _, SqliteConnection, sql_query};
+use display_full_error::DisplayFullErrorExt;
 use tempfile::TempDir;
 use tj::{
     domain::{
@@ -398,6 +400,31 @@ fn a_codex_copy_has_its_own_marketplace_and_is_staged_outside_the_cache() {
 }
 
 #[test]
+fn a_folder_beside_a_held_codex_copy_makes_a_new_copy_from_the_pin() {
+    let rig = Rig::new();
+    let codex = Place::Codex(rig.codex());
+    let first = rig.hold(&codex, me()).unwrap();
+    let copy = first
+        .iter()
+        .find(|each| each.revision().plugin().as_str() == "rust")
+        .unwrap();
+    // Codex prefers a plugin's `local/` copy to the commit TJ named.
+    let local = copy.folder().parent().unwrap().join("local");
+    fs::create_dir_all(local.join("skills")).unwrap();
+    fs::write(local.join("skills/extra.md"), "not the pin").unwrap();
+
+    let second = rig.hold(&codex, me()).unwrap();
+
+    let again = second
+        .iter()
+        .find(|each| each.revision().plugin().as_str() == "rust")
+        .unwrap();
+    assert!(copy.generation() < again.generation());
+    assert_ne!(copy.marketplace(), again.marketplace());
+    assert!(!again.folder().parent().unwrap().join("local").exists());
+}
+
+#[test]
 fn another_state_folders_codex_copies_are_never_touched() {
     let rig = Rig::new();
     let codex = rig.codex();
@@ -749,6 +776,26 @@ mod runtime {
             rig.store().holds().unwrap().len(),
             2,
             "one hold per copy for this process"
+        );
+    }
+
+    #[test]
+    fn a_session_on_a_new_state_folder_holds_its_copies_through_the_runtime() {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        assert!(!rig.state().join("store.sqlite3").exists());
+
+        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let plugins = rig.marketplace_plugins(&mut rig.store());
+        let held = crate::tokio()
+            .block_on(session.hold(&Place::Own, &plugins))
+            .unwrap();
+
+        assert!(
+            held[0]
+                .folder()
+                .join(".claude-plugin/plugin.json")
+                .is_file()
         );
     }
 

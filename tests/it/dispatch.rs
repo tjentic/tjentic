@@ -292,22 +292,23 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 /// with `arguments` and `markers`.
 fn claude_watch(trial: &mut Trial, arguments: &[&str], markers: &[(&str, &str)]) {
     let root = trial.root.path();
-    // Into files, not pipes: on Windows the runtime this starts inherits them, and a pipe
-    // would stay open while it lives (#391).
-    let (out, err) = (root.join("watch.out"), root.join("watch.err"));
-    let status = super::tj(root)
+    // Pipes, read to their end while the runtime this starts lives on, which on Windows once
+    // inherited them (#391).
+    let output = super::tj(root)
         .env("CLAUDE_CONFIG_DIR", root)
         .envs(markers.iter().copied())
         .arg("watch")
         .args(arguments)
         .arg("--once")
-        .stdout(fs::File::create(&out).unwrap())
-        .stderr(fs::File::create(&err).unwrap())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "{}", fs::read_to_string(&err).unwrap());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&fs::read(&out).unwrap()).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         json!({"id":1, "item":"widget","pr":PR,"revision":SHA,"reason":"closed without merging","profile":root,"thread":THREAD})
     );
     assert_eq!(trial.receipt(), "emitted");

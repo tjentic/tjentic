@@ -204,3 +204,12 @@ CREATE TABLE trusted_folders(
     answered_at TEXT NOT NULL,
     PRIMARY KEY(profile, path)
 ) STRICT;
+
+-- Each process group a session process started and hasn't yet ended, under that process, so the
+-- runtime ends a group whose session process was killed. Both are named by a process ID and when
+-- that process started, so a reused ID is never taken for either.
+CREATE TABLE process_groups(
+    leader INTEGER NOT NULL, leader_started_at TEXT NOT NULL,
+    owner INTEGER NOT NULL, owner_started_at TEXT NOT NULL,
+    PRIMARY KEY(leader, leader_started_at)
+) STRICT;

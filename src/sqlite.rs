@@ -2,6 +2,8 @@
 
 /// The embedded baseline and how a database's schema compares with it.
 pub mod baseline;
+/// The process groups session processes started and haven't yet ended.
+mod groups;
 /// Requests to create tracker items.
 pub mod items;
 /// Messages to a session and their receipts.

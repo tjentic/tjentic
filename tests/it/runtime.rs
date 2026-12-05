@@ -59,6 +59,26 @@ fn two_sessions_starting_at_once_share_one_runtime() {
     assert_eq!(starts(&state), 1);
 }
 
+#[test]
+fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started() {
+    let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
+    let state = root.path().join("state");
+    let runtime = root.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+
+    let asked = std::time::Instant::now();
+    // Piped: on Windows the runtime once inherited them, so this waited for it to exit (#391).
+    let ensured = tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
+        .output()
+        .unwrap();
+    assert!(succeeded(&ensured));
+    // The runtime stays for its 30-second grace.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(20));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert!(!log.contains(" exited"), "{log}");
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{

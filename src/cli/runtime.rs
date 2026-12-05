@@ -4,7 +4,7 @@
 use std::{
     cell::Cell,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, mpsc},
     thread,
@@ -22,6 +22,7 @@ use tj::{
         link::{Connector, Link},
         listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
     },
+    processes::{Table, signals::Endings},
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -113,6 +114,19 @@ impl Service {
             std::process::id(),
             endpoint.socket().as_path().display()
         );
+        // Without them, a signal ends the runtime at once, leaving its socket to the next one.
+        let endings = Endings::take()
+            .map_err(|error| eprintln!("{:#}", anyhow::Error::from(error)))
+            .ok();
+
+        // A session process killed outright leaves groups only the runtime can end. It sweeps
+        // first, for sessions that died with an earlier runtime, then whenever a session leaves.
+        let (sweep, sweeps) = mpsc::channel();
+        let reaper = thread::Builder::new().name("reaper".to_owned()).spawn({
+            let state = state.clone();
+            move || reap(&state, &sweeps)
+        })?;
+        let _ = sweep.send(());
 
         let (signals, inbox) = mpsc::channel();
         let (ended, mut poller_ended) = oneshot::channel();
@@ -155,7 +169,17 @@ impl Service {
                 // A runtime that no longer polls leaves, so the next session starts one that does.
                 _ = &mut poller_ended => break,
                 _ = tick.tick() => {
-                    while sessions.try_join_next().is_some() {}
+                    let mut left = false;
+                    while sessions.try_join_next().is_some() {
+                        left = true;
+                    }
+                    if left {
+                        let _ = sweep.send(());
+                    }
+                    if endings.as_ref().is_some_and(Endings::asked) {
+                        eprintln!("asked to end; leaving");
+                        break;
+                    }
                     match listener.lost() {
                         None => {}
                         // Its waits are still this runtime's to poll, so it listens again.
@@ -261,11 +285,81 @@ impl Service {
             Ok(Err(error)) => eprintln!("the poller stopped: {error:#}"),
             Err(_) => eprintln!("the poller panicked"),
         }
+        // It finishes the sweep it is in, ending any group it began to.
+        drop(sweep);
+        if reaper.join().is_err() {
+            eprintln!("the reaper panicked");
+        }
         // Every task that shared it has ended, so this is the last copy.
         drop(worker);
         eprintln!("runtime {} exited", std::process::id());
         Ok(())
     }
+}
+
+/// End the process groups of session processes that have died, each time `sweeps` asks, until
+/// the runtime closes it.
+fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
+    let mut store = match Store::open(state) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!(
+                "the reaper can't open the store: {:#}",
+                anyhow::Error::from(error)
+            );
+            return;
+        }
+    };
+    while sweeps.recv().is_ok() {
+        // Asks queued behind this one are answered by this sweep.
+        while sweeps.try_recv().is_ok() {}
+        if let Err(error) = sweep(&mut store) {
+            eprintln!("ending the process groups of a session that died: {error:#}");
+        }
+    }
+}
+
+/// End every recorded group whose session process no longer runs, together, and forget each
+/// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
+fn sweep(store: &mut Store) -> Result<()> {
+    let mut orphans = Vec::new();
+    for (owner, group) in store.groups()? {
+        match owner.is_running(&Table) {
+            Ok(true) => {}
+            Ok(false) => orphans.push((owner, group)),
+            Err(error) => eprintln!(
+                "whether session process {} still runs: {:#}",
+                owner.pid(),
+                anyhow::Error::from(error)
+            ),
+        }
+    }
+    let groups = orphans.iter().map(|(_, group)| *group).collect();
+    for ((owner, group), ended) in orphans.iter().zip(Table.end(groups)) {
+        match ended {
+            Ok(ended) => {
+                eprintln!(
+                    "process group {} of session process {}, which died: {ended:?}",
+                    group.leader(),
+                    owner.pid()
+                );
+                if let Err(error) = store.forget_group(*group) {
+                    eprintln!(
+                        "forgetting process group {}: {:#}",
+                        group.leader(),
+                        anyhow::Error::from(error)
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "ending process group {} of session process {}: {:#}",
+                group.leader(),
+                owner.pid(),
+                anyhow::Error::from(error)
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// Accept sessions in a task of their own, handing each over `arrivals`, so the runtime's

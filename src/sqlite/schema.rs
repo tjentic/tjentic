@@ -119,6 +119,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    process_groups (leader, leader_started_at) {
+        leader -> BigInt,
+        leader_started_at -> Text,
+        owner -> BigInt,
+        owner_started_at -> Text,
+    }
+}
+
+diesel::table! {
     receipts (message) {
         message -> Text,
         state -> Text,
@@ -259,6 +268,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     offers,
     pr_decisions,
     pr_waits,
+    process_groups,
     receipts,
     recipient_launches,
     reports,

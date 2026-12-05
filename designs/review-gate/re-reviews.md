@@ -202,7 +202,7 @@ What each state looks like, and what you do:
 | A blocker anywhere in the pull request | Yes | Yes |
 | A small finding on lines this round read | Yes | No |
 | A small finding elsewhere in the pull request | No: shown, folded away | No |
-| A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, so it can't be lost | No |
+| A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, and filed when someone ticks it | No |
 
 - **Lines this round read** means the changed lines and three either side. A finding with no line counts if its file changed.
 - **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived one stays waived: that was the maintainer's call.
@@ -315,7 +315,7 @@ What each state looks like, and what you do:
 | 1 | This page, built in [#374](https://github.com/tjentic/tjentic/pull/374) on `main` | Proposed |
 | 2–6 | As [the requirements' steps](requirements.md#3-steps) say | Not started |
 
-Building it adds a dated note to [the review gate design](design.md) pointing here, since that design is built, and updates `docs/workflows/README.md` to describe re-reviews.
+Building it updates `docs/workflows/README.md` to describe re-reviews. [The review gate design](design.md) is built, so it isn't edited: this page names it as the design it extends.
 
 ---
 
@@ -415,7 +415,7 @@ stateDiagram-v2
 | Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: the record's JSON and the comment's blocks. Listing comments and permissions joins the existing `Forge` adapter. `worktree::Detached::since`: the range. `Hunks`, the range's line spans, lives in `domain::review::record`, since the domain reads it and may not name an adapter. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
 | Visibility | Domain types `pub` within the crate's domain; wire types private to their adapter module |
 | Names | `Record`: the domain's word for what TJ remembers between rounds, as requirement 11 uses it. `Tracked`: a finding with an ID, where `Finding` stays one round's output. `FindingId`: the ID a finding gets once tracked. `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Recount`, `Proceed`), `Cap`, `Hunks` |
-| Wiring | Ticks are applied, then `Record::next` picks the step, before any fetch. With nothing ticked, `Wait` and `Again` go to `service::conclude` with no checkout. Any tick fetches the base, so the next comment knows whether "File" boxes can be offered. `Proceed` fetches; an empty range goes to `service::conclude` as a carry, anything else to `service::review` |
+| Wiring | Every run fetches first, which is cheap, then ticks are applied and `Record::next` picks the step from the head, the base branch and the merge base. `Wait` and `Again` go to `service::restate`: no reviewer, and no comment. `Proceed` with an empty range goes to `service::conclude` as a carry, anything else to `service::review`. Just before posting, the read comment's boxes are read again, and ticks made during the review are applied |
 | Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1; 3 until the setting arrives), `Hunks::covers(file, line)` |
 | Entities and aggregate | `Record`, keyed by the pull request, is the aggregate. `Tracked` is its entity and changes only through `Record`'s methods. `Record::restore` checks a record read from GitHub: the same pull request, unique IDs, round at least 1, `failing` at most the round |
 | Behaviour | `Record::apply` (ticks), `Record::next`, `Record::merge` (a round's answer), `Record::carry`, `Record::handover` |
@@ -423,7 +423,7 @@ stateDiagram-v2
 | State | `Standing`, as the diagram in [the reviewer's answer](#10-for-the-builder). Any other move is a `TransitionError` |
 | Ports | `Forge` gains `record` and `newer`. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one tracked finding with a marker from the pull request, its ID and its comment |
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
-| Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RecordError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
+| Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RestoreError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
 | Crates compared | The record uses `serde_json`, already a dependency. For the hunks: `unidiff` 0.4.1 (released 18 Jul 2026, 11 dependents) and `patch` 0.7.0 (last released 28 Dec 2022, 18 dependents) each parse whole diffs, read on crates.io 5 Dec 2026. TJ reads only the `@@` headers of one path at a time, so a line parser of about 30 lines is enough, and `patch` is unmaintained |
 | Tests | Unit tests beside the record's module; integration tests in `tj/tests/it/review.rs`, as [the tests](#7-tests) say |
 | Storage, panics, toolchain | Unchanged. The lock is a file in TJ's state, beside the filing lock |
@@ -465,7 +465,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
-| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box; a ticked filing is marked by the pull request and finding ID, so a retry finds the item; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
+| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick, under its file-and-rule marker; a ticked finding in the change is marked by the pull request and finding ID, so a tick on a newer comment finds the item; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.

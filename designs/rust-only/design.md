@@ -285,7 +285,13 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 Core step 8's "Standards discovery" case applies: the first request's instructions hold each selected publisher's conventions ([starting a session](#23-starting-a-session)). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
 
-Stages 5a and 6a also take the [conventions at session start](../../plans/migration/PLAN.md#conventions-at-session-start) cases ([#435](https://github.com/tjentic/tjentic/issues/435)).
+Stages 5a and 6a also take these cases from [#435](https://github.com/tjentic/tjentic/issues/435):
+
+| Done when | Case | Stage |
+| --- | --- | --- |
+| 1 | A `tj claude` session in a repository that selects `python` has every `python` convention, `domain-design` included, in its first request's system prompt, with no skill invocation. So does a `tj handoff` session. | 5a, and 6a for a handoff |
+| 2 | A handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it. | 6a, once [question 6](#9-open-questions) is settled |
+| 1 | Only if [question 7](#9-open-questions) is yes: a native Claude subagent's first request holds the conventions too. | 5a |
 
 ---
 
@@ -408,6 +414,7 @@ Stage 10's pull request writes the exact steps for both.
 - [ ] **4. Codex loading:** does Codex 0.172.0 load TJ's copies through an inline `-c marketplaces={…}` under TJ's own marketplace name, from what source, and only the generation TJ names? Does it take a folder's trust and a hook's trust through `-c`, and developer instructions from a file? If not, the fallback is that TJ checks Codex's own installed copy against the pin and refuses on a difference. (owner: stage 5b's spike; Tommy picks the fallback)
 - [ ] **5. The docs check:** documentation-standards has no action for it. If it has none by stage 7, does TJ wait for one or drop the check until it exists? (owner: Tommy, at stage 7)
 - [ ] **6. A handoff into another repository:** how does a handoff name the repository it changes ([#435](https://github.com/tjentic/tjentic/issues/435))? (owner: stage 6a)
+- [ ] **7. Conventions for subagents:** a native Claude subagent gets none unless TJ passes them with `--append-subagent-system-prompt-file`, which adds the selection's size to each one, about 36k tokens here. Pass them? (owner: Tommy, before stage 5a)
 
 ---
 
@@ -416,7 +423,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
-- 5 Dec 2026: one exception to the freeze, which Tommy approved: the Python `tj` puts the selected conventions in Claude's system prompt until stage 5a ([#435](https://github.com/tjentic/tjentic/issues/435)). Stages 5a and 6a take the [acceptance cases](../../plans/migration/PLAN.md#conventions-at-session-start) it came with.
+- 5 Dec 2026: one exception to the freeze, which Tommy approved: the Python `tj` puts the selected conventions in Claude's system prompt until stage 5a ([#435](https://github.com/tjentic/tjentic/issues/435)). Stages 5a and 6a take its [acceptance cases](#5-tests), and questions 6 and 7 are open.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
 - 4 Dec 2026: `tj recover` takes only the L13 forms the switch needs; core's at-least-once delivery and plugin disabling are marked; a declined Codex trust starts without the selection and asks again; `lanes.toml` goes, copied by hand; native tests are a module of `tests/it`; stages show their state.

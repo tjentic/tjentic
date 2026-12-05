@@ -120,8 +120,6 @@ class Conventions:
             raise ConventionsError(f"Cannot read {path}: {error}") from error
         if existing == data:
             return path
-        # Not boltons' `atomic_save`: its one `<name>.part` file would make launches
-        # of one selection collide, and the Windows case below would still be TJ's.
         staged: Path | None = None
         try:
             folder.mkdir(parents=True, exist_ok=True)

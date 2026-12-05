@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from tjentic.cli import main
+from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.host import Host
+from tjentic.plugins.startup import Installation
 
 
 @pytest.mark.parametrize(
@@ -32,6 +34,31 @@ def test_managed_launcher_selects_its_host_over_inherited_session_ids(
 ) -> None:
     environment = {other.session_variable: "inherited" for other in Host}
     assert Host.current({**environment, "TJ_HOST": host.value}) is host
+
+
+def test_check_refuses_conventions_a_claude_launch_would_refuse(
+    editorial: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(editorial)
+    (editorial / ".claude/settings.json").write_text(
+        json.dumps({"enabledPlugins": {"voice@editorial": True}}), encoding="utf-8"
+    )
+    skill = tmp_path / "voice" / "skills" / "conventions" / "bad name" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("A rule", encoding="utf-8")
+    installs = {"voice@editorial": Installation(tmp_path / "voice", "0" * 40)}
+    # Installing and checking the plugin is the adapter's own test.
+    monkeypatch.setattr(claude, "resolve", lambda catalog, *_, **__: catalog)
+    monkeypatch.setattr(claude, "check_startup", lambda *_: installs)
+
+    assert main(["plugins", "check", "--host", "claude"]) == 1
+
+    output = capsys.readouterr()
+    assert "bad name" in output.err
+    assert "Verified" not in output.out
 
 
 def test_each_host_uses_its_enabled_publisher_from_the_checkout(

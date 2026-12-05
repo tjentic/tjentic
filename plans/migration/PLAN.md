@@ -441,13 +441,9 @@ Use two disposable repositories and the same developer profile. Give the team pr
 
 ### Conventions at session start
 
-A handoff on 5 December 2026 got no selected conventions and started outside the repository it was changing ([#435](https://github.com/tjentic/tjentic/issues/435)). The [stopgap](../../docs/project-standards/README.md#what-a-session-loads) covers the first case for Claude in the Python `tj`. The Rust-only switch carries both as acceptance cases, each in the stage that builds what it runs, as its design's [change log](../../designs/rust-only/design.md#10-change-log) records:
+A handoff on 5 December 2026 got no selected conventions and started outside the repository it was changing ([#435](https://github.com/tjentic/tjentic/issues/435)). The [stopgap](../../docs/project-standards/README.md#what-a-session-loads) covers the first case for Claude in the Python `tj`. The Rust-only switch carries the acceptance cases in its design's [tests](../../designs/rust-only/design.md#5-tests).
 
-1. Stage 5a, and stage 6a for a handoff: a `tj claude` or `tj handoff` session in a repository that selects `python` has every `python` convention, `domain-design` included, in its first request's system prompt, with no skill invocation.
-2. Stage 6a: a handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it. The Rust-only design doesn't yet decide how a handoff names that repository, so stage 6a settles it first.
-3. Stage 5a: a native Claude subagent's first request holds the conventions too.
-
-**Gap:** a native Claude subagent gets neither the conventions nor TJ's handoff hint, captured on Claude Code 2.1.337 on 5 December 2026. The client has `--append-subagent-system-prompt-file`; passing it adds the selection's size to every subagent, about 36k tokens here, which is Tommy's to decide.
+**Gap:** a native Claude subagent gets neither the conventions nor TJ's handoff hint, captured on Claude Code 2.1.337 on 5 December 2026. Whether stage 5a passes them is the design's [open question 7](../../designs/rust-only/design.md#9-open-questions).
 
 ### Requirements and design before code
 

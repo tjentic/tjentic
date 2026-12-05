@@ -15,7 +15,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides from the files a pull request changes which gates it skips, never from a label. A
+  # gate skips only on a pull request whose every changed file is in its skip list, and the
+  # end-to-end gates' list holds only documents no build, test or installer reads.
+  changes:
+    name: Decide which gates the change needs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      native-delivery: ${{ steps.decide.outputs.native-delivery }}
+      native-recovery: ${{ steps.decide.outputs.native-recovery }}
+      native-items: ${{ steps.decide.outputs.native-items }}
+      install: ${{ steps.decide.outputs.install }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Skip the end-to-end gates when only documents changed
+        id: decide
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Without rename detection, a renamed file lists both its paths.
+          git diff --no-renames --name-only -z "$(git merge-base "$BASE" "$HEAD")" "$HEAD" > "$RUNNER_TEMP/changed"
+          if [[ ! -s $RUNNER_TEMP/changed ]]; then
+            echo "No file changed, so every gate runs."
+            exit 0
+          fi
+          while IFS= read -r -d '' path; do
+            case $path in
+              designs/* | docs/* | plans/* | README.md | VISION.md) ;;
+              *)
+                echo "$path isn't only a document, so every gate runs."
+                exit 0
+                ;;
+            esac
+          done < "$RUNNER_TEMP/changed"
+          echo "Only documents changed, so the native and install gates skip."
+          for gate in native-delivery native-recovery native-items install; do
+            echo "$gate=false" >> "$GITHUB_OUTPUT"
+          done
+
+  # Its name is the check the rust-only ruleset requires.
   checks:
+    name: checks (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -57,33 +105,45 @@ jobs:
           cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
-      # uv runs the documentation standards' checker, which is Python; stage 7 decides its future.
+
+  # The documentation standards publish their checker only as a Python package, run here by uv.
+  # Whether TJ waits for an action of theirs or drops the check is design question 5, Tommy's.
+  docs:
+    name: Documentation follows the documentation standards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        if: runner.os == 'Linux'
         with:
           version: "0.13.7"
       - name: Check the documentation against the documentation standards
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
-      # The Python scripts that stay until stage 7, which removes them, keep their format, lint,
-      # types and tests, with the settings, tool versions and Python in scripts/.
-      - name: Check the scripts
-        if: runner.os == 'Linux'
-        working-directory: scripts
-        run: |
-          set -euo pipefail
-          tools=(uv run --no-project --with-requirements requirements.txt)
-          "${tools[@]}" ruff format --check .
-          "${tools[@]}" ruff check .
-          "${tools[@]}" mypy
-          "${tools[@]}" python -m pytest -p no:cacheprovider
+        run: uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
 
-  # The native cases, one job per area, each on Linux and Windows. A job below with the area's
-  # check name, which the main ruleset requires, passes only when both systems pass.
+  workflows:
+    name: Workflows
+    permissions:
+      contents: read
+    uses: tjentic/github-standards/.github/workflows/check-workflows.yml@dd55071452e4bf27664dd286d73aa9879972c937 # main on 5 Dec 2026, which has no release
+
+  item-cases:
+    name: Item check cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the item check on each case's fixtures
+        run: .github/tests/require-item/run.sh
+
+  # The native cases, one job per area, each on Linux and Windows.
   native-delivery:
     name: Native standards delivery (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-delivery != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -94,12 +154,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/native-cases
+      - name: Run the native standards delivery cases
+        uses: ./.github/actions/native-cases
         with:
           area: delivery
 
   native-recovery:
     name: Native session recovery (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-recovery != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -110,12 +173,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/native-cases
+      - name: Run the native session recovery cases
+        uses: ./.github/actions/native-cases
         with:
           area: recovery
 
   native-items:
     name: Native item creation (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-items != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -126,52 +192,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/native-cases
+      - name: Run the native item creation cases
+        uses: ./.github/actions/native-cases
         with:
           area: items
-
-  native-delivery-complete:
-    name: Native standards delivery
-    if: always()
-    needs: native-delivery
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail unless both systems passed
-        env:
-          RESULT: ${{ needs.native-delivery.result }}
-        run: test "$RESULT" = success
-
-  native-recovery-complete:
-    name: Native session recovery
-    if: always()
-    needs: native-recovery
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail unless both systems passed
-        env:
-          RESULT: ${{ needs.native-recovery.result }}
-        run: test "$RESULT" = success
-
-  native-items-complete:
-    name: Native item creation
-    if: always()
-    needs: native-items
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail unless both systems passed
-        env:
-          RESULT: ${{ needs.native-items.result }}
-        run: test "$RESULT" = success
 
   # The installers, from a fresh clone of the pull request's head, on a machine where Python
   # fails and uv is gone, with empty profiles.
   install:
+    name: Install from a fresh clone and update (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.install != 'false'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -253,3 +284,38 @@ jobs:
           cat "$RUNNER_TEMP/review.log"
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
           test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"
+
+  # The one check the rulesets require. It fails unless every gate passed, or was skipped because
+  # the changes job found the change didn't need it.
+  ci-complete:
+    name: CI complete
+    if: always()
+    needs:
+      - changes
+      - checks
+      - docs
+      - workflows
+      - item-cases
+      - native-delivery
+      - native-recovery
+      - native-items
+      - install
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every gate passed or wasn't needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '.changes.outputs as $skips | to_entries[]
+            | select(.value.result != "success" and (.value.result != "skipped" or $skips[.key] != "false"))
+            | "\(.key) \(.value.result)"' <<<"$NEEDS")
+          if [[ -n $failed ]]; then
+            while read -r job result; do
+              echo "::error file=.github/workflows/ci.yml::$job ended $result"
+            done <<<"$failed"
+            exit 1
+          fi
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"

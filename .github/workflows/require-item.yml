@@ -35,8 +35,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: read
-      pull-requests: read
+      issues: read # the description's rendered links
+      pull-requests: read # the pull request's base and head
     steps:
       # Reads everything through the API at run time, so a re-run sees the latest description.
       - name: Check that the pull request links an issue when the project requires one

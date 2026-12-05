@@ -1,6 +1,11 @@
 rules:
-  adhoc-packages:
+  self-repository:
     ignore:
-      # The native cases install the clients with npm at exactly the versions clients.toml pins,
-      # the one place a client version is written, which CI's native jobs test.
-      - action.yml
+      # actionlint, which CI runs beside zizmor, rejects GitHub's `$/` form for a local action or
+      # reusable workflow.
+      - ci.yml
+      - item.yml
+  stale-action-refs:
+    ignore:
+      # github-standards publishes no releases, so its reusable workflow is pinned to a commit.
+      - ci.yml

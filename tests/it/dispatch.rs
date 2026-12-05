@@ -191,7 +191,7 @@ fn a_codex_wake_waits_for_tj_to_check_the_thread_and_leaves_the_notice_pending()
 }
 
 #[test]
-#[ignore = "the Codex wake waits for TJ to check the thread itself, which stage 6b builds"]
+#[ignore = "waking a Codex session waits for a signed-in Codex to spike against (design question 2)"]
 fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
     let mut trial = Trial::new("codex");
     let sender = trial.pause("reconcile", "pause-queue", "submitted");
@@ -212,7 +212,7 @@ fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
 }
 
 #[test]
-#[ignore = "the Codex wake waits for TJ to check the thread itself, which stage 6b builds"]
+#[ignore = "waking a Codex session waits for a signed-in Codex to spike against (design question 2)"]
 fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
     let mut trial = Trial::new("codex");
     trial.db.set_busy_timeout(Duration::from_secs(10));
@@ -268,7 +268,7 @@ fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
 }
 
 #[test]
-#[ignore = "the Codex wake waits for TJ to check the thread itself, which stage 6b builds"]
+#[ignore = "waking a Codex session waits for a signed-in Codex to spike against (design question 2)"]
 fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message() {
     for crash in [false, true] {
         let mut trial = Trial::new("codex");
@@ -357,7 +357,7 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
 }
 
 #[test]
-#[ignore = "the Codex wake waits for TJ to check the thread itself, which stage 6b builds"]
+#[ignore = "waking a Codex session waits for a signed-in Codex to spike against (design question 2)"]
 fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session() {
     let mut trial = Trial::new("codex");
     let conversation: String =

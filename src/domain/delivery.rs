@@ -93,6 +93,8 @@ pub enum Receipt {
     Queued,
     /// The Claude background command wrote and flushed the notice.
     Emitted,
+    /// Codex started a resumed session with the notice in its first prompt.
+    Prompted,
 }
 
 impl Receipt {
@@ -101,6 +103,7 @@ impl Receipt {
         match self {
             Self::Queued => "queued",
             Self::Emitted => "emitted",
+            Self::Prompted => "prompted",
         }
     }
 }

@@ -13,7 +13,8 @@ use uuid::Uuid;
 use super::{
     ReadError, SqliteConnectionExt as _, StorageError, Store,
     schema::{
-        items, lane_decisions, messages, offers, pr_waits, receipts, recipient_launches, transfers,
+        items, lane_decisions, messages, offers, pr_decisions, pr_waits, receipts,
+        recipient_launches, transfers,
     },
 };
 use crate::domain::{
@@ -82,7 +83,8 @@ pub struct WaitSummary {
 pub struct Notice {
     /// The message's ID.
     pub id: String,
-    /// `claimed`, `uncertain` or `delivered`; `None` before any delivery.
+    /// For a message, `claimed`, `uncertain` or `delivered`. For a review notice, `dispatching`,
+    /// `queued`, `emitted`, `prompted` or `uncertain`. `None` before any delivery.
     pub receipt: Option<String>,
 }
 
@@ -565,7 +567,7 @@ impl Store {
                     last_error,
                 })
                 .collect();
-            let notices = match item.owner() {
+            let notices: Vec<Notice> = match item.owner() {
                 Some(owner) => messages::table
                     .left_join(receipts::table.on(receipts::message.eq(messages::id)))
                     .filter(
@@ -582,6 +584,21 @@ impl Store {
                     .collect(),
                 None => Vec::new(),
             };
+            let reviews = pr_decisions::table
+                .filter(pr_decisions::item.eq(item.key()))
+                .filter(pr_decisions::kind.eq("review"))
+                .order_by(pr_decisions::id)
+                .select((pr_decisions::id, pr_decisions::delivery))
+                .load::<(Option<i64>, String)>(tx)
+                .map_err(StorageError::from)?;
+            let notices = notices
+                .into_iter()
+                .chain(reviews.into_iter().map(|(id, delivery)| Notice {
+                    // An `INTEGER PRIMARY KEY` is the row's ID, so it is never null.
+                    id: format!("review-{}", id.unwrap_or_default()),
+                    receipt: (delivery != "pending").then_some(delivery),
+                }))
+                .collect();
             Ok(Some(Status {
                 item,
                 transfers,

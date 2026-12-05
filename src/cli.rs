@@ -605,8 +605,8 @@ impl Service {
         ));
         if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
             lines.push(format!(
-                "This build can't wake a Codex session yet: {}.",
-                PrepareError::Unchecked
+                "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
+                owner.thread()
             ));
         }
         if let Some(error) = unreached {

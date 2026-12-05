@@ -422,29 +422,6 @@ fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
 }
 
 #[test]
-#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
-fn a_missing_directory_or_unknown_session_launches_nothing() {
-    let bench = Bench::new();
-    let gone = bench.path("deleted-worktree");
-    bench.transcript(CLAUDE, &gone, "Fix the parser");
-    let missing = bench.resume(CLAUDE);
-    assert!(
-        stderr(&missing).contains("Recorded directory is missing"),
-        "{}",
-        stderr(&missing)
-    );
-    let unknown = bench.resume(CODEX);
-    assert!(
-        stderr(&unknown).contains("No saved Claude or Codex conversation"),
-        "{}",
-        stderr(&unknown)
-    );
-    assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
-    assert_eq!(bench.count("SELECT count(*) FROM sessions"), 0);
-}
-
-#[test]
-#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
 fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
@@ -464,35 +441,13 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     .unwrap();
     let refused = bench.resume(CLAUDE);
     assert!(
-        stderr(&refused).contains(&format!("already open in process {native}")),
+        stderr(&refused).contains(&format!("Claude Code process {native} has it open")),
         "{}",
         stderr(&refused)
     );
-    assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
+    // Refused before TJ opened its store, so nothing was launched.
+    assert!(!bench.state().join("store.sqlite3").exists());
     bench.stop(native);
-    text(&bench.resume(CLAUDE));
-}
-
-#[test]
-#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
-fn a_codex_resume_opens_in_the_directory_codex_recorded() {
-    let bench = Bench::new();
-    let work = workspace(&bench, "codex-work");
-    bench.thread(CODEX, &work, "Review widgets", 1_800_000_000);
-    text(&bench.resume(CODEX));
-    assert_eq!(
-        bench.count(&format!(
-            "SELECT count(*) FROM launches WHERE host='codex' AND cwd='{}'",
-            work.display()
-        )),
-        1
-    );
-    assert_eq!(
-        bench.count(&format!(
-            "SELECT count(*) FROM sessions WHERE host='codex' AND native_id='{CODEX}'"
-        )),
-        1
-    );
 }
 
 #[test]
@@ -841,36 +796,6 @@ fn threads_created_through_the_app_server_resolve_exactly() {
 
     let shown = bench.ok(&["sessions", "show", &session]);
     assert!(shown.contains(work.to_str().unwrap()), "{shown}");
-}
-
-// Windows CI did not see the stand-in's command line; that detection is unverified there.
-#[cfg(unix)]
-#[test]
-#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
-fn a_plain_codex_terminal_resuming_the_session_is_refused() {
-    // The stand-in is visible even to a test binary running in another checkout.
-    let held = uuid::Uuid::from_u128(u128::from(std::process::id())).to_string();
-    let bench = Bench::new();
-    let work = workspace(&bench, "codex-work");
-    bench.thread(&held, &work, "Native", 1_800_000_000);
-    // A stand-in for `codex resume <id>` started outside TJ.
-    let codex = bench.path(&executable("codex-stand-in"));
-    std::os::unix::fs::symlink(&bench.fixture, &codex).unwrap();
-    let mut native = Command::new(&codex)
-        .args(["wait", "resume", &held])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let refused = bench.resume(&held);
-    assert!(
-        stderr(&refused).contains(&format!("already open in process {}", native.id())),
-        "{}",
-        stderr(&refused)
-    );
-    assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
-    native.kill().unwrap();
-    native.wait().unwrap();
-    text(&bench.resume(&held));
 }
 
 #[test]

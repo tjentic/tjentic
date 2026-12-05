@@ -527,3 +527,52 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
     );
     assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
 }
+
+#[test]
+fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_started() {
+    use tj::domain::{
+        client::Client,
+        delivery::{Failure, Receipt},
+        owner::Owner,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = with_wait(root);
+    db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
+        .unwrap();
+    let delivery = |db: &mut SqliteConnection| -> String {
+        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+            .get_result(db)
+            .unwrap()
+    };
+    let mut store = Store::open(root).unwrap();
+    let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    let notice = store
+        .notices(Client::Codex, Some(&owner))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let claim = store.begin_submission(&notice).unwrap().unwrap();
+    assert!(store.begin_submission(&notice).unwrap().is_none());
+    store
+        .finish(
+            claim,
+            &Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other(
+                "the client never started",
+            ))),
+        )
+        .unwrap();
+    assert_eq!(delivery(&mut db), "pending");
+    let claim = store.begin_submission(&notice).unwrap().unwrap();
+    store
+        .finish(claim, &Ok::<_, Failure<std::io::Error>>(Receipt::Prompted))
+        .unwrap();
+    assert_eq!(delivery(&mut db), "prompted");
+    assert!(
+        store
+            .notices(Client::Codex, Some(&owner))
+            .unwrap()
+            .is_empty()
+    );
+}

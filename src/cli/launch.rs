@@ -1,7 +1,8 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude` now,
-//! and `tj codex` and `tj recover <id>` through the same [`Driver`] port.
+//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
+//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port.
 
 use std::{
+    cell::RefCell,
     fs,
     io::{self, Write as _},
     ops::ControlFlow,
@@ -17,8 +18,10 @@ use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
     domain::{
         client::Client,
+        delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TransferKind},
         lane,
+        owner::Owner,
         plugin::{
             Selection,
             service::{Ports, Prepared, prepare},
@@ -41,7 +44,7 @@ use tj::{
     },
     project::selection::Checkout,
     revisions::Tree,
-    sqlite::{Store, worker::Worker},
+    sqlite::{Claim, Store, worker::Worker},
     worktree::Worktree,
 };
 
@@ -242,11 +245,21 @@ pub(super) fn open<D: Driver>(
     let launch = TypedUuid::<Launch>::new_v4();
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
+    let mut prompt = opening.prompt;
+    let held = hold_notices(
+        &runtime,
+        &worker,
+        invocation,
+        D::CLIENT,
+        opening.conversation,
+        &mut prompt,
+    )?;
     let opened = Opened {
         launch,
         scratch,
         worker,
         transfer: opening.transfer,
+        held: RefCell::new(held),
     };
     let ran = opened.run(
         &runtime,
@@ -259,13 +272,14 @@ pub(super) fn open<D: Driver>(
             conventions,
             setting: opening.setting,
             title: opening.title,
-            prompt: opening.prompt,
+            prompt,
             scratch: opened.scratch.clone(),
         },
         worktree.map(|tree| tree.root().to_path_buf()),
         &endings,
     );
     drop(link);
+    opened.settle_held(&runtime, false);
     ran
 }
 
@@ -276,6 +290,9 @@ struct Opened {
     worker: Arc<Worker>,
     /// The handoff whose item becomes the conversation's once the conversation is known.
     transfer: Option<TypedUuid<TransferKind>>,
+    /// The review notices claimed for a resumed Codex session's first prompt, until what became
+    /// of them is recorded.
+    held: RefCell<Vec<Claim>>,
 }
 
 impl Opened {
@@ -372,6 +389,28 @@ impl Opened {
         }
     }
 
+    /// Record what became of the held review notices: `prompted` once the client has started
+    /// with them, or pending again when it never started.
+    fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
+        let claims = self.held.take();
+        if claims.is_empty() {
+            return;
+        }
+        let settled = runtime.block_on(self.worker.run(move |store| {
+            claims.into_iter().try_for_each(|claim| {
+                let outcome: Submission<NotStarted> = if started {
+                    Ok(Receipt::Prompted)
+                } else {
+                    Err(Undelivered::Unsubmitted(NotStarted))
+                };
+                store.finish(claim, &outcome)
+            })
+        }));
+        if let Err(error) = settled.settled() {
+            report(&error.context("recording what became of the held review notices"));
+        }
+    }
+
     /// The handoff's recipient, `handle`, takes the item. When it can't, that is reported but
     /// the session goes on, since it is open either way.
     fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
@@ -406,6 +445,7 @@ impl Opened {
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
         let mut child = Child::start(command, Seat::Terminal)?;
+        self.settle_held(runtime, true);
         let group = child.group();
         let recorded = runtime.block_on(
             self.worker
@@ -441,6 +481,51 @@ impl Drop for Opened {
             )));
         }
     }
+}
+
+/// The client never started, so a held notice didn't reach it.
+#[derive(Debug, thiserror::Error)]
+#[error("the client never started")]
+struct NotStarted;
+
+/// Claim the review notices waiting for the Codex thread `conversation` resumes, and add them to
+/// `prompt`, its first turn. TJ can't yet wake a Codex thread, so a Codex session's notices wait
+/// until it is next opened through TJ. Claude's sessions receive theirs through `tj watch`.
+fn hold_notices(
+    runtime: &tokio::runtime::Runtime,
+    worker: &Worker,
+    invocation: &Invocation,
+    client: Client,
+    conversation: Conversation,
+    prompt: &mut Option<String>,
+) -> Result<Vec<Claim>> {
+    let (Client::Codex, Conversation::Resume(handle)) = (client, conversation) else {
+        return Ok(Vec::new());
+    };
+    let owner = Owner::new(
+        Client::Codex,
+        invocation.folders.codex()?.to_path_buf(),
+        handle.native_id(),
+    )?;
+    let (claims, texts) = runtime.block_on(worker.run(move |store| -> Result<_> {
+        let mut claims = Vec::new();
+        let mut texts = Vec::new();
+        for notice in store.notices(Client::Codex, Some(&owner))? {
+            if let Some(claim) = store.begin_submission(&notice)? {
+                claims.push(claim);
+                texts.push(notice.to_string());
+            }
+        }
+        Ok((claims, texts))
+    }))??;
+    if !texts.is_empty() {
+        let notices = texts.join("\n\n");
+        *prompt = Some(match prompt.take() {
+            Some(first) => format!("{first}\n\n{notices}"),
+            None => notices,
+        });
+    }
+    Ok(claims)
 }
 
 /// The result of work run on the store's worker: the work's own, or the worker's failure.

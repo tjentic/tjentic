@@ -226,7 +226,7 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 ### 2.6 Notices
 
 - **A pull-request notice is a `message` row with receipts,** as core §2.5 says. `domain::delivery` folds into `domain::message`, which the audit found as a second copy.
-- **A notice reaches a connected session** without waiting for it to reconnect, for both clients.
+- **A notice reaches a connected session** without waiting for it to reconnect, for both clients. *For Codex, not until question 2 is answered: [where stage 6b stands](#26-notices).*
 - **A delivery records its claim before it contacts the client.** An outcome TJ can't confirm is kept as uncertain, shown by `tj item status`, and never resent blindly, as the workflows page says today. This departs from core §2.5, where a repeat is harmless and `receipts` record only delivered messages: a handoff's assignment isn't harmless twice. The claim and the outcome are each receipt's state in the baseline's `receipts`, claimed, uncertain or delivered, so stage 6b writes them and stage 6a shows them without waiting for each other.
 - **Claude:** the monitor plugin's `tj watch` shows the notice.
 - **Codex:** before any wake, TJ checks the thread with its own code: that it exists, that it is in the item's worktree, and that the pins match, by the same check as at launch. Which process runs the woken turn, with which plugins, is decided by a spike in stage 6b ([question 2](#9-open-questions)). The options are:
@@ -238,11 +238,9 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 
 **Where stage 6b stands** ([#360](https://github.com/tjentic/tjentic/issues/360)), in the switch's pull request:
 
-- **Claude:** stage 5a's monitor plugin runs `tj watch`, which shows a notice to a connected session. Each notice's receipt is claimed before TJ contacts the client, and an outcome TJ can't confirm is kept as uncertain. `tj item status` shows the receipts.
-- **Codex: not built.** The runtime keeps each Codex notice pending, so none is lost and none is sent blindly. The wake spike, [question 2](#9-open-questions), needs a signed-in Codex to run real turns. A scratch profile has no sign-in, and a development build may not use your real profile. So the spike waits for you to choose ([decisions](#9-open-questions)):
-  - run it on a disposable profile that you sign in to;
-  - or take the third option above, holding the notice for the session's next turn, which drops today's wake for a closed session.
-- **Not built either:** folding `domain::delivery` into `domain::message`. It is a refactor of critical code with no change in behaviour, so it waits for the wake's mechanism.
+- **Claude:** stage 5a's monitor plugin runs `tj watch`, which shows a notice to a connected session. Each notice's receipt is claimed before TJ contacts the client, and an outcome TJ can't confirm is kept as uncertain.
+- **Codex: the notice is held for the session's next turn** (Tommy, 5 Dec 2026, the third option above). The runtime wakes no Codex thread, so each notice stays pending. When the session is next opened through TJ, with `tj recover <id>` or as a handoff's recipient, TJ claims its pending notices and adds them to the session's first prompt. The notice's receipt is `prompted` once Codex has started, or pending again if Codex never started. `tj item status` shows each review notice's receipt. So a notice is never lost and never sent blindly. An open session gets it only when it is next opened, because its screen runs with `--no-daemon` and TJ has no way into a turn in progress. Waking a closed Codex session waits for a signed-in Codex to spike against ([question 2](#9-open-questions)). The plan records that gap.
+- **Not built:** folding `domain::delivery` into `domain::message`. It is a refactor of critical code with no change in behaviour, so it waits for the wake's mechanism.
 
 ### 2.7 Install and self-update
 
@@ -606,7 +604,7 @@ The order guarantees:
 | 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 | Built in [#427](https://github.com/tjentic/tjentic/pull/427), finished in this switch's pull request |
 | 5c | `tj mcp` | 1, 3 | 2 | Built in [#417](https://github.com/tjentic/tjentic/pull/417), finished in this switch's pull request |
 | 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 | Built in this switch's pull request |
-| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Claude's notices built in 5a; Codex's wait on question 2 |
+| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Built in this switch's pull request, holding Codex's notices for the next turn; the wake waits on question 2 |
 | 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 | Built in [#418](https://github.com/tjentic/tjentic/pull/418), finished in this switch's pull request |
 | 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 | Built in [#404](https://github.com/tjentic/tjentic/pull/404), finished in this switch's pull request |
 | 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 | Built in [#422](https://github.com/tjentic/tjentic/pull/422), finished in this switch's pull request |
@@ -726,7 +724,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 ## 9. Open questions
 
 - [x] **1. R4:** does `--settings` turn off a project's `enabledPlugins` on Claude 2.1.332? Yes, on 2.1.337: it keeps the project's other settings, and `--plugin-dir` then loads TJ's copy as `<plugin>@inline` ([#355](https://github.com/tjentic/tjentic/issues/355)).
-- [ ] **2. The Codex wake:** which process runs a woken Codex turn on TJ's plugins, for an open and for a closed session ([notices](#26-notices))? (owner: stage 6b's spike; Tommy decides whether a closed session's notice may be held)
+- [ ] **2. The Codex wake:** which process runs a woken Codex turn on TJ's plugins, for an open and for a closed session ([notices](#26-notices))? Until it is answered, a notice is held for the session's next turn (Tommy, 5 Dec 2026). (owner: a spike, once Tommy has a signed-in Codex to run it against)
 - [ ] **3. Release binaries** for faster updates. (owner: Tommy, after the switch)
 - [x] **4. Codex loading:** does Codex 0.172.0 load TJ's copies through an inline `-c marketplaces={…}` under TJ's own marketplace name, from what source, and only the generation TJ names? Does it take a folder's trust and a hook's trust through `-c`, and developer instructions from a file? Answered by stage 5b's spike ([#357](https://github.com/tjentic/tjentic/issues/357)): a declared marketplace makes Codex replace TJ's folders and Codex can't be told a generation, so TJ declares none and gives each copy a marketplace name of its own (§2.4); a folder's and a hook's trust work as inline tables, not dotted keys; and Codex has no file route that adds to its own instructions without TJ writing into `CODEX_HOME`, so text too long for the command line is refused. `-c developer_instructions` replaces the user's own text, so TJ joins them. The fallback wasn't needed.
 - [ ] **5. The docs check:** documentation-standards has no action for it. If it has none by stage 7, does TJ wait for one or drop the check until it exists? (owner: Tommy, at stage 7)
@@ -739,7 +737,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 <summary>Change log</summary>
 
 - 5 Dec 2026: stage 9 records how it built review lanes (§2.9): `Subject` and `CriticalPaths` with the `glob` crate, no critical path by default, the strict `[review]` table refusing the old keys by line, one pass with a procedure per part, the selection read at the base, merge base and head, and the copies held through `prepare`, which retires `installs.rs`.
-- 5 Dec 2026: stage 6b records that Claude's notices work through `tj watch` and Codex's stay pending until question 2 is decided (§2.6); stage 10 moves this repository to the `[review]` table, rewrites the docs for the Rust `tj`, and writes the switch and rollback steps (§7).
+- 5 Dec 2026: stage 6b holds a Codex notice for the session's next turn, its first prompt when next opened through TJ, as Tommy chose that day; waking a closed Codex session waits for question 2 (§2.6); stage 10 moves this repository to the `[review]` table, rewrites the docs for the Rust `tj`, and writes the switch and rollback steps (§7).
 - 5 Dec 2026: stage 6a records how it built handoff, `tj item status` and `tj recover <id>` (§2.5): the rules in `domain::item::handoff`, one write per offer, a Kitty tab running `tj claude --handoff` or `tj codex --handoff`, and the item moving to the recipient once its conversation is known.
 - 5 Dec 2026: `tj recover --all` stays, listing every project's recoverable sessions from any folder; only `--project` goes (R17, Tommy, 5 Dec 2026).
 - 5 Dec 2026: stage 5b records how it built `tj codex` (§2.3): the audit and the spike on #357, question 4 answered, trust asked and kept by TJ, other copies off, TJ's hooks trusted, the feature switches on, the user's instructions joined with TJ's, the resume's writer check and binding after exit.

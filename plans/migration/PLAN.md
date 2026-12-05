@@ -46,7 +46,7 @@ When the migration ends, the present-tense parts of [STORE.md](STORE.md) and [IT
 Gaps this leaves, with the step that owes each:
 
 - Claude still loads an installed plugin that an old checkout's settings enable after the selection drops it. Step 6: a headless session loads only the selection.
-- `codex queue --resume` resumes a thread in the shared daemon, which gets no selection, so a pull-request wake is held for a folder whose settings differ, with the reason only in `runtime.log`. Step 3: the relay loads the selection on each thread, and `tj status` shows a held wake.
+- Waking a closed Codex session waits for a signed-in Codex to spike against ([Rust-only design, question 2](../../designs/rust-only/design.md#9-open-questions)). Until then, a Codex notice is held for the session's next turn, as Tommy chose on 5 December 2026: TJ adds it to the session's first prompt when the session is next opened through TJ, so it is never lost and never sent blindly. An open session gets it only then. Step 3: the relay wakes the thread on TJ's selection.
 - A `-c` setting skips Codex's project trust, so TJ reads the trust records in Codex's user settings itself. Step 3: keep that check wherever the Codex driver enables a plugin. The Rust-only switch's stage 5b replaces it: TJ asks the trust question itself (R14).
 - Codex shows a plugin's hooks for review only where a folder's own settings enable it. The `tjentic` plugins ship none, and the core design removes publisher hooks.
 

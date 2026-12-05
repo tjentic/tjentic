@@ -1,13 +1,6 @@
 # Set up contributor plugins
 
-In a checkout that selects contributor plugins, run these commands inside a Claude or Codex session. TJ uses the session’s host. To add a selection to a project, see [Project selection](#project-selection).
-
-```sh
-tj plugins update
-tj plugins check
-```
-
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A standards publisher supplies its session instructions through its native `SessionStart` hooks.
+A project selects its contributor plugins in its own settings, and every `tj claude` or `tj codex` session loads them. Nothing needs installing or updating by hand. As the session starts, TJ reads the `tjentic` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it. `design` and `personal` load in every session, whatever the project selects. Each plugin's conventions go into the session's instructions once. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
 ## Project selection
 
@@ -33,7 +26,7 @@ source = "https://github.com/tjentic/marketplace.git"
 enabled = true
 ```
 
-To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+TJ reads only the `tjentic` marketplace. A session leaves out another marketplace's plugins and names them as it starts; whether a repository can name a marketplace of its own is still open. Run `tj selection` in a checkout to see its selection.
 
 ## What a session loads
 
@@ -47,14 +40,14 @@ A session loads the plugins selected on the project's default branch, plus any t
 
 Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
 
-- A pull-request wake resumes its thread in Codex's shared daemon. TJ holds the wake while the folder's own plugin or marketplace settings differ from the selection. The refusal, in `runtime.log` when the background runtime runs the wake, names the settings to change in that checkout to receive it.
+- A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
 
-Claude applies a local or project install to a repository's linked worktrees, though not between a submodule or separate Git directory's main checkout and its worktrees. It loads the first install it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree. When an update isn't enough and every install is local, it reinstalls each where it was; when a user or project install is in the way, it names the command that removes it. For a plugin source without a pin, it compares the installed commit with the publisher's. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
+Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the `tjentic` marketplace or one it replaced, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other copy of TJ's plugins turned off.
 
 ## Replaced marketplaces
 
-`tj plugins update` also removes the plugins and marketplaces that the central marketplace replaced: `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`. It removes them for both hosts at every scope, because Claude loads the first install record it finds for a plugin and a stale one would shadow the new one. It touches nothing else.
+A session turns off the plugins of the marketplaces the central marketplace replaced, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, in both clients. It changes nothing in your profile.
 
 ## Personal standards
 

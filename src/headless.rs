@@ -1,0 +1,652 @@
+//! The clients' headless modes, as a review runs them: one pass at a time, in the review's
+//! checkout, apart from the developer's session and TJ state, stopped with everything it
+//! started at its deadline or on Ctrl-C.
+
+/// Claude Code's two passes, with `claude -p`.
+pub mod claude;
+
+use std::{
+    env, fmt,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(target_os = "linux")]
+use nix::{
+    sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
+    unistd::Pid,
+};
+#[cfg(windows)]
+use process_wrap::std::JobObject;
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
+use serde::{Deserialize, Deserializer};
+use thiserror::Error;
+
+use crate::{
+    command::Reading,
+    domain::review::{
+        Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
+        ports::{Cause, PassError, Said},
+    },
+    domain::standards::Conventions,
+    worktree::REPOSITORY_VARIABLES,
+};
+
+/// The variables by which TJ and the clients recognise a session. A reviewer started with
+/// them would act as the developer's session.
+const SESSION_VARIABLES: [&str; 4] = [
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CLAUDECODE",
+    "TJ_HOST",
+];
+/// GitHub tokens and the Azure DevOps token TJ files with, which a reviewer the pull request
+/// steers could print into a finding.
+const TOKEN_VARIABLES: [&str; 5] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+];
+/// How often a running pass is checked for its deadline and for Ctrl-C.
+const POLL: Duration = Duration::from_millis(100);
+/// How long a finished or stopped pass gets to release its output.
+const RELEASE: Duration = Duration::from_secs(10);
+
+/// The shape of what the second pass returns, as a JSON schema, with no convention named.
+/// Every property is required.
+const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+
+/// What the second pass must return: TJ's findings, as a JSON schema the client enforces. A
+/// finding names a convention the review applies, by its tag's name, or none, so a later
+/// review names it the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Schema {
+    text: String,
+    conventions: Vec<String>,
+}
+
+/// A finding names a convention the review doesn't apply, which its schema refuses.
+#[derive(Debug, Error)]
+#[error("a finding names {0:?}, a convention the review doesn't apply")]
+pub(crate) struct UnknownConvention(String);
+
+impl Schema {
+    /// The schema for a review that applies `conventions`.
+    pub(crate) fn new(conventions: &Conventions) -> Self {
+        let mut schema: serde_json::Value =
+            serde_json::from_str(SHAPE).expect("the shape is valid JSON");
+        let conventions: Vec<String> = conventions.names().collect();
+        let named: Vec<serde_json::Value> = conventions
+            .iter()
+            .map(|name| serde_json::Value::from(name.as_str()))
+            .chain([serde_json::Value::Null])
+            .collect();
+        schema["properties"]["findings"]["items"]["properties"]["convention"]["enum"] =
+            serde_json::Value::Array(named);
+        Self {
+            text: schema.to_string(),
+            conventions,
+        }
+    }
+
+    /// Refuse `findings` when one names a convention this schema doesn't list: a client that
+    /// let it through didn't keep to the schema.
+    pub(crate) fn check(&self, findings: &Findings) -> Result<(), UnknownConvention> {
+        match findings
+            .blocking()
+            .chain(findings.others())
+            .filter_map(Finding::convention)
+            .find(|name| !self.conventions.iter().any(|known| known == name))
+        {
+            Some(unknown) => Err(UnknownConvention(unknown.to_owned())),
+            None => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for Schema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// Where and how each pass of one review runs.
+#[derive(Debug, Clone)]
+pub struct Pass {
+    checkout: PathBuf,
+    scratch: PathBuf,
+    deadline: Duration,
+    interrupted: Arc<AtomicBool>,
+}
+
+impl Pass {
+    /// Passes that run in `checkout`, keep their files and TJ state in `scratch`, and are
+    /// stopped after `deadline` each, or once `interrupted` is set.
+    pub fn new(
+        checkout: &Path,
+        scratch: &Path,
+        deadline: Duration,
+        interrupted: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            checkout: checkout.to_owned(),
+            scratch: scratch.to_owned(),
+            deadline,
+            interrupted,
+        }
+    }
+
+    /// `program` in the checkout, without a session's identity, and with its own TJ state,
+    /// so a `tj` the reviewer runs finds an empty state folder, never the developer's.
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(&self.checkout);
+        // A relative entry would find the program, and anything it starts, among the pull
+        // request's files, since the pass runs in its checkout.
+        let path = env::var_os("PATH").unwrap_or_default();
+        let absolute: Vec<PathBuf> = env::split_paths(&path)
+            .filter(|entry| entry.is_absolute())
+            .collect();
+        if let Ok(path) = env::join_paths(absolute) {
+            command.env("PATH", path);
+        }
+        for variable in SESSION_VARIABLES
+            .into_iter()
+            .chain(TOKEN_VARIABLES)
+            .chain(REPOSITORY_VARIABLES)
+        {
+            command.env_remove(variable);
+        }
+        let state = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_STATE_HOME"
+        };
+        command.env(state, self.scratch.join("state"));
+        // Git in the checkout runs neither the pull request's hooks nor a file monitor.
+        command
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", self.scratch.join("no-hooks"))
+            .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+            .env("GIT_CONFIG_VALUE_1", "false");
+        command
+    }
+
+    /// Run `command` to its end, writing `input` to its standard input, and return what it
+    /// printed on standard output.
+    fn run(&self, mut command: Command, input: Option<&str>) -> Result<String, PassError> {
+        let program = Path::new(command.get_program())
+            .file_name()
+            .unwrap_or(command.get_program())
+            .to_string_lossy()
+            .into_owned();
+        command
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut wrapped = CommandWrap::from(command);
+        // Its own group or job, so stopping it stops everything it started, and the
+        // terminal's Ctrl-C reaches TJ, which then stops it.
+        #[cfg(unix)]
+        wrapped.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        wrapped.wrap(JobObject);
+        wrapped.wrap(KillOnDrop);
+        let mut child = wrapped.spawn().map_err(|source| PassError::Start {
+            program: program.clone(),
+            source: source.into(),
+        })?;
+        if let Some(input) = input {
+            let mut stdin = child.stdin().take().expect("stdin is piped");
+            let input = input.to_owned();
+            // A client that exits early stops reading; its exit status reports why.
+            thread::spawn(move || {
+                let _ = stdin.write_all(input.as_bytes());
+            });
+        }
+        let stdout = Reading::start(child.stdout().take().expect("stdout is piped"));
+        let stderr = Reading::start(child.stderr().take().expect("stderr is piped"));
+        let started = Instant::now();
+        // Whether the client has exited. On Linux it is left unreaped, so its process
+        // group's ID stays reserved until TJ has stopped the group; elsewhere it is reaped.
+        let exited = |child: &mut dyn ChildWrapper| -> std::io::Result<bool> {
+            #[cfg(target_os = "linux")]
+            {
+                let pid =
+                    Pid::from_raw(i32::try_from(child.id()).expect("a process ID fits an i32"));
+                let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+                match waitid(Id::Pid(pid), flags) {
+                    Ok(WaitStatus::StillAlive) => Ok(false),
+                    Ok(_) => Ok(true),
+                    Err(errno) => Err(errno.into()),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                child.try_wait().map(|status| status.is_some())
+            }
+        };
+        let status = loop {
+            let stopped = if self.interrupted.load(Ordering::SeqCst) {
+                Some(PassError::Interrupted)
+            } else if started.elapsed() >= self.deadline {
+                Some(PassError::Timeout {
+                    program: program.clone(),
+                    limit: self.deadline,
+                })
+            } else {
+                None
+            };
+            if let Some(error) = stopped {
+                // Killing and reaping the group can fail only if it already ended.
+                let _ = child.kill();
+                return Err(error);
+            }
+            match exited(child.as_mut()) {
+                Ok(true) => {
+                    // Before the client is reaped, so its group's ID can't yet belong to
+                    // another: a process it left behind could hold its output open.
+                    let _ = child.start_kill();
+                    match child.wait() {
+                        Ok(status) => break status,
+                        Err(source) => {
+                            return Err(PassError::Lost {
+                                program,
+                                source: source.into(),
+                            });
+                        }
+                    }
+                }
+                Ok(false) => thread::sleep(POLL),
+                Err(source) => {
+                    let _ = child.kill();
+                    return Err(PassError::Lost {
+                        program,
+                        source: source.into(),
+                    });
+                }
+            }
+        };
+        // On Windows the console's Ctrl-C reaches the client too, which may exit on it.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(PassError::Interrupted);
+        }
+        let release = Instant::now() + RELEASE;
+        let stdout = stdout.finish_by(release);
+        if status.success() {
+            // Output that stayed open past the release is lost, not empty.
+            return stdout
+                .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
+                .ok_or_else(|| PassError::Lost {
+                    program,
+                    source: "its output stayed open after it exited".into(),
+                });
+        }
+        let stdout = String::from_utf8_lossy(&stdout.unwrap_or_default()).into_owned();
+        let stderr =
+            String::from_utf8_lossy(&stderr.finish_by(release).unwrap_or_default()).into_owned();
+        let last = |text: &str| -> Option<String> {
+            text.lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().to_owned())
+        };
+        // A client's own result, a JSON object on standard output as Claude prints its error,
+        // says more than a warning on standard error.
+        let result = last(&stdout).filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| value.is_object())
+        });
+        let said = result
+            .or_else(|| last(&stderr))
+            .or_else(|| last(&stdout))
+            .unwrap_or_else(|| "no message".to_owned());
+        Err(PassError::Failed {
+            program,
+            status: status.to_string(),
+            said: Said::new(said),
+        })
+    }
+}
+
+/// The second pass's findings, as the client returns them in its [`Schema`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Returned {
+    findings: Vec<Reported>,
+    dismissed: Vec<Dropped>,
+    gaps: Vec<String>,
+    unread: Vec<String>,
+}
+
+/// One finding as the client reports it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reported {
+    file: String,
+    #[serde(deserialize_with = "present")]
+    line: Option<u32>,
+    kind: Rated,
+    severity: Graded,
+    #[serde(deserialize_with = "present")]
+    convention: Option<String>,
+    summary: String,
+    consequence: String,
+    #[serde(deserialize_with = "present")]
+    native: Option<u32>,
+    scope: Reached,
+    exposes: bool,
+}
+
+/// Whether the change brought a finding, as [`Schema`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reached {
+    Change,
+    Outside,
+}
+
+impl From<Reached> for Scope {
+    fn from(reached: Reached) -> Self {
+        match reached {
+            Reached::Change => Self::Change,
+            Reached::Outside => Self::Outside,
+        }
+    }
+}
+
+/// A finding's kind, as [`Schema`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Rated {
+    Defect,
+    Standards,
+    Preference,
+}
+
+impl From<Rated> for Kind {
+    fn from(rated: Rated) -> Self {
+        match rated {
+            Rated::Defect => Self::Defect,
+            Rated::Standards => Self::Standards,
+            Rated::Preference => Self::Preference,
+        }
+    }
+}
+
+/// A finding's severity, as [`Schema`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Graded {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl From<Graded> for Severity {
+    fn from(graded: Graded) -> Self {
+        match graded {
+            Graded::Critical => Self::Critical,
+            Graded::High => Self::High,
+            Graded::Medium => Self::Medium,
+            Graded::Low => Self::Low,
+        }
+    }
+}
+
+/// One built-in finding the client dropped.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dropped {
+    native: u32,
+    reason: String,
+}
+
+/// A field the schema requires, which may be `null`. serde would read a missing `Option` as
+/// `None`; deserializing it explicitly makes a missing one an error.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+impl TryFrom<Reported> for Finding {
+    type Error = Blank;
+
+    fn try_from(reported: Reported) -> Result<Self, Blank> {
+        Finding::new(
+            Location::new(reported.file, reported.line)?,
+            reported.kind.into(),
+            reported.severity.into(),
+            reported.convention,
+            reported.summary,
+            reported.consequence,
+            reported.native,
+        )
+        .map(|finding| finding.reaching(reported.scope.into(), reported.exposes))
+    }
+}
+
+impl TryFrom<Returned> for Findings {
+    type Error = Blank;
+
+    fn try_from(returned: Returned) -> Result<Self, Blank> {
+        let findings = returned
+            .findings
+            .into_iter()
+            .map(Finding::try_from)
+            .collect::<Result<_, _>>()?;
+        let dismissed = returned
+            .dismissed
+            .into_iter()
+            .map(|dropped| Dismissal::new(dropped.native, dropped.reason))
+            .collect();
+        Ok(Findings::new(findings, dismissed, returned.gaps).with_unread(returned.unread))
+    }
+}
+
+/// A pass's output that isn't `what` the pass asked for.
+fn unreadable<E: Into<Cause>>(what: &'static str) -> impl FnOnce(E) -> PassError {
+    move |source| PassError::Unreadable {
+        what,
+        source: source.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::domain::{plugin::Name, review::Status, standards::Convention};
+
+    fn parse(json: &str) -> serde_json::Result<Returned> {
+        serde_json::from_str(json)
+    }
+
+    /// The schema of a review that applies no convention.
+    fn schema() -> Schema {
+        Schema::new(&Conventions::new([]))
+    }
+
+    impl Schema {
+        /// The schema as JSON, to inspect.
+        fn value(&self) -> serde_json::Value {
+            serde_json::from_str(&self.text).unwrap()
+        }
+    }
+
+    /// The parts of [`Schema`] the wire types must agree with.
+    #[derive(Deserialize)]
+    struct Required {
+        required: Vec<String>,
+        properties: Properties,
+    }
+
+    #[derive(Deserialize)]
+    struct Properties {
+        findings: Items,
+        dismissed: Items,
+    }
+
+    #[derive(Deserialize)]
+    struct Items {
+        items: Object,
+    }
+
+    #[derive(Deserialize)]
+    struct Object {
+        required: Vec<String>,
+    }
+
+    /// A document with every field the schema requires, `finding` overriding the first
+    /// finding's.
+    fn document(finding: &str) -> String {
+        format!(
+            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
+        )
+    }
+
+    #[test]
+    fn the_schema_requires_exactly_the_fields_the_wire_types_read() {
+        let schema: Required = serde_json::from_str(&schema().to_string()).unwrap();
+        let set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(
+            set(&schema.required),
+            set(&["findings", "dismissed", "gaps", "unread"].map(str::to_owned))
+        );
+        let finding = set(&schema.properties.findings.items.required);
+        let returned = parse(&document("")).unwrap();
+        let findings = Findings::try_from(returned).unwrap();
+        assert_eq!(findings.status(), Status::Failure);
+        for field in &finding {
+            // Each required field, removed, makes the document unreadable.
+            let without = document("").replace(&format!(r#""{field}":"#), r#""removed":"#);
+            assert!(parse(&without).is_err(), "{field}");
+        }
+        assert_eq!(finding.len(), 10);
+        assert_eq!(
+            set(&schema.properties.dismissed.items.required),
+            set(&["native", "reason"].map(str::to_owned))
+        );
+    }
+
+    #[test]
+    fn the_schema_refuses_what_tj_cannot_read() {
+        let schema = schema().value();
+        let finding = &schema["properties"]["findings"]["items"]["properties"];
+        let dropped = &schema["properties"]["dismissed"]["items"]["properties"];
+        for text in [&finding["file"], &finding["summary"]] {
+            assert_eq!(text["minLength"], 1);
+        }
+        for number in [&finding["line"], &finding["native"], &dropped["native"]] {
+            assert_eq!(number["minimum"], 0);
+            assert_eq!(number["maximum"], u64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn every_rating_the_schema_allows_is_one_tj_reads() {
+        let schema = schema().value();
+        let rating = |field: &str| {
+            schema["properties"]["findings"]["items"]["properties"][field]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for kind in rating("kind") {
+            // A standards finding names the convention it breaks.
+            let document = document("")
+                .replacen(r#""defect""#, &format!("{kind:?}"), 1)
+                .replacen(r#""convention":null"#, r#""convention":"rust:naming""#, 1);
+            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
+            let shown = findings.blocking().chain(findings.others()).next().unwrap();
+            assert_eq!(shown.kind().to_string(), kind);
+        }
+        for severity in rating("severity") {
+            let document = document("").replacen(r#""HIGH""#, &format!("{severity:?}"), 1);
+            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
+            let shown = findings.blocking().chain(findings.others()).next().unwrap();
+            assert_eq!(shown.severity().to_string(), severity);
+        }
+        for scope in rating("scope") {
+            let document = document("").replacen(r#""change""#, &format!("{scope:?}"), 1);
+            assert!(parse(&document).is_ok(), "{scope}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_ratings_and_blank_findings_are_refused() {
+        assert!(parse(&document(r#","extra":1"#)).is_err());
+        for (from, to) in [(r#""defect""#, r#""bug""#), (r#""HIGH""#, r#""high""#)] {
+            assert!(parse(&document("").replacen(from, to, 1)).is_err(), "{to}");
+        }
+        for (from, to) in [
+            (r#""file":"a.rs""#, r#""file":" ""#),
+            (r#""summary":"s""#, r#""summary":"""#),
+        ] {
+            let returned = parse(&document("").replacen(from, to, 1)).unwrap();
+            assert!(Findings::try_from(returned).is_err(), "{to}");
+        }
+        for (from, to) in [
+            (r#""line":3"#, r#""line":true"#),
+            (r#""line":3"#, r#""line":-1"#),
+        ] {
+            assert!(parse(&document("").replacen(from, to, 1)).is_err(), "{to}");
+        }
+        let nulls = document("").replacen(r#""line":3"#, r#""line":null"#, 1);
+        assert!(parse(&nulls).is_ok());
+    }
+
+    #[test]
+    fn a_finding_names_a_convention_the_review_applies_or_none() {
+        let conventions = Conventions::new([Convention::new(
+            Name::parse("rust").unwrap(),
+            "naming".to_owned(),
+            "N".to_owned(),
+        )]);
+        let applies = Schema::new(&conventions);
+        assert_eq!(
+            applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
+            serde_json::json!(["rust:naming", null])
+        );
+        let named = |convention: &str| {
+            Findings::try_from(
+                parse(&document("").replacen(
+                    r#""convention":null"#,
+                    &format!(r#""convention":"{convention}""#),
+                    1,
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(applies.check(&named("rust:naming")).is_ok());
+        assert!(applies.check(&named("rust:errors")).is_err());
+        let applies_none = schema().value();
+        assert_eq!(
+            applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
+            serde_json::json!([null])
+        );
+    }
+}

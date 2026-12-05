@@ -1,0 +1,81 @@
+use crate::hosts::Transport;
+use std::{io, process::Stdio};
+use thiserror::Error;
+use tj::domain::{
+    client::Client,
+    delivery::{Failure, Notice, Receipt, Submission},
+};
+
+/// Wakes a Codex session by queueing a notice for its thread.
+pub(crate) struct Queue;
+
+impl Queue {
+    /// Whether TJ checks a thread before waking it. Until it does, the runtime's poller sends no
+    /// Codex notice: each stays pending, without a failure logged every round, until the session is
+    /// next opened through TJ, which gives it the notice in its first prompt.
+    pub(crate) const CHECKS_THREADS: bool = false;
+}
+
+/// A Codex wake can't be checked yet.
+#[derive(Debug, Error)]
+pub(crate) enum PrepareError {
+    /// Before a wake, TJ must check the thread with its own code: that it exists, belongs to the
+    /// item's worktree and runs on the pinned plugins. Until it can, the notice stays pending.
+    #[error(
+        "TJ can't yet check a Codex thread before waking it, so the notice waits for the session's next tj recover"
+    )]
+    Unchecked,
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum SendError {
+    #[error("could not start codex queue")]
+    Start(#[source] io::Error),
+    #[error("could not read the Codex queue acknowledgement")]
+    Acknowledgement(#[source] io::Error),
+    #[error("Codex queue failed: {0}")]
+    Rejected(String),
+}
+
+impl Transport for Queue {
+    const HOST: Client = Client::Codex;
+    type PreflightError = PrepareError;
+    type SendError = SendError;
+
+    fn prepare(&self, _: &Notice) -> Result<(), PrepareError> {
+        Err(PrepareError::Unchecked)
+    }
+
+    fn send(&self, notice: &Notice) -> Submission<SendError> {
+        let owner = notice.owner();
+        let text = notice.to_string();
+        let child = std::process::Command::new("codex")
+            .args([
+                "queue",
+                "--thread",
+                &owner.thread().to_string(),
+                "--resume",
+                "--message",
+                &text,
+            ])
+            .env("CODEX_HOME", owner.profile())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| Failure::Unsubmitted(SendError::Start(error)))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|error| Failure::Uncertain(SendError::Acknowledgement(error)))?;
+        if !output.status.success() {
+            return Err(Failure::Uncertain(SendError::Rejected(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            )));
+        }
+        // A resume warning can follow a successful enqueue. Replaying would duplicate it.
+        if !output.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(Receipt::Queued)
+    }
+}

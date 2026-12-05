@@ -1,0 +1,11 @@
+rules:
+  self-repository:
+    ignore:
+      # actionlint, which CI runs beside zizmor, rejects GitHub's `$/` form for a local action or
+      # reusable workflow.
+      - ci.yml
+      - item.yml
+  stale-action-refs:
+    ignore:
+      # github-standards publishes no releases, so its reusable workflow is pinned to a commit.
+      - ci.yml

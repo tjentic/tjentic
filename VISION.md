@@ -96,7 +96,7 @@ Each layer has one `config.toml`. A narrower layer overrides a wider one key by 
 
 | Layer | File | Committed | Holds |
 | --- | --- | --- | --- |
-| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the procedures `tj review` follows: `review` and `review-documents`, which a `[review]` table replaces after the [Rust-only switch](designs/rust-only/design.md) (Tommy, 4 Dec 2026) |
+| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the `[review]` table: the procedure `tj review` follows for each kind of change, and which paths are critical code (Tommy, 4 Dec 2026) |
 | Your clone | `.git/tjentic/config.toml` | No; every worktree of the clone shares it | Personal plugin names and other personal settings |
 | You | `~/.config/tjentic/config.toml` | No | Settings that follow you, such as lanes. Never plugins. |
 
@@ -116,7 +116,7 @@ Each change has a level, chosen by blast radius, not size:
 | brief | It reverts cleanly, but something outside it depends on it or it reaches others before review, or there is more than one reasonable approach | One page, `designs/<change>.md`: the requirements, then the design. Tommy accepts it once. |
 | full | A one-way door: it can't simply be reverted, writes shared data or changes who may do what. Or a new subsystem. | `designs/<change>/requirements.md`, accepted first, then `designs/<change>/design.md`, accepted second |
 
-In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core under `tj/`, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
+In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core, the crate `tj` at the repository's root, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
 
 The work then goes through its stages:
 

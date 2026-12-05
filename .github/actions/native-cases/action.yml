@@ -1,0 +1,92 @@
+name: Native cases
+description: >-
+  Installs the clients clients.toml pins, hides Python and uv behind programs that fail, and runs
+  one area of the native cases in tests/it/native, failing when the area holds no case.
+inputs:
+  area:
+    description: The module under tests/it/native to run, such as delivery.
+    required: true
+runs:
+  using: composite
+  steps:
+    # Each step adds the folders it fills to this file, and the last step puts them first on PATH.
+    - name: Install the clients clients.toml pins
+      shell: bash
+      # npm installs exactly the versions clients.toml pins, the one place a client version is
+      # written, which the native jobs test.
+      run: | # zizmor: ignore[adhoc-packages]
+        set -euo pipefail
+        prefix="$RUNNER_TEMP/clients"
+        specs=()
+        for client in claude codex; do
+          version=$(sed -n "s/^$client = \"\([^\"]*\)\"\$/\1/p" clients.toml)
+          if [[ -z $version ]]; then
+            echo "::error file=clients.toml::clients.toml pins no $client version"
+            exit 1
+          fi
+          case $client in
+            claude) specs+=("@anthropic-ai/claude-code@$version") ;;
+            codex) specs+=("@openai/codex@$version") ;;
+          esac
+        done
+        npm install --prefix "$prefix" --no-audit --no-fund "${specs[@]}"
+        # npm 12 skips install scripts, which leaves Claude Code's native program unplaced.
+        # Running the script again changes nothing where npm ran it.
+        (cd "$prefix/node_modules/@anthropic-ai/claude-code" && node install.cjs)
+        if [[ $RUNNER_OS == Windows ]]; then
+          # Windows finds a program only by its .exe name, as tj's own lookup does, not by npm's
+          # .cmd shims, so the clients' own programs go on PATH.
+          codex=$(find "$prefix/node_modules/@openai" -path '*/bin/codex.exe' | head -n 1)
+          if [[ -z $codex ]]; then
+            echo "::error file=.github/actions/native-cases/action.yml::npm installed no codex.exe under $prefix/node_modules/@openai"
+            exit 1
+          fi
+          echo "$prefix/node_modules/@anthropic-ai/claude-code/bin" >> "$RUNNER_TEMP/native-path"
+          dirname "$codex" >> "$RUNNER_TEMP/native-path"
+        else
+          echo "$prefix/node_modules/.bin" >> "$RUNNER_TEMP/native-path"
+        fi
+    - name: Make python, python3, py and uv programs that fail
+      shell: bash
+      env:
+        SOURCE: ${{ github.action_path }}/refuse.rs
+      run: |
+        set -euo pipefail
+        refuse="$RUNNER_TEMP/refuse"
+        mkdir -p "$refuse"
+        suffix=$([[ $RUNNER_OS == Windows ]] && echo .exe || true)
+        rustc --edition=2024 "$SOURCE" -o "$refuse/python$suffix"
+        for name in python3 py uv; do
+          cp "$refuse/python$suffix" "$refuse/$name$suffix"
+        done
+        echo "$refuse" >> "$RUNNER_TEMP/native-path"
+    - name: Run the area's native cases
+      shell: bash
+      env:
+        AREA: ${{ inputs.area }}
+      run: |
+        set -euo pipefail
+        # Git Bash separates PATH with colons, so a Windows folder goes on it in its Unix form.
+        unix() { if [[ $RUNNER_OS == Windows ]]; then cygpath --unix "$1"; else echo "$1"; fi; }
+        # The folders added last come first, so the failing programs hide any real Python.
+        while read -r folder; do
+          PATH="$(unix "$folder"):$PATH"
+        done < "$RUNNER_TEMP/native-path"
+        export PATH
+        refuse=$(unix "$RUNNER_TEMP/refuse")
+        for name in python python3 py uv; do
+          if [[ $(dirname "$(command -v "$name")") != "$refuse" ]]; then
+            echo "::error file=.github/actions/native-cases/action.yml::$name is $(command -v "$name"), not the failing stand-in"
+            exit 1
+          fi
+        done
+        log="$RUNNER_TEMP/native-$AREA.log"
+        cargo test --locked --test it -- --ignored "native::$AREA::" 2>&1 | tee "$log"
+        if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
+          echo "::error file=tests/it/native.rs::No native case ran for native::$AREA"
+          exit 1
+        fi
+        if [[ -e $refuse/used ]]; then
+          echo "::error file=.github/actions/native-cases/refuse.rs::The native cases ran Python or uv: $(tr '\n' ' ' < "$refuse/used")"
+          exit 1
+        fi

@@ -40,7 +40,7 @@ It talks to the store's `items`, `transfers` and `pr_waits` tables, each client'
 
 ### 2.1 Ownership
 
-An item's owner is one session, `items.thread`, and a live item is one whose `phase` isn't `closed`. A session's other links to items aren't ownership, such as the several items [one session can work on](../../docs/sessions/README.md).
+An item's owner is one session, `items.thread`, and a live item is one whose `phase` isn't `closed`. An item TJ created for a handoff's offer whose every offer was cancelled, with none accepted, has no owner, as the Python `tj` treats it today, although `items.thread` still names its sender: no tab counts it, and every tab's gates treat it as unowned. A session's other links to items aren't ownership, such as the several items [one session can work on](../../docs/sessions/README.md).
 
 A tab is the terminal that shows a session. Ownership follows the tab's main thread:
 
@@ -51,7 +51,7 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 | A Codex fork the tab doesn't show | Owns nothing |
 | Claude `/clear` on its own screen | Claude starts a session TJ doesn't see until step 9. The old session keeps the item, and the tab could bind a second: a gap the plan records. |
 
-On every Codex `/new`, `/fork` and `/resume`, the tab's separate-item filings move to its new main thread, whether or not its binding moves or it owns an item, so no thread it runs can take back an item it filed as separate. A filing of the item the new main thread owns is dropped, so a tab that resumes the thread owning an item it once filed can still wait for and merge that item.
+On every Codex `/new`, `/fork` and `/resume`, the tab's new main thread gets the tab's separate-item filings too, and the thread it left keeps them, whether or not the binding moves or the tab owns an item. So no thread the tab has run can take back an item it filed as separate, even resumed in another tab. The new thread doesn't get a filing of the item it owns, so it can still wait for and merge that item.
 
 The rules:
 
@@ -137,7 +137,7 @@ What an allowed call does:
 | `delegate` | Starts the subagent in the tab's worktree | Starts it in ITEM's worktree |
 | `tj handoff` | As today | As in [nothing moves an item](#22-nothing-moves-an-item-built-in-step-1) |
 
-A tab whose item has closed is refused `create_item` with `"this-tab"`, a wait, a merge and `delegate`, each naming a new tab, also when ITEM's issue is reopened ([O18](#3-decisions)). It may still file separate work and send tab messages.
+A tab whose session's item has closed, moved with a tab to another thread or been released is refused `create_item` with `"this-tab"`, a wait, a merge and `delegate`, each naming a new tab, also when ITEM's issue is reopened ([O18](#3-decisions)). It may still file separate work and send tab messages.
 
 A `"separate"` item gets no workflow row, only a record of the tab that filed it and when.
 - `tj handoff REFERENCE --next ACTION` from the filing tab creates its row and offers it, as a handoff of a named item does today.
@@ -357,6 +357,7 @@ Accepted 4 Dec 2026.
 | 4 Dec 2026 | Tommy rejected O15's override: TJ's threads keep the person's own approval settings, and the main thread's sandbox makes a write outside its roots fail under his `never`. He accepted the requirements and design. |
 | 5 Dec 2026 | From TJ's review at ddede37: a tab's binding moves only to a thread that has never bound another item, and its separate filings move either way. Schema changes before step 8 empty ownership, as remove-agent-store's D1 decides, and only step 8's carries it forward. Requirements 4 and 5 follow the person's approval settings, as done-when 5 does. The O15 figures describe the rejected override, step 1's refusal is quoted as built, and the done-when map names only steps with each case. |
 | 5 Dec 2026 | From TJ's review at 3a7f6c6: a filing of the item a tab's new main thread owns is dropped. The gates say what a tab whose item has closed may do, and who is calling names each client's session markers. Step 3's docs keep sessions' links to several items, lane guidance without standards is an open question in the core design, the L13 links are pinned to a commit, and links name their subject. |
+| 5 Dec 2026 | From TJ's review at f61638a: a tab's new main thread gets its separate filings and the old thread keeps them, so neither can take one back. An offer-created item whose every offer was cancelled is unowned, as in the Python `tj`, and a session whose binding moved or was released is refused as a closed one is. The requirements return to Proposed for the lines changed after acceptance. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

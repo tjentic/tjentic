@@ -168,7 +168,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - a reset never happens while another TJ process has the store open, and no process ever writes to a file that was moved aside. Two processes opening at once take turns;
   - a reset never waits on a process you can't see. The new build stops an older runtime itself, so only sessions you can close remain.
 
-  Tables that Tommy declares stable, as #151 proposes for the session tables, migrate forward instead.
+  Tables that Tommy declares stable migrate forward instead. #151 asks him whether, from its step 2i, the whole store does (see #330).
 - **An owner change moves its waits.** When an item changes owner, its undecided pull-request waits move to the new owner, as the `pr_owner_changed` trigger does today, whether stage 1 keeps a trigger or a domain rule.
 - **The baseline's tables, each with typed columns:**
   - sessions: `sessions`, `launches`, `session_links`, `session_resumes`, `worktree_claims`, which stays as Rust has it until #151's later parts change it by migration;

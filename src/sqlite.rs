@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use diesel::{
     BoolExpressionMethods, Connection, ExpressionMethods, IntoSql, NullableExpressionMethods,
     OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
@@ -49,7 +49,7 @@ use crate::{
     domain::{
         client::Client,
         delivery::{Failure, Notice, Submission},
-        forge::IssueRef,
+        forge::{IssueRef, Oid},
         id::Id,
         owner::Owner,
         report::Failure as ReportFailure,
@@ -75,6 +75,16 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// The store's file in TJ's state folder.
 const FILE_NAME: &str = "store.sqlite3";
+
+/// The UTC time in the name of a copy of the store, to the microsecond, so names sort by time.
+const COPY_TIME: &str = "%Y%m%dT%H%M%S%.6fZ";
+
+/// How many digits of the commit name a copy taken before an update.
+const COPY_COMMIT: usize = 12;
+
+/// How many builds' copies taken before an update are kept, the newest of each: enough for a bad
+/// build found a couple of merges later.
+const UPDATE_COPIES: usize = 3;
 
 #[declare_sql_function]
 extern "SQL" {
@@ -163,6 +173,31 @@ pub enum OpenError {
     #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
     BackupMismatch {
         /// The schema being reset.
+        found: Recorded,
+        /// The schema the copy holds.
+        saved: Recorded,
+    },
+}
+
+/// The store could not be copied.
+#[derive(Debug, Error)]
+pub enum CopyError {
+    /// The store's lock file could not be opened or taken.
+    #[error("cannot lock store.sqlite3")]
+    Lock(#[source] std::io::Error),
+    /// The store, or the copy as it is checked, could not be read.
+    #[error("cannot read store.sqlite3")]
+    Read(#[source] StorageError),
+    /// `SQLite` could not write the copy.
+    #[error("cannot write the copy of store.sqlite3")]
+    Write(#[source] StorageError),
+    /// The copy's file could not be made, synced or moved into place, or an older copy removed.
+    #[error("cannot write the copy of store.sqlite3 beside it")]
+    File(#[source] std::io::Error),
+    /// The copy does not hold the schema it was taken from.
+    #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
+    Mismatch {
+        /// The schema of the store.
         found: Recorded,
         /// The schema the copy holds.
         saved: Recorded,
@@ -484,7 +519,7 @@ impl StoreFile {
     /// `SQLite`, so it holds what the journal held too. The copy is checked against the schema it
     /// was taken from before it is moved into place under a name no other copy has.
     fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
-        let name = format!(".{found}.{}.bak", at.format("%Y%m%dT%H%M%S%.6fZ"));
+        let name = format!(".{found}.{}.bak", at.format(COPY_TIME));
         let copy = self.beside(&name);
         // One name for every attempt, so a copy an interrupted reset left is replaced.
         let staging = self.beside(".bak.partial");
@@ -493,29 +528,120 @@ impl StoreFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(OpenError::BackupFile(error)),
         }
+        self.snapshot(&staging, found)
+            .map_err(|error| match error {
+                CopyError::Read(source) | CopyError::Write(source) => OpenError::Backup(source),
+                CopyError::Lock(source) => OpenError::Lock(source),
+                CopyError::File(source) => OpenError::BackupFile(source),
+                CopyError::Mismatch { found, saved } => OpenError::BackupMismatch { found, saved },
+            })?;
+        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
+        Ok(copy)
+    }
+
+    /// Write one committed snapshot of the store to the empty or missing file `staging`, synced,
+    /// and check that it holds the schema `found`.
+    fn snapshot(&self, staging: &Path, found: &Recorded) -> Result<(), CopyError> {
         self.0
             .read_only()
-            .and_then(|mut source| {
-                source
-                    .vacuum_into(None, &staging.uri("")?)
-                    .map_err(StorageError::from)
-            })
-            .map_err(OpenError::Backup)?;
+            .map_err(CopyError::Read)?
+            .vacuum_into(None, &staging.uri("").map_err(CopyError::Write)?)
+            .map_err(|error| CopyError::Write(error.into()))?;
         // `VACUUM INTO` leaves its output unsynced.
-        staging.sync().map_err(OpenError::BackupFile)?;
+        staging.sync().map_err(CopyError::File)?;
         let saved = staging
             .read_only()
             .and_then(|mut copy| baseline::applied(&mut copy))
-            .map_err(OpenError::Backup)?;
+            .map_err(CopyError::Read)?;
         let saved = Recorded(saved.into_iter().next());
         if saved != *found {
-            return Err(OpenError::BackupMismatch {
+            return Err(CopyError::Mismatch {
                 found: found.clone(),
                 saved,
             });
         }
-        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
-        Ok(copy)
+        Ok(())
+    }
+
+    /// Copy the store beside itself before an update replaces `build`, the build that wrote it,
+    /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last, under the shared lock, so no reset
+    /// runs meanwhile. A store that doesn't exist yet has nothing to copy.
+    fn keep_before_update(
+        &self,
+        build: &Oid,
+        at: DateTime<Utc>,
+    ) -> Result<Option<PathBuf>, CopyError> {
+        if !self.0.exists() {
+            return Ok(None);
+        }
+        let lock = self.lock().map_err(CopyError::Lock)?;
+        lock.lock_shared().map_err(CopyError::Lock)?;
+        // Read and write, so SQLite rolls back a write a stopped `tj` left in its journal, which
+        // a read-only connection can't do.
+        let found = self
+            .0
+            .connect()
+            .and_then(|mut source| baseline::applied(&mut source))
+            .map_err(CopyError::Read)?;
+        let found = Recorded(found.into_iter().next());
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        // A name of its own, so two installs updating over one state folder don't share it.
+        let staging = tempfile::Builder::new()
+            .prefix(&format!("{FILE_NAME}."))
+            .suffix(".partial")
+            .tempfile_in(folder)
+            .map_err(CopyError::File)?
+            .into_temp_path();
+        self.snapshot(&staging, &found)?;
+        let commit = build.as_str().get(..COPY_COMMIT).unwrap_or(build.as_str());
+        let copy = self.beside(&format!(".{}.{commit}.bak", at.format(COPY_TIME)));
+        staging
+            .persist(&copy)
+            .map_err(|error| CopyError::File(error.error))?;
+        self.prune().map_err(CopyError::File)?;
+        Ok(Some(copy))
+    }
+
+    /// Keep, of the copies taken before an update, the newest for each of the [`UPDATE_COPIES`]
+    /// builds copied last, and remove the rest, leaving every other file, a reset's copies
+    /// included. An update tried again from one build so replaces its own copy instead of
+    /// pushing out the copies of the builds before it.
+    fn prune(&self) -> std::io::Result<()> {
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        let mut copies: Vec<(PathBuf, String)> = fs::read_dir(folder)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter_map(|path| Self::copied_build(&path).map(|build| (path, build)))
+            .collect();
+        // The names sort by their time; newest first.
+        copies.sort();
+        copies.reverse();
+        let mut builds: Vec<String> = Vec::new();
+        for (copy, build) in copies {
+            if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
+                builds.push(build);
+            } else {
+                fs::remove_file(copy)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The build's digits when `path` names a copy [`Self::keep_before_update`] took: the
+    /// store's name, the time, the first [`COPY_COMMIT`] digits of a commit, then `.bak`. A
+    /// reset's copy names the schema before its time, so it never matches.
+    fn copied_build(path: &Path) -> Option<String> {
+        let rest = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(FILE_NAME)?
+            .strip_prefix('.')?
+            .strip_suffix(".bak")?;
+        let (time, commit) = rest.rsplit_once('.')?;
+        (NaiveDateTime::parse_from_str(time, COPY_TIME).is_ok()
+            && commit.len() == COPY_COMMIT
+            && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| commit.to_owned())
     }
 
     /// Build the store when it is behind this build, or copy and reset it when it holds a
@@ -600,6 +726,19 @@ pub struct Store {
 }
 
 impl Store {
+    /// Copy the store in the state folder `state` before an update replaces `build`, the build
+    /// whose data it holds, as `store.sqlite3.<UTC time>.<commit>.bak` beside it, and keep the
+    /// newest copy of each of the three builds copied last. The copy is one committed snapshot, checked against the schema it
+    /// was taken from, and is taken under the store's shared lock, so no reset runs meanwhile.
+    /// Returns the copy, or `None` when there is no store yet. A reset's own copies are left.
+    pub fn keep_before_update(
+        state: &Path,
+        build: &Oid,
+        at: DateTime<Utc>,
+    ) -> Result<Option<PathBuf>, CopyError> {
+        StoreFile::new(state).keep_before_update(build, at)
+    }
+
     /// Open the store in the state folder `state`, building it first when it is new or behind
     /// this build, or resetting it when it holds a baseline this build replaced. A store from a
     /// newer build is refused.

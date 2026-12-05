@@ -37,6 +37,8 @@ mod sessions;
 #[cfg(test)]
 mod store;
 #[cfg(test)]
+mod update;
+#[cfg(test)]
 mod waits;
 #[cfg(test)]
 mod write_outcomes;

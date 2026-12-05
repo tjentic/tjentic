@@ -7,6 +7,7 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod update;
 
 use crate::hosts::{
     Transport,
@@ -23,6 +24,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
@@ -53,6 +55,7 @@ const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 // `tj`'s arguments: no doc comment, which clap would show as `tj --help`'s description.
 #[derive(Parser)]
 #[command(name = "tj")]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TJ_COMMIT")))]
 pub(crate) struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -652,7 +655,14 @@ impl Cli {
         };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
-            Action::Review(review) => Ok(review.run(invocation, credential())),
+            Action::Review(review) => {
+                if let ControlFlow::Break(code) =
+                    update::require_current(invocation, "tj review", review::Review::unfinished())
+                {
+                    return Ok(code);
+                }
+                Ok(review.run(invocation, credential()))
+            }
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection => selection::run(invocation).map(done),
             Action::Report => report::run(state()?).map(done),

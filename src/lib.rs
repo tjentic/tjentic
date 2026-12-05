@@ -34,6 +34,8 @@ pub mod project;
 pub mod revisions;
 /// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
+/// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
+pub mod update;
 /// A project's registered Git worktrees.
 pub mod workspace;
 /// Registered Git worktrees, their filesystem identities and their default branch's files.

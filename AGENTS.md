@@ -4,7 +4,7 @@ Keep shared contributor instructions here. The root `CLAUDE.md` imports this fil
 
 Read the [vision](VISION.md) first. It says what TJentic is, who it's for, who owns what, what TJ never does and how work happens.
 
-Before the first edit of any change, propose its level and write the requirements and design it needs, as the `design` plugin says (`design:levels`, `design:write`); this repository's floors are in the [vision](VISION.md#5-how-work-happens). Each kind of document has one home, listed by `documentation:document-kinds`: requirements and designs in `designs/`, how TJ works now in `docs/`, and the vision in `VISION.md`. The docs check fails a design under `docs/` in CI.
+Before the first edit of any change, state its level and write the requirements and design it needs, as the `design` plugin says (`design:levels`, `design:write`); this repository's floors are in the [vision](VISION.md#5-how-work-happens). Each kind of document has one home, listed by `documentation:document-kinds`: requirements and designs in `designs/`, how TJ works now in `docs/`, and the vision in `VISION.md`. The docs check fails a design under `docs/` in CI.
 
 ## Until 10 December 2026: full speed
 

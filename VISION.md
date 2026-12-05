@@ -108,7 +108,7 @@ No repository needs a `.tjentic/` folder to use TJ. Without one, a person merges
 
 Tommy works design first: before any code, a change has the requirements and design its level calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for the level, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
 
-`design:levels` decides each change's level: none, brief or full.
+`design:levels` decides each change's level: none, brief or full. Source: Tommy, 5 Dec 2026.
 
 In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core under `tj/`, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
 
@@ -118,8 +118,8 @@ The work then goes through its stages:
 | --- | --- | --- |
 | 1. Level | The agent states the level `design:levels` gives, naming the factors that decide it | The agent states it; Tommy confirms a brief or full level |
 | 2. Requirements | What and why, naming no module, type or file. Skipped at level none. | An agent writes them; Tommy accepts them |
-| 3. Design | How, answering each selected stack's design checklist. An independent reviewer checks it, with the selected standards as a primary dimension. | An agent writes it; a separate agent reviews it, on a lane TJ requires; Tommy accepts it |
-| 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built. | Agents |
+| 3. Design | How, answering each selected stack's design checklist. An independent reviewer checks it, with the selected standards as a primary dimension. Skipped at level none. | An agent writes it; a separate agent reviews it, on a lane TJ requires; Tommy accepts it |
+| 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built, where there is one. | Agents |
 | 5. Merge | An agent merges its own green pull request where the repository grants it; otherwise a person does | The agent, through TJ |
 
 Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes. Tommy accepts at the end, with the pull request, and agents don't stop work to ask him decision questions mid-build. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before the stage is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.

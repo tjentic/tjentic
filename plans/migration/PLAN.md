@@ -447,8 +447,8 @@ Use two disposable repositories and the same developer profile. Give the team pr
 
 Acceptance cases, for #164's design and the steps it names:
 
-- **Stack checklist.** In a disposable Rust repository that selects only `rust`, ask for a substantive feature. The agent proposes a level, and at brief or full writes its pages in `designs/`, answering Rust's checklist, before it writes any code.
-- **Without TJ.** Repeat with plain `claude` and plain `codex` in a repository that selects `design` and `rust`. The agent proposes the level and writes the same pages, but nothing refuses code.
+- **Stack checklist.** In a disposable Rust repository that selects only `rust`, ask for a substantive feature. The agent states a level, and at brief or full writes its pages in `designs/`, answering Rust's checklist, before it writes any code.
+- **Without TJ.** Repeat with plain `claude` and plain `codex` in a repository that selects `design` and `rust`. The agent states the level and writes the same pages, but nothing refuses code.
 - **Employer repository.** In a disposable repository with no TJ files committed, the personal layer selects `work@tjentic`, `company@tjentic` and a Confluence space. The agent proposes the design for that space, and `git status` shows no new tracked file.
 - **Designs out of `docs/`.** Designs kept landing in `docs/`, where a proposal reads as fact (1 December 2026). A design written in a TJ session goes where `design:levels` says, never under `docs/`.
 - **No stale rule.** A session loaded an installed copy of `dev:design` from before its fix, which still said `docs/` (2 December 2026). A TJ session loads `design` only at the marketplace's pin, as [step 4a](../../designs/core.md#step-4a-live-updates)'s "One copy of each standard" case requires.

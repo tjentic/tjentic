@@ -547,6 +547,8 @@ impl Service {
                         |_| "tj".to_owned(),
                         |path| path.to_string_lossy().shell_word(),
                     );
+                    // It names no folder or profile: the session runs it in the environment
+                    // that names them, as every command finds its folders (design §2.1, §2.10).
                     let watch = [
                         program.as_str(),
                         "watch",

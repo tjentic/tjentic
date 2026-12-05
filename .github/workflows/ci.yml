@@ -68,4 +68,4 @@ jobs:
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
         run: |
-          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
+          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@73be64b9e7cd645397f364ce0c50d63c04decce3#subdirectory=packages/check-docs" check-docs --root .

@@ -7,12 +7,22 @@ pub mod issues;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
 
-use std::{io, process::Command};
+use std::{
+    io,
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State};
+use crate::{
+    child::ChildExt as _,
+    domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State},
+};
+
+/// Longest the read of an issue's closing links may run, as long as a REST request may.
+const TIMEOUT: Duration = Duration::from_mins(1);
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
 
@@ -22,6 +32,9 @@ pub enum ReadError {
     /// The native CLI could not start or its output could not be collected.
     #[error("could not run the GitHub CLI")]
     Run(#[source] io::Error),
+    /// The native CLI didn't finish in time and was stopped.
+    #[error("the GitHub CLI did not reply within {} seconds", TIMEOUT.as_secs())]
+    Timeout,
     /// The native CLI reported a failing exit status.
     #[error("could not read the GitHub issue: {0}")]
     Rejected(String),
@@ -52,7 +65,9 @@ pub enum ReadError {
 pub struct Client;
 
 impl Client {
-    /// Query the tracker issue and validate the complete first page of closing links.
+    /// Query the tracker issue and validate the complete first page of closing links. A CLI
+    /// that hasn't answered within a minute is stopped, so a long-lived caller such as `tj mcp`
+    /// or the runtime's poller isn't held by it.
     pub fn read(&self, issue: &IssueRef) -> Result<Links, ReadError> {
         let output = Command::new("gh")
             .env("GH_REPO", format!("github.com/{}", issue.repository()))
@@ -70,8 +85,14 @@ impl Client {
                 "-F",
                 &format!("number={}", issue.number()),
             ])
-            .output()
-            .map_err(ReadError::Run)?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(ReadError::Run)?
+            .output_within(TIMEOUT)
+            .map_err(ReadError::Run)?
+            .ok_or(ReadError::Timeout)?;
         if !output.status.success() {
             return Err(ReadError::Rejected(
                 String::from_utf8_lossy(&output.stderr).trim().to_owned(),

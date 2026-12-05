@@ -345,6 +345,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 {
   "version": 1, "pull": 374, "round": 2,
   "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…",
+  "origin": 7437832643,
   "failing": 2, "cap": 3, "limit": 3, "handover": false,
   "skipped": 0,
   "tracked": [
@@ -358,6 +359,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
+- `origin` is the ID of the comment holding this chain's first record, so a ticked finding's item marker is unique to this record.
 - `base` is the base branch's name. A different one at the next run means a retarget, so the whole pull request is read.
 - `failing` counts failing rounds and never resets. `limit` starts at `cap`. "Allow another round" sets it to the failing count at the tick plus one, so exactly one more failing round runs.
 - `in_change` says the finding is about code the pull request changed. Only those are tracked.
@@ -421,7 +423,7 @@ stateDiagram-v2
 | Behaviour | `Record::apply` (ticks), `Record::next`, `Record::merge` (a round's answer), `Record::carry`, `Record::handover` |
 | Events | None: the record is state passed from comment to comment |
 | State | `Standing`, as the diagram in [the reviewer's answer](#10-for-the-builder). Any other move is a `TransitionError` |
-| Ports | `Forge` gains `record`, read again just before posting to catch a newer record or late ticks, and `draft`, which renders a comment for the terminal when it can't be posted. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one tracked finding with a marker from the pull request, its ID and its comment |
+| Ports | `Forge` gains `record`, read again just before posting to catch a newer record or late ticks, and `draft`, which renders a comment for the terminal when it can't be posted. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one ticked finding as its own item, with a marker from the pull request, the record's `origin` and the finding's ID |
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
 | Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RestoreError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
 | Crates compared | The record uses `serde_json`, already a dependency. For the hunks: `unidiff` 0.4.1 (released 18 Jul 2026, 11 dependents) and `patch` 0.7.0 (last released 28 Dec 2022, 18 dependents) each parse whole diffs, read on crates.io 5 Dec 2026. TJ reads only the `@@` headers of one path at a time, so a line parser of about 30 lines is enough, and `patch` is unmaintained |
@@ -465,7 +467,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
-| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick, under its file-and-rule marker; a ticked finding in the change is marked by the pull request and finding ID, so a tick on a newer comment finds the item; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
+| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.

@@ -74,7 +74,7 @@ impl Profile {
             .iter()
             .map(|(name, digit, dependencies)| {
                 format!(
-                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://example/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
+                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://github.com/tjentic/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
                     digit.to_string().repeat(40)
                 )
             })

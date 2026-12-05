@@ -15,6 +15,8 @@ mod lanes;
 #[cfg(test)]
 mod messages;
 #[cfg(test)]
+mod plugins;
+#[cfg(test)]
 mod reports;
 #[cfg(test)]
 mod review;

@@ -25,14 +25,20 @@ use tokio::{
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::{Endpoint, SocketPath},
-    wire::{Down, Frames, Sink, Up},
+    wire::{Down, Frames, Pinned, Sink, Up, path_text},
 };
 use crate::{
     domain::{
         message::{Body, EmptyBody, Message},
+        plugin::{
+            Plugin,
+            ports::{HoldError, Revisions},
+            replica::{Place, Replica},
+        },
         session::Handle,
     },
     folders::PathExt as _,
+    revisions::copies::Archives,
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -201,7 +207,16 @@ impl Connector {
                 }
             }
             // Retiring, closed while it exits, or not a runtime TJ can read: try again.
-            Some(Ok(Down::Retiring | Down::Deliver { .. }) | Err(_)) | None => Answer::Absent,
+            Some(
+                Ok(
+                    Down::Retiring
+                    | Down::Deliver { .. }
+                    | Down::Held { .. }
+                    | Down::Refused { .. },
+                )
+                | Err(_),
+            )
+            | None => Answer::Absent,
         }
     }
 
@@ -317,7 +332,13 @@ impl Link {
                     .map(|body| Message::new(id, session, body))
                     .map_err(MessageError::Body),
             },
-            (Down::Deliver { .. } | Down::Hello { .. }, _) => Err(MessageError::OutOfOrder),
+            (
+                Down::Deliver { .. }
+                | Down::Hello { .. }
+                | Down::Held { .. }
+                | Down::Refused { .. },
+                _,
+            ) => Err(MessageError::OutOfOrder),
         })
     }
 
@@ -327,5 +348,76 @@ impl Link {
             .send(&Up::Received { id: id.to_string() })
             .await
             .map_err(AcknowledgeError::Write)
+    }
+}
+
+impl Link {
+    /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for this
+    /// process, downloading through `archives`. The runtime records the hold before it answers.
+    pub async fn hold(
+        &mut self,
+        place: &Place,
+        plugins: &[Plugin],
+        archives: &Archives,
+    ) -> Result<Vec<Replica>, HoldError> {
+        let unavailable = |cause: String| HoldError::Unavailable(cause.into());
+        let codex_home = match place {
+            Place::Own => None,
+            Place::Codex(home) => Some(path_text(home).map_err(unavailable)?),
+        };
+        let request = Up::Hold {
+            process: std::process::id(),
+            codex_home,
+            api: archives.api().to_string(),
+            token: archives.token().map(str::to_owned),
+            plugins: plugins.iter().map(Pinned::new).collect(),
+        };
+        self.writer
+            .send(&request)
+            .await
+            .map_err(|error| HoldError::Unavailable(Box::new(error)))?;
+        match self.frames.next::<Down>().await {
+            Some(Ok(Down::Held { copies })) => copies
+                .into_iter()
+                .map(|held| held.into_replica(place))
+                .collect::<Result<_, _>>()
+                .map_err(unavailable),
+            Some(Ok(Down::Refused { refusal })) => Err(refusal.into_error()),
+            Some(Ok(Down::Retiring)) | None => Err(unavailable(
+                "the runtime left before it answered; start again".to_owned(),
+            )),
+            Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(unavailable(
+                "the runtime sent a frame out of order".to_owned(),
+            )),
+            Some(Err(error)) => Err(HoldError::Unavailable(Box::new(error))),
+        }
+    }
+}
+
+/// The plugin copies, as a session reaches them: through its state folder's runtime, the only
+/// process that writes them.
+pub struct Copies {
+    connector: Connector,
+    archives: Archives,
+}
+
+impl Copies {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`.
+    pub fn new(connector: Connector, archives: Archives) -> Self {
+        Self {
+            connector,
+            archives,
+        }
+    }
+}
+
+impl Revisions for Copies {
+    async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
+        let mut link = self
+            .connector
+            .connect(None)
+            .await
+            .map_err(|error| HoldError::Unavailable(Box::new(error)))?;
+        link.hold(place, plugins, &self.archives).await
     }
 }

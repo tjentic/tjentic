@@ -1,0 +1,461 @@
+use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt;
+use thiserror::Error;
+
+use super::{
+    Plugin, ResolveError, Selection,
+    ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
+    replica::{Place, Replica},
+};
+use crate::domain::{
+    forge::Oid,
+    report::{Failure, ports::Reports},
+};
+
+/// A copy at `place` of each of `plugins` at its pin, held for the shelf's process. Each copy
+/// is checked against what it should hold; one that fails is replaced from the pin, once, and
+/// a replacement that fails too refuses. A Codex copy is copied from TJ's own, checked first,
+/// so each revision is downloaded once.
+pub fn hold(
+    shelf: &mut impl Shelf,
+    place: &Place,
+    plugins: &[Plugin],
+) -> Result<Vec<Replica>, HoldError> {
+    let mut held = Vec::with_capacity(plugins.len());
+    for plugin in plugins {
+        let own = settle(shelf, &Place::Own, plugin, None)?;
+        held.push(match place {
+            Place::Own => own,
+            Place::Codex(_) => settle(shelf, place, plugin, Some(&own))?,
+        });
+    }
+    shelf.hold(&held).map_err(HoldError::Unavailable)?;
+    Ok(held)
+}
+
+/// The newest copy of `plugin` at `place` that holds exactly its pin's files, written anew from
+/// `from`, or downloaded when there is none, if the newest doesn't.
+fn settle(
+    shelf: &mut impl Shelf,
+    place: &Place,
+    plugin: &Plugin,
+    from: Option<&Replica>,
+) -> Result<Replica, HoldError> {
+    let revision = plugin.revision();
+    if let Some(found) = shelf
+        .newest(place, &revision)
+        .map_err(HoldError::Unavailable)?
+        && shelf
+            .check(&found)
+            .map_err(HoldError::Unavailable)?
+            .is_none()
+    {
+        return Ok(found);
+    }
+    let written = match from {
+        None => shelf.fetch(plugin).map_err(|error| match error {
+            FetchError::Download(cause) => HoldError::Download {
+                plugin: plugin.name().clone(),
+                pinned: plugin.pin().commit().clone(),
+                cause,
+            },
+            FetchError::Unavailable(source) => HoldError::Unavailable(source),
+        })?,
+        Some(from) => shelf.copy(from, place).map_err(HoldError::Unavailable)?,
+    };
+    match shelf.check(&written).map_err(HoldError::Unavailable)? {
+        None => Ok(written),
+        Some(found) => Err(HoldError::Mismatch {
+            plugin: plugin.name().clone(),
+            pinned: plugin.pin().commit().clone(),
+            found,
+        }),
+    }
+}
+
+/// A session's plugins, each held at its pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The marketplace commit whose pins they are.
+    pub commit: Oid,
+    /// One copy of each plugin the session loads, in name order.
+    pub replicas: Vec<Replica>,
+    /// Why the marketplace was read as before, when GitHub couldn't be asked.
+    pub stale: Option<String>,
+}
+
+/// A session can't start on its plugins.
+#[derive(Debug, Error)]
+pub enum PrepareError {
+    /// The marketplace couldn't be read.
+    #[error(transparent)]
+    Pins(PinsError),
+    /// The marketplace doesn't list a selected plugin or one it needs.
+    #[error(transparent)]
+    Resolve(ResolveError),
+    /// A plugin couldn't be held at its pin.
+    #[error(transparent)]
+    Hold(HoldError),
+}
+
+/// What a session needs to prepare its plugins.
+pub struct Ports<'a, P, R, S> {
+    /// The marketplace's pins.
+    pub pins: &'a P,
+    /// The runtime's copies.
+    pub revisions: &'a R,
+    /// Where a stale marketplace or a refusal is recorded.
+    pub reports: &'a S,
+}
+
+/// The plugins a session loads at `place`: `selection`, with the plugins TJ requires and
+/// everything each needs, held at the pins of the marketplace's default branch. A marketplace
+/// read as before, because GitHub couldn't be asked, and a refusal are each recorded as a
+/// report, at `now`, by this `tj_version`.
+pub async fn prepare(
+    selection: Selection,
+    place: &Place,
+    ports: Ports<'_, impl Pins, impl Revisions, impl Reports>,
+    now: impl Fn() -> DateTime<Utc>,
+    tj_version: &str,
+) -> Result<Prepared, PrepareError> {
+    let report = async |output: String| {
+        let failure = Failure {
+            at: now(),
+            session: None,
+            tj_version: tj_version.to_owned(),
+            client_version: None,
+            command: "tj: hold the plugins at their pins".to_owned(),
+            output,
+        };
+        // The start goes on, or is refused, either way; the terminal still says why.
+        let _ = ports.reports.record(&failure).await;
+    };
+    let reading = ports.pins.read().await.map_err(PrepareError::Pins)?;
+    if let Some(stale) = &reading.stale {
+        report(format!(
+            "used the tjentic marketplace at {}, as last read: {stale}",
+            reading.commit.as_str()
+        ))
+        .await;
+    }
+    let selection = selection.with_required();
+    let plugins: Vec<Plugin> = reading
+        .marketplace
+        .resolve(&selection)
+        .map_err(PrepareError::Resolve)?
+        .into_iter()
+        .cloned()
+        .collect();
+    match ports.revisions.hold(place, &plugins).await {
+        Ok(replicas) => Ok(Prepared {
+            commit: reading.commit,
+            replicas,
+            stale: reading.stale,
+        }),
+        Err(error) => {
+            report(error.display_full().to_string()).await;
+            Err(PrepareError::Hold(error))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeSet,
+        error::Error,
+        path::PathBuf,
+    };
+
+    use super::*;
+    use crate::domain::{
+        forge::Repository,
+        id::Id,
+        plugin::{
+            Marketplace, Name, Pin, Revision, Source,
+            ports::Reading,
+            replica::{Difference, Generation},
+        },
+        report::{
+            Report,
+            ports::{ListError, RecordError},
+        },
+    };
+
+    const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn plugin(name: &str) -> Plugin {
+        Plugin::new(
+            Name::parse(name).unwrap(),
+            Pin::parse(PIN).unwrap(),
+            Source::root(Repository::parse(&format!("tjentic/{name}")).unwrap()),
+            BTreeSet::new(),
+        )
+    }
+
+    /// A shelf whose copies are each checked as `checks` says, in turn, and which counts what
+    /// it writes.
+    #[derive(Default)]
+    struct Fake {
+        existing: Vec<Replica>,
+        checks: Vec<Option<Difference>>,
+        fetched: Vec<String>,
+        copied: Vec<String>,
+        held: Vec<Replica>,
+        next: u64,
+    }
+
+    impl Fake {
+        fn replica(&mut self, revision: Revision, place: &Place) -> Replica {
+            self.next += 1;
+            Replica::new(
+                Generation::new(100 + self.next).unwrap(),
+                revision,
+                place.clone(),
+                PathBuf::from(format!("copy-{}", self.next)),
+                None,
+            )
+        }
+    }
+
+    impl Shelf for Fake {
+        fn newest(
+            &mut self,
+            place: &Place,
+            revision: &Revision,
+        ) -> Result<Option<Replica>, Box<dyn Error + Send + Sync>> {
+            Ok(self
+                .existing
+                .iter()
+                .rfind(|each| each.place() == place && each.revision() == revision)
+                .cloned())
+        }
+
+        fn check(
+            &mut self,
+            _: &Replica,
+        ) -> Result<Option<Difference>, Box<dyn Error + Send + Sync>> {
+            Ok(if self.checks.is_empty() {
+                None
+            } else {
+                self.checks.remove(0)
+            })
+        }
+
+        fn fetch(&mut self, plugin: &Plugin) -> Result<Replica, FetchError> {
+            self.fetched.push(plugin.name().to_string());
+            let replica = self.replica(plugin.revision(), &Place::Own);
+            self.existing.push(replica.clone());
+            Ok(replica)
+        }
+
+        fn copy(
+            &mut self,
+            from: &Replica,
+            place: &Place,
+        ) -> Result<Replica, Box<dyn Error + Send + Sync>> {
+            self.copied.push(from.revision().plugin().to_string());
+            let replica = self.replica(from.revision().clone(), place);
+            self.existing.push(replica.clone());
+            Ok(replica)
+        }
+
+        fn hold(&mut self, replicas: &[Replica]) -> Result<(), Box<dyn Error + Send + Sync>> {
+            self.held.extend_from_slice(replicas);
+            Ok(())
+        }
+    }
+
+    fn changed() -> Option<Difference> {
+        let mut recorded = crate::domain::plugin::replica::Contents::default();
+        recorded.insert(
+            "a.md".to_owned(),
+            crate::domain::plugin::replica::File::new(
+                crate::domain::plugin::replica::Digest::new([1; 32]),
+                false,
+            ),
+        );
+        recorded.difference(&crate::domain::plugin::replica::Contents::default())
+    }
+
+    #[test]
+    fn a_missing_revision_is_fetched_once_and_held() {
+        let mut shelf = Fake::default();
+
+        let held = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+
+        assert_eq!(shelf.fetched, ["rust"]);
+        assert_eq!(shelf.held, held);
+    }
+
+    #[test]
+    fn a_copy_that_holds_its_pin_is_used_as_it_is() {
+        let mut shelf = Fake::default();
+        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+
+        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+
+        assert_eq!(shelf.fetched, ["rust"]);
+        assert_eq!(shelf.held[0], shelf.held[1]);
+    }
+
+    #[test]
+    fn a_copy_that_differs_is_replaced_from_the_pin_once() {
+        let mut shelf = Fake::default();
+        let first = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        shelf.checks = vec![changed(), None];
+
+        let second = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+
+        assert_eq!(shelf.fetched, ["rust", "rust"]);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_replacement_that_differs_too_is_refused_naming_the_plugin_and_pin() {
+        let mut shelf = Fake::default();
+        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        shelf.checks = vec![changed(), changed()];
+
+        let error = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("rust's copy isn't its pin {PIN}: missing: a.md")
+        );
+        assert_eq!(shelf.held.len(), 1, "nothing more is held");
+    }
+
+    #[test]
+    fn a_codex_copy_comes_from_a_checked_copy_of_tjs_own() {
+        let mut shelf = Fake::default();
+        let codex = Place::Codex(PathBuf::from("codex"));
+
+        let held = hold(&mut shelf, &codex, &[plugin("rust")]).unwrap();
+        hold(&mut shelf, &codex, &[plugin("rust")]).unwrap();
+
+        assert_eq!(shelf.fetched, ["rust"]);
+        assert_eq!(shelf.copied, ["rust"]);
+        assert_eq!(held[0].place(), &codex);
+    }
+
+    struct Marketplaced(Option<String>, Vec<Plugin>);
+
+    impl Pins for Marketplaced {
+        async fn read(&self) -> Result<Reading, PinsError> {
+            Ok(Reading {
+                commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
+                marketplace: Marketplace::new(self.1.clone()).unwrap(),
+                stale: self.0.clone(),
+            })
+        }
+    }
+
+    struct Runtime {
+        asked: RefCell<Vec<String>>,
+        refuse: bool,
+    }
+
+    impl Revisions for Runtime {
+        async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
+            self.asked
+                .borrow_mut()
+                .extend(plugins.iter().map(|plugin| plugin.name().to_string()));
+            if self.refuse {
+                return Err(HoldError::Download {
+                    plugin: plugins[0].name().clone(),
+                    pinned: plugins[0].pin().commit().clone(),
+                    cause: "the connection closed".to_owned(),
+                });
+            }
+            let mut shelf = Fake::default();
+            hold(&mut shelf, place, plugins)
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorded(RefCell<Vec<Failure>>, Cell<u64>);
+
+    impl Reports for Recorded {
+        async fn record(&self, failure: &Failure) -> Result<Id<Report>, RecordError> {
+            self.0.borrow_mut().push(failure.clone());
+            self.1.set(self.1.get() + 1);
+            Ok(Id::new(self.1.get()).unwrap())
+        }
+
+        async fn list(&self) -> Result<Vec<Report>, ListError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn prepared(
+        stale: Option<&str>,
+        refuse: bool,
+    ) -> (Result<Prepared, PrepareError>, Vec<String>, Vec<Failure>) {
+        let pins = Marketplaced(
+            stale.map(str::to_owned),
+            ["design", "personal", "rust", "dev"].map(plugin).to_vec(),
+        );
+        let revisions = Runtime {
+            asked: RefCell::new(Vec::new()),
+            refuse,
+        };
+        let reports = Recorded::default();
+        let ports = Ports {
+            pins: &pins,
+            revisions: &revisions,
+            reports: &reports,
+        };
+        let outcome = run(prepare(
+            Selection::new([(
+                Name::parse("rust").unwrap(),
+                crate::domain::plugin::Location::new("settings".into()),
+            )]),
+            &Place::Own,
+            ports,
+            Utc::now,
+            "0.1.0",
+        ));
+        (
+            outcome,
+            revisions.asked.into_inner(),
+            reports.0.into_inner(),
+        )
+    }
+
+    #[test]
+    fn a_repository_that_selects_neither_still_loads_design_and_personal() {
+        let (prepared, asked, reports) = prepared(None, false);
+
+        assert_eq!(asked, ["design", "personal", "rust"]);
+        assert_eq!(prepared.unwrap().replicas.len(), 3);
+        assert!(reports.is_empty());
+    }
+
+    #[test]
+    fn a_marketplace_read_as_before_starts_with_one_report() {
+        let (prepared, _, reports) = prepared(Some("GitHub can't be reached"), false);
+
+        assert!(prepared.is_ok());
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].output.contains("GitHub can't be reached"));
+    }
+
+    #[test]
+    fn a_refusal_is_recorded_naming_the_plugin() {
+        let (prepared, _, reports) = prepared(None, true);
+
+        assert!(matches!(prepared, Err(PrepareError::Hold(_))));
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].output.contains("design"));
+    }
+}

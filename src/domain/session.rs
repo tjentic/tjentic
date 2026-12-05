@@ -1,5 +1,5 @@
 /// Who runs a command.
-mod caller;
+pub mod caller;
 /// The operating-system boundary the session area needs.
 pub mod ports;
 
@@ -18,7 +18,6 @@ use super::{
     slug::{self, Slug},
     tracker::Reference,
 };
-pub use caller::{Caller, CallerError};
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `client:uuid`, where the client assigned the UUID.

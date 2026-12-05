@@ -6,7 +6,7 @@ use std::{env, io::Write, process::ExitCode};
 
 use anyhow::Result;
 use clap::Parser;
-use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Worktree};
+use tj::{domain::session::caller::Caller, escape::StrExt, folders::Folders, worktree::Worktree};
 
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.

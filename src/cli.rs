@@ -33,7 +33,7 @@ use tj::{
         client::Client,
         forge::IssueRef,
         owner::Owner,
-        session::Caller,
+        session::caller::Caller,
         wait::{Candidate, ItemName},
     },
     folders::Folders,

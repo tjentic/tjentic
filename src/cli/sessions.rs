@@ -41,19 +41,10 @@ impl<'a> Profiles<'a> {
     }
 
     /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
-    /// PATH. `which` finds the program as the shell would, so on Windows a `codex.cmd`, as npm
-    /// installs it, is found too.
+    /// PATH.
     pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
         let profile = self.folders.codex()?;
-        let Ok(program) = which::which("codex") else {
-            // The caller says what it does without Codex's history.
-            return Ok(None);
-        };
-        match AppServer::start(
-            &[program.into_os_string()],
-            profile,
-            env!("CARGO_PKG_VERSION"),
-        ) {
+        match AppServer::start(&["codex".into()], profile, env!("CARGO_PKG_VERSION")) {
             Ok(server) => Ok(Some(server)),
             // The caller says what it does without Codex's history.
             Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {

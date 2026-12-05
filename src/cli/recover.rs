@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::{Result, bail};
 use chrono::DateTime;
@@ -18,25 +15,24 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::sessions::Profiles;
+use super::{Invocation, sessions::Profiles};
 
+/// `tj recover`: list the conversations of the current folder's project, newest first, or search
+/// their text. Outside Git, the project is the current folder and every folder under it.
 #[derive(Args)]
 pub(crate) struct Recover {
-    /// Text from the conversation.
-    query: Option<String>,
-    /// Search every project instead of the current one.
-    #[arg(long)]
-    all: bool,
+    /// The session to resume, by its ID. This build can't resume a session yet.
+    #[arg(value_name = "SESSION_ID", conflicts_with_all = ["search", "limit", "json"])]
+    session: Option<String>,
+    /// List only the conversations whose text holds this.
+    #[arg(long, value_name = "TEXT")]
+    search: Option<String>,
+    /// How many conversations to list at most.
     #[arg(long, default_value_t = 20)]
     limit: usize,
     /// Print structured results.
     #[arg(long)]
     json: bool,
-    /// Print the saved conversation with this exact id as JSON.
-    #[arg(long, conflicts_with_all = ["query", "all", "json"])]
-    resolve: Option<Uuid>,
-    #[command(flatten)]
-    profiles: Profiles,
 }
 
 /// Text shown on a terminal.
@@ -74,7 +70,7 @@ impl Candidate {
     fn new(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Self {
         let handle = conversation.handle();
         Self {
-            provider: handle.host().as_str(),
+            provider: handle.client().as_str(),
             id: handle.native_id(),
             cwd: conversation.directory().to_path_buf(),
             title: conversation.title().to_owned(),
@@ -127,39 +123,29 @@ impl Candidate {
     }
 }
 
-pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> {
-    if let Some(id) = args.resolve {
-        let conversation = args.profiles.resolve(id)?;
-        println!("{}", json!(Candidate::new(&conversation, None, false)));
-        return Ok(());
+pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
+    if args.session.is_some() {
+        bail!("this build of tj can't resume a session yet");
     }
     if args.limit == 0 {
         bail!("--limit must be positive");
     }
     // A blank phrase searches for nothing in particular, so it lists every conversation.
     let query = args
-        .query
+        .search
         .as_deref()
         .and_then(|text| Query::parse(text).ok());
-    let scope = if args.all {
-        None
-    } else {
-        Some(Workspace::discover(directory)?)
-    };
-    let within = |conversation: &Conversation| {
-        scope
-            .as_ref()
-            .is_none_or(|w| w.contains(conversation.directory()))
-    };
-    let mut conversations: Vec<Conversation> = args
-        .profiles
+    let scope = Workspace::discover(invocation.directory()?)?;
+    let within = |conversation: &Conversation| scope.contains(conversation.directory());
+    let profiles = Profiles::new(&invocation.folders);
+    let mut conversations: Vec<Conversation> = profiles
         .claude()?
         .conversations(query.as_ref())?
         .into_iter()
         .filter(|c| within(c))
         .collect();
     // Claude's results still help when Codex cannot answer.
-    let codex = args.profiles.codex().and_then(|server| match server {
+    let codex = profiles.codex().and_then(|server| match server {
         Some(mut server) => Ok(Some(server.conversations(
             query.as_ref(),
             args.limit,
@@ -176,7 +162,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(args.limit);
-    let mut store = Store::open(state)?;
+    let mut store = Store::open(invocation.folders.state()?)?;
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()
@@ -203,9 +189,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         for candidate in &candidates {
             candidate.show();
         }
-        println!(
-            "\nThis build of tj can't resume a session yet. `tj recover --resolve SESSION_ID` prints one exactly."
-        );
+        println!("\nThis build of tj can't resume a session yet.");
     }
     Ok(())
 }

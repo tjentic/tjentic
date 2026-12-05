@@ -33,7 +33,7 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | `tj` runs from a shell: `sessions` records a launch and leases its native session, `recover` finds saved conversations, `worktree` gives a worktree's identity, `item` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
+| 1 | `tj` runs from a shell or a session. `main` resolves once who is calling, from the client's own markers, and TJ's folders and the clients' profiles, from the environment; no command takes a folder as a flag. `sessions` shows recorded sessions, their links and claims, `recover` finds saved conversations, `item` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
 | 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. The runtime inherits none of the starting `tj`'s output, so whatever reads `tj register`'s or `tj watch`'s output to its end needn't wait for the runtime, on Windows too ([#391](https://github.com/tjentic/tjentic/issues/391)). |
@@ -51,7 +51,7 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `tj runtime` | `tj ensure`, `register` or `watch` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
 | `tj watch` | A Claude session | The session ends |
-| `codex app-server` | `tj recover` and `tj sessions`, to read Codex's saved threads, through `codex` on PATH unless `--codex` names another command | That command finishes |
+| `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
 
 ### The runtime
 
@@ -71,7 +71,7 @@ A session process starts each child in a process group of its own on Unix, an in
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `config.toml`, whose `[lanes]` table `tj lanes` and `tj review` read | `tj lanes`, `tj review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj review` reads at the base branch | `tj` |
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection` |
-| `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
+| `reviews/` in TJ's cache folder (`~/.cache/tjentic`, or `%LOCALAPPDATA%\tjentic\cache` on Windows) | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj recover` |
 
 A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
@@ -86,12 +86,12 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
+| `cli`, in the binary | Each subcommand: `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
-| `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims |
+| `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any, and its worktree |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
-| `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
+| `domain::client`, `lane` | `Client`, the only client type, its model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
 | `domain::message` | Messages: text for one session, named by its sender so sending again stores nothing new, pending until the session's driver records a receipt |
@@ -105,8 +105,8 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
-| `installs` | Claude Code's records of the plugin copies it installed and of its marketplaces, which `tj review` checks each `--plugin` folder and the tjentic marketplace's pins against |
-| `folders` | TJ's default state and configuration folders and Claude Code's profile, from the platform's variables and the home folder, and folders created for their user alone |
+| `installs` | Claude Code's records of the plugin copies it installed and of its marketplaces, where `tj review` finds each plugin's copy at the tjentic marketplace's pin, and `tj selection` the pins |
+| `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
@@ -118,7 +118,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 - `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
 - Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
-- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone's sessions load, the copy Claude installed at the pin in Claude's own copy of the marketplace, and doesn't compare its files with the publisher's.
+- TJ doesn't yet keep its own copies of the selected plugins, so `tj review` uses, for each plugin of the tjentic marketplace the clone's sessions load, the copy Claude installed at the pin in Claude's own copy of the marketplace, and doesn't compare its files with the publisher's. `tj selection` reads the pins from that copy too.
 - Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.

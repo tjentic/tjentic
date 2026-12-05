@@ -85,6 +85,17 @@ impl Profile {
                 r#"{{"name": "tjentic", "plugins": [{}]}}"#,
                 entries.join(",")
             ));
+        // Claude's registered copy of the tjentic marketplace, as its update leaves it.
+        let marketplace = profile.path("marketplace");
+        profile.git(&marketplace, &["init", "-q"]);
+        profile.commit(&marketplace);
+        profile.path("claude/plugins/known_marketplaces.json").put(
+            &serde_json::json!({"tjentic": {
+                "source": {"source": "git", "url": "https://github.com/tjentic/marketplace.git"},
+                "installLocation": marketplace,
+            }})
+            .to_string(),
+        );
         profile
     }
 
@@ -95,7 +106,7 @@ impl Profile {
     /// `program` with this profile in place of the user's.
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command
+        super::scratch(&mut command, self.home.path())
             .current_dir(self.home.path())
             .env("HOME", self.home.path())
             .env("USERPROFILE", self.home.path())
@@ -151,15 +162,10 @@ impl Profile {
         worktree
     }
 
-    /// `selection` for the project at `directory`.
+    /// `selection`, run from `directory`.
     fn selection(&self, directory: &Path) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_tj"));
-        command
-            .arg("selection")
-            .arg("--directory")
-            .arg(directory)
-            .arg("--marketplace")
-            .arg(self.path("marketplace"));
+        command.arg("selection").current_dir(directory);
         command
     }
 
@@ -785,6 +791,15 @@ fn a_folder_outside_git_is_refused_by_name() {
 }
 
 #[test]
+fn a_project_that_selects_nothing_needs_no_marketplace() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    fs::remove_file(profile.path("claude/plugins/known_marketplaces.json")).unwrap();
+
+    assert_eq!(profile.selected(&root), Vec::<String>::new());
+}
+
+#[test]
 fn a_manifest_saved_with_a_byte_order_mark_is_read() {
     let profile = Profile::new();
     let root = profile.repository("project");
@@ -792,6 +807,7 @@ fn a_manifest_saved_with_a_byte_order_mark_is_read() {
     let manifest = profile.path("marketplace/.claude-plugin/marketplace.json");
     let text = fs::read_to_string(&manifest).unwrap();
     manifest.put(&format!("\u{feff}{text}"));
+    profile.commit(&profile.path("marketplace"));
 
     assert_eq!(profile.selected(&root), ["rust"]);
 }
@@ -800,7 +816,9 @@ fn a_manifest_saved_with_a_byte_order_mark_is_read() {
 fn a_marketplace_folder_without_a_manifest_is_refused_naming_the_file() {
     let profile = Profile::new();
     let root = profile.repository("project");
+    root.enable(&["rust@tjentic"]);
     fs::remove_dir_all(profile.path("marketplace/.claude-plugin")).unwrap();
+    profile.commit(&profile.path("marketplace"));
 
     let refusal = profile.refusal(&root);
 

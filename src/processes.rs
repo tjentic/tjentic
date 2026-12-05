@@ -55,14 +55,12 @@ impl sysinfo::Process {
         StartTime(self.start_time()).time()
     }
 
-    /// Whether it is a TJ runtime, `tj --state <folder> runtime`, which every session of a state
-    /// folder shares: a client's `tj` command may have started it, but ending that session never
-    /// ends it. Its command line must have been read.
+    /// Whether it is a TJ runtime, `tj runtime`, which every session of a state folder shares: a
+    /// client's `tj` command may have started it, but ending that session never ends it. Its
+    /// command line must have been read.
     #[cfg(unix)]
     fn is_runtime(&self) -> bool {
-        let arguments = self.cmd();
-        arguments.last().is_some_and(|last| last == "runtime")
-            && arguments.iter().any(|argument| argument == "--state")
+        matches!(self.cmd(), [_, command] if command == "runtime")
     }
 }
 

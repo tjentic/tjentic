@@ -10,10 +10,10 @@ use tempfile::TempDir;
 
 use super::Reaper;
 
-/// Run `tj` with `arguments` against `state`, with `environment` added.
+/// Run `tj` with `arguments` against the scratch state folder `state`, with `environment` added.
 fn tj(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
-    command.arg("--state").arg(state).args(arguments);
+    let mut command = super::tj_at(state);
+    command.args(arguments);
     for (name, value) in environment {
         command.env(name, value);
     }
@@ -40,7 +40,7 @@ fn starts(state: &Path) -> usize {
 fn two_sessions_starting_at_once_share_one_runtime() {
     let root = TempDir::new().unwrap();
     let _reaper = Reaper(root.path());
-    let state = root.path().join("state");
+    let state = super::state(root.path());
     let runtime = root.path().join("run");
     fs::create_dir(&runtime).unwrap();
 
@@ -117,10 +117,10 @@ mod unix {
     impl Rig {
         fn new() -> Self {
             let root = TempDir::new().unwrap();
-            fs::create_dir(root.path().join("state")).unwrap();
+            fs::create_dir_all(super::super::state(root.path())).unwrap();
             fs::create_dir(root.path().join("run")).unwrap();
             let user = fs::metadata(root.path()).unwrap().uid();
-            let state = fs::canonicalize(root.path().join("state")).unwrap();
+            let state = fs::canonicalize(super::super::state(root.path())).unwrap();
             let endpoint = Endpoint::locate(
                 Some(&root.path().join("run")),
                 &std::env::temp_dir(),
@@ -131,16 +131,19 @@ mod unix {
             Self { root, endpoint }
         }
 
-        /// A script that runs `program` with this rig's runtime folder, since the connector
-        /// passes its own environment on. `exec` keeps the process and its program.
+        /// A script that runs `program` with this rig's runtime and state folders and no client's
+        /// markers, since the connector passes its own environment on. `exec` keeps the process
+        /// and its program.
         fn wrapped(&self, program: &Path) -> PathBuf {
             let name = Uuid::new_v5(&Uuid::NAMESPACE_URL, program.as_os_str().as_encoded_bytes());
             let script = self.root.path().join(format!("start-{}", name.simple()));
             fs::write(
                 &script,
                 format!(
-                    "#!/bin/sh\nXDG_RUNTIME_DIR='{}' exec '{}' \"$@\"\n",
+                    "#!/bin/sh\nunset {}\nXDG_RUNTIME_DIR='{}' XDG_STATE_HOME='{}' exec '{}' \"$@\"\n",
+                    super::super::Caller::MARKERS.join(" "),
                     self.root.path().join("run").display(),
+                    self.root.path().join("state").display(),
                     program.display()
                 ),
             )
@@ -150,19 +153,14 @@ mod unix {
         }
 
         fn state(&self) -> PathBuf {
-            fs::canonicalize(self.root.path().join("state")).unwrap()
+            fs::canonicalize(super::super::state(self.root.path())).unwrap()
         }
 
         /// Starts runtimes from `program` that exit after `grace` seconds without a session.
         fn connector_from(&self, program: &Path, grace: u64) -> Connector {
             let state = self.state();
-            let arguments: Vec<OsString> = vec![
-                "--state".into(),
-                state.clone().into(),
-                "runtime".into(),
-                "--grace".into(),
-                grace.to_string().into(),
-            ];
+            let arguments: Vec<OsString> =
+                vec!["runtime".into(), "--grace".into(), grace.to_string().into()];
             Connector::new(
                 self.endpoint.clone(),
                 self.wrapped(program),
@@ -285,7 +283,7 @@ mod unix {
         let _reaper = Reaper(root.path());
         let temp = root.path().join("tmp");
         fs::create_dir(&temp).unwrap();
-        let state = root.path().join("state");
+        let state = super::super::state(root.path());
         let user = fs::metadata(root.path()).unwrap().uid();
 
         let ensured = tj(&state, &["ensure"], &[("TMPDIR", &temp)])
@@ -317,7 +315,7 @@ mod unix {
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
         let refused = tj(
-            &root.path().join("state"),
+            &super::super::state(root.path()),
             &["ensure"],
             &[("TMPDIR", &temp)],
         )
@@ -554,7 +552,7 @@ mod unix {
     fn sessions_whose_environments_name_different_runtime_folders_share_one_runtime() {
         let root = TempDir::new().unwrap();
         let _reaper = Reaper(root.path());
-        let state = root.path().join("state");
+        let state = super::super::state(root.path());
         let (first, second) = (root.path().join("run-1"), root.path().join("run-2"));
         fs::create_dir(&first).unwrap();
         fs::create_dir(&second).unwrap();

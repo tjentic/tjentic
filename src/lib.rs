@@ -12,7 +12,8 @@ pub mod domain;
 pub mod escape;
 /// One-line excerpts of text another program wrote, for error messages.
 mod excerpt;
-/// TJ's per-user state and configuration folders, created for their user alone.
+/// TJ's folders and the clients' profiles, as the environment names them, and folders created for
+/// their user alone.
 pub mod folders;
 /// GitHub's closing pull-request links.
 pub mod github;

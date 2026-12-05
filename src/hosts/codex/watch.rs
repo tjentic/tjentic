@@ -2,8 +2,8 @@ use crate::hosts::Transport;
 use std::{io, process::Stdio};
 use thiserror::Error;
 use tj::domain::{
+    client::Client,
     delivery::{Failure, Notice, Receipt, Submission},
-    owner::Host,
 };
 
 /// Wakes a Codex session by queueing a notice for its thread.
@@ -36,7 +36,7 @@ pub(crate) enum SendError {
 }
 
 impl Transport for Queue {
-    const HOST: Host = Host::Codex;
+    const HOST: Client = Client::Codex;
     type PreflightError = PrepareError;
     type SendError = SendError;
 

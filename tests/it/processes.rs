@@ -24,7 +24,7 @@ use tj::{
     sqlite::Store,
 };
 
-use super::Reaper;
+use super::{Reaper, scratch, state};
 
 /// The variable naming a session process's folder.
 const SESSION: &str = "IT_SESSION";
@@ -47,6 +47,7 @@ fn session_command(folder: &Path) -> Command {
             "--test-threads=1",
         ])
         .env(SESSION, folder);
+    scratch(&mut command, folder);
     command
 }
 
@@ -62,7 +63,7 @@ fn session_process() {
         return;
     };
     let endings = Endings::take().unwrap();
-    let mut store = Store::open(&folder.join("state")).unwrap();
+    let mut store = Store::open(&state(folder)).unwrap();
     let me = Wrapper::running(process::id(), &Table).unwrap().unwrap();
     #[cfg(unix)]
     let _link = folder
@@ -120,7 +121,7 @@ impl Session {
     fn new(script: &str) -> Self {
         let root = TempDir::new().unwrap();
         fs::write(root.path().join("script"), script).unwrap();
-        fs::create_dir(root.path().join("state")).unwrap();
+        fs::create_dir_all(state(root.path())).unwrap();
         Self { root }
     }
 
@@ -162,7 +163,7 @@ impl Session {
     /// The groups recorded in its store.
     #[cfg(unix)]
     fn recorded(&self) -> usize {
-        Store::open(&self.folder().join("state"))
+        Store::open(&state(self.folder()))
             .unwrap()
             .groups()
             .unwrap()
@@ -223,12 +224,11 @@ mod unix {
     /// Connect this session process to its state folder's runtime, starting one, in the
     /// runtime folder its environment names.
     pub(super) fn connect(folder: &Path) -> (tokio::runtime::Runtime, Link) {
-        let state = fs::canonicalize(folder.join("state")).unwrap();
+        let state = fs::canonicalize(state(folder)).unwrap();
         let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap());
         let user = fs::metadata(folder).unwrap().uid();
         let endpoint = Endpoint::locate(Some(&runtime), &env::temp_dir(), user, &state).unwrap();
-        let arguments: Vec<OsString> =
-            vec!["--state".into(), state.clone().into(), "runtime".into()];
+        let arguments: Vec<OsString> = vec!["runtime".into()];
         let connector = Connector::new(
             endpoint,
             PathBuf::from(env!("CARGO_BIN_EXE_tj")),
@@ -449,7 +449,7 @@ mod unix {
     fn a_runtime_started_after_both_were_killed_ends_the_groups() {
         let (session, mut tj) = connected(TWO_GRANDCHILDREN);
         let started = session.started(3);
-        let runtime = fs::read_to_string(session.folder().join("state").join("store-runtime.log"))
+        let runtime = fs::read_to_string(state(session.folder()).join("store-runtime.log"))
             .unwrap()
             .lines()
             .find_map(|line| {
@@ -471,13 +471,14 @@ mod unix {
                 .iter()
                 .all(|process| process.is_running(&Table).unwrap())
         );
-        let ensured = Command::new(env!("CARGO_BIN_EXE_tj"))
-            .arg("--state")
-            .arg(session.folder().join("state"))
-            .arg("ensure")
-            .env("XDG_RUNTIME_DIR", session.folder().join("run"))
-            .output()
-            .unwrap();
+        let ensured = scratch(
+            &mut Command::new(env!("CARGO_BIN_EXE_tj")),
+            session.folder(),
+        )
+        .arg("ensure")
+        .env("XDG_RUNTIME_DIR", session.folder().join("run"))
+        .output()
+        .unwrap();
         assert!(
             ensured.status.success(),
             "{}",
@@ -491,7 +492,7 @@ mod unix {
     {
         let session = Session::new("");
         fs::create_dir(session.folder().join("run")).unwrap();
-        let mut store = Store::open(&session.folder().join("state")).unwrap();
+        let mut store = Store::open(&state(session.folder())).unwrap();
         let five_minutes = chrono::TimeDelta::minutes(5);
         // As after a clock step: the owner and its client run, but their start times read
         // shifted, so the owner's ID seems another process's and the client's group reused.
@@ -519,13 +520,14 @@ mod unix {
                 Group::new(gone.id(), since, None),
             )
             .unwrap();
-        let ensured = Command::new(env!("CARGO_BIN_EXE_tj"))
-            .arg("--state")
-            .arg(session.folder().join("state"))
-            .arg("ensure")
-            .env("XDG_RUNTIME_DIR", session.folder().join("run"))
-            .output()
-            .unwrap();
+        let ensured = scratch(
+            &mut Command::new(env!("CARGO_BIN_EXE_tj")),
+            session.folder(),
+        )
+        .arg("ensure")
+        .env("XDG_RUNTIME_DIR", session.folder().join("run"))
+        .output()
+        .unwrap();
         assert!(
             ensured.status.success(),
             "{}",
@@ -550,7 +552,7 @@ mod unix {
     fn a_runtime_asked_to_end_leaves_as_it_retires() {
         let (session, mut tj) = connected("echo $$ >> pids; exec sleep 600");
         session.started(1);
-        let log = session.folder().join("state").join("store-runtime.log");
+        let log = state(session.folder()).join("store-runtime.log");
         let runtime = fs::read_to_string(&log)
             .unwrap()
             .lines()

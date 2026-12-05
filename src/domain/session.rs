@@ -12,28 +12,28 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    owner::{Host, HostError},
+    client::{self, Client},
     slug::{self, Slug},
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
 
-/// A native conversation: `host:uuid`, where the host assigned the UUID.
+/// A native conversation: `client:uuid`, where the client assigned the UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
-    host: Host,
+    client: Client,
     native_id: Uuid,
 }
 
-/// The text is not `host:uuid` for a supported native host.
+/// The text is not `client:uuid` for a client TJ drives.
 #[derive(Debug, Error)]
 pub enum HandleError {
-    /// The text has no `host:` prefix.
-    #[error("`{0}` is not `host:session-id`")]
+    /// The text has no `client:` prefix.
+    #[error("`{0}` is not `client:session-id`")]
     Shape(String),
-    /// The host is not Claude or Codex.
+    /// The client is not Claude or Codex.
     #[error(transparent)]
-    Host(#[from] HostError),
+    Client(#[from] client::ParseError),
     /// The native id is not a UUID.
     #[error("`{0}` is not a native session UUID")]
     Id(String),
@@ -41,26 +41,26 @@ pub enum HandleError {
 
 impl Handle {
     /// Identify one native conversation.
-    pub fn new(host: Host, native_id: Uuid) -> Self {
-        Self { host, native_id }
+    pub fn new(client: Client, native_id: Uuid) -> Self {
+        Self { client, native_id }
     }
 
-    /// Parse `host:uuid`.
+    /// Parse `client:uuid`.
     pub fn parse(text: &str) -> Result<Self, HandleError> {
-        let (host, id) = text
+        let (client, id) = text
             .split_once(':')
             .ok_or_else(|| HandleError::Shape(text.to_owned()))?;
-        let host = Host::parse(host)?;
+        let client = Client::parse(client)?;
         let native_id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
-        Ok(Self { host, native_id })
+        Ok(Self { client, native_id })
     }
 
-    /// The native host that owns the conversation.
-    pub fn host(self) -> Host {
-        self.host
+    /// The client that owns the conversation.
+    pub fn client(self) -> Client {
+        self.client
     }
 
-    /// The host's conversation UUID.
+    /// The client's conversation UUID.
     pub fn native_id(self) -> Uuid {
         self.native_id
     }
@@ -68,7 +68,7 @@ impl Handle {
 
 impl fmt::Display for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host.as_str(), self.native_id)
+        write!(f, "{}:{}", self.client.as_str(), self.native_id)
     }
 }
 
@@ -363,8 +363,8 @@ impl Link {
 /// Where a launch runs and what it carries into the session it binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
-    /// The native host started in the tab.
-    pub host: Host,
+    /// The client started in the tab.
+    pub client: Client,
     /// The directory the native host runs in.
     pub cwd: PathBuf,
     /// The Git worktree root containing `cwd`, if any.
@@ -401,13 +401,13 @@ pub struct LaunchEnded(pub TypedUuid<Launch>);
 pub enum BindError {
     /// The session belongs to another host than the one the launch started.
     #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The launch's host.
-        expected: Host,
+        expected: Client,
         /// The session's host.
-        actual: Host,
+        actual: Client,
     },
     /// The launch already started another session.
     #[error("launch {launch} is already bound to session {bound}")]
@@ -471,11 +471,11 @@ impl Launch {
     /// Record the native session this launch started. Recording the same session again is a
     /// retry and succeeds.
     pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
-        if session.host() != self.placement.host {
-            return Err(BindError::Host {
+        if session.client() != self.placement.client {
+            return Err(BindError::Client {
                 launch: self.id,
-                expected: self.placement.host,
-                actual: session.host(),
+                expected: self.placement.client,
+                actual: session.client(),
             });
         }
         match self.session {
@@ -511,7 +511,7 @@ impl Launch {
     /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
     pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
         self.wrapper == request.wrapper
-            && self.placement.host == request.placement.host
+            && self.placement.client == request.placement.client
             && self.session == session
     }
 
@@ -567,13 +567,13 @@ pub struct AlreadyEnded(pub Handle);
 pub enum TakeOverError {
     /// The launch runs another host.
     #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The session's host.
-        expected: Host,
+        expected: Client,
         /// The launch's host.
-        actual: Host,
+        actual: Client,
     },
     /// A closing session must finish closing first.
     #[error("session {0} is closing")]
@@ -732,11 +732,11 @@ impl Session {
         processes: &impl Processes,
         now: DateTime<Utc>,
     ) -> Result<Option<Resume>, TakeOverError> {
-        if launch.placement.host != self.handle.host {
-            return Err(TakeOverError::Host {
+        if launch.placement.client != self.handle.client {
+            return Err(TakeOverError::Client {
                 launch: launch.id,
-                expected: self.handle.host,
-                actual: launch.placement.host,
+                expected: self.handle.client,
+                actual: launch.placement.client,
             });
         }
         if let State::Closing { .. } = self.state {
@@ -867,7 +867,7 @@ impl Session {
         self.state == State::Active
             && self.launch == launch.map(Launch::id)
             && launch.is_none_or(|launch| {
-                launch.placement.host == self.handle.host
+                launch.placement.client == self.handle.client
                     && launch.session == Some(self.handle)
                     && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
             })
@@ -998,6 +998,112 @@ impl Claim {
     }
 }
 
+/// Who runs a command: the client and conversation whose session it runs in, if any, and the Git
+/// worktree of the folder it runs from. `main` builds one, once, from the markers each client
+/// sets in every process it starts, so no command reads them itself. Outside a session it has no
+/// client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    client: Option<Client>,
+    conversation: Option<Uuid>,
+    worktree: Option<PathBuf>,
+}
+
+/// The markers don't say which one client is calling.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CallerError {
+    /// Both clients' markers are set, so one client was started inside the other without TJ,
+    /// which would have removed the parent's.
+    #[error(
+        "both {claude} and {codex} are set, so a client was started inside the other without TJ; \
+         start it with tj claude or tj codex",
+        codex = Caller::CODEX_THREAD
+    )]
+    BothClients {
+        /// The Claude marker that is set.
+        claude: &'static str,
+    },
+    /// A marker that names the conversation doesn't hold a conversation ID.
+    #[error("{variable} is {value:?}, which isn't a conversation ID")]
+    Conversation {
+        /// The marker.
+        variable: &'static str,
+        /// What it holds.
+        value: String,
+    },
+}
+
+impl Caller {
+    /// The ID of the Claude Code conversation a process runs in.
+    pub const CLAUDE_SESSION: &str = "CLAUDE_CODE_SESSION_ID";
+    /// `1` in every process Claude Code starts.
+    pub const CLAUDE_CODE: &str = "CLAUDECODE";
+    /// The ID of the Codex thread a process runs in.
+    pub const CODEX_THREAD: &str = "CODEX_THREAD_ID";
+    /// Every client's markers, which TJ removes from each client it starts, so a TJ session
+    /// carries only its own.
+    pub const MARKERS: [&str; 3] = [Self::CLAUDE_SESSION, Self::CLAUDE_CODE, Self::CODEX_THREAD];
+
+    /// The caller the markers name, where `variable` gives each marker's value, and `worktree`
+    /// is the root of the current folder's Git worktree, if it is in one. An empty marker counts
+    /// as unset.
+    pub fn new(
+        variable: impl Fn(&str) -> Option<String>,
+        worktree: Option<PathBuf>,
+    ) -> Result<Self, CallerError> {
+        let set = |name| variable(name).filter(|value| !value.is_empty());
+        let claude_session = set(Self::CLAUDE_SESSION);
+        let claude_code = set(Self::CLAUDE_CODE).is_some_and(|value| value == "1");
+        let codex_thread = set(Self::CODEX_THREAD);
+        let (client, conversation) = match (claude_session, claude_code, codex_thread) {
+            (Some(_), _, Some(_)) => {
+                return Err(CallerError::BothClients {
+                    claude: Self::CLAUDE_SESSION,
+                });
+            }
+            (None, true, Some(_)) => {
+                return Err(CallerError::BothClients {
+                    claude: Self::CLAUDE_CODE,
+                });
+            }
+            (Some(id), _, None) => (
+                Some(Client::Claude),
+                Some(Self::conversation_id(Self::CLAUDE_SESSION, id)?),
+            ),
+            (None, true, None) => (Some(Client::Claude), None),
+            (None, false, Some(id)) => (
+                Some(Client::Codex),
+                Some(Self::conversation_id(Self::CODEX_THREAD, id)?),
+            ),
+            (None, false, None) => (None, None),
+        };
+        Ok(Self {
+            client,
+            conversation,
+            worktree,
+        })
+    }
+
+    fn conversation_id(variable: &'static str, value: String) -> Result<Uuid, CallerError> {
+        Uuid::parse_str(&value).map_err(|_| CallerError::Conversation { variable, value })
+    }
+
+    /// The client whose session runs the command, or `None` from a plain shell.
+    pub fn client(&self) -> Option<Client> {
+        self.client
+    }
+
+    /// The conversation that runs the command, when its client names it.
+    pub fn conversation(&self) -> Option<Handle> {
+        Some(Handle::new(self.client?, self.conversation?))
+    }
+
+    /// The root of the Git worktree the command runs in, if any.
+    pub fn worktree(&self) -> Option<&Path> {
+        self.worktree.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,7 +1156,7 @@ mod tests {
         Launch::start(
             launch_id(id),
             Placement {
-                host: Host::Claude,
+                client: Client::Claude,
                 cwd: format!("/work/{id}").into(),
                 worktree: None,
                 terminal: None,
@@ -1066,7 +1172,7 @@ mod tests {
     #[test]
     fn handle_requires_a_supported_host_and_a_uuid() {
         let parsed = handle();
-        assert_eq!(parsed.host(), Host::Claude);
+        assert_eq!(parsed.client(), Client::Claude);
         assert_eq!(
             parsed.to_string(),
             "claude:019a0000-0000-7000-8000-000000000001"
@@ -1173,10 +1279,10 @@ mod tests {
         ));
         session.state = State::Active;
         let mut codex = launch("c", 9, None);
-        codex.placement.host = Host::Codex;
+        codex.placement.client = Client::Codex;
         assert!(matches!(
             session.take_over(&codex, &none, at(2)),
-            Err(TakeOverError::Host { .. })
+            Err(TakeOverError::Client { .. })
         ));
     }
 
@@ -1243,7 +1349,7 @@ mod tests {
         let codex = Handle::parse("codex:019a0000-0000-7000-8000-000000000003").unwrap();
         assert!(matches!(
             launch("b", 8, None).bind(codex),
-            Err(BindError::Host { .. })
+            Err(BindError::Client { .. })
         ));
     }
 
@@ -1325,5 +1431,105 @@ mod tests {
     fn claim_paths_are_absolute_without_parent_components() {
         assert!(ClaimPath::new(Path::new("relative")).is_err());
         assert!(ClaimPath::new(Path::new("/a/../b")).is_err());
+    }
+
+    /// `Caller`, from each set of markers.
+    mod caller {
+        use super::super::*;
+
+        const ID: &str = "019a0000-0000-7000-8000-000000000001";
+
+        fn caller(markers: &[(&str, &str)]) -> Result<Caller, CallerError> {
+            Caller::new(
+                |name| {
+                    markers
+                        .iter()
+                        .find(|(each, _)| *each == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                Some(PathBuf::from("/project")),
+            )
+        }
+
+        fn handle(client: Client) -> Handle {
+            Handle::new(client, Uuid::parse_str(ID).unwrap())
+        }
+
+        #[test]
+        fn no_marker_is_a_plain_shell() {
+            for markers in [&[][..], &[("CLAUDECODE", ""), ("CODEX_THREAD_ID", "")]] {
+                let shell = caller(markers).unwrap();
+
+                assert_eq!(shell.client(), None);
+                assert_eq!(shell.conversation(), None);
+                assert_eq!(shell.worktree(), Some(Path::new("/project")));
+            }
+        }
+
+        #[test]
+        fn claudes_markers_name_claude_and_its_session() {
+            for markers in [
+                &[("CLAUDE_CODE_SESSION_ID", ID), ("CLAUDECODE", "1")][..],
+                &[("CLAUDE_CODE_SESSION_ID", ID)],
+            ] {
+                let claude = caller(markers).unwrap();
+
+                assert_eq!(claude.client(), Some(Client::Claude));
+                assert_eq!(claude.conversation(), Some(handle(Client::Claude)));
+            }
+        }
+
+        #[test]
+        fn claudecode_alone_names_claude_without_a_conversation() {
+            let claude = caller(&[("CLAUDECODE", "1")]).unwrap();
+
+            assert_eq!(claude.client(), Some(Client::Claude));
+            assert_eq!(claude.conversation(), None);
+        }
+
+        #[test]
+        fn codexs_marker_names_codex_and_its_thread() {
+            let codex = caller(&[("CODEX_THREAD_ID", ID)]).unwrap();
+
+            assert_eq!(codex.client(), Some(Client::Codex));
+            assert_eq!(codex.conversation(), Some(handle(Client::Codex)));
+        }
+
+        #[test]
+        fn both_clients_markers_are_refused_naming_both() {
+            for (markers, claude) in [
+                (
+                    &[("CLAUDE_CODE_SESSION_ID", ID), ("CODEX_THREAD_ID", ID)][..],
+                    "CLAUDE_CODE_SESSION_ID",
+                ),
+                (
+                    &[("CLAUDECODE", "1"), ("CODEX_THREAD_ID", ID)],
+                    "CLAUDECODE",
+                ),
+            ] {
+                let error = caller(markers).unwrap_err();
+
+                assert_eq!(error, CallerError::BothClients { claude });
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "both {claude} and CODEX_THREAD_ID are set, so a client was started inside \
+                         the other without TJ; start it with tj claude or tj codex"
+                    )
+                );
+            }
+        }
+
+        #[test]
+        fn a_marker_that_isnt_a_conversation_id_is_refused_by_name() {
+            for variable in ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
+                let error = caller(&[(variable, "not-an-id")]).unwrap_err();
+
+                assert_eq!(
+                    error.to_string(),
+                    format!("{variable} is \"not-an-id\", which isn't a conversation ID")
+                );
+            }
+        }
     }
 }

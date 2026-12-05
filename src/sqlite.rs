@@ -45,10 +45,11 @@ use thiserror::Error;
 
 use crate::{
     domain::{
+        client::Client,
         delivery::{Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
-        owner::{Host, Owner},
+        owner::Owner,
         report::Failure as ReportFailure,
         tracker::Reference,
         wait::{Candidate, Event, ItemName, ReplaceError, Wait},
@@ -650,7 +651,7 @@ impl Store {
         let root = b.worktree.root().to_str().ok_or(BindError::Path)?;
         let git_dir = b.worktree.git_dir().to_str().ok_or(BindError::Path)?;
         let profile = b.owner.profile_str();
-        let host = b.owner.host().as_str();
+        let host = b.owner.client().as_str();
         let thread = b.owner.thread().to_string();
         self.connection.write(
             |e| BindError::Storage(e.into()),
@@ -810,7 +811,7 @@ impl Store {
 
     fn pending(
         &mut self,
-        host: Option<Host>,
+        host: Option<Client>,
         owner: Option<&Owner>,
     ) -> Result<Vec<Pending>, ReadError> {
         let first = Scan::read(&mut self.connection, host, owner)?;
@@ -925,8 +926,12 @@ impl Store {
     }
 
     /// Snapshot eligible pending notices so one rejected preflight cannot starve other items.
-    pub fn notices(&mut self, host: Host, owner: Option<&Owner>) -> Result<Vec<Notice>, ReadError> {
-        if owner.is_some_and(|o| o.host() != host) {
+    pub fn notices(
+        &mut self,
+        host: Client,
+        owner: Option<&Owner>,
+    ) -> Result<Vec<Notice>, ReadError> {
+        if owner.is_some_and(|o| o.client() != host) {
             return Ok(Vec::new());
         }
         Ok(self
@@ -946,7 +951,7 @@ impl Store {
                 .filter(pr_decisions::item.eq(notice.item_key().as_str()))
                 .filter(pr_decisions::pr.eq(notice.pr().as_str()))
                 .filter(pr_decisions::revision.eq(notice.revision().as_str()))
-                .filter(pr_decisions::host.eq(owner.host().as_str()))
+                .filter(pr_decisions::host.eq(owner.client().as_str()))
                 .filter(pr_decisions::profile.eq(owner.profile_str()))
                 .filter(pr_decisions::thread.eq(owner.thread().to_string()))
                 .filter(pr_decisions::kind.eq("review"))

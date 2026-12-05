@@ -946,16 +946,13 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
         ),
     )
     .unwrap();
-    let state = root.path().join("state");
-    let config = root.path().join("config");
+    let state = super::state(root.path());
+    let config = super::settings(root.path());
     let tj = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_tj"))
-            .arg("--state")
-            .arg(&state)
+        super::tj(root.path())
             .arg("item")
-            .arg("--config")
-            .arg(&config)
             .args(args)
+            .current_dir(&checkout)
             .env("PATH", {
                 let mut path = vec![bin.clone()];
                 path.extend(std::env::split_paths(
@@ -968,14 +965,7 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
             .output()
             .unwrap()
     };
-    let directory = checkout.to_str().unwrap();
-    let create = [
-        "create",
-        "--title",
-        "Rotate the key",
-        "--directory",
-        directory,
-    ];
+    let create = ["create", "--title", "Rotate the key"];
     // The project names a server the user has not approved: refused before anything else.
     let refused = tj(&create);
     let error = String::from_utf8_lossy(&refused.stderr);

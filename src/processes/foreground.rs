@@ -27,49 +27,73 @@ impl TerminalError {
     }
 }
 
-/// The terminal on standard input while TJ's process group holds its foreground, with the
-/// settings it had then, so they can be put back after a client leaves it in raw mode.
+/// The terminal on standard input, with the settings it had when TJ started a child at it, so
+/// they can be put back after a client leaves it in raw mode, and TJ's process group, whose
+/// foreground TJ hands the child and takes back.
 pub(super) struct Foreground {
     saved: Termios,
     ours: Pid,
 }
 
 impl Foreground {
-    /// The terminal's settings now, or `None` when standard input is no terminal or TJ's process
-    /// group doesn't hold its foreground, as when `tj` runs in the background, so there is
-    /// nothing to hand over.
+    /// The terminal's settings now, or `None` when standard input is no terminal, so there is
+    /// nothing to hand over. TJ needn't hold the terminal's foreground: started in the
+    /// background, it hands it over once its shell gives it the foreground.
     pub(super) fn save() -> Result<Option<Self>, TerminalError> {
         let terminal = io::stdin();
         if !terminal.is_terminal() {
             return Ok(None);
         }
-        let ours = getpgrp();
-        if tcgetpgrp(&terminal).map_err(TerminalError::new("read"))? != ours {
-            return Ok(None);
-        }
         let saved = tcgetattr(&terminal).map_err(TerminalError::new("read"))?;
-        Ok(Some(Self { saved, ours }))
+        Ok(Some(Self {
+            saved,
+            ours: getpgrp(),
+        }))
     }
 
-    /// Give `group` the foreground, once [`Foreground::save`] has saved it, then let it run in
-    /// case it read the terminal before it had the foreground and was stopped.
-    pub(super) fn hand(group: u32) -> Result<(), TerminalError> {
-        let group = Pid::from_raw(i32::try_from(group).map_err(|_| TerminalError {
-            action: "hand over",
-            source: io::Error::from(io::ErrorKind::InvalidInput),
-        })?);
+    /// Whether TJ's process group holds the terminal's foreground, so it is TJ's to hand over.
+    pub(super) fn ours(&self) -> bool {
+        Self::holds(self.ours)
+    }
+
+    /// Whether the process group `group` holds the terminal's foreground.
+    fn holds(group: Pid) -> bool {
+        tcgetpgrp(io::stdin()).is_ok_and(|holder| holder == group)
+    }
+
+    /// Give `group` the foreground if TJ's group holds it, then let it run in case it read the
+    /// terminal before it had the foreground and was stopped. When TJ's group doesn't hold it,
+    /// it isn't TJ's to give, and nothing changes.
+    pub(super) fn hand(&self, group: u32) -> Result<(), TerminalError> {
+        if !self.ours() {
+            return Ok(());
+        }
+        let group = pid(group).map_err(TerminalError::new("hand over"))?;
         quietly(|| tcsetpgrp(io::stdin(), group)).map_err(TerminalError::new("hand over"))?;
         killpg(group, Signal::SIGCONT).map_err(TerminalError::new("hand over"))
     }
 
-    /// Take the foreground back for TJ's process group and put back the saved settings.
-    pub(super) fn take_back(&self) -> Result<(), TerminalError> {
+    /// Take the foreground back from `group` for TJ's process group and put back the saved
+    /// settings, if `group` holds it: when it doesn't, the terminal is the shell's or another
+    /// job's, and TJ leaves it alone.
+    pub(super) fn take_back(&self, group: u32) -> Result<(), TerminalError> {
+        let group = pid(group).map_err(TerminalError::new("take back"))?;
+        if !Self::holds(group) {
+            return Ok(());
+        }
         quietly(|| {
             tcsetpgrp(io::stdin(), self.ours)?;
             tcsetattr(io::stdin(), SetArg::TCSANOW, &self.saved)
         })
         .map_err(TerminalError::new("take back"))
     }
+}
+
+/// A process or group ID as the system calls take it.
+fn pid(id: u32) -> nix::Result<Pid> {
+    i32::try_from(id)
+        .map(Pid::from_raw)
+        .map_err(|_| nix::Error::EINVAL)
 }
 
 /// Run `operation` with `SIGTTOU` blocked on this thread: a process outside the foreground that

@@ -207,7 +207,7 @@ mod unix {
 
     use nix::{
         sys::signal::{Signal, kill, killpg},
-        unistd::{Pid, getpgrp, tcgetpgrp},
+        unistd::{Pid, getpgid, getpgrp, tcgetpgrp},
     };
     use tj::{
         domain::session::{Group, ports::Processes as _},
@@ -331,9 +331,10 @@ mod unix {
             Group::new(
                 held.pid(),
                 held.started_at() - chrono::TimeDelta::minutes(5),
+                None,
             ),
             // A row left from before the machine last booted.
-            Group::new(held.pid(), booted - chrono::TimeDelta::hours(1)),
+            Group::new(held.pid(), booted - chrono::TimeDelta::hours(1), None),
         ] {
             let ended = Table.end(vec![group]);
             assert!(matches!(ended[..], [Ok(Ended::Gone)]), "{ended:?}");
@@ -346,6 +347,38 @@ mod unix {
             Pid::from_raw(i32::try_from(held.pid()).unwrap()),
             Signal::SIGKILL,
         );
+    }
+
+    #[test]
+    fn a_recorded_group_whose_leader_has_gone_is_signalled_only_in_its_session() {
+        // A group whose leader exited, leaving a member, in a session of its own.
+        let leader = Command::new("setsid")
+            .args(["sh", "-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        let member: u32 = String::from_utf8(leader.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let member = Wrapper::running(member, &Table).unwrap().unwrap();
+        let id = u32::try_from(
+            getpgid(Some(Pid::from_raw(i32::try_from(member.pid()).unwrap())))
+                .unwrap()
+                .as_raw(),
+        )
+        .unwrap();
+        let since = member.started_at() - chrono::TimeDelta::seconds(1);
+        let elsewhere = Group::new(id, since, Some(id + 1));
+        assert!(matches!(Table.end(vec![elsewhere])[..], [Ok(Ended::Gone)]));
+        assert!(member.is_running(&Table).unwrap());
+        let ours = Group::new(id, since, Some(id));
+        assert!(matches!(
+            Table.end(vec![ours])[..],
+            [Ok(Ended::Terminated | Ended::Killed)]
+        ));
+        all_end(&[member], ENDED_WITHIN);
     }
 
     #[test]

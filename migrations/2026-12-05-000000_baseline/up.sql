@@ -207,10 +207,13 @@ CREATE TABLE trusted_folders(
 
 -- Each process group a session process started and hasn't yet ended, under that process, so the
 -- runtime ends a group whose session process was killed. Both are named by a process ID and when
--- that process started, so a reused ID is never taken for either.
+-- that process started, so a reused ID is never taken for either. `session` is the Unix session
+-- the group is in, which every member shares, so a group whose leader has gone is signalled only
+-- while a member is still in it; Windows has none.
 CREATE TABLE process_groups(
     leader INTEGER NOT NULL, leader_started_at TEXT NOT NULL,
     owner INTEGER NOT NULL, owner_started_at TEXT NOT NULL,
+    session INTEGER,
     PRIMARY KEY(leader, leader_started_at)
 ) STRICT;
 

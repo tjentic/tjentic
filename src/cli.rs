@@ -1,5 +1,6 @@
 mod items;
 mod lanes;
+mod mcp;
 mod recover;
 mod report;
 mod review;
@@ -22,7 +23,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
@@ -59,6 +60,7 @@ pub(crate) struct Cli {
 }
 
 /// What every command runs with, which `main` resolves once.
+#[derive(Clone)]
 pub(crate) struct Invocation {
     /// Who runs the command.
     pub(crate) caller: Caller,
@@ -176,6 +178,9 @@ enum Action {
     /// a clone of the pull request's repository. Exits 0 when nothing blocks, 1 when a finding
     /// does, and 2 when the review didn't finish.
     Review(review::Review),
+    /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
+    #[command(hide = true)]
+    Mcp(mcp::Mcp),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -493,6 +498,78 @@ impl Service {
         }
     }
 
+    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
+    /// `directory`, and say what was recorded and what the session does next, one line each.
+    fn register(
+        &self,
+        db: &mut Store,
+        owner: &Owner,
+        item: &str,
+        issue: &str,
+        directory: &Path,
+    ) -> Result<String> {
+        let issue = IssueRef::parse(issue)?;
+        let name = ItemName::parse(item)?;
+        let tree = Worktree::discover(directory)?;
+        let links = self.github.read(&issue)?;
+        let candidate = Candidate::accept(&links, &tree.head()?)?;
+        let mut wait = db.bind(&Binding {
+            item: &name,
+            issue: &issue,
+            candidate: &candidate,
+            owner,
+            worktree: &tree,
+        })?;
+        wait.observe(&links)?;
+        db.save(&mut wait)?;
+        if db.has_closeout(&wait)? {
+            return Ok(format!(
+                "Local closeout recorded for {item} at {}.",
+                candidate.revision().as_str()
+            ));
+        }
+        // The wait is saved either way; the runtime is only what polls it.
+        let unreached = self.ensure().err();
+        let mut lines = Vec::new();
+        if owner.client() == Client::Claude && !self.subscribed(owner)? {
+            // The running program, which may not be the `tj` on PATH.
+            let program = runtime::Upgrade::installed().map_or_else(
+                |_| "tj".to_owned(),
+                |path| path.to_string_lossy().shell_word(),
+            );
+            let watch = [
+                program.as_str(),
+                "watch",
+                "--host",
+                "claude",
+                "--thread",
+                &owner.thread().to_string(),
+                "--once",
+            ]
+            .join(" ");
+            lines.push(format!(
+                "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
+            ));
+        }
+        lines.push(format!(
+            "Registered {item} at {} for {}.",
+            candidate.revision().as_str(),
+            candidate.pr()
+        ));
+        if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
+            lines.push(format!(
+                "This build can't wake a Codex session yet: {}.",
+                PrepareError::Unchecked
+            ));
+        }
+        if let Some(error) = unreached {
+            lines.push(format!(
+                "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
     fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
         let mut db = Store::open(&self.state)?;
         match command {
@@ -509,65 +586,9 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let issue = IssueRef::parse(&issue)?;
-                let name = ItemName::parse(&item)?;
-                let tree = Worktree::discover(&invocation.directory)?;
-                let links = self.github.read(&issue)?;
-                let candidate = Candidate::accept(&links, &tree.head()?)?;
-                let mut wait = db.bind(&Binding {
-                    item: &name,
-                    issue: &issue,
-                    candidate: &candidate,
-                    owner: &owner,
-                    worktree: &tree,
-                })?;
-                wait.observe(&links)?;
-                db.save(&mut wait)?;
-                if db.has_closeout(&wait)? {
-                    println!(
-                        "Local closeout recorded for {item} at {}.",
-                        candidate.revision().as_str()
-                    );
-                    return Ok(());
-                }
-                // The wait is saved either way; the runtime is only what polls it.
-                let unreached = self.ensure().err();
-                if owner.client() == Client::Claude && !self.subscribed(&owner)? {
-                    // The running program, which may not be the `tj` on PATH.
-                    let program = runtime::Upgrade::installed().map_or_else(
-                        |_| "tj".to_owned(),
-                        |path| path.to_string_lossy().shell_word(),
-                    );
-                    let watch = [
-                        program.as_str(),
-                        "watch",
-                        "--host",
-                        "claude",
-                        "--thread",
-                        &owner.thread().to_string(),
-                        "--once",
-                    ]
-                    .join(" ");
-                    println!(
-                        "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
-                    );
-                }
-                println!(
-                    "Registered {item} at {} for {}.",
-                    candidate.revision().as_str(),
-                    candidate.pr()
-                );
-                if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
-                    println!(
-                        "This build can't wake a Codex session yet: {}.",
-                        PrepareError::Unchecked
-                    );
-                }
-                if let Some(error) = unreached {
-                    println!(
-                        "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
-                    );
-                }
+                let report =
+                    self.register(&mut db, &owner, &item, &issue, &invocation.directory)?;
+                println!("{report}");
                 Ok(())
             }
             Workflow::Watch { owner, once } => {
@@ -605,6 +626,12 @@ impl Cli {
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
+        let service = || -> Result<Service> {
+            Ok(Service {
+                state: state()?.to_path_buf(),
+                github: github::Client,
+            })
+        };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
             Action::Review(review) => Ok(review.run(invocation, credential())),
@@ -618,12 +645,8 @@ impl Cli {
             Action::Items(command) => command
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
-            Action::Workflow(command) => Service {
-                state: state()?.to_path_buf(),
-                github: github::Client,
-            }
-            .run(command, invocation)
-            .map(done),
+            Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }
 }

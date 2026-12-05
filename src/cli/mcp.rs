@@ -1,0 +1,300 @@
+//! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
+//! client session that starts it. Each tool runs the use case of the command it stands for, `tj
+//! register` or `tj item create`, for the calling session, from the folder the client started
+//! it in.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use anyhow::{Context, Result, anyhow};
+use clap::Args;
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        Tool,
+    },
+    service::RequestContext,
+    transport::stdio,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use tj::{
+    domain::{
+        client::Client,
+        item::{FieldName, Request},
+    },
+    sqlite::Store,
+};
+use uuid::Uuid;
+
+use super::{
+    Address, Invocation, Service, client, credential,
+    items::{self, Creation},
+    tokio,
+};
+
+/// `tj mcp`'s arguments.
+#[derive(Args)]
+pub(crate) struct Mcp {
+    /// The client that starts the server, when its environment doesn't say. Codex passes its
+    /// servers only the variables it is told to, and none of its session's markers.
+    #[arg(long, value_parser = Client::parse)]
+    host: Option<Client>,
+}
+
+impl Mcp {
+    /// Serve TJ's tools until the client closes standard input.
+    pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
+        // A server that can't tell its client fails here, where the client shows it, rather
+        // than on the first call.
+        let client = client(&invocation.caller, self.host)?;
+        let server = Server(Arc::new(Tools {
+            client,
+            service,
+            invocation: invocation.clone(),
+        }));
+        tokio()?.block_on(async {
+            server
+                .serve(stdio())
+                .await
+                .context("cannot start the MCP session")?
+                .waiting()
+                .await
+                .context("the MCP session failed")?;
+            Ok(())
+        })
+    }
+}
+
+/// The MCP server for one client session.
+#[derive(Clone)]
+struct Server(Arc<Tools>);
+
+/// TJ's tools for one session: who they act for, and how.
+struct Tools {
+    /// The client that started the server.
+    client: Client,
+    service: Service,
+    invocation: Invocation,
+}
+
+/// `watch_pull_request`'s description, which the model reads to decide when to call it.
+const WATCH: &str = "When the user authorizes finishing an item on merge and its sole remaining \
+                     condition is one GitHub PR, register the wait before ending your turn. TJ \
+                     discovers the linked PR from the GitHub issue, verifies the checked-out \
+                     revision, and records local closeout automatically even after terminal \
+                     exit.";
+
+/// `create_item`'s description.
+const CREATE: &str = "Create one tracker item when the user asks for a new issue or work item. \
+                      It goes to the GitHub repository or Azure Boards project that this project \
+                      selects in .tjentic/tracker.toml. Repeating the same request returns its \
+                      recorded result. If a write was interrupted, the tool reports how to check \
+                      its outcome before retrying.";
+
+/// One of TJ's tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Name {
+    /// Wait for the pull request that closes an item.
+    Watch,
+    /// Create a tracker item.
+    Create,
+}
+
+impl Name {
+    const ALL: [Self; 2] = [Self::Watch, Self::Create];
+
+    /// The tool's name, which clients show as `mcp__<server>__<name>`.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Watch => "watch_pull_request",
+            Self::Create => "create_item",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.as_str() == name)
+    }
+
+    /// The tool as `tools/list` describes it.
+    fn tool(self) -> Tool {
+        let (description, schema) = match self {
+            Self::Watch => (
+                WATCH,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "issue": {"type": "string", "description": "Canonical GitHub issue URL"},
+                        "item": {"type": "string", "description": "Existing TJ item name, if any"},
+                    },
+                    "required": ["issue"],
+                    "additionalProperties": false,
+                }),
+            ),
+            Self::Create => (
+                CREATE,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "minLength": 1},
+                        "description": {"type": "string", "description": "Plain text"},
+                        "request_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "A UUID for a separate item with identical content. \
+                                            Reuse it on every retry of that item.",
+                        },
+                        "tracker": {
+                            "type": "string",
+                            "description": "The project's name for the destination, when it \
+                                            selects several",
+                        },
+                        "fields": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string"},
+                            "description": "Values for fields the destination requires",
+                        },
+                        "parent": {
+                            "type": "string",
+                            "description": "The item to create this one under: an id, #id, URL \
+                                            or provider:scope:id",
+                        },
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false,
+                }),
+            ),
+        };
+        Tool::new(self.as_str(), description, Arc::new(schema))
+    }
+}
+
+/// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
+/// calling session, as its client names it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchArguments {
+    issue: String,
+    item: Option<String>,
+}
+
+/// `create_item`'s arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateArguments {
+    title: String,
+    description: Option<String>,
+    request_id: Option<String>,
+    tracker: Option<String>,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
+    parent: Option<String>,
+}
+
+impl CreateArguments {
+    fn creation(self) -> Result<Creation> {
+        Ok(Creation {
+            tracker: self.tracker,
+            title: self.title,
+            request_id: self
+                .request_id
+                .as_deref()
+                .map(Request::parse_id)
+                .transpose()?,
+            description: self.description.unwrap_or_default(),
+            fields: self
+                .fields
+                .into_iter()
+                .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
+                .collect::<Result<_>>()?,
+            parent: self.parent,
+        })
+    }
+}
+
+/// A tool's arguments, refusing any its schema doesn't name.
+fn decode<T: DeserializeOwned>(tool: Name, arguments: Option<JsonObject>) -> Result<T> {
+    serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
+        .with_context(|| format!("invalid arguments for {}", tool.as_str()))
+}
+
+impl Tools {
+    /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
+    /// the request's `_meta` and Claude in the server's environment, and say what happened.
+    fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
+        match tool {
+            Name::Watch => {
+                let WatchArguments { issue, item } = decode(tool, arguments)?;
+                let thread = match self.client {
+                    Client::Codex => Some(
+                        meta.get("threadId")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| anyhow!("Codex did not supply the calling thread ID"))?
+                            .parse::<Uuid>()
+                            .context("Codex's thread ID isn't a UUID")?,
+                    ),
+                    Client::Claude => None,
+                };
+                let owner = Address {
+                    host: Some(self.client),
+                    thread,
+                }
+                .owner(&self.invocation)?;
+                let item = item.as_deref().unwrap_or(&issue);
+                let mut store = Store::open(self.invocation.folders.state()?)?;
+                self.service
+                    .register(&mut store, &owner, item, &issue, &self.invocation.directory)
+            }
+            Name::Create => {
+                let creation = decode::<CreateArguments>(tool, arguments)?.creation()?;
+                items::create(creation, &self.invocation, credential(), chrono::Utc::now)
+            }
+        }
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("tj", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(
+            Name::ALL.into_iter().map(Name::tool).collect(),
+        ))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        Name::parse(name).map(Name::tool)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tool = Name::parse(&request.name).ok_or_else(|| {
+            ErrorData::invalid_params(format!("TJ has no tool named {}", request.name), None)
+        })?;
+        let tools = Arc::clone(&self.0);
+        let meta = context.meta.0;
+        // The tools wait on the store, Git and the trackers, so they run off the server's
+        // thread, which keeps reading requests meanwhile.
+        let outcome =
+            tokio::task::spawn_blocking(move || tools.call(tool, request.arguments, &meta))
+                .await
+                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        // A failure is the tool's answer, so the model reads why, as `tj` would print it.
+        Ok(match outcome {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
+        }
+        .into())
+    }
+}

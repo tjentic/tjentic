@@ -261,6 +261,26 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **`tj recover`** lists, and `--search TEXT` searches. From a Git checkout its scope is the project, as before; outside Git it is the current folder and every folder under it, which replaces `--all`. It takes a positional `SESSION_ID` and refuses it, saying this build can't resume yet: stage 6a builds `tj recover <session id or name>` there, in `cli::recover`. The store keeps `open_launch`, `bind_launch` and `end_launch` for the launchers, and the integration tests call them directly. The cases that checked the removed command's own refusals (a missing recorded folder, a Claude or Codex process holding the session, opening in the recorded folder) are ignored, naming 6a, as its acceptance cases.
 - **Not built here:** `Driver`'s `start` and `deliver`. Their first implementations, and the types they take, come with stages 5a and 5b and stage 6b; until then the monitor and queue keep `hosts::Transport`.
 
+### 2.11 TJ's tools
+
+- **`tj mcp` serves TJ's tools to the session that starts it,** over MCP on standard input and output, through `rmcp` ([R5](#3-decisions)): `watch_pull_request`, which waits for the pull request that closes an item, and `create_item`, which creates a tracker item. Their names, descriptions and argument schemas are Python's, so an agent sees the same tools.
+- **A tool is the command it stands for.** `watch_pull_request` runs `tj register`'s use case and `create_item` runs `tj item create`'s, in the same process, and answers with the text the command prints. A failure is the tool's answer, marked as an error, so the agent reads why.
+- **A wait is for the calling session, never one an argument names.**
+
+**How stage 5c built it** ([#358](https://github.com/tjentic/tjentic/issues/358)):
+
+- **Command.** `tj mcp` is hidden and lives in `cli::mcp`, beside `cli::runtime`, because its tools are `cli`'s own use cases: `Service::register` and `items::create` return the text `tj register` and `tj item create` print. It exits 1 before serving when it can't tell its client.
+- **Which session.**
+  - Claude Code 2.1.336 starts its servers in the session's folder with its own environment, plus `CLAUDECODE=1` and `CLAUDE_CODE_SESSION_ID` set to the session's ID, checked on 5 Dec 2026. So a Claude server's `Caller` names the conversation, and `tj mcp` takes no flag. A Claude call's `_meta` is ignored.
+  - Codex passes a server only the variables it is told to, and none of its markers, so its server is `tj mcp --host codex`. Each call's conversation is the `threadId` in the request's `_meta`, as Python read it. A call without one fails with "Codex did not supply the calling thread ID" before anything is recorded.
+  - Arguments outside a tool's schema are refused, so a model can't name another session.
+- **Folder.** A tool acts on the folder its server runs in. The Codex launcher starts Codex, and so its servers, in the folder [starting a session](#23-starting-a-session)'s step 4 names.
+- **What the launchers pass** (stages 5a and 5b), with the server named `tj`, so the tools are `mcp__tj__watch_pull_request` and `mcp__tj__create_item` (Python's server was `tj_watch`):
+  - Claude: `--mcp-config` with `command` the running `tj` and `args` `["mcp"]`.
+  - Codex: `command` and `args` `["mcp", "--host", "codex"]`; `tool_timeout_sec=300`, Python's, because creating an item can wait for another caller's create of the same request, then for each tracker request's own timeout; and `env_vars`: `Folders::VARIABLES`, every variable that decides TJ's folders and the profiles, plus `PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `XDG_RUNTIME_DIR`, `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`.
+- **Calls.** Each call runs on tokio's blocking pool and opens the store itself, so the server keeps reading requests while a tool waits on Git, `gh` or a tracker.
+- **Not yet built.** On Windows, a runtime that `watch_pull_request` starts inherits the server's output, as [#391](https://github.com/tjentic/tjentic/issues/391) says of `tj register`, so a client that reads the server's output to its end waits for the runtime. Stage 5a's launcher of the runtime fixes both.
+
 ---
 
 ## 3. Decisions
@@ -444,6 +464,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 5c records how it built `tj mcp` (§2.11): its tools are `register`'s and `item create`'s use cases, Claude's session comes from its servers' environment and Codex's from each call's `_meta`, and what the launchers pass.
 - 5 Dec 2026: stage 3 records how it built the command module and resolver (§2.10): `Caller`, `Folders` and `Invocation`, one client type, the removals, `tj recover`'s interim forms and what waits for stages 4, 6a and 9.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.

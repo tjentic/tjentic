@@ -33,7 +33,7 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | `tj` runs from a shell or a session. `main` resolves once who is calling, from the client's own markers, and TJ's folders and the clients' profiles, from the environment; no command takes a folder as a flag. `sessions` shows recorded sessions, their links and claims, `recover` finds saved conversations, `item` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
+| 1 | `tj` runs from a shell or a session. `main` resolves once who is calling, from the client's own markers, and TJ's folders and the clients' profiles, from the environment; no command takes a folder as a flag. `sessions` shows recorded sessions, their links and claims, `recover` finds saved conversations, `item` creates an item, `register` records a wait on a linked pull request, `mcp` serves those two as the `create_item` and `watch_pull_request` tools to the session that starts it, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
 | 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. On Windows the runtime inherits the output of the `tj` that started it, so whatever reads `tj register`'s or `tj watch`'s output to its end waits for the runtime ([#391](https://github.com/tjentic/tjentic/issues/391)). |
@@ -51,6 +51,7 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `tj runtime` | `tj ensure` or `register` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
 | `tj watch` | A Claude session | The session ends |
+| `tj mcp` | A Claude or Codex session, as its `tj` MCP server, from the session's folder | The session closes its input |
 | `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
 
 ### The runtime

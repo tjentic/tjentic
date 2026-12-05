@@ -1440,20 +1440,22 @@ fn an_unapproved_server_files_nothing() {
 }
 
 #[test]
-fn a_state_tj_cannot_open_files_nothing() {
+fn a_state_tj_cannot_open_is_refused_before_any_status() {
     let forge = Forge::new();
-    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     // A folder where the database should be.
     fs::create_dir_all(super::state(forge.path()).join("store.sqlite3")).unwrap();
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let [comment] = forge.comments().try_into().unwrap();
+    // TJ's copies of the plugins, and the pins it last read, are in its state.
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
-        comment.contains("` TJ's state can't record what it files `"),
-        "{comment}"
+        stderr(&output).contains("can't hold the plugins this review applies at their pins"),
+        "{}",
+        stderr(&output)
     );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]

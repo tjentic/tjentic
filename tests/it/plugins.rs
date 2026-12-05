@@ -338,6 +338,7 @@ impl Rig {
     }
 
     /// Hold as [`Self::hold`] does, for this process, whatever the sweep couldn't clear.
+    #[cfg(unix)]
     fn hold_leniently(&self, place: &Place) -> Result<Vec<Replica>, HoldError> {
         let mut store = self.store();
         let plugins = self.marketplace_plugins(&mut store);

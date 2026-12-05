@@ -46,10 +46,12 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 
 | In a tab | What happens to its item |
 | --- | --- |
-| Codex `/new`, or `/fork` or `/resume` to a thread that owns nothing | The binding, live or closed, moves to the new main thread in the same tab, with the item's pull-request waits and its pending tab messages, so neither is stranded. The tab's separate-item filings move too, whether or not it owns an item, so the new thread can't take back an item the tab filed as separate. |
-| Codex `/resume` to a thread that owns another item | Each thread keeps its own item. The one the tab left is like a closed tab's. |
+| Codex `/new` or `/fork`, or `/resume` to a thread that has never bound another item | The binding, live or closed, moves to the new main thread in the same tab, with the item's pull-request waits and its pending tab messages, so neither is stranded. |
+| Codex `/resume` to a thread that owns another item, or once bound one, such as a released thread | Each thread keeps its own item, so no session ever has two. The one the tab left is like a closed tab's. |
 | A Codex fork the tab doesn't show | Owns nothing |
 | Claude `/clear` on its own screen | Claude starts a session TJ doesn't see until step 9. The old session keeps the item, and the tab could bind a second: a gap the plan records. |
+
+On every Codex `/new`, `/fork` and `/resume`, the tab's separate-item filings move to its new main thread, whether or not its binding moves or it owns an item, so no thread it runs can take back an item it filed as separate.
 
 The rules:
 
@@ -82,7 +84,7 @@ The rules:
 
 - `tj handoff` has no `--successor`. A session's handoff that names an item it owns is refused, with one exception: a rerun of its own unanswered offer of a new task after a failed launch. The exception covers only an item TJ created for that task, so an older build's offer of an item its sender owned can't be rerun.
 - A shell's handoff of an item a session owns is refused. The refusal names how to resume the owning session ([L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle/decisions.md#13-l13-tj-recovers-forms-for-one-session-listing-and-search)).
-- The refusal carries the guidance at the moment it applies: "This session already owns ITEM, so its work stays in this tab: investigation it needs goes to a subagent, and a full context is compacted here. TJ never moves an item to another tab."
+- The refusal carries the guidance at the moment it applies: "This session already owns ITEM, so its work stays in this tab: a part it needs, such as investigation, goes to a subagent, and a full context is compacted here. TJ never moves an item to another tab."
 - The hints TJ injects keep only the command's syntax. The handoff's assignment ends with how to open a task in a tab of its own.
 - `--retry` and `--cancel` of a saved transfer are unchanged.
 
@@ -124,7 +126,7 @@ A pull-request wait or merge is refused on evidence that the pull request is oth
 | It closes an issue other than ITEM's | A tab whose item is tracked | Removing that issue's closing keyword or splitting the pull request, and a tab of its own for the issue | Work with its own tracker item is separate work ([requirement 5](requirements.md#3-requirements)) |
 | It closes issues of more than one item | A tab whose item is untracked, or that owns nothing | Splitting the pull request, and a tab of its own for each issue that isn't this tab's | A tab owns one item ([requirement 1](requirements.md#3-requirements)) |
 
-"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree. So for an existing row it doesn't own, or one in another worktree, the refusal names a step for Tommy instead: he opens a tab in the row's worktree, whose wait binds the row ([2.1](#21-ownership)). An agent can't open that tab, since `tj codex` and `tj claude` from its shell ask him. From step 8 the handoff offers any unowned live row.
+"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree. So for an existing row it doesn't own, or one in another worktree, the refusal names a step for Tommy instead: he opens a tab in the row's worktree, whose wait binds the row ([2.1](#21-ownership)). Nothing yet keeps an agent from opening that tab itself: core step 3 decides how `tj codex` and `tj claude` run from a sandboxed thread, Claude's screen is unconfined until step 9, and the plan records the gap. From step 8 the handoff offers any unowned live row.
 
 What an allowed call does:
 
@@ -224,9 +226,9 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | O17 | How an untracked item takes an existing issue's reference | Decided, this design | By the wait, or the merge of the one pull request that closes it, when the evidence rows allow it. A tab that owns ITEM can wait only for ITEM (requirement 1), so its wait is ITEM's. What is given up: the reference is taken implicitly, and in a worktree two items share TJ can't tell whose the issue is. That is bounded to one issue per untracked item, and [§4](#4-what-could-go-wrong) records it until #179, when the branch is required instead. | Evidence only, a pull request built in ITEM's own unshared worktree: until #179 every handoff recipient shares its sender's worktree, so none could link an existing issue. An argument of its own on the wait, like `create_item`'s `"this-tab"`: from a tab that owns ITEM it says nothing the tab's state doesn't. Asking Tommy: TJ can't tell a person's confirmation from an agent's (O7). |
 | O18 | Whether a tab whose item has closed may bind another | Decided, Tommy, 4 Dec 2026 | No. A tab binds once in its life, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says. The one-item check counts the session's closed item too, and requirement 1 reads "one item in its life". What is given up: an early pull request that closes the item by mistake leaves the rest of the work to a new tab, which the refusal names. | Rebinding after closeout: the tab carries on with new work, the 2 Dec failure |
 
-**O15 against how Tommy runs**, checked on 4 Dec 2026 before he decided:
+**The override O15 proposed, against how Tommy runs**, checked on 4 Dec 2026 before he rejected it:
 - **Today he is asked nothing.** His Codex `config.toml` sets `never`, `:danger-full-access` and `auto_review`.
-- **Under O15**, his 83 Codex sessions of 25 to 30 Nov would have asked him about 700 times. About 450 of those are estimated from the commands the sessions ran.
+- **Under the rejected override**, his 83 Codex sessions of 25 to 30 Nov would have asked him about 700 times. About 450 of those are estimated from the commands the sessions ran.
 - **The rate.** The 31 sessions started in a repository would have asked 338 times in 28 active hours, about 12 an hour, with a median of 6 per session and a maximum of 94.
 - **The causes.** Most were edits and commits in other repositories and worktrees, notes written to `~/Documents`, and `git worktree add`. The prompt rules added `tj handoff`, `tj plugins update`, and `tj codex` or `tj claude`, mostly with `--help`.
 
@@ -260,7 +262,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 | --- | --- |
 | 1 | Built: a session's handoff of its own item is refused, naming no route that moves it, and no transfer is written; a shell's handoff of a session's item is refused, naming how to resume the owning session (Python unit, `test_ownership.py`) |
 | 2 | Built: `tj handoff ITEM --successor` exits with `unrecognized arguments: --successor` and writes nothing (`test_cli.py`); an older build's saved offer of an item its sender owns isn't rerun (Python unit). Step 8: an accepted offer never moves an owned item. |
-| 3 | Step 3 for Codex, steps 6 and 7 for Claude, step 9 for the main conversation: the item after compaction |
+| 3 | Step 3 for Codex, step 6 for headless Claude and its subagents, step 9 for Claude's screen: the item after compaction |
 | 4 | Step 3: the main thread's writes |
 | 5 | Step 5 for Codex, steps 6 and 7 for Claude: a subagent stays in its item's worktree |
 | 6 | Step 5 for Codex, steps 6 and 7 for Claude: a subagent creates no separate work, and its withheld commands are refused inside compound commands. Step 8: the handoff tool is withheld. |
@@ -268,7 +270,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 | 8 | Step 3: an untracked item takes its reference once |
 | 9 | Step 3 for Codex, step 7 for Claude: the evidence gates, and the refusal's route works |
 | 10 | Step 8: identity isn't read from the environment |
-| 11 | Every step: any repository, no text, on Linux and Windows |
+| 11 | Steps 3 and 5 to 9, each step that builds ownership: any repository, no text, on Linux and Windows |
 | 12 | Steps 5 and 7: "part of ITEM". Step 8: a handoff names its item. |
 | 13 | Step 3 for Codex and for Claude's receiving, step 7 for Claude's sending, step 8 for a tab `tj recover` reopens: tab messages |
 | 14 | Step 3 for Codex, step 7 for Claude, step 8 for every tab: one item in a tab's life |
@@ -279,7 +281,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 
 Nothing to set up. Each step ships in TJ's own build, and a running session gets it at its next launch.
 
-Every schema change replaces the database after copying it beside itself ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's ships with that step's first schema change, not alone. It starts ownership empty: live waits and sessions stay in the copy, each live session binds again at its next binding call, and an item that closed before it isn't counted against its session. The plan records that reset. Every schema change after it, step 8's included, carries the ownership records forward, and step 3's case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
+Until step 8, every schema change replaces the database after copying it beside itself, as [remove-agent-store's D1](../remove-agent-store/design.md#3-decisions) decides ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's ships with that step's first schema change, not alone. It starts ownership empty: live waits and sessions stay in the copy, each live session binds again at its next binding call, and an item that closed before it isn't counted against its session. Each schema change after it and before step 8 empties ownership the same way, and the plan records that gap. Step 8's carries the ownership records forward, the one exception to D1, which [core §2.5](../core.md#25-store) records, and its case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
 
 ---
 
@@ -351,6 +353,7 @@ Accepted 4 Dec 2026.
 | 4 Dec 2026 | Release is only for an item whose session can't be resumed, and the released session still counts it. A wrong reference is cleared by a person instead, and the session keeps its item. |
 | 4 Dec 2026 | Done-when 5 follows O15: a subagent's write outside its worktree changes nothing unless the person's own approval settings let it through. Every schema change after step 3 carries ownership forward. |
 | 4 Dec 2026 | Tommy rejected O15's override: TJ's threads keep the person's own approval settings, and the main thread's sandbox makes a write outside its roots fail under his `never`. He accepted the requirements and design. |
+| 5 Dec 2026 | From TJ's review at ddede37: a tab's binding moves only to a thread that has never bound another item, and its separate filings move either way. Schema changes before step 8 empty ownership, as remove-agent-store's D1 decides, and only step 8's carries it forward. Requirements 4 and 5 follow the person's approval settings, as done-when 5 does. The O15 figures describe the rejected override, step 1's refusal is quoted as built, and the done-when map names only steps with each case. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

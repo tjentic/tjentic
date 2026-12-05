@@ -67,7 +67,7 @@ flowchart TB
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `config.toml`, whose `[lanes]` table `tj lanes` and `tj review` read | `tj lanes`, `tj review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj review` reads at the base branch | `tj` |
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection` |
-| `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
+| `reviews/` in TJ's cache folder (`~/.cache/tjentic`, or `%LOCALAPPDATA%\tjentic\cache` on Windows) | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj recover` |
 
 A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
@@ -82,7 +82,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
+| `cli`, in the binary | Each subcommand: `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any, and its worktree |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |

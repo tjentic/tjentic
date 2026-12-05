@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl,
-    upsert::excluded,
+    ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, Queryable,
+    RunQueryDsl, Selectable, SelectableHelper, sqlite::Sqlite, upsert::excluded,
 };
 
 use thiserror::Error;
@@ -13,9 +13,9 @@ use super::{
     schema::{copies, copy_files, loaded, marketplace},
 };
 use crate::domain::{
-    forge::Oid,
+    forge::{Oid, Repository},
     plugin::{
-        Name, Pin, Revision,
+        Name, Pin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
 };
@@ -31,13 +31,16 @@ pub struct MarketplaceRead {
     pub manifest: String,
 }
 
-/// One recorded copy, as its row holds it.
+/// One copy as the store saved it: where its files came from and where they are, which
+/// [`Replica`](crate::domain::plugin::replica::Replica) adds a marketplace name to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CopyRecord {
+pub struct SavedCopy {
     /// Its number.
     pub generation: Generation,
     /// The revision it holds.
     pub revision: Revision,
+    /// Where its files came from.
+    pub source: Source,
     /// The Codex profile whose cache holds it, or `None` for TJ's own folder.
     pub codex_home: Option<PathBuf>,
     /// The plugin's folder.
@@ -60,24 +63,47 @@ pub struct Hold {
 #[error("{0}")]
 struct Malformed(&'static str);
 
-type CopyRow = (Option<i64>, String, String, Option<String>, String);
+/// A row of `copies`.
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = copies, check_for_backend(Sqlite))]
+struct CopyRow {
+    generation: Option<i64>,
+    plugin: String,
+    revision: String,
+    repository: String,
+    subfolder: Option<String>,
+    codex_home: Option<String>,
+    folder: String,
+}
 
-fn record(row: CopyRow) -> Result<CopyRecord, ReadError> {
-    let (generation, plugin, commit, codex_home, folder) = row;
-    let generation = generation
-        .and_then(|number| u64::try_from(number).ok())
-        .ok_or_else(|| ReadError::invalid("generation", Malformed("no number")))
-        .and_then(|number| {
-            Generation::new(number).map_err(|e| ReadError::invalid("generation", e))
-        })?;
-    let plugin = Name::parse(&plugin).map_err(|e| ReadError::invalid("plugin", e))?;
-    let pin = Pin::parse(&commit).map_err(|e| ReadError::invalid("revision", e))?;
-    Ok(CopyRecord {
-        generation,
-        revision: Revision::new(plugin, pin),
-        codex_home: codex_home.map(PathBuf::from),
-        folder: PathBuf::from(folder),
-    })
+impl TryFrom<CopyRow> for SavedCopy {
+    type Error = ReadError;
+
+    fn try_from(row: CopyRow) -> Result<Self, Self::Error> {
+        let generation = row
+            .generation
+            .and_then(|number| u64::try_from(number).ok())
+            .ok_or_else(|| ReadError::invalid("generation", Malformed("no number")))
+            .and_then(|number| {
+                Generation::new(number).map_err(|e| ReadError::invalid("generation", e))
+            })?;
+        let plugin = Name::parse(&row.plugin).map_err(|e| ReadError::invalid("plugin", e))?;
+        let pin = Pin::parse(&row.revision).map_err(|e| ReadError::invalid("revision", e))?;
+        let repository =
+            Repository::parse(&row.repository).map_err(|e| ReadError::invalid("repository", e))?;
+        let source = match row.subfolder {
+            None => Source::root(repository),
+            Some(folder) => Source::folder(repository, &folder)
+                .map_err(|e| ReadError::invalid("subfolder", e))?,
+        };
+        Ok(Self {
+            generation,
+            revision: Revision::new(plugin, pin),
+            source,
+            codex_home: row.codex_home.map(PathBuf::from),
+            folder: PathBuf::from(row.folder),
+        })
+    }
 }
 
 fn number(generation: Generation) -> Result<i64, StorageError> {
@@ -137,41 +163,36 @@ impl Store {
         Ok(())
     }
 
-    /// Every recorded copy, oldest first.
-    pub fn copies(&mut self) -> Result<Vec<CopyRecord>, ReadError> {
+    /// Every saved copy, oldest first.
+    pub fn copies(&mut self) -> Result<Vec<SavedCopy>, ReadError> {
         copies::table
-            .select((
-                copies::generation,
-                copies::plugin,
-                copies::revision,
-                copies::codex_home,
-                copies::folder,
-            ))
+            .select(CopyRow::as_select())
             .order_by(copies::generation)
-            .load::<CopyRow>(&mut self.connection)?
+            .load(&mut self.connection)?
             .into_iter()
-            .map(record)
+            .map(SavedCopy::try_from)
             .collect()
     }
 
-    /// The newest copy of `revision` in `codex_home`'s cache, or in TJ's own folder for `None`.
+    /// The newest copy of `revision` from `source` in `codex_home`'s cache, or in TJ's own
+    /// folder for `None`.
     pub fn newest_copy(
         &mut self,
         revision: &Revision,
+        source: &Source,
         codex_home: Option<&Path>,
-    ) -> Result<Option<CopyRecord>, ReadError> {
+    ) -> Result<Option<SavedCopy>, ReadError> {
         let query = copies::table
-            .select((
-                copies::generation,
-                copies::plugin,
-                copies::revision,
-                copies::codex_home,
-                copies::folder,
-            ))
+            .select(CopyRow::as_select())
             .filter(copies::plugin.eq(revision.plugin().as_str()))
             .filter(copies::revision.eq(revision.pin().commit().as_str()))
+            .filter(copies::repository.eq(source.repository().to_string()))
             .order_by(copies::generation.desc())
             .into_boxed();
+        let query = match source.subfolder() {
+            None => query.filter(copies::subfolder.is_null()),
+            Some(folder) => query.filter(copies::subfolder.eq(folder.to_owned())),
+        };
         let query = match codex_home {
             None => query.filter(copies::codex_home.is_null()),
             Some(home) => query.filter(copies::codex_home.eq(text(home)?.to_owned())),
@@ -179,7 +200,7 @@ impl Store {
         query
             .first::<CopyRow>(&mut self.connection)
             .optional()?
-            .map(record)
+            .map(SavedCopy::try_from)
             .transpose()
     }
 
@@ -198,17 +219,20 @@ impl Store {
         Ok(contents)
     }
 
-    /// Record a new copy of `revision` holding `contents`, in `codex_home`'s cache or in TJ's own
-    /// folder for `None`, at the folder `folder` names for its generation, in one transaction.
+    /// Record a new copy of `revision` from `source` holding `contents`, in `codex_home`'s
+    /// cache or in TJ's own folder for `None`, at the folder `folder` names for its generation,
+    /// in one transaction.
     pub fn record_copy(
         &mut self,
         revision: &Revision,
+        source: &Source,
         codex_home: Option<&Path>,
         contents: &Contents,
         folder: impl FnOnce(Generation) -> PathBuf,
         at: DateTime<Utc>,
-    ) -> Result<CopyRecord, StorageError> {
+    ) -> Result<SavedCopy, StorageError> {
         let home = codex_home.map(text).transpose()?;
+        let repository = source.repository().to_string();
         self.connection.write(StorageError::from, |tx| {
             // No folder is relative, so this can't be one; it is replaced before the commit.
             let placeholder = ":pending";
@@ -216,6 +240,8 @@ impl Store {
                 .values((
                     copies::plugin.eq(revision.plugin().as_str()),
                     copies::revision.eq(revision.pin().commit().as_str()),
+                    copies::repository.eq(&repository),
+                    copies::subfolder.eq(source.subfolder()),
                     copies::codex_home.eq(home),
                     copies::folder.eq(placeholder),
                     copies::written_at.eq(at.stamp()),
@@ -247,9 +273,10 @@ impl Store {
                     .values(chunk)
                     .execute(tx)?;
             }
-            Ok(CopyRecord {
+            Ok(SavedCopy {
                 generation,
                 revision: revision.clone(),
+                source: source.clone(),
                 codex_home: codex_home.map(Path::to_path_buf),
                 folder,
             })

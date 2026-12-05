@@ -395,9 +395,19 @@ impl Peer {
                     .map(super::wire::Pinned::into_plugin)
                     .collect::<Result<_, _>>()
                     .map_err(invalid)?;
+                let place = match codex_home.map(std::path::PathBuf::from) {
+                    None => Place::Own,
+                    Some(home) if home.is_absolute() => Place::Codex(home),
+                    Some(home) => {
+                        return Err(invalid(format!(
+                            "the Codex profile {} isn't an absolute path",
+                            home.display()
+                        )));
+                    }
+                };
                 Ok(Request::Hold(Box::new(Holding {
                     process,
-                    place: codex_home.map_or(Place::Own, |home| Place::Codex(home.into())),
+                    place,
                     archives: Archives::new(api, token),
                     plugins,
                 })))

@@ -12,19 +12,22 @@ use flate2::read::GzDecoder;
 use sha2::{Digest as _, Sha256};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use thiserror::Error;
-use ureq::Agent;
+use ureq::{
+    Agent,
+    tls::{RootCerts, TlsConfig},
+};
 use url::Url;
 
 use crate::{
     domain::plugin::{
-        Plugin, Revision, Source,
+        Plugin, Source,
         ports::{FetchError, Shelf},
         replica::{Contents, Difference, Digest, File, Generation, Place, Replica},
     },
     folders::PathExt as _,
     sqlite::{
         ReadError, StorageError, Store,
-        plugins::{CopyRecord, Hold},
+        plugins::{Hold, SavedCopy},
     },
 };
 
@@ -46,7 +49,13 @@ impl Archives {
 
     /// Download from the API at `api`, such as [`Self::GITHUB`], sending `token` when given.
     pub fn new(api: Url, token: Option<String>) -> Self {
+        // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
         let config = Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .timeout_global(Some(Duration::from_mins(5)))
             .http_status_as_error(false)
             .build();
@@ -230,7 +239,7 @@ impl<'a> Copies<'a> {
         format!("{}{generation}", self.prefix())
     }
 
-    fn replica(&self, record: CopyRecord) -> Replica {
+    fn replica(&self, record: SavedCopy) -> Replica {
         let (place, marketplace) = match record.codex_home {
             None => (Place::Own, None),
             Some(home) => (
@@ -250,97 +259,130 @@ impl<'a> Copies<'a> {
     /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
     /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
     /// the store names. A staging folder is removed only here, while no copy is being written.
-    pub fn sweep(&mut self, homes: &[PathBuf]) -> Result<(), ShelfError> {
-        let records = self.store.copies()?;
+    ///
+    /// Clearing is best effort: what can't be removed is left for the next sweep and returned,
+    /// so one stuck folder never stops a session getting its plugins.
+    pub fn sweep(&mut self, homes: &[PathBuf]) -> Vec<ShelfError> {
+        let mut problems = Vec::new();
+        let saved = match self.store.copies() {
+            Ok(saved) => saved,
+            Err(error) => return vec![error.into()],
+        };
         let mut codex: BTreeSet<PathBuf> = homes.iter().cloned().collect();
-        codex.extend(records.iter().filter_map(|each| each.codex_home.clone()));
-        remove(&self.own_staging())?;
+        codex.extend(saved.iter().filter_map(|each| each.codex_home.clone()));
+        let mut note = |result: Result<(), ShelfError>| {
+            if let Err(error) = result {
+                problems.push(error);
+            }
+        };
+        note(remove(&self.own_staging()));
         for home in &codex {
-            remove(&self.codex_staging(home))?;
+            note(remove(&self.codex_staging(home)));
         }
         // Rows whose folder is gone.
         let mut kept = Vec::new();
-        for record in records {
-            if record.folder.is_dir() {
-                kept.push(record);
+        for copy in saved {
+            if copy.folder.is_dir() {
+                kept.push(copy);
             } else {
-                self.store.forget_copy(record.generation)?;
+                note(self.store.forget_copy(copy.generation).map_err(Into::into));
             }
         }
         // Folders without a row, which TJ can't vouch for.
         let known: BTreeSet<&Path> = kept.iter().map(|each| each.folder.as_path()).collect();
-        for plugin in children(&self.own())? {
-            for folder in children(&plugin)? {
-                if !known.contains(folder.as_path()) {
-                    remove(&folder)?;
+        match children(&self.own()) {
+            Ok(plugins) => {
+                for plugin in plugins {
+                    match children(&plugin) {
+                        Ok(folders) => {
+                            for folder in folders
+                                .iter()
+                                .filter(|each| !known.contains(each.as_path()))
+                            {
+                                note(remove(folder));
+                            }
+                        }
+                        Err(error) => note(Err(error)),
+                    }
                 }
             }
+            Err(error) => note(Err(error)),
         }
         let prefix = self.prefix();
-        let known_marketplaces: BTreeSet<PathBuf> = kept
+        let known_marketplaces: BTreeSet<&Path> = kept
             .iter()
             .filter(|each| each.codex_home.is_some())
-            .filter_map(|each| each.folder.parent()?.parent().map(Path::to_path_buf))
+            .filter_map(|each| each.folder.parent()?.parent())
             .collect();
         for home in &codex {
-            for marketplace in children(&Self::cache(home))? {
-                let ours = marketplace
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(&prefix));
-                if ours && !known_marketplaces.contains(&marketplace) {
-                    remove(&marketplace)?;
+            match children(&Self::cache(home)) {
+                Ok(marketplaces) => {
+                    for marketplace in marketplaces {
+                        let ours = marketplace
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with(&prefix));
+                        if ours && !known_marketplaces.contains(marketplace.as_path()) {
+                            note(remove(&marketplace));
+                        }
+                    }
                 }
+                Err(error) => note(Err(error)),
             }
         }
-        // Holds of processes that have gone.
-        let holds = self.store.holds()?;
-        let mut released = BTreeSet::new();
-        for hold in &holds {
+        note(self.release_gone());
+        let held: BTreeSet<Generation> = match self.store.holds() {
+            Ok(holds) => holds
+                .iter()
+                .map(|Hold { generation, .. }| *generation)
+                .collect(),
+            Err(error) => {
+                note(Err(error.into()));
+                return problems;
+            }
+        };
+        // The newest copy of each plugin in each place stays, for the next session.
+        let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
+        for copy in &kept {
+            let slot = newest
+                .entry((copy.revision.plugin().to_string(), copy.codex_home.clone()))
+                .or_insert(copy.generation);
+            *slot = (*slot).max(copy.generation);
+        }
+        for copy in kept {
+            let place = (copy.revision.plugin().to_string(), copy.codex_home.clone());
+            if held.contains(&copy.generation) || newest.get(&place) == Some(&copy.generation) {
+                continue;
+            }
+            let folder = match &copy.codex_home {
+                // The copy's own marketplace folder, which holds only it.
+                Some(_) => copy
+                    .folder
+                    .parent()
+                    .and_then(Path::parent)
+                    .map_or_else(|| copy.folder.clone(), Path::to_path_buf),
+                None => copy.folder.clone(),
+            };
+            // A row goes only with its folder, so a folder left behind stays vouched for.
+            note(
+                remove(&folder)
+                    .and_then(|()| self.store.forget_copy(copy.generation).map_err(Into::into)),
+            );
+        }
+        problems
+    }
+
+    /// Drop the holds of processes that have gone.
+    fn release_gone(&mut self) -> Result<(), ShelfError> {
+        let mut seen = BTreeSet::new();
+        for hold in self.store.holds()? {
             let holder = Holder {
                 process: hold.process,
                 started: hold.started,
             };
-            if released.insert((hold.process, hold.started)) && !holder.alive() {
+            if seen.insert((hold.process, hold.started)) && !holder.alive() {
                 self.store.release_holds(hold.process, hold.started)?;
             }
-        }
-        let held: BTreeSet<Generation> = self
-            .store
-            .holds()?
-            .iter()
-            .map(|Hold { generation, .. }| *generation)
-            .collect();
-        // The newest copy of each plugin in each place stays, for the next session.
-        let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
-        for record in &kept {
-            let slot = newest
-                .entry((
-                    record.revision.plugin().to_string(),
-                    record.codex_home.clone(),
-                ))
-                .or_insert(record.generation);
-            *slot = (*slot).max(record.generation);
-        }
-        for record in kept {
-            let place = (
-                record.revision.plugin().to_string(),
-                record.codex_home.clone(),
-            );
-            if held.contains(&record.generation) || newest.get(&place) == Some(&record.generation) {
-                continue;
-            }
-            let folder = match &record.codex_home {
-                // The copy's own marketplace folder, which holds only it.
-                Some(_) => record
-                    .folder
-                    .parent()
-                    .and_then(Path::parent)
-                    .map_or_else(|| record.folder.clone(), Path::to_path_buf),
-                None => record.folder.clone(),
-            };
-            remove(&folder)?;
-            self.store.forget_copy(record.generation)?;
         }
         Ok(())
     }
@@ -363,6 +405,7 @@ impl<'a> Copies<'a> {
             .store
             .record_copy(
                 &revision,
+                plugin.source(),
                 None,
                 &contents,
                 |generation| own.join(generation.folder(revision.pin().commit())),
@@ -442,7 +485,8 @@ fn executable(mode: u32) -> bool {
 
 /// Unpack the gzipped tarball `tarball` into the new folder `into`: only the files under
 /// `folder` of its one top folder, as GitHub writes it, or all of them. Only regular files and
-/// folders are kept; links and anything outside go. Returns what it unpacked.
+/// folders whose every part is a plain name are kept; links and anything outside go. Returns
+/// what it unpacked.
 fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Contents, UnpackError> {
     let write = |path: &Path, source| {
         UnpackError::Copies(ShelfError::Write {
@@ -468,7 +512,7 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
         // The first part is GitHub's top folder, `<owner>-<name>-<commit>`.
         for component in path.components().skip(1) {
             match component {
-                Component::Normal(part) => match part.to_str() {
+                Component::Normal(part) => match part.to_str().filter(|part| plain(part)) {
                     Some(part) => parts.push(part.to_owned()),
                     None => inside = false,
                 },
@@ -507,6 +551,16 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
         return Err(UnpackError::Empty(folder.unwrap_or("its root").to_owned()));
     }
     Ok(contents)
+}
+
+/// Whether `part` is one plain file name on every system: on Windows, a name such as
+/// `C:store` would name another drive's folder, and a backslash would split it.
+fn plain(part: &str) -> bool {
+    !part.contains([':', '\\'])
+        && matches!(
+            Path::new(part).components().collect::<Vec<_>>()[..],
+            [Component::Normal(name)] if name == part
+        )
 }
 
 /// What the folder `root` holds now.
@@ -555,7 +609,7 @@ impl Shelf for Copies<'_> {
     fn newest(
         &mut self,
         place: &Place,
-        revision: &Revision,
+        plugin: &Plugin,
     ) -> Result<Option<Replica>, Box<dyn Error + Send + Sync>> {
         let home = match place {
             Place::Own => None,
@@ -563,7 +617,7 @@ impl Shelf for Copies<'_> {
         };
         Ok(self
             .store
-            .newest_copy(revision, home)?
+            .newest_copy(&plugin.revision(), plugin.source(), home)?
             .map(|record| self.replica(record)))
     }
 
@@ -588,6 +642,7 @@ impl Shelf for Copies<'_> {
 
     fn copy(
         &mut self,
+        plugin: &Plugin,
         from: &Replica,
         place: &Place,
     ) -> Result<Replica, Box<dyn Error + Send + Sync>> {
@@ -620,6 +675,7 @@ impl Shelf for Copies<'_> {
         let short = revision.pin().commit().as_str()[..7].to_owned();
         let record = self.store.record_copy(
             &revision,
+            plugin.source(),
             Some(home),
             &contents,
             |generation| {
@@ -660,5 +716,19 @@ impl Shelf for Copies<'_> {
             (self.now)(),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_name_on_every_system_is_unpacked() {
+        assert!(plain("SKILL.md"));
+        assert!(plain(".claude-plugin"));
+        for name in ["C:store.sqlite3", "a\\b", "..", ".", "", "a:b"] {
+            assert!(!plain(name), "{name:?}");
+        }
     }
 }

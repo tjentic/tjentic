@@ -3,7 +3,7 @@ use std::error::Error;
 use thiserror::Error;
 
 use super::{
-    Marketplace, Name, Plugin, Revision,
+    Marketplace, Name, Plugin,
     replica::{Difference, Place, Replica},
 };
 use crate::domain::forge::Oid;
@@ -92,11 +92,11 @@ pub enum FetchError {
 /// The copies on disk and their records, as the runtime alone sees them. It holds them for one
 /// process.
 pub trait Shelf {
-    /// The newest copy of `revision` at `place`, if any.
+    /// The newest copy at `place` of `plugin` at its pin, from its source, if any.
     fn newest(
         &mut self,
         place: &Place,
-        revision: &Revision,
+        plugin: &Plugin,
     ) -> Result<Option<Replica>, Box<dyn Error + Send + Sync>>;
 
     /// How `replica`'s folder differs from what it should hold, or `None` when it holds
@@ -109,9 +109,10 @@ pub trait Shelf {
     /// A new copy in TJ's own folder of `plugin` at its pin, downloaded from its source.
     fn fetch(&mut self, plugin: &Plugin) -> Result<Replica, FetchError>;
 
-    /// A new copy at `place` of `from`'s files, which were checked.
+    /// A new copy at `place` of `from`'s files, which were checked and are `plugin`'s.
     fn copy(
         &mut self,
+        plugin: &Plugin,
         from: &Replica,
         place: &Place,
     ) -> Result<Replica, Box<dyn Error + Send + Sync>>;

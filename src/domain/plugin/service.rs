@@ -41,9 +41,8 @@ fn settle(
     plugin: &Plugin,
     from: Option<&Replica>,
 ) -> Result<Replica, HoldError> {
-    let revision = plugin.revision();
     if let Some(found) = shelf
-        .newest(place, &revision)
+        .newest(place, plugin)
         .map_err(HoldError::Unavailable)?
         && shelf
             .check(&found)
@@ -61,7 +60,9 @@ fn settle(
             },
             FetchError::Unavailable(source) => HoldError::Unavailable(source),
         })?,
-        Some(from) => shelf.copy(from, place).map_err(HoldError::Unavailable)?,
+        Some(from) => shelf
+            .copy(plugin, from, place)
+            .map_err(HoldError::Unavailable)?,
     };
     match shelf.check(&written).map_err(HoldError::Unavailable)? {
         None => Ok(written),
@@ -224,12 +225,13 @@ mod tests {
         fn newest(
             &mut self,
             place: &Place,
-            revision: &Revision,
+            plugin: &Plugin,
         ) -> Result<Option<Replica>, Box<dyn Error + Send + Sync>> {
+            let revision = plugin.revision();
             Ok(self
                 .existing
                 .iter()
-                .rfind(|each| each.place() == place && each.revision() == revision)
+                .rfind(|each| each.place() == place && *each.revision() == revision)
                 .cloned())
         }
 
@@ -253,6 +255,7 @@ mod tests {
 
         fn copy(
             &mut self,
+            _: &Plugin,
             from: &Replica,
             place: &Place,
         ) -> Result<Replica, Box<dyn Error + Send + Sync>> {

@@ -3,7 +3,10 @@ use std::{error::Error, time::Duration};
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
-use ureq::Agent;
+use ureq::{
+    Agent,
+    tls::{RootCerts, TlsConfig},
+};
 use url::Url;
 
 use super::{Manifest, ManifestError};
@@ -97,7 +100,13 @@ impl Remote {
     /// The marketplace through the API at `api`, such as [`Self::GITHUB`], sending `token` when
     /// given.
     pub fn new(api: Url, token: Option<String>) -> Self {
+        // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
         let config = Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .build();

@@ -5,6 +5,8 @@ diesel::table! {
         generation -> Nullable<BigInt>,
         plugin -> Text,
         revision -> Text,
+        repository -> Text,
+        subfolder -> Nullable<Text>,
         codex_home -> Nullable<Text>,
         folder -> Text,
         written_at -> Text,

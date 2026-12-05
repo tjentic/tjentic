@@ -4,9 +4,10 @@
 use std::{
     cell::Cell,
     ffi::OsString,
+    fs,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -123,7 +124,6 @@ impl Service {
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
             state: state.clone(),
-            turn: Arc::new(Mutex::new(())),
         });
         // What a crash or a reset left behind goes before any session asks for a copy.
         if let Err(error) = writer.sweep().await {
@@ -390,25 +390,32 @@ impl Presence {
 }
 
 /// The only writer of a state folder's plugin copies. It writes on a blocking thread, with a
-/// store connection of its own, one request at a time.
+/// store connection of its own, one request at a time across every runtime of the folder.
 struct Writer {
     state: PathBuf,
     key: String,
-    turn: Arc<Mutex<()>>,
 }
 
 impl Writer {
-    /// Run `work` on a blocking thread, alone, with its own store and this writer's folder
-    /// and key.
+    /// Run `work` on a blocking thread with its own store and this writer's folder and key,
+    /// holding `revisions.lock` in the state folder. A retiring runtime may still be writing a
+    /// copy while its successor starts, so the lock is the file's, not this process's.
     async fn alone<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let state = self.state.clone();
         let key = self.key.clone();
-        let turn = Arc::clone(&self.turn);
         tokio::task::spawn_blocking(move || {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let path = state.join("revisions.lock");
+            let turn = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            turn.lock()
+                .with_context(|| format!("cannot lock {}", path.display()))?;
             let mut store = Store::open(&state)?;
             work(&mut store, &state, &key)
         })
@@ -425,7 +432,12 @@ impl Writer {
             );
             let holder = Holder::running(std::process::id())
                 .context("cannot find the runtime's own process")?;
-            Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])?;
+            for problem in Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[]) {
+                eprintln!(
+                    "clearing the plugin copies: {:#}",
+                    anyhow::Error::from(problem)
+                );
+            }
             Ok(())
         })
         .await
@@ -437,14 +449,32 @@ impl Writer {
             .alone(move |store, state, key| {
                 let holder = Holder::running(holding.process)
                     .with_context(|| format!("process {} isn't running", holding.process))?;
+                // One profile has one spelling in the store, whatever links lead to it.
+                let place = match holding.place {
+                    Place::Own => Place::Own,
+                    Place::Codex(home) => {
+                        fs::create_dir_all(&home)
+                            .with_context(|| format!("cannot create {}", home.display()))?;
+                        Place::Codex(
+                            fs::canonicalize(&home)
+                                .with_context(|| format!("cannot find {}", home.display()))?,
+                        )
+                    }
+                };
                 let mut copies =
                     Copies::new(store, state, key, &holding.archives, holder, Utc::now);
-                let homes: Vec<PathBuf> = match &holding.place {
+                let homes: Vec<PathBuf> = match &place {
                     Place::Own => Vec::new(),
                     Place::Codex(home) => vec![home.clone()],
                 };
-                copies.sweep(&homes)?;
-                Ok(service::hold(&mut copies, &holding.place, &holding.plugins))
+                // What can't be cleared now is left for the next hold.
+                for problem in copies.sweep(&homes) {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(service::hold(&mut copies, &place, &holding.plugins))
             })
             .await;
         held.unwrap_or_else(|error| Err(HoldError::Unavailable(error.into())))

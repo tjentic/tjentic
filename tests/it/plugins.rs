@@ -19,11 +19,14 @@ use chrono::Utc;
 use flate2::{Compression, write::GzEncoder};
 use tempfile::TempDir;
 use tj::{
-    domain::plugin::{
-        Plugin,
-        ports::HoldError,
-        replica::{Place, Replica},
-        service,
+    domain::{
+        forge::Repository,
+        plugin::{
+            Name, Pin, Plugin, Revision, Source,
+            ports::HoldError,
+            replica::{Contents, Place, Replica},
+            service,
+        },
     },
     ipc::endpoint::Endpoint,
     marketplace::remote::Remote,
@@ -330,14 +333,35 @@ impl Rig {
             Place::Own => Vec::new(),
             Place::Codex(home) => vec![home.clone()],
         };
-        copies.sweep(&homes).unwrap();
+        assert!(copies.sweep(&homes).is_empty());
+        service::hold(&mut copies, place, &plugins)
+    }
+
+    /// Hold as [`Self::hold`] does, for this process, whatever the sweep couldn't clear.
+    fn hold_leniently(&self, place: &Place) -> Result<Vec<Replica>, HoldError> {
+        let mut store = self.store();
+        let plugins = self.marketplace_plugins(&mut store);
+        let state = self.state();
+        let archives = self.archives();
+        let mut copies = Copies::new(
+            &mut store,
+            &state,
+            &Endpoint::key(&state),
+            &archives,
+            me(),
+            Utc::now,
+        );
+        assert!(
+            !copies.sweep(&[]).is_empty(),
+            "the stuck folder is reported"
+        );
         service::hold(&mut copies, place, &plugins)
     }
 
     /// The marketplace's `rust`, as read now.
     fn marketplace_plugins(&self, store: &mut Store) -> Vec<Plugin> {
         let reading = self.remote().read(store, Utc::now()).unwrap();
-        let rust = tj::domain::plugin::Name::parse("rust").unwrap();
+        let rust = Name::parse("rust").unwrap();
         reading
             .marketplace
             .plugin(&rust)
@@ -351,7 +375,7 @@ impl Rig {
         let mut store = self.store();
         let state = self.state();
         let archives = self.archives();
-        Copies::new(
+        let problems = Copies::new(
             &mut store,
             &state,
             &Endpoint::key(&state),
@@ -359,8 +383,8 @@ impl Rig {
             me(),
             Utc::now,
         )
-        .sweep(homes)
-        .unwrap();
+        .sweep(homes);
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     /// The folders under TJ's own folder of copies.
@@ -633,7 +657,7 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
         "only a new commit's manifest is fetched"
     );
     assert_eq!(moved.commit.as_str(), SECOND);
-    let rust = tj::domain::plugin::Name::parse("rust").unwrap();
+    let rust = Name::parse("rust").unwrap();
     assert_eq!(
         moved
             .marketplace
@@ -666,6 +690,73 @@ fn offline_with_nothing_read_before_refuses() {
     rig.github.state().down = true;
 
     assert!(rig.remote().read(&mut rig.store(), Utc::now()).is_err());
+}
+
+#[test]
+fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
+    let rig = Rig::new();
+    let mut store = rig.store();
+    let revision = Revision::new(Name::parse("rust").unwrap(), Pin::parse(RUST).unwrap());
+    let old = Source::folder(
+        Repository::parse("tjentic/rust-standards").unwrap(),
+        "plugins/old",
+    )
+    .unwrap();
+    let corrected = Source::folder(
+        Repository::parse("tjentic/rust-standards").unwrap(),
+        "plugins/rust",
+    )
+    .unwrap();
+    let folder = rig.state().join("revisions/rust/old");
+    store
+        .record_copy(
+            &revision,
+            &old,
+            None,
+            &Contents::default(),
+            |_| folder.clone(),
+            Utc::now(),
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .newest_copy(&revision, &corrected, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .newest_copy(&revision, &old, None)
+            .unwrap()
+            .unwrap()
+            .source,
+        old
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_cleared_never_stops_a_hold() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new();
+    let stuck = rig.state().join("revisions/rust/0000000099-aaaaaaa/locked");
+    fs::create_dir_all(&stuck).unwrap();
+    fs::write(stuck.join("file"), "kept").unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let held = rig.hold_leniently(&Place::Own);
+
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+    let held = held.unwrap();
+    assert!(
+        held[0]
+            .folder()
+            .join(".claude-plugin/plugin.json")
+            .is_file()
+    );
+    assert!(stuck.join("file").is_file(), "left for the next sweep");
 }
 
 /// Through a real runtime process, the only writer of the copies.

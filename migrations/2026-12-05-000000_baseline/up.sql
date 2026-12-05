@@ -214,9 +214,12 @@ CREATE TABLE marketplace(
 ) STRICT;
 -- Each plugin copy the runtime wrote: in TJ's own folder when `codex_home` is NULL, else in that
 -- Codex profile's plugin cache. Its number, which AUTOINCREMENT never reuses, is its generation.
+-- `repository` (`owner/name`) and `subfolder` name where its files came from, so a source the
+-- marketplace corrects at the same commit is fetched again.
 CREATE TABLE copies(
     generation INTEGER PRIMARY KEY AUTOINCREMENT,
     plugin TEXT NOT NULL, revision TEXT NOT NULL,
+    repository TEXT NOT NULL, subfolder TEXT,
     codex_home TEXT, folder TEXT NOT NULL UNIQUE,
     written_at TEXT NOT NULL
 ) STRICT;

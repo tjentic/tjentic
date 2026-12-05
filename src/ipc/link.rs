@@ -363,7 +363,12 @@ impl Link {
         let unavailable = |cause: String| HoldError::Unavailable(cause.into());
         let codex_home = match place {
             Place::Own => None,
-            Place::Codex(home) => Some(path_text(home).map_err(unavailable)?),
+            // The runtime's own folder isn't the session's, so a relative profile is made whole.
+            Place::Codex(home) => {
+                let home =
+                    std::path::absolute(home).map_err(|error| unavailable(error.to_string()))?;
+                Some(path_text(&home).map_err(unavailable)?)
+            }
         };
         let request = Up::Hold {
             process: std::process::id(),

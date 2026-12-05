@@ -122,9 +122,10 @@ try {
         else { @('--git', $Repository, '--branch', $Branch) }
     # The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
     $env:TJ_EXPECTED_COMMIT = $expected
-    Invoke cargo ($toolchain + @('install', '--locked', '--force') + $from + @('tj'))
-
+    # The root named, so Cargo's own install.root setting can't put tj where this script doesn't look.
     $root = if ($env:CARGO_INSTALL_ROOT) { $env:CARGO_INSTALL_ROOT } else { $env:CARGO_HOME }
+    Invoke cargo ($toolchain + @('install', '--locked', '--force', '--root', $root) + $from + @('tj'))
+
     $bin = Join-Path $root 'bin'
     $tj = Join-Path $bin 'tj.exe'
     $built = & $tj --version

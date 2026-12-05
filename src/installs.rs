@@ -246,7 +246,10 @@ pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
             source_text: found.source.describe(),
         });
     }
-    let manifest = found.install_location.join(MANIFEST);
+    // Shown with the platform's separators; git takes `MANIFEST` as it is.
+    let manifest = found
+        .install_location
+        .join(MANIFEST.split('/').collect::<PathBuf>());
     // `ls-files` fails with 1 for an untracked manifest, and `diff --quiet` exits 1 for a
     // changed one; anything else is git's own failure, which it explains.
     for check in [

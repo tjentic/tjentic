@@ -397,7 +397,7 @@ mod unix {
         let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
         stream
             .write_all(
-                b"{\"hello\":{\"protocol\":1,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
+                b"{\"hello\":{\"protocol\":2,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
             )
             .unwrap();
         let mut answer = String::new();
@@ -435,7 +435,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 1,
+                ours: 2,
                 theirs: 99
             }
         ));

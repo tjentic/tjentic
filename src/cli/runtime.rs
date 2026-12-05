@@ -4,6 +4,7 @@
 use std::{
     cell::Cell,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, mpsc},
@@ -12,17 +13,30 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use chrono::Utc;
 use file_id::FileId;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
-    domain::message::ports::Messages,
+    domain::{
+        message::ports::Messages,
+        plugin::{
+            ports::HoldError,
+            replica::{Place, Replica},
+            service,
+        },
+        session::Wrapper,
+    },
     ipc::{
         PROTOCOL,
         endpoint::Endpoint,
         link::{Connector, Link},
-        listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
+        listener::{
+            AcceptError, GreetingError, Holding, ListenError, Listener, Lost, Peer, ReceiptError,
+            Request,
+        },
     },
     processes::{Table, signals::Endings},
+    revisions::copies::Copies,
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -109,6 +123,13 @@ impl Service {
         };
         let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        let writer = Rc::new(Writer {
+            key: Endpoint::key(&state),
+            state: state.clone(),
+        });
+        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+        // without keeping sessions waiting: each hold clears first too.
+        writer.start_sweep();
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),
@@ -156,6 +177,7 @@ impl Service {
                     Ok(peer) => {
                         let attendant = Attendant {
                             worker: Rc::clone(&worker),
+                            writer: Rc::clone(&writer),
                             upgrade: Rc::clone(&upgrade),
                             retire: Rc::clone(&retire),
                             presence: Rc::clone(&presence),
@@ -461,9 +483,116 @@ impl Presence {
     }
 }
 
+/// The only writer of a state folder's plugin copies. It writes on a blocking thread, with a
+/// store connection of its own, one request at a time across every runtime of the folder.
+struct Writer {
+    state: PathBuf,
+    key: String,
+}
+
+impl Writer {
+    /// Run `work` on a blocking thread with its own store and this writer's folder and key,
+    /// holding `revisions.lock` in the state folder.
+    async fn alone<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (state, key) = (self.state.clone(), self.key.clone());
+        tokio::task::spawn_blocking(move || exclusive(&state, &key, work)).await?
+    }
+
+    /// Clear what a crash or a reset left in TJ's own folder and the Codex profiles the store
+    /// names, in the background.
+    fn start_sweep(&self) {
+        let (state, key) = (self.state.clone(), self.key.clone());
+        // Detached: the runtime never waits for it, and a hold waits for its lock.
+        drop(tokio::task::spawn_blocking(move || {
+            let swept = exclusive(&state, &key, |store, state, key| {
+                let archives = tj::revisions::copies::Archives::new(
+                    url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
+                    None,
+                );
+                let holder = Wrapper::running(std::process::id(), &Table)?
+                    .context("cannot find the runtime's own process")?;
+                for problem in
+                    Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])
+                {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(())
+            });
+            if let Err(error) = swept {
+                eprintln!("clearing the plugin copies: {error:#}");
+            }
+        }));
+    }
+
+    /// Hold `holding`'s plugins at their pins, clearing first.
+    async fn hold(&self, holding: Holding) -> Result<Vec<Replica>, HoldError> {
+        let held = self
+            .alone(move |store, state, key| {
+                let holder = Wrapper::running(holding.process, &Table)?
+                    .with_context(|| format!("process {} isn't running", holding.process))?;
+                // One profile has one spelling in the store, whatever links lead to it.
+                let place = match holding.place {
+                    Place::Own => Place::Own,
+                    Place::Codex(home) => {
+                        fs::create_dir_all(&home)
+                            .with_context(|| format!("cannot create {}", home.display()))?;
+                        Place::Codex(
+                            fs::canonicalize(&home)
+                                .with_context(|| format!("cannot find {}", home.display()))?,
+                        )
+                    }
+                };
+                let mut copies =
+                    Copies::new(store, state, key, &holding.archives, holder, Utc::now);
+                let homes: Vec<PathBuf> = match &place {
+                    Place::Own => Vec::new(),
+                    Place::Codex(home) => vec![home.clone()],
+                };
+                // What can't be cleared now is left for the next hold.
+                for problem in copies.sweep(&homes) {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(service::hold(&mut copies, &place, &holding.plugins))
+            })
+            .await;
+        held.unwrap_or_else(|error| Err(HoldError::Unavailable(error.into())))
+    }
+}
+
+/// Run `work` with a store of its own, holding `revisions.lock` in `state`. A retiring
+/// runtime may still be writing a copy while its successor starts, so the lock is the file's,
+/// not one process's.
+fn exclusive<T>(
+    state: &std::path::Path,
+    key: &str,
+    work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T>,
+) -> Result<T> {
+    let path = state.join("revisions.lock");
+    let turn = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    turn.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    let mut store = Store::open(state)?;
+    work(&mut store, state, key)
+}
+
 /// What a task serving one session shares with the runtime.
 struct Attendant {
     worker: Rc<Worker>,
+    writer: Rc<Writer>,
     upgrade: Rc<Upgrade>,
     retire: Rc<watch::Sender<bool>>,
     presence: Rc<Presence>,
@@ -534,11 +663,15 @@ impl Attendant {
         }
         loop {
             tokio::select! {
-                receipt = peer.receipt() => match receipt {
-                    Ok(id) => {
+                request = peer.request() => match request {
+                    Ok(Request::Received(id)) => {
                         let session = session
                             .ok_or_else(|| anyhow!("a session that named no conversation sent a receipt"))?;
                         self.worker.record_receipt(session, id).await?;
+                    }
+                    Ok(Request::Hold(holding)) => {
+                        let held = self.writer.hold(*holding).await;
+                        peer.answer_hold(&held).await?;
                     }
                     Err(ReceiptError::Closed) => return Ok(()),
                     Err(error) => return Err(error.into()),

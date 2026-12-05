@@ -254,7 +254,7 @@ impl Forge {
         plugins.retain(|plugin| plugin["name"] != name);
         plugins.push(json!({
             "name": name,
-            "source": {"source": "url", "url": format!("https://example/{name}.git"), "sha": commit.to_string().repeat(40)},
+            "source": {"source": "url", "url": format!("https://github.com/tjentic/{name}.git"), "sha": commit.to_string().repeat(40)},
             "dependencies": dependencies,
         }));
         commit_files(

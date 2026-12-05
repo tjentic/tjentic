@@ -1,6 +1,28 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    copies (generation) {
+        generation -> Nullable<BigInt>,
+        plugin -> Text,
+        revision -> Text,
+        repository -> Text,
+        subfolder -> Nullable<Text>,
+        codex_home -> Nullable<Text>,
+        folder -> Text,
+        written_at -> Text,
+    }
+}
+
+diesel::table! {
+    copy_files (copy, path) {
+        copy -> BigInt,
+        path -> Text,
+        digest -> Binary,
+        executable -> Bool,
+    }
+}
+
+diesel::table! {
     item_requests (id) {
         id -> Text,
         provider -> Text,
@@ -64,6 +86,25 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
+    }
+}
+
+diesel::table! {
+    loaded (copy, process, started) {
+        copy -> BigInt,
+        process -> BigInt,
+        started -> BigInt,
+        held_at -> Text,
+    }
+}
+
+diesel::table! {
+    marketplace (id) {
+        id -> Nullable<BigInt>,
+        revision -> Text,
+        etag -> Nullable<Text>,
+        manifest -> Text,
+        read_at -> Text,
     }
 }
 
@@ -246,8 +287,10 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(copy_files -> copies (copy));
 diesel::joinable!(launches -> sessions (session));
 diesel::joinable!(launches -> tracker_references (reference));
+diesel::joinable!(loaded -> copies (copy));
 diesel::joinable!(offers -> transfers (transfer));
 diesel::joinable!(pr_decisions -> pr_waits (item));
 diesel::joinable!(pr_waits -> items (item));
@@ -260,10 +303,14 @@ diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    copies,
+    copy_files,
     item_requests,
     items,
     lane_decisions,
     launches,
+    loaded,
+    marketplace,
     messages,
     offers,
     pr_decisions,

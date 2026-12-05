@@ -26,10 +26,14 @@ reshaping a module, type, error or public interface, uses L3 or a more capable
 lane unless the design or task already decides each part of it, its shape and
 where it lives.
 TJ saves the lane, model, effort and reason before launch.
-Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in
-`~/.config/tjentic/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
-Each section sets `effort` and can set a preferred `tier` (`astra`, `sol`, `terra`
-or `luna`). TJ reads Codex's current model catalog before each new launch.
+TJ's defaults for each rung live in its code, so TJ needs no configuration file.
+To change a client's rungs, set every rung from L1 to L6 under `[claude.L1]`
+through `[claude.L6]` or `[codex.L1]` through `[codex.L6]` in
+`~/.config/tjentic/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`). A
+client whose table the file leaves out keeps its defaults. Each section sets
+`effort` and can set a preferred `tier`: `opus`, `sonnet` or `fable` for
+Claude, and `astra`, `sol`, `terra` or `luna` for Codex.
+TJ reads Codex's current model catalog before each new launch.
 Within the requested family it chooses the newest model. Existing items retry
 with their recorded lane, model and effort.
 
@@ -62,8 +66,25 @@ after resolving the reason.
 From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
 
 ```sh
-tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an agreed change"
+tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
 ```
+
+`--title` says what the work is in plain words, at most 6 words and 32
+characters, and not only a number. It names the recipient's tab and
+[its session](../sessions/README.md#session-names).
+
+TJ needs `--title` for a new task. It also needs one for an item that has no
+title yet and is named by a reference, a URL or a number, or was created by an
+earlier handoff. An offer you made before can be repeated without it. TJ keeps
+the first title an offer records for an item, even if that offer is later
+cancelled: a later handoff may leave `--title` out, and a different one is
+ignored with a notice.
+
+For a GitHub item named by a reference such as `#150` or its URL, TJ puts the
+reference before your words, as in `tjentic#150 Closeout and tj recover`; the
+tracker's own title is too long for a tab. Another name shaped like a reference,
+such as `AB#123`, leads your words as you typed it. Other work, an Azure Boards
+item named by its bare ID or URL included, is named by your words alone.
 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.
@@ -104,7 +125,7 @@ and transfers ownership when the native session records it.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
-`tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
+`tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
@@ -142,7 +163,7 @@ tj review tjentic/tjentic#190 --host claude
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `tjentic/reviews/` in your cache folder (`~/.cache` on Linux), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
 
-The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
+The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. Only the `tjentic` marketplace's plugins are applied: the comment names any selected plugin of another marketplace as not reviewed against. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else of your machine: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Claude does add the signed-in account's email to every pass's context, and offers no setting to leave it out, so text in a pull request could steer the reviewer to repeat it in a finding; the [plan](../../plans/migration/PLAN.md) records that gap. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
 
 A repository names the procedure the second pass follows in its committed `.tjentic/config.toml`, which TJ reads at the base branch, so a pull request can't change its own review:
 

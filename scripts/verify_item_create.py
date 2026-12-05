@@ -7,7 +7,6 @@
 import json
 import os
 import subprocess
-import tempfile
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,7 +14,7 @@ from uuid import uuid4
 
 from native_hosts.installation import refuse_tracking_tj
 from native_hosts.item_trackers import PAT, Boards
-from native_hosts.process import run, write
+from native_hosts.process import run, scratch, write
 from native_hosts.registry import Client, Fixture
 from native_hosts.tool_model import Model, serving
 from verify_native_recovery import leave, spawn, stop_codex_daemon
@@ -236,11 +235,11 @@ def main() -> None:
     model, boards = Model(), Boards()
     refuse_tracking_tj(os.environ["PATH"])
     with (
-        tempfile.TemporaryDirectory(prefix="tj-items-") as temp,
+        scratch("tj-items-") as temp,
         serving(model),
         serving(boards),
     ):
-        verify(Path(temp), os.environ["PATH"], model, boards)
+        verify(temp, os.environ["PATH"], model, boards)
 
 
 if __name__ == "__main__":

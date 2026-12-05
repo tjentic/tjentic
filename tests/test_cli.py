@@ -7,14 +7,19 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fake_install import Rig, posix
 
 from tjentic import standards
 from tjentic.cli import main
+from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
+from tjentic.hosts.host import Host
+from tjentic.listener import listener_path
+from tjentic.sessions.lease import lease
+from tjentic.watch.native import Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -154,7 +159,9 @@ def test_default_listing_never_resumes_and_cleans_terminal_text(tmp_path: Path) 
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("title", [None, "tjentic#310 A tab's name"])
 def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
+    title: str | None,
     session_id: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -166,6 +173,18 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.setenv("CODEX_THREAD_ID", other_session)
+    if title:
+        # An earlier launch, such as a handoff's tab, gave the session its title.
+        watch = Watch(
+            Host.CODEX,
+            workflow_state(private_state),
+            private_state / "codex",
+            listener_path(),
+            tmp_path / "config",
+        )
+        profile = {"CLAUDE_CONFIG_DIR": str(private_state / "claude")}
+        with lease(watch, UUID(session_id), profile, directory=recorded, title=title):
+            pass
     scenario = tmp_path / "resume.json"
     result = run_recovery(
         elsewhere,
@@ -190,13 +209,43 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     methods = [row["method"] for row in log if "method" in row]
     assert "thread/resume" in methods
     assert "thread/inject_items" in methods
+    named = [row["params"] for row in log if row.get("method") == "thread/name/set"]
+    assert named == ([{"threadId": session_id, "name": title}] if title else [])
     state = workflow_state(private_state)
     with sqlite3.connect(state / "workflows.sqlite3") as db:
         ended = db.execute(
             "SELECT l.ended_at IS NOT NULL, s.native_id, s.cwd FROM launches l"
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
-    assert ended == [(1, session_id, str(recorded))]
+    assert ended == [(1, session_id, str(recorded))] * (2 if title else 1)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_resume_opens_codex_when_the_session_cannot_be_named(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    watch = Watch(
+        Host.CODEX,
+        workflow_state(private_state),
+        private_state / "codex",
+        listener_path(),
+        tmp_path / "config",
+    )
+    profile = {"CLAUDE_CONFIG_DIR": str(private_state / "claude")}
+    with lease(watch, UUID(session_id), profile, directory=tmp_path, title="Parser"):
+        pass
+    scenario = tmp_path / "unnamed.json"
+    result = run_recovery(
+        tmp_path,
+        scenario,
+        {"pages": [[thread(session_id, tmp_path)]], "name_error": "name refused"},
+        "--resume",
+        session_id,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'was not named "Parser"' in result.stderr
+    assert "name refused" in result.stderr
+    assert [row for row in messages(scenario) if "argv" in row]
 
 
 def launches(private: Path) -> list[tuple[str | None, str]]:
@@ -621,6 +670,29 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert main(arguments) == 1
     assert diagnostic in capsys.readouterr().err
     assert not state.exists()
+
+
+def test_watch_fails_when_the_runtime_cannot_be_reached(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for variable in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "TJ_HOST"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", str(uuid4()))
+    for variable in ("XDG_STATE_HOME", "LOCALAPPDATA", "CODEX_HOME"):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
+    calls: list[str] = []
+
+    def call(watch: Watch, command: str, *arguments: object, **options: object) -> str:
+        calls.append(command)
+        raise TjenticError("the runtime folder is open to other users")
+
+    monkeypatch.setattr(Watch, "call", call)
+
+    assert main(["watch", "--once"]) == 1
+    assert "open to other users" in capsys.readouterr().err
+    assert calls == ["ensure"]
 
 
 REFUSAL = (

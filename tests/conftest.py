@@ -1,8 +1,10 @@
 import argparse
 import asyncio
 import json
+import shutil
 import subprocess
-from collections.abc import Callable, Mapping
+import sys
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -14,7 +16,6 @@ from fake_install import Rig, build_rig, install_at
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
-from tjentic.references import is_reference
 from tjentic.sessions.codex import (
     Codex,
     ModelSettings,
@@ -29,17 +30,22 @@ from tjentic.workflows.lanes import Lane
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
 RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
+# Found before any test narrows PATH.
+PKILL = shutil.which("pkill") or "pkill"
+POWERSHELL = shutil.which("powershell") or "powershell"
 
 
 @pytest.fixture(autouse=True)
 def private_state(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> Path:
-    """Keep every test away from the developer's TJ state and native profiles.
+) -> Iterator[Path]:
+    """Keep every test away from the developer's TJ state, runtime and native profiles.
 
     The native component migrates the workflow database it opens, so a test that
-    reached the real state directory would upgrade live data. Returns the root that
-    holds `xdg_state_home` and the `claude` and `codex` profiles.
+    reached the real state directory would upgrade live data. A session start runs a
+    detached runtime, whose socket goes in the private runtime folder and which ends
+    with the test. Yields the root that holds `xdg_state_home` and the `claude` and
+    `codex` profiles.
     """
     root = tmp_path_factory.mktemp("private")
     for name in (
@@ -54,7 +60,29 @@ def private_state(
         monkeypatch.setenv(name, str(root / name.lower()))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(root / "codex"))
-    return root
+    run = root / "run"
+    run.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+    yield root
+    if next(root.rglob("runtime.log"), None) is not None:
+        end_processes_naming(root)
+
+
+def end_processes_naming(folder: Path) -> None:
+    """End every process whose command line names `folder`."""
+    if sys.platform == "win32":
+        # This PowerShell leaves itself out: its own command line names the folder.
+        command = [
+            POWERSHELL,
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+            f"$_.CommandLine -like '*{folder}*' }} | "
+            "Invoke-CimMethod -MethodName Terminate | Out-Null",
+        ]
+    else:
+        command = [PKILL, "--signal", "KILL", "--full", "--", str(folder)]
+    subprocess.run(command, check=False)
 
 
 @pytest.fixture
@@ -216,7 +244,7 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
             to=None,
             lane=Lane.L1,
             reason="Consequential design.",
-            title=None if is_reference(name) else "Task tab",
+            title="Task tab",
         )
 
     return SessionHandoff(repo, state, SENDER, run, arguments)

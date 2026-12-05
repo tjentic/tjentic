@@ -32,11 +32,21 @@ class Terminal(Protocol):
         watch: Watch,
     ) -> int: ...
 
+    async def name_opened_tab(
+        self,
+        command: Sequence[str],
+        session: UUID,
+        title: str,
+        environment: Mapping[str, str],
+    ) -> None:
+        """Name an existing recipient as its tab, if its launch arguments can't."""
+        ...
+
     async def recipient(
         self,
         command: Sequence[str],
         root: Path,
-        name: str,
+        title: str,
         settings: ModelSettings,
         assignment: str,
         receiver: str | None,

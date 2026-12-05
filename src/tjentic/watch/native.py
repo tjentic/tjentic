@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -17,17 +18,49 @@ class Watch:
     config: Path
 
     def call(self, *args: str, capture: bool = False) -> str:
-        result = subprocess.run(
-            [self.listener, "--state", self.state, "--python", sys.executable, *args],
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
+        # `ensure` and `register` may start the runtime, which on Windows inherits every
+        # inheritable handle the listener holds. Files, unlike pipes, let this call
+        # return while the runtime stays.
+        with (
+            tempfile.TemporaryFile() as output,
+            tempfile.TemporaryFile() as errors,
+        ):
+            result = subprocess.run(
+                [
+                    self.listener,
+                    "--state",
+                    self.state,
+                    "--python",
+                    sys.executable,
+                    *args,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=output if capture else None,
+                stderr=errors,
+                check=False,
+            )
+            output.seek(0)
+            errors.seek(0)
+            stdout = output.read().decode("utf-8")
+            stderr = errors.read().decode("utf-8")
         if result.returncode:
-            raise TjenticError(result.stderr.strip() or "TJ listener exited.")
-        return result.stdout or ""
+            raise TjenticError(stderr.strip() or "TJ listener exited.")
+        return stdout
+
+    def ensure(self) -> None:
+        """Connect to the background runtime, starting it when none answers.
+
+        A session runs without it when that fails, whatever the cause. The warning gives
+        the cause: the runtime, or the store or install later commands need too.
+        """
+        try:
+            self.call("ensure", capture=True)
+        except TjenticError as error:
+            print(
+                f"tj: tj-listener ensure failed, so pull-request waits may not be "
+                f"polled until it succeeds: {error}",
+                file=sys.stderr,
+            )
 
     def tool_args(self, directory: Path, session: UUID | None = None) -> list[str]:
         args = [

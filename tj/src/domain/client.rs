@@ -45,7 +45,8 @@ impl Client {
     /// What a lane gets on this client when no setting overrides it.
     pub(crate) fn default_setting(self, lane: Lane) -> Setting {
         let (family, effort) = match (self, lane) {
-            (Self::Claude, Lane::L1 | Lane::L2) => (Family::Opus, "xhigh"),
+            (Self::Claude, Lane::L1) => (Family::Fable, "xhigh"),
+            (Self::Claude, Lane::L2) => (Family::Opus, "xhigh"),
             (Self::Claude, Lane::L3) => (Family::Opus, "high"),
             (Self::Claude, Lane::L4) => (Family::Sonnet, "high"),
             (Self::Claude, Lane::L5) => (Family::Sonnet, "medium"),

@@ -18,11 +18,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+use nix::{
+    sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
+    unistd::Pid,
+};
 #[cfg(windows)]
 use process_wrap::std::JobObject;
 #[cfg(unix)]
 use process_wrap::std::ProcessGroup;
-use process_wrap::std::{CommandWrap, KillOnDrop};
+use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
@@ -30,7 +35,7 @@ use crate::{
     child::Reading,
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
-        ports::{Cause, PassError},
+        ports::{Cause, PassError, Said},
     },
     domain::standards::Conventions,
     worktree::REPOSITORY_VARIABLES,
@@ -218,6 +223,25 @@ impl Pass {
         let stdout = Reading::start(child.stdout().take().expect("stdout is piped"));
         let stderr = Reading::start(child.stderr().take().expect("stderr is piped"));
         let started = Instant::now();
+        // Whether the client has exited. On Linux it is left unreaped, so its process
+        // group's ID stays reserved until TJ has stopped the group; elsewhere it is reaped.
+        let exited = |child: &mut dyn ChildWrapper| -> std::io::Result<bool> {
+            #[cfg(target_os = "linux")]
+            {
+                let pid =
+                    Pid::from_raw(i32::try_from(child.id()).expect("a process ID fits an i32"));
+                let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+                match waitid(Id::Pid(pid), flags) {
+                    Ok(WaitStatus::StillAlive) => Ok(false),
+                    Ok(_) => Ok(true),
+                    Err(errno) => Err(errno.into()),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                child.try_wait().map(|status| status.is_some())
+            }
+        };
         let status = loop {
             let stopped = if self.interrupted.load(Ordering::SeqCst) {
                 Some(PassError::Interrupted)
@@ -234,9 +258,22 @@ impl Pass {
                 let _ = child.kill();
                 return Err(error);
             }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => thread::sleep(POLL),
+            match exited(child.as_mut()) {
+                Ok(true) => {
+                    // Before the client is reaped, so its group's ID can't yet belong to
+                    // another: a process it left behind could hold its output open.
+                    let _ = child.start_kill();
+                    match child.wait() {
+                        Ok(status) => break status,
+                        Err(source) => {
+                            return Err(PassError::Lost {
+                                program,
+                                source: source.into(),
+                            });
+                        }
+                    }
+                }
+                Ok(false) => thread::sleep(POLL),
                 Err(source) => {
                     let _ = child.kill();
                     return Err(PassError::Lost {
@@ -250,27 +287,39 @@ impl Pass {
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(PassError::Interrupted);
         }
-        // A process the client left behind could hold its output open.
-        let _ = child.kill();
         let release = Instant::now() + RELEASE;
-        let stdout =
-            String::from_utf8_lossy(&stdout.finish_by(release).unwrap_or_default()).into_owned();
+        let stdout = stdout.finish_by(release);
         if status.success() {
-            return Ok(stdout);
+            // Output that stayed open past the release is lost, not empty.
+            return stdout
+                .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
+                .ok_or_else(|| PassError::Lost {
+                    program,
+                    source: "its output stayed open after it exited".into(),
+                });
         }
+        let stdout = String::from_utf8_lossy(&stdout.unwrap_or_default()).into_owned();
         let stderr =
             String::from_utf8_lossy(&stderr.finish_by(release).unwrap_or_default()).into_owned();
-        // Claude prints its error on standard output, leaving standard error empty.
-        let said = [&stderr, &stdout]
-            .into_iter()
-            .find_map(|text| text.lines().rev().find(|line| !line.trim().is_empty()))
-            .unwrap_or("no message")
-            .trim()
-            .to_owned();
+        let last = |text: &str| -> Option<String> {
+            text.lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().to_owned())
+        };
+        // A client's own result, a JSON object on standard output as Claude prints its error,
+        // says more than a warning on standard error.
+        let result = last(&stdout).filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| value.is_object())
+        });
+        let said = result
+            .or_else(|| last(&stderr))
+            .or_else(|| last(&stdout))
+            .unwrap_or_else(|| "no message".to_owned());
         Err(PassError::Failed {
             program,
             status: status.to_string(),
-            said,
+            said: Said::new(said),
         })
     }
 }
@@ -526,7 +575,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for kind in rating("kind") {
-            let document = document("").replacen(r#""defect""#, &format!("{kind:?}"), 1);
+            // A standards finding names the convention it breaks.
+            let document = document("")
+                .replacen(r#""defect""#, &format!("{kind:?}"), 1)
+                .replacen(r#""convention":null"#, r#""convention":"rust:naming""#, 1);
             let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().chain(findings.others()).next().unwrap();
             assert_eq!(shown.kind().to_string(), kind);

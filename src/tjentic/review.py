@@ -97,8 +97,7 @@ def run(
         str(config),
     ]
     for identity, install in sorted(verified(host, directory, environment).items()):
-        name = identity.partition("@")[0]
-        command += ["--plugin", f"{name}={install.revision}={install.root}"]
+        command += ["--plugin", f"{identity}={install.revision}={install.root}"]
     # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive
     # it, and it gets a stop this launcher is sent.
     started: list[subprocess.Popen[bytes]] = []

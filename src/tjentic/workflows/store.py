@@ -22,7 +22,7 @@ _log = logging.getLogger(__name__)
 # Python-only: the Rust listener embeds schema.sql as its baseline, and its Diesel
 # schema must match what it migrates. Until core step 8 moves handoffs to Rust, this
 # table lives here. The first lists the items a handoff created for a new task, and
-# the second holds the tab title the caller gave an untracked task.
+# the second holds the tab title the caller gave a handoff's work.
 _PYTHON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS offer_items(
     item TEXT PRIMARY KEY REFERENCES items(id)
@@ -137,7 +137,7 @@ def find_item(db: sqlite3.Connection, root: Path, name: str) -> sqlite3.Row | No
 
 
 def item_title(db: sqlite3.Connection, item_id: str) -> str | None:
-    """The tab title stored with an untracked task, if it has one."""
+    """The tab title a caller gave the item, if one did."""
     row = db.execute(
         "SELECT title FROM item_titles WHERE item=?", (item_id,)
     ).fetchone()

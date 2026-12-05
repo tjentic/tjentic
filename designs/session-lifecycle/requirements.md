@@ -17,7 +17,7 @@
 
 ## 1. Outcome and problem
 
-Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [his review](design.md#41-tommys-review-2-december-2026), that `tj recover` reopen every unfinished session in its recorded worktree (1 Dec 2026), that a closed tab and unfinished work be different things, with `--open` for the sessions that were open (2 Dec), and that `tj recover <session id>` reopen one, scoped to the current folder (4 Dec). Today nothing records whether work is finished ([PR #143](https://github.com/tjentic/tjentic/pull/143)), a closed tab, a shutdown and a crash look the same, about 40 worktrees had piled up by 1 Dec, and TJ Agents' hooks and requests to agents failed in [20 ways](cases.md#1-tj-agents-failures-as-acceptance-cases).
+Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [his review](design.md#41-tommys-review-2-december-2026), that `tj recover` reopen every unfinished session in its recorded worktree (1 Dec 2026), that a closed tab and unfinished work be different things, with `--open` for the sessions that were open (2 Dec), and that `tj recover <session id>` reopen one from any folder, the other forms covering the sessions under the current folder (4 Dec). Today nothing records whether work is finished ([PR #143](https://github.com/tjentic/tjentic/pull/143)), a closed tab, a shutdown and a crash look the same, about 40 worktrees had piled up by 1 Dec, and TJ Agents' hooks and requests to agents failed in [20 ways](cases.md#1-tj-agents-failures-as-acceptance-cases).
 
 ---
 
@@ -48,7 +48,7 @@ Each line is checked by at least one [acceptance case](cases.md), which names it
 - **D5:** a missing worktree is recreated from its removal journal, and its session reopens there.
 - **D6:** `tj recover`, `--open` and `<session id>` reopen in recorded worktrees; `--list` and `--search` open nothing.
 - **D7:** an Azure Boards item a merged pull request names moves once, only where the project allows it.
-- **D8:** a finished Codex session ends between turns, never while its tab is in front of you, and agents get TJ's worktree, pull request and finish tools.
+- **D8:** a finished Codex session ends between turns, never while its tab is in front of you, and outside Kitty only when its tab closes or on `tj finish`; agents get TJ's worktree, pull request and finish tools.
 - **D9:** a judged finish is recorded only where no fact decides, never during a turn.
 
 ---

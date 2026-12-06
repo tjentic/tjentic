@@ -2,11 +2,17 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
+from tjentic import standards
+from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.hosts.terminal import NATIVE
+from tjentic.plugins.startup import Installation
+from tjentic.sessions import claude
 from tjentic.workflows.recipient import run
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -112,3 +118,65 @@ def test_recipient_owns_the_session_until_its_native_process_exits(
             ]
             == "accepted"
         )
+
+
+def select(monkeypatch: pytest.MonkeyPatch, root: Path, text: str | None) -> None:
+    """Stand in for the native check of a selection whose one convention reads `text`,
+    or of a project that selects nothing."""
+    installs = {}
+    if text is not None:
+        skill = root / "skills" / "conventions" / "naming" / "SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text(text, encoding="utf-8")
+        installs = {"python@tjentic": Installation(root, "0" * 40)}
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value=installs))
+
+
+def state_home(root: Path) -> dict[str, str]:
+    return {"XDG_STATE_HOME": str(root / "state"), "LOCALAPPDATA": str(root / "state")}
+
+
+def sent(directory: Path) -> list[str]:
+    """The command a sender builds from the selection as it is now."""
+    file = claude.conventions_file(directory, state_home(directory))
+    return ["claude", *claude.conventions_arguments(file)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [("Old", "New"), (None, "New"), ("Old", None)]
+)
+def test_claude_recipient_refuses_conventions_that_changed_since_it_was_sent(
+    before: str | None,
+    after: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    select(monkeypatch, tmp_path / "python", before)
+    command = sent(tmp_path)
+    select(monkeypatch, tmp_path / "python", after)
+
+    with pytest.raises(TjenticError, match="conventions changed"):
+        NATIVE[Host.CLAUDE].check_recipient(command, tmp_path, state_home(tmp_path))
+
+
+@pytest.mark.parametrize("text", ["Same", None])
+def test_claude_recipient_opens_with_the_conventions_still_selected(
+    text: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    select(monkeypatch, tmp_path / "python", text)
+    command = sent(tmp_path)
+
+    NATIVE[Host.CLAUDE].check_recipient(command, tmp_path, state_home(tmp_path))
+
+
+def test_codex_recipient_tab_says_it_gets_no_conventions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    installs = {"rust@tjentic": MagicMock()}
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value=installs))
+
+    NATIVE[Host.CODEX].check_recipient(["codex"], tmp_path, {})
+
+    assert "get no selected conventions" in capsys.readouterr().err

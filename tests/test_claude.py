@@ -11,10 +11,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from tjentic import folders, standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
+from tjentic.plugins.startup import Installation
 from tjentic.sessions.claude import (
     HANDOFF_HINT,
     launch,
@@ -34,6 +36,7 @@ NO_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 def environment(private: Path) -> dict[str, str]:
     return {
         "XDG_STATE_HOME": str(private / "xdg_state_home"),
+        "LOCALAPPDATA": str(private / "localappdata"),
         "CLAUDE_CONFIG_DIR": str(private / "claude"),
     }
 
@@ -95,6 +98,8 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
     assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
     assert "at most 6 words and 32 characters" in HANDOFF_HINT
+    # The project selects no plugins, so it has no conventions.
+    assert not any("--append-system-prompt-file" in argument for argument in arguments)
     assert NO_VENDOR_FEEDBACK in arguments
     assert NO_STATUS in arguments
     # TJ gave this terminal's tab no title, so it names no session.
@@ -109,6 +114,68 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
     assert rows == [(caller, str(recorded), "closed")]
+
+
+def select_python(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Stand in for the native host's check of a project that selects `python`."""
+    skill = root / "skills" / "conventions" / "domain-design" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: domain-design\n---\n# Records\n", encoding="utf-8")
+    (root / "skills" / "tasks" / "review").mkdir(parents=True)
+    (root / "skills" / "tasks" / "review" / "SKILL.md").write_text("A task")
+
+    def verified(
+        host: Host, directory: Path, environment: object
+    ) -> dict[str, Installation]:
+        assert host is Host.CLAUDE
+        return {"python@tjentic": Installation(root, "0" * 40)}
+
+    monkeypatch.setattr(standards, "verified", verified)
+
+
+def conventions_text(arguments: list[str], private: Path) -> str:
+    [option] = [
+        argument
+        for argument in arguments
+        if argument.startswith("--append-system-prompt-file=")
+    ]
+    path = Path(option.partition("=")[2])
+    assert (
+        path.parent == folders.state(environment(private)) / "tjentic" / "conventions"
+    )
+    return path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "session_id", [None, UUID("019a0000-0000-7000-8000-000000000001")]
+)
+def test_launch_puts_the_selected_conventions_in_the_system_prompt(
+    session_id: UUID | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    private_state: Path,
+) -> None:
+    select_python(monkeypatch, tmp_path / "python")
+    if session_id is not None:
+        save_transcript(private_state, session_id, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    script = "import json, sys; print(json.dumps(sys.argv[1:]))"
+    watch = managed(tmp_path, private_state)
+    assert (
+        launch(
+            [sys.executable, "-c", script],
+            session_id,
+            environment(private_state),
+            watch=watch,
+        )
+        == 0
+    )
+    arguments = json.loads(capfd.readouterr().out)
+    assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    assert conventions_text(arguments, private_state) == (
+        '<convention name="python:domain-design">\n# Records\n</convention>\n'
+    )
 
 
 def test_resume_names_the_session_as_the_tab_tj_opened_for_it(
@@ -207,6 +274,9 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
 
     opened = prepare(None, None)
     identity = str(opened.session)
+    assert not any(
+        "--append-system-prompt-file" in option for option in opened.arguments
+    )
     assert "--session-id" in opened.arguments
     assert "--session-id" in prepare(identity, None).arguments
     assert NO_VENDOR_FEEDBACK in opened.arguments
@@ -383,3 +453,32 @@ def test_closing_the_tab_still_records_that_the_terminal_ran(
     with sqlite3.connect(state / "workflows.sqlite3") as db:
         ended = db.execute("SELECT end_reason FROM launches").fetchall()
     assert ended == [("closed",)]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_handoff_recipient_gets_the_selected_conventions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    select_python(monkeypatch, tmp_path / "python")
+    tree = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    env = environment(private_state)
+    watch = managed(tmp_path, private_state)
+
+    opened = asyncio.run(
+        terminal.recipient(
+            [],
+            tree,
+            "item",
+            ModelSettings("sonnet", "low"),
+            "Inspect the parser.",
+            None,
+            None,
+            env,
+            watch,
+        )
+    )
+
+    assert "python:domain-design" in conventions_text(
+        list(opened.arguments), private_state
+    )

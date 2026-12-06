@@ -45,6 +45,12 @@ async def name_opened_tab(
         await client.name(session, title)
 
 
+def check_recipient(
+    command: Sequence[str], directory: Path, environment: Mapping[str, str]
+) -> None:
+    codex.check_selection(directory, environment)
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,

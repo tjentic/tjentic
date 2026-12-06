@@ -1,4 +1,5 @@
-"""Obtain the reference text from selected publishers in the disposable CI profile."""
+"""Obtain the reference text from selected publishers in the disposable CI profile:
+each startup hook's context and each text `tj` puts in the prompt itself."""
 
 import json
 import os
@@ -52,6 +53,7 @@ def main() -> None:
             context = payload.get("hookSpecificOutput", {}).get("additionalContext", "")
         if context.strip():
             contexts[f"{host}/{plugin}/{index}"] = context.strip()
+    contexts |= publisher.prompt_rules(project, env)
     print(json.dumps(contexts))
 
 

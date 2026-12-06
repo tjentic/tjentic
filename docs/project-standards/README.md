@@ -7,7 +7,7 @@ tj plugins update
 tj plugins check
 ```
 
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A standards publisher supplies its session instructions through its native `SessionStart` hooks.
+From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation.
 
 ## Project selection
 
@@ -33,7 +33,7 @@ source = "https://github.com/tjentic/marketplace.git"
 enabled = true
 ```
 
-To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which of its skills are conventions. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
 
 ## What a session loads
 
@@ -51,6 +51,8 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
 
 Claude applies a local or project install to a repository's linked worktrees, though not between a submodule or separate Git directory's main checkout and its worktrees. It loads the first install it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree. When an update isn't enough and every install is local, it reinstalls each where it was; when a user or project install is in the way, it names the command that removes it. For a plugin source without a pin, it compares the installed commit with the publisher's. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
+
+A Claude session that `tj claude` or `tj handoff` starts or resumes also has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request. Claude's own subagents don't get that text. `tj` writes that text to a file named by its SHA-256 in `tjentic/conventions/` under the state folder, because a selection can pass Linux's 128 KiB limit on one argument, and never removes it: a handoff's recipient starts in another process. Only the plugins the settings enable add conventions: one that Claude loads as another's dependency adds none until the project lists it. Two selected plugins of one name, from different marketplaces, can't both have a convention of one name, and the launch is refused. A publisher's `SessionStart` hooks still run in both clients. A Codex session gets no convention text, so its agent sees each convention only by opening its skill, and `tj` says so when it opens one in a project that selects plugins.
 
 ## Replaced marketplaces
 

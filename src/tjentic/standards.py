@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 
@@ -13,6 +14,7 @@ from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.locking import exclusive
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.conventions import Conventions
 from tjentic.plugins.startup import Installation
 from tjentic.plugins.worktree import session_selection
 
@@ -101,6 +103,23 @@ def verified(
     return {}
 
 
+def conventions(
+    host: Host, directory: Path, environment: Mapping[str, str]
+) -> Conventions:
+    """The conventions of each plugin selected for `directory`, read from the installs
+    `verified` checks. A plugin loaded only as another's dependency adds none."""
+    return _collect(verified(host, directory, environment))
+
+
+def _collect(installs: Mapping[str, Installation]) -> Conventions:
+    return Conventions.collect(
+        chain.from_iterable(
+            install.conventions(identity.partition("@")[0])
+            for identity, install in installs.items()
+        )
+    )
+
+
 def run(
     args: argparse.Namespace, directory: Path, environment: Mapping[str, str]
 ) -> None:
@@ -140,5 +159,10 @@ def run(
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False
         )
-        adapter.check_startup(catalog, directory.resolve(), plugins, environment)
+        installs = adapter.check_startup(
+            catalog, directory.resolve(), plugins, environment
+        )
+        if host is Host.CLAUDE:
+            # A launch also puts these together, and can refuse them.
+            _collect(installs)
         print(f"Verified {len(plugins)} {host} contributor plugins for {directory}.")

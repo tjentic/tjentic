@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tjentic.errors import TjenticError
+from tjentic.plugins.conventions import Convention
 from tjentic.plugins.tree import PackageTree, TreeError
 
 
 class StartupError(TjenticError):
-    """The native host cannot verify a selected standards registration."""
+    """The native host cannot verify a selected standards registration, or a verified
+    install can't be read."""
 
 
 def as_object(value: object) -> dict[str, object]:
@@ -40,6 +42,38 @@ def read_object(path: Path) -> dict[str, object]:
 class Installation:
     root: Path
     revision: str
+
+    def conventions(self, plugin: str) -> list[Convention]:
+        """The conventions of `plugin`, the name before its `@marketplace`, in this
+        install: one for each `skills/conventions/<name>/SKILL.md`, in no order.
+
+        An entry without a `SKILL.md` isn't a convention, and an install without
+        `skills/conventions/` has none.
+        """
+        folder = self.root / "skills" / "conventions"
+        try:
+            entries = list(folder.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as error:
+            raise StartupError(f"Cannot read {folder}: {error}") from error
+        conventions = []
+        for entry in entries:
+            skill = entry / "SKILL.md"
+            try:
+                data = skill.read_bytes()
+                # A checkout may add carriage returns the published file lacks.
+                text = data.replace(b"\r\n", b"\n").decode("utf-8")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, UnicodeDecodeError) as error:
+                raise StartupError(f"Cannot read {skill}: {error}") from error
+            try:
+                convention = Convention.from_skill(plugin, entry.name, text)
+            except ValueError as error:
+                raise StartupError(f"Cannot read {skill}: {error}") from error
+            conventions.append(convention)
+        return conventions
 
     def hook_handlers(
         self, manifest: Path, declarations: object, *, merge_default: bool

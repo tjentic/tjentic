@@ -126,8 +126,15 @@ def conventions(
 
 
 def codex_gap(directory: Path, environment: Mapping[str, str]) -> str | None:
-    """What to tell a Codex user about the clone's personal plugins, if it has any."""
-    if plugins := personal_plugins(directory, environment):
+    """What to tell a Codex user about the clone's personal plugins, if it has any.
+
+    Codex never reads the personal layer, so one TJ can't read gives no notice
+    rather than stopping a Codex session."""
+    try:
+        plugins = personal_plugins(directory, environment)
+    except TjenticError:
+        return None
+    if plugins:
         return (
             f"Codex doesn't load the plugins this clone selects personally "
             f"({', '.join(sorted(plugins))}): it has no setting for one clone."

@@ -463,6 +463,28 @@ Acceptance cases, for #164's design and the steps it names:
 - **Design changes accepted before merge.** [#238](https://github.com/tjentic/tjentic/pull/238) merged on 3 December 2026, and [#280](https://github.com/tjentic/tjentic/pull/280) on 4 December, while the design changes each listed still waited for Tommy. TJ refuses to merge a pull request that lists design changes made during its build until Tommy accepts them through its prompt.
 - **Acceptance is Tommy's.** An agent writes "Accepted" into a page's status row itself. TJ ignores the row, keeps the stage, and accepts only through Tommy's prompt.
 
+### Publication guard
+
+**Proposed, 6 December 2026 ([#443](https://github.com/tjentic/tjentic/issues/443)):** TJ refuses text that holds a listed personal detail or heated wording before it reaches a guarded repository. [Requirements](../../designs/publication-guard/requirements.md) · [design](../../designs/publication-guard/design.md). Both wait for Tommy, with the design's decisions D4, git's own pre-push hook, and D5, each client's pre-tool hook, which needs a dated exception in the vision. No code before he accepts, and none before the Rust-only switch.
+
+**The gap today:** nothing checks any text before it is published. Agents had quoted the developer's heated wording, word for word, in public issues and a pull request description by 5 December 2026, and in a publisher's file on 1 December ([#444](https://github.com/tjentic/tjentic/issues/444)). A convention asking agents to paraphrase is the only guard.
+
+Gaps that stay once the design's three steps are built, each with what closes it:
+
+| Gap | Closes with |
+| --- | --- |
+| A command an agent types on a client's own screen can be refused only from inside the client. TJ's own interfaces can't veto it. | D5's hook, if Tommy allows it. Otherwise it stays open: on Claude's screen until [core step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation), and on Codex's with no step yet. |
+| Text a command line doesn't show: a variable, a script's output, a program that calls the API itself | No step yet |
+| A Codex hook that fails lets the command run, because Codex has no setting to block on failure | The push hook refuses when the command hook hasn't run in the session; a typed `gh` command in between stays open |
+| `git push --no-verify` from a plain shell, text typed in a browser, and a machine without TJ | No step: nothing of TJ's runs there |
+| A repository made public after text was pushed to it while exempt | No step yet. Check its history with the guard before changing its visibility. |
+
+Acceptance cases waiting for their step:
+
+- **The three incidents.** The design's [tests](../../designs/publication-guard/design.md#5-the-tests) carry them: an issue's text through TJ's tool (T4), a file line in a pushed commit (T6) and a pull request description typed as a `gh` command (T11).
+- **Every later write.** A write TJ adds later, such as the `merge` tool's commit text ([core step 3](../../designs/core.md#63-step-3-codex-driver-and-relay)), `tj approve`'s text and a pin pull request ([step 4b](../../designs/core.md#step-4b-opening-and-merging-pin-pull-requests)), takes only text the guard cleared: with a listed word it is refused, and nothing is sent.
+- **Subagents under the drivers.** In [core steps 3 and 6](../../designs/core.md#6-build-order), a subagent's publishing command with a listed word is declined by TJ's own permission answer, where the client asks TJ, and the hook of D5 goes for that client once the driver can veto every command.
+
 ## Setup history
 
 [PR #1](https://github.com/tjentic/tjentic/pull/1) established shared contributor instructions, the Python environment, this plan and Ubuntu and Windows CI. The original plugin-update experiment followed one selected publisher from revision A to B with an unchanged control. The current checkpoint records the replacement for the original Markdown updater. [Hosted scaffold checks](https://github.com/tjentic/tjentic/actions/runs/45877677855)

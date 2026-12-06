@@ -475,11 +475,13 @@ Gaps that stay once the design's three steps are built, each with what closes it
 | --- | --- |
 | A command an agent types on a client's own screen can be refused only from inside the client. TJ's own interfaces can't veto it. | D5's hook, if Tommy allows it. Otherwise it stays open: on Claude's screen until [core step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation), and on Codex's with no step yet. |
 | Text a command line doesn't show: a variable, a script's output, a program that calls the API itself | No step yet |
+| A `gh` or `az` command typed outside a TJ session: in a plain shell, or a plain `claude` or `codex` | No step: only a client TJ launched carries the command hook |
 | Git's hook switched off for one push or one clone, with `--no-verify`, `-c hook.tjentic.enabled=false` or the clone's own settings | Nothing between the design's steps 2 and 3. Step 3 refuses the usual forms in a session; other forms have no step. |
-| A Codex hook that fails lets the command run, because Codex has no setting to block on failure | The push hook refuses in a session where the command hook never ran. A hook that stops part-way through a session stays open until the next. |
+| An agent that edits the developer's list or settings, or words a command so the check misses it | No step: the guard stops mistakes, and the requirements leave this out |
+| A command hook that stops part-way through a session, or a Codex hook that fails, which lets the command run | The push hook refuses after a launch in which the command hook never ran. Until the next launch it stays open. |
 | A forge's own MCP server, such as GitHub's: TJ can't tell which servers send to a repository's host | No step yet. TJ's item tools are the guarded way. |
-| `git push --no-verify` from a plain shell, text typed in a browser, and a machine without TJ | No step: nothing of TJ's runs there |
-| A repository made public after text was pushed to it while exempt | No step yet. Check its history with the guard before changing its visibility. |
+| Text typed in a browser, sent from a machine without TJ, or pushed with another, older git | No step: nothing of TJ's runs there |
+| A repository made public after text was pushed to it while exempt | No step yet |
 
 Acceptance cases waiting for their step:
 

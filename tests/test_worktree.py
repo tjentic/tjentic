@@ -556,4 +556,4 @@ def test_a_personal_layer_tj_cannot_use_is_refused_naming_the_file(
     _select_personally(adopted, text)
     with pytest.raises(TjenticError, match=error) as refused:
         session_selection(adopted, claude.settings, {}, personal=True)
-    assert "tjentic/config.toml" in str(refused.value)
+    assert str(Path("tjentic", "config.toml")) in str(refused.value)

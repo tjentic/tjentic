@@ -32,7 +32,7 @@
 
 | # | Goal |
 | --- | --- |
-| G1 | Listed text is refused before it is sent to a guarded repository: in commit messages and the lines a commit adds, branch and tag names, issue and pull request titles and descriptions, comments and reviews. |
+| G1 | Listed text is refused before it is sent to a guarded repository: in commit messages, the lines a commit adds and the names and addresses on it, branch and tag names, issue and pull request titles and descriptions, comments and reviews. |
 | G2 | A refusal names the kind of text, where it is and what to do: reword it, paraphrasing the decision calmly. Neither it nor any log, report or stored record repeats the matched words. |
 | G3 | The list is never published. It lives only in a private place you choose, and TJ refuses a public one. |
 | G4 | A repository is guarded unless it is private and its owner is an account you named as yours. An employer's repositories and trackers are guarded, and so is one TJ can't classify. |
@@ -74,7 +74,7 @@
 
 | B1 Reversible | B2 Dependents | B3 Shared data | B4 Reach | B5 Control |
 | --- | --- | --- | --- | --- |
-| Yes, once the installer's one git setting is removed | Every TJ session and push; a new setting and list format | None | Every session at the next update | Yes: what agents may send with your sign-in |
+| Yes for the code. One line stays in your git settings until the reverting build removes it. | Every TJ session and push; a new setting and list format | None | Every session at the next update | Yes: what agents may send with your sign-in |
 
 **Level: full.** B5 decides it, and the [vision](../../VISION.md#5-how-work-happens) sets at least full for TJ's gates and the structure of the Rust core.
 

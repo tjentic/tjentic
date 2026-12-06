@@ -475,13 +475,15 @@ Gaps that stay once the design's three steps are built, each with what closes it
 | --- | --- |
 | A command an agent types on a client's own screen can be refused only from inside the client. TJ's own interfaces can't veto it. | D5's hook, if Tommy allows it. Otherwise it stays open: on Claude's screen until [core step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation), and on Codex's with no step yet. |
 | Text a command line doesn't show: a variable, a script's output, a program that calls the API itself | No step yet |
-| A Codex hook that fails lets the command run, because Codex has no setting to block on failure | The push hook refuses when the command hook hasn't run in the session; a typed `gh` command in between stays open |
+| Git's hook switched off for one push or one clone, with `--no-verify`, `-c hook.tjentic.enabled=false` or the clone's own settings | Nothing between the design's steps 2 and 3. Step 3 refuses the usual forms in a session; other forms have no step. |
+| A Codex hook that fails lets the command run, because Codex has no setting to block on failure | The push hook refuses in a session where the command hook never ran. A hook that stops part-way through a session stays open until the next. |
+| A forge's own MCP server, such as GitHub's: TJ can't tell which servers send to a repository's host | No step yet. TJ's item tools are the guarded way. |
 | `git push --no-verify` from a plain shell, text typed in a browser, and a machine without TJ | No step: nothing of TJ's runs there |
 | A repository made public after text was pushed to it while exempt | No step yet. Check its history with the guard before changing its visibility. |
 
 Acceptance cases waiting for their step:
 
-- **The three incidents.** The design's [tests](../../designs/publication-guard/design.md#5-the-tests) carry them: an issue's text through TJ's tool (T4), a file line in a pushed commit (T6) and a pull request description typed as a `gh` command (T11).
+- **The three incidents.** The design's [tests](../../designs/publication-guard/design.md#5-the-tests) carry them: an issue's text through TJ's tool (T4), a line of a Markdown file in a pushed commit (T6, T7) and a pull request description typed as a `gh` command (T11).
 - **Every later write.** A write TJ adds later, such as the `merge` tool's commit text ([core step 3](../../designs/core.md#63-step-3-codex-driver-and-relay)), `tj approve`'s text and a pin pull request ([step 4b](../../designs/core.md#step-4b-opening-and-merging-pin-pull-requests)), takes only text the guard cleared: with a listed word it is refused, and nothing is sent.
 - **Subagents under the drivers.** In [core steps 3 and 6](../../designs/core.md#6-build-order), a subagent's publishing command with a listed word is declined by TJ's own permission answer, where the client asks TJ, and the hook of D5 goes for that client once the driver can veto every command.
 

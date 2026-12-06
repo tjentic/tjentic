@@ -243,6 +243,7 @@ class Catalog:
         base: Settings | None,
         checkout: Settings,
         main_worktree: Path,
+        personal: frozenset[str] = frozenset(),
     ) -> Self | None:
         """Select the default branch's plugins and the ones this checkout added.
 
@@ -252,13 +253,15 @@ class Catalog:
         selected. With no `base`, the checkout's declaration applies only to a
         marketplace it takes a plugin from that the default branch does not. A
         relative local marketplace the checkout lacks is read from the main worktree.
+        `personal` names more plugins, whose marketplace the host already knows unless
+        the project declares it.
         """
         added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
             identity
             for identity in default.plugins | added
             if not is_replaced(identity)
-        }
+        } | personal
         own_markets = Settings(added - default.plugins).used_marketplaces
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
@@ -287,9 +290,13 @@ class Catalog:
         for name, publisher in self.marketplaces.items():
             manifest = manifests.get(name)
             if manifest is None or not manifest.is_file():
-                raise TjenticError(
-                    f"Missing marketplace {name}. Run tj plugins update here."
+                repair = (
+                    "Run tj plugins update here."
+                    if publisher
+                    else "Add it to the client first: TJ adds only a marketplace "
+                    "the project declares."
                 )
+                raise TjenticError(f"Missing marketplace {name}. {repair}")
             checkout = manifest.parents[1]
             if manifest.parent.name == "plugins":
                 checkout = manifest.parents[2]

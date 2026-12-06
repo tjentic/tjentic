@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Self
 from tjentic.errors import TjenticError
 from tjentic.git_environment import without_git_location
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.replaced import is_replaced
 
 type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
 
@@ -88,6 +90,30 @@ class _Repository:
             check=False,
         )
         return not result.returncode
+
+    def personal(self) -> frozenset[str]:
+        """The plugins named by the clone's personal layer, `plugins` in
+        `tjentic/config.toml` in its Git folder, which every worktree shares and Git
+        never commits. Its other keys belong to other features."""
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        path = Path(os.fsdecode(common).rstrip("\r\n")) / "tjentic" / "config.toml"
+        try:
+            contents = read_file(path)
+            if contents is None:
+                return frozenset()
+            plugins = tomllib.loads(contents.decode("utf-8-sig")).get("plugins", [])
+            if not isinstance(plugins, list) or not all(
+                isinstance(identity, str) for identity in plugins
+            ):
+                raise ValueError("expected plugins to be a list of plugin names")
+        except (OSError, ValueError) as error:
+            raise TjenticError(f"Invalid {path}: {error}") from error
+        if replaced := sorted(filter(is_replaced, plugins)):
+            raise TjenticError(
+                f"{path} names {', '.join(replaced)}, from a replaced marketplace. "
+                "Name the plugin from the tjentic marketplace instead."
+            )
+        return frozenset(plugins)
 
     def main_worktree(self) -> Path:
         """The repository's main checkout, or this one when it has none."""
@@ -221,9 +247,14 @@ class Selection:
 
 
 def session_selection(
-    directory: Path, read_settings: ReadSettings, environment: Mapping[str, str]
+    directory: Path,
+    read_settings: ReadSettings,
+    environment: Mapping[str, str],
+    *,
+    personal: bool = False,
 ) -> Selection:
-    """Combine the default branch's selection with what this checkout added to it.
+    """Combine the default branch's selection with what this checkout added to it,
+    and with the clone's personal layer when `personal` is set.
 
     The checkout's files are only read, so a branch cut before the selection changed
     still starts with the current plugins.
@@ -248,6 +279,7 @@ def session_selection(
         base=base,
         checkout=checkout,
         main_worktree=repo.main_worktree(),
+        personal=repo.personal() if personal else frozenset(),
     )
     loaded = frozenset(catalog.revisions if catalog else ())
     publishers = catalog.marketplaces if catalog else {}

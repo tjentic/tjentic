@@ -83,14 +83,21 @@ def verify(host: Host, directory: Path, environment: Mapping[str, str]) -> None:
 
 
 def verified(
-    host: Host, directory: Path, environment: Mapping[str, str]
+    host: Host,
+    directory: Path,
+    environment: Mapping[str, str],
+    *,
+    personal: bool = False,
 ) -> Mapping[str, Installation]:
-    """The install of each plugin a session in `directory` loads, checked as at launch.
+    """The install of each plugin a session in `directory` loads, checked as at launch,
+    with the clone's personal plugins when `personal` is set.
 
     A project without a selection has none.
     """
     adapter = _ADAPTERS[host]
-    selection = session_selection(directory, adapter.settings, environment)
+    selection = session_selection(
+        directory, adapter.settings, environment, personal=personal
+    )
     selection.require_native()
     if catalog := selection.catalog:
         catalog.check_legacy(directory)
@@ -107,8 +114,13 @@ def conventions(
     host: Host, directory: Path, environment: Mapping[str, str]
 ) -> Conventions:
     """The conventions of each plugin selected for `directory`, read from the installs
-    `verified` checks. A plugin loaded only as another's dependency adds none."""
-    return _collect(verified(host, directory, environment))
+    `verified` checks. A plugin loaded only as another's dependency adds none.
+
+    A Claude session also takes those of the clone's personal plugins, which Claude
+    loads from its local settings. Codex has no way to load a plugin for one clone.
+    """
+    personal = host is Host.CLAUDE
+    return _collect(verified(host, directory, environment, personal=personal))
 
 
 def _collect(installs: Mapping[str, Installation]) -> Conventions:
@@ -129,7 +141,10 @@ def run(
             "Outside a host session, pass --host codex or --host claude."
         )
     adapter = _ADAPTERS[host]
-    selection = session_selection(directory, adapter.settings, environment)
+    # As `conventions` reads it, so a check refuses what a launch would.
+    selection = session_selection(
+        directory, adapter.settings, environment, personal=host is Host.CLAUDE
+    )
     selection.require_native()
     catalog, plugins = selection.catalog, selection.plugins
     if catalog is None:

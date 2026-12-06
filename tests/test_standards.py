@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from tjentic import standards
 from tjentic.cli import main
 from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.host import Host
+from tjentic.plugins.catalog import Catalog
 from tjentic.plugins.startup import Installation
+from tjentic.sessions.claude import conventions_file
 
 
 @pytest.mark.parametrize(
@@ -183,3 +186,51 @@ def test_plugins_require_a_host_before_touching_a_profile_outside_a_session(
     assert result.returncode == 1
     assert "Both Claude and Codex" in result.stderr
     assert not profiles.exists()
+
+
+@pytest.mark.parametrize("personal", [True, False])
+def test_a_claude_session_takes_the_conventions_of_the_clones_personal_plugins(
+    editorial: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    personal: bool,
+) -> None:
+    if personal:
+        layer = editorial / ".git" / "tjentic"
+        layer.mkdir()
+        (layer / "config.toml").write_text(
+            'plugins = ["notes@journal"]\n', encoding="utf-8"
+        )
+    for name in ("captions", "voice", "notes"):
+        skill = tmp_path / name / "skills" / "conventions" / "pace" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"# {name}\n", encoding="utf-8")
+
+    def check_startup(
+        catalog: Catalog, directory: Path, plugins: list[str], environment: object
+    ) -> dict[str, Installation]:
+        # Installing and checking each plugin is the adapter's own test.
+        return {
+            identity: Installation(tmp_path / identity.partition("@")[0], "0" * 40)
+            for identity in plugins
+        }
+
+    monkeypatch.setattr(claude, "resolve", lambda catalog, *_, **__: catalog)
+    monkeypatch.setattr(claude, "check_startup", check_startup)
+    environment = {"XDG_STATE_HOME": str(tmp_path / "state")}
+
+    conventions = conventions_file(editorial, environment)
+
+    assert conventions is not None
+    names = ["captions:pace", "voice:pace", *(["notes:pace"] if personal else [])]
+    text = conventions.read_text(encoding="utf-8")
+    assert sorted(
+        line.partition('"')[2].partition('"')[0]
+        for line in text.splitlines()
+        if line.startswith("<convention ")
+    ) == sorted(names)
+    # A review checks a change against the project's selection alone.
+    assert sorted(standards.verified(Host.CLAUDE, editorial, environment)) == [
+        "captions@editorial",
+        "voice@editorial",
+    ]

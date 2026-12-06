@@ -475,3 +475,47 @@ def test_default_subdirectory_selection_can_narrow_the_root_selection(
     )
     _commit(adopted, "Select captions in this subdirectory")
     assert _selection(child, Host.CODEX).plugins == ["captions@editorial"]
+
+
+def _select_personally(repository: Path, text: str) -> None:
+    layer = Path(_git(repository, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    layer.mkdir(exist_ok=True)
+    (layer / "config.toml").write_text(text, encoding="utf-8")
+
+
+def test_a_personal_selection_applies_to_its_clone_and_worktrees_only(
+    adopted: Path, tmp_path: Path
+) -> None:
+    _select_personally(
+        adopted, 'plugins = ["notes@journal"]\n[tracker]\ndefault = "issues"\n'
+    )
+    other = tmp_path / "other"
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk", str(other))
+    _declare(other, BOTH)
+    _commit(other, "Adopt the contributor standards")
+
+    for checkout in (adopted, _branch(adopted, "HEAD")):
+        selection = session_selection(checkout, claude.settings, {}, personal=True)
+        assert selection.plugins == sorted([*BOTH, "notes@journal"])
+        assert selection.catalog is not None
+        # The client already knows the marketplace; the project declares none.
+        assert selection.catalog.marketplaces["journal"] is None
+        assert _selection(checkout, Host.CLAUDE).plugins == BOTH
+    assert session_selection(other, claude.settings, {}, personal=True).plugins == BOTH
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ('plugins = "notes@journal"\n', "expected plugins to be a list"),
+        ("plugins = [\n", "Invalid"),
+        ('plugins = ["rust@tjentic-rust"]\n', "rust@tjentic-rust, from a replaced"),
+    ],
+)
+def test_a_personal_layer_tj_cannot_use_is_refused_naming_the_file(
+    adopted: Path, text: str, error: str
+) -> None:
+    _select_personally(adopted, text)
+    with pytest.raises(TjenticError, match=error) as refused:
+        session_selection(adopted, claude.settings, {}, personal=True)
+    assert "tjentic/config.toml" in str(refused.value)

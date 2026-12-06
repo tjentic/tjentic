@@ -141,9 +141,16 @@ def retire_replaced(root: Path, environment: Mapping[str, str]) -> None:
 def resolve(
     catalog: Catalog, directory: Path, environment: Mapping[str, str], *, refresh: bool
 ) -> Catalog:
+    registry = HOST.profile(environment) / "plugins" / "known_marketplaces.json"
     if refresh:
+        known = read_object(registry) if registry.is_file() else {}
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
+                # Such as a personal plugin's: TJ can only fetch it where it is.
+                if name in known:
+                    _plugin_command(
+                        catalog.root, environment, "marketplace", "update", name
+                    )
                 continue
             source = publisher.source
             if publisher.local:
@@ -163,7 +170,6 @@ def resolve(
                 _plugin_command(
                     catalog.root, environment, "marketplace", "update", name
                 )
-    registry = HOST.profile(environment) / "plugins" / "known_marketplaces.json"
     known = read_object(registry) if registry.is_file() else {}
     manifests = {}
     for name in catalog.marketplaces:

@@ -253,18 +253,25 @@ class Catalog:
         selected. With no `base`, the checkout's declaration applies only to a
         marketplace it takes a plugin from that the default branch does not. A
         relative local marketplace the checkout lacks is read from the main worktree.
-        `personal` names more plugins, whose marketplace the host already knows unless
-        the project declares it.
+        `personal` names more plugins. A marketplace only they use comes from the
+        host's own registration, so no branch can redirect it.
         """
         added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
             identity
             for identity in default.plugins | added
             if not is_replaced(identity)
-        } | personal
+        }
+        personal_markets = (
+            Settings(personal).used_marketplaces
+            - Settings(frozenset(enabled)).used_marketplaces
+        )
+        enabled |= personal
         own_markets = Settings(added - default.plugins).used_marketplaces
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
+            if name in personal_markets:
+                continue
             mine = checkout.marketplaces.get(name)
             theirs = default.marketplaces.get(name)
             changed = (

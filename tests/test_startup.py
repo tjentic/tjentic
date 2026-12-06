@@ -1300,3 +1300,29 @@ def test_installation_conventions_refuse_an_unreadable_skill(
 
     with pytest.raises(StartupError, match=r"Cannot read .*SKILL\.md"):
         install.conventions("rust")
+
+
+def test_update_refreshes_a_marketplace_only_the_client_declares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    save(
+        profile / "plugins/known_marketplaces.json",
+        {"journal": {"installLocation": str(tmp_path / "journal")}},
+    )
+    catalog = Catalog.project(
+        tmp_path, {"notes@journal", "notes@unknown"}, publishers={}
+    )
+    assert catalog is not None
+    commands: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        claude, "_plugin_command", lambda _where, _env, *args: commands.append(args)
+    )
+
+    with pytest.raises(TjenticError, match="Missing marketplace"):
+        claude.resolve(
+            catalog, tmp_path, {"CLAUDE_CONFIG_DIR": str(profile)}, refresh=True
+        )
+
+    # TJ can't add a marketplace the project doesn't declare.
+    assert commands == [("marketplace", "update", "journal")]

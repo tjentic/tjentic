@@ -504,10 +504,48 @@ def test_a_personal_selection_applies_to_its_clone_and_worktrees_only(
     assert session_selection(other, claude.settings, {}, personal=True).plugins == BOTH
 
 
+def test_a_branch_cannot_redirect_a_personal_plugins_marketplace(
+    adopted: Path,
+) -> None:
+    _select_personally(adopted, 'plugins = ["notes@journal"]\n')
+    checkout = _branch(adopted, "HEAD")
+    _declare(checkout, BOTH, {"journal": "https://example.org/elsewhere.git"})
+
+    selection = session_selection(checkout, claude.settings, {}, personal=True)
+
+    assert selection.catalog is not None
+    assert selection.catalog.marketplaces["journal"] is None
+
+
+def test_a_personal_plugin_does_not_hide_an_unmigrated_project(
+    tmp_path: Path,
+) -> None:
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk")
+    (tmp_path / ".tjentic").mkdir()
+    (tmp_path / ".tjentic/standards.toml").write_text("standards = []\n")
+    _select_personally(tmp_path, 'plugins = ["notes@journal"]\n')
+
+    selection = session_selection(tmp_path, claude.settings, {}, personal=True)
+
+    assert selection.plugins == ["notes@journal"]
+    with pytest.raises(TjenticError, match="Migrate"):
+        selection.require_native()
+
+
+def test_a_file_in_place_of_the_personal_layers_folder_is_refused(
+    adopted: Path,
+) -> None:
+    folder = Path(_git(adopted, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    folder.write_text("", encoding="utf-8")
+    with pytest.raises(TjenticError, match=r"expected a folder|Not a directory"):
+        session_selection(adopted, claude.settings, {}, personal=True)
+
+
 @pytest.mark.parametrize(
     ("text", "error"),
     [
         ('plugins = "notes@journal"\n', "expected plugins to be a list"),
+        ('plugins = ["notes"]\n', "plugin@marketplace"),
         ("plugins = [\n", "Invalid"),
         ('plugins = ["rust@tjentic-rust"]\n', "rust@tjentic-rust, from a replaced"),
     ],

@@ -100,12 +100,18 @@ class _Repository:
         try:
             contents = read_file(path)
             if contents is None:
+                # Windows reports a path through a file as missing.
+                if path.parent.exists() and not path.parent.is_dir():
+                    raise ValueError(f"expected a folder at {path.parent}")
                 return frozenset()
             plugins = tomllib.loads(contents.decode("utf-8-sig")).get("plugins", [])
             if not isinstance(plugins, list) or not all(
-                isinstance(identity, str) for identity in plugins
+                isinstance(identity, str)
+                and len(parts := identity.split("@")) == 2
+                and all(parts)
+                for identity in plugins
             ):
-                raise ValueError("expected plugins to be a list of plugin names")
+                raise ValueError("expected plugins to be a list of plugin@marketplace")
         except (OSError, ValueError) as error:
             raise TjenticError(f"Invalid {path}: {error}") from error
         if replaced := sorted(filter(is_replaced, plugins)):
@@ -203,7 +209,8 @@ class Selection:
     checkout's own settings enable that the session must not load, and `added` the
     ones it loads that those settings lack. `redeclared` names the marketplaces it
     loads from that are declared differently there, and `undeclared` those it takes
-    from the host though the checkout declares them.
+    from the host though the checkout declares them. `personal` names the plugins only
+    the clone's personal layer selects.
     """
 
     root: Path | None = None
@@ -212,6 +219,7 @@ class Selection:
     added: tuple[str, ...] = ()
     redeclared: tuple[str, ...] = ()
     undeclared: tuple[str, ...] = ()
+    personal: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> list[str]:
@@ -236,7 +244,7 @@ class Selection:
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
         if (
-            self.catalog is None
+            not set(self.plugins) - set(self.personal)
             and self.root
             and (self.root / ".tjentic" / "standards.toml").is_file()
         ):
@@ -273,13 +281,14 @@ def session_selection(
                 base = read_settings(repo.root, directory, parted.read)
         except TjenticError as error:
             _log.warning("keeping every plugin this checkout names: %s", error)
+    chosen = repo.personal() if personal else frozenset()
     catalog = Catalog.for_branch(
         repo.root,
         default=default,
         base=base,
         checkout=checkout,
         main_worktree=repo.main_worktree(),
-        personal=repo.personal() if personal else frozenset(),
+        personal=chosen,
     )
     loaded = frozenset(catalog.revisions if catalog else ())
     publishers = catalog.marketplaces if catalog else {}
@@ -295,6 +304,7 @@ def session_selection(
         tuple(sorted(loaded - checkout.plugins)),
         tuple(name for name, publisher in differing.items() if publisher),
         tuple(name for name, publisher in differing.items() if not publisher),
+        tuple(sorted(chosen - default.plugins - checkout.plugins)),
     )
 
 

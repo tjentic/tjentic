@@ -356,7 +356,10 @@ fn another_marketplaces_plugin_is_refused_naming_it_and_the_file() {
 
     let refusal = profile.refusal(&root);
 
-    assert!(refusal.contains("\"rust@tjentic-rust\""), "{refusal}");
+    assert!(
+        refusal.contains("\"rust@tjentic-rust\" is from the replaced marketplace"),
+        "{refusal}"
+    );
     assert!(
         refusal.contains(&shown("tjentic", "config.toml")),
         "{refusal}"

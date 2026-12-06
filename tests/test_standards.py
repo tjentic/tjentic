@@ -256,6 +256,22 @@ def test_plugins_commands_include_personal_plugins_for_claude_alone(
     )
 
 
+def test_a_personal_layer_tj_cannot_read_stops_claude_but_not_codex(
+    editorial: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(editorial)
+    layer = editorial / ".git" / "tjentic"
+    layer.mkdir()
+    (layer / "config.toml").write_text('plugins = "notes@journal"\n', "utf-8")
+
+    assert main(["plugins", "update", "--dry-run", "--host", "claude"]) != 0
+    assert "config.toml" in capsys.readouterr().err
+    assert main(["plugins", "update", "--dry-run", "--host", "codex"]) == 0
+    assert "Codex doesn't load" not in capsys.readouterr().err
+
+
 def test_a_personal_plugin_alone_leaves_an_unselected_projects_notes_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

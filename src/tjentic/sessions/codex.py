@@ -38,6 +38,8 @@ def check_selection(directory: Path, environment: Mapping[str, str]) -> None:
     say that it gets none of their conventions."""
     if standards.verified(Host.CODEX, directory, environment):
         print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
+    if gap := standards.codex_gap(directory, environment):
+        print(gap, file=sys.stderr, flush=True)
 
 
 class Model(StrEnum):

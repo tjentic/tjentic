@@ -85,7 +85,7 @@ flowchart TB
 | `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, where the Python `tj` reads a client's lanes in place of its built-in ones, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
-| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
+| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection`; the Python `tj` for a Claude session's conventions and `tj plugins --host claude` |
 | `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj-listener review` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 

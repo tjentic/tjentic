@@ -141,9 +141,25 @@ def retire_replaced(root: Path, environment: Mapping[str, str]) -> None:
 def resolve(
     catalog: Catalog, directory: Path, environment: Mapping[str, str], *, refresh: bool
 ) -> Catalog:
+    registry = HOST.profile(environment) / "plugins" / "known_marketplaces.json"
     if refresh:
+        known = read_object(registry) if registry.is_file() else {}
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
+                # No project declares it, as with a personal plugin's, so TJ can only
+                # refresh the copy Claude registered.
+                if name in known:
+                    try:
+                        _plugin_command(
+                            catalog.root, environment, "marketplace", "update", name
+                        )
+                    except TjenticError as error:
+                        print(
+                            f"Could not refresh marketplace {name}, so its plugins "
+                            f"stay at the commit Claude has. {error}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                 continue
             source = publisher.source
             if publisher.local:
@@ -163,7 +179,6 @@ def resolve(
                 _plugin_command(
                     catalog.root, environment, "marketplace", "update", name
                 )
-    registry = HOST.profile(environment) / "plugins" / "known_marketplaces.json"
     known = read_object(registry) if registry.is_file() else {}
     manifests = {}
     for name in catalog.marketplaces:

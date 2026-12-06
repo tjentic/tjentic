@@ -125,7 +125,7 @@ def select_python(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     (root / "skills" / "tasks" / "review" / "SKILL.md").write_text("A task")
 
     def verified(
-        host: Host, directory: Path, environment: object
+        host: Host, directory: Path, environment: object, *, personal: bool
     ) -> dict[str, Installation]:
         assert host is Host.CLAUDE
         return {"python@tjentic": Installation(root, "0" * 40)}

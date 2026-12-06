@@ -475,3 +475,119 @@ def test_default_subdirectory_selection_can_narrow_the_root_selection(
     )
     _commit(adopted, "Select captions in this subdirectory")
     assert _selection(child, Host.CODEX).plugins == ["captions@editorial"]
+
+
+def _select_personally(repository: Path, text: str) -> None:
+    layer = Path(_git(repository, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    layer.mkdir(exist_ok=True)
+    (layer / "config.toml").write_text(text, encoding="utf-8")
+
+
+def test_a_personal_selection_applies_to_its_clone_and_worktrees_only(
+    adopted: Path, tmp_path: Path
+) -> None:
+    _select_personally(
+        adopted, 'plugins = ["notes@journal"]\n[tracker]\ndefault = "issues"\n'
+    )
+    other = tmp_path / "other"
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk", str(other))
+    _declare(other, BOTH)
+    _commit(other, "Adopt the contributor standards")
+
+    for checkout in (adopted, _branch(adopted, "HEAD")):
+        selection = session_selection(checkout, claude.settings, {}, personal=True)
+        assert selection.plugins == sorted([*BOTH, "notes@journal"])
+        assert selection.catalog is not None
+        # The client already knows the marketplace; the project declares none.
+        assert selection.catalog.marketplaces["journal"] is None
+        assert _selection(checkout, Host.CLAUDE).plugins == BOTH
+    assert session_selection(other, claude.settings, {}, personal=True).plugins == BOTH
+
+
+def test_a_branch_cannot_redirect_a_personal_plugins_marketplace(
+    adopted: Path,
+) -> None:
+    _select_personally(adopted, 'plugins = ["notes@journal"]\n')
+    checkout = _branch(adopted, "HEAD")
+    _declare(checkout, BOTH, {"journal": "https://example.org/elsewhere.git"})
+
+    selection = session_selection(checkout, claude.settings, {}, personal=True)
+
+    assert selection.catalog is not None
+    assert selection.catalog.marketplaces["journal"] is None
+
+
+def test_a_personal_plugin_does_not_hide_an_unmigrated_project(
+    tmp_path: Path,
+) -> None:
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk")
+    (tmp_path / ".tjentic").mkdir()
+    (tmp_path / ".tjentic/standards.toml").write_text("standards = []\n")
+    _select_personally(tmp_path, 'plugins = ["notes@journal"]\n')
+
+    selection = session_selection(tmp_path, claude.settings, {}, personal=True)
+
+    assert selection.plugins == ["notes@journal"]
+    with pytest.raises(TjenticError, match="Migrate"):
+        selection.require_native()
+
+
+def test_a_file_in_place_of_the_personal_layers_folder_is_refused(
+    adopted: Path,
+) -> None:
+    folder = Path(_git(adopted, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    folder.write_text("", encoding="utf-8")
+    with pytest.raises(TjenticError, match=r"expected a folder|Not a directory"):
+        session_selection(adopted, claude.settings, {}, personal=True)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ('plugins = "notes@journal"\n', "expected plugins to be a list"),
+        ('plugins = ["notes"]\n', "plugin@marketplace"),
+        ("plugins = [\n", "Invalid"),
+        ('plugins = ["rust@tjentic-rust"]\n', "rust@tjentic-rust, from a replaced"),
+    ],
+)
+def test_a_personal_layer_tj_cannot_use_is_refused_naming_the_file(
+    adopted: Path, text: str, error: str
+) -> None:
+    _select_personally(adopted, text)
+    with pytest.raises(TjenticError, match=error) as refused:
+        session_selection(adopted, claude.settings, {}, personal=True)
+    assert str(Path("tjentic", "config.toml")) in str(refused.value)
+
+
+def test_a_marketplace_shared_with_the_project_follows_the_projects_rule(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk", str(project))
+    _declare(project, ["voice@editorial"], {"editorial": "https://example.org/a.git"})
+    _commit(project, "Adopt the contributor standards")
+    _select_personally(project, 'plugins = ["notes@editorial"]\n')
+    checkout = _branch(project, "HEAD")
+    _declare(checkout, ["voice@editorial"], {"editorial": "https://example.org/b.git"})
+
+    selection = session_selection(checkout, claude.settings, {}, personal=True)
+
+    assert selection.plugins == ["notes@editorial", "voice@editorial"]
+    assert selection.catalog is not None
+    # The host keeps one source per marketplace, so it follows the project's rule.
+    assert selection.catalog.marketplaces["editorial"] == Marketplace(
+        "https://example.org/b.git"
+    )
+
+
+def test_a_broken_link_in_place_of_the_personal_layer_is_refused(
+    adopted: Path, tmp_path: Path
+) -> None:
+    folder = Path(_git(adopted, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    folder.mkdir()
+    try:
+        (folder / "config.toml").symlink_to(tmp_path / "moved.toml")
+    except OSError:
+        pytest.skip("this system can't create a symbolic link")
+    with pytest.raises(TjenticError, match="links to nothing"):
+        session_selection(adopted, claude.settings, {}, personal=True)

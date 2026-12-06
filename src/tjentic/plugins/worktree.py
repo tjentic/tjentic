@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Self
 from tjentic.errors import TjenticError
 from tjentic.git_environment import without_git_location
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.replaced import is_replaced
 
 type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
 
@@ -89,6 +91,40 @@ class _Repository:
         )
         return not result.returncode
 
+    def personal(self) -> frozenset[str]:
+        """The plugins named by the clone's personal layer, `plugins` in
+        `tjentic/config.toml` in its Git folder, which every worktree shares and Git
+        never commits. Its other keys belong to other features."""
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        path = Path(os.fsdecode(common).rstrip("\r\n")) / "tjentic" / "config.toml"
+        for part in (path.parent, path):
+            if part.is_symlink() and not part.exists():
+                raise TjenticError(f"Invalid {path}: {part} links to nothing.")
+        # Windows reports a path through a file as missing.
+        if path.parent.exists() and not path.parent.is_dir():
+            raise TjenticError(f"Invalid {path}: expected a folder at {path.parent}.")
+        try:
+            contents = read_file(path)
+        except OSError as error:
+            raise TjenticError(f"Invalid {path}: {error}") from error
+        if contents is None:
+            return frozenset()
+        try:
+            data = tomllib.loads(contents.decode("utf-8-sig"))
+        except ValueError as error:
+            raise TjenticError(f"Invalid {path}: {error}") from error
+        plugins = data.get("plugins", [])
+        if not isinstance(plugins, list) or not all(map(_qualified, plugins)):
+            raise TjenticError(
+                f"Invalid {path}: expected plugins to be a list of plugin@marketplace."
+            )
+        if replaced := sorted(filter(is_replaced, plugins)):
+            raise TjenticError(
+                f"{path} names {', '.join(replaced)}, from a replaced marketplace. "
+                "Name the plugin from the tjentic marketplace instead."
+            )
+        return frozenset(plugins)
+
     def main_worktree(self) -> Path:
         """The repository's main checkout, or this one when it has none."""
         record = self.git("worktree", "list", "--porcelain", "-z").partition(b"\0")[0]
@@ -152,6 +188,13 @@ class _Repository:
         )
 
 
+def _qualified(identity: object) -> bool:
+    if not isinstance(identity, str):
+        return False
+    name, separator, marketplace = identity.partition("@")
+    return bool(name and separator and marketplace) and "@" not in marketplace
+
+
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
     repo: _Repository
@@ -177,7 +220,8 @@ class Selection:
     checkout's own settings enable that the session must not load, and `added` the
     ones it loads that those settings lack. `redeclared` names the marketplaces it
     loads from that are declared differently there, and `undeclared` those it takes
-    from the host though the checkout declares them.
+    from the host though the checkout declares them. `personal` names the plugins only
+    the clone's personal layer selects.
     """
 
     root: Path | None = None
@@ -186,10 +230,16 @@ class Selection:
     added: tuple[str, ...] = ()
     redeclared: tuple[str, ...] = ()
     undeclared: tuple[str, ...] = ()
+    personal: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> list[str]:
         return sorted(self.catalog.revisions) if self.catalog else []
+
+    @property
+    def committed(self) -> list[str]:
+        """The plugins the project selects, without the clone's personal ones."""
+        return [identity for identity in self.plugins if identity not in self.personal]
 
     @property
     def checkout_edits(self) -> list[str]:
@@ -210,7 +260,7 @@ class Selection:
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
         if (
-            self.catalog is None
+            not self.committed
             and self.root
             and (self.root / ".tjentic" / "standards.toml").is_file()
         ):
@@ -221,9 +271,14 @@ class Selection:
 
 
 def session_selection(
-    directory: Path, read_settings: ReadSettings, environment: Mapping[str, str]
+    directory: Path,
+    read_settings: ReadSettings,
+    environment: Mapping[str, str],
+    *,
+    personal: bool = False,
 ) -> Selection:
-    """Combine the default branch's selection with what this checkout added to it.
+    """Combine the default branch's selection with what this checkout added to it,
+    and with the clone's personal layer when `personal` is set.
 
     The checkout's files are only read, so a branch cut before the selection changed
     still starts with the current plugins.
@@ -242,12 +297,14 @@ def session_selection(
                 base = read_settings(repo.root, directory, parted.read)
         except TjenticError as error:
             _log.warning("keeping every plugin this checkout names: %s", error)
+    chosen = repo.personal() if personal else frozenset()
     catalog = Catalog.for_branch(
         repo.root,
         default=default,
         base=base,
         checkout=checkout,
         main_worktree=repo.main_worktree(),
+        personal=chosen,
     )
     loaded = frozenset(catalog.revisions if catalog else ())
     publishers = catalog.marketplaces if catalog else {}
@@ -263,7 +320,14 @@ def session_selection(
         tuple(sorted(loaded - checkout.plugins)),
         tuple(name for name, publisher in differing.items() if publisher),
         tuple(name for name, publisher in differing.items() if not publisher),
+        tuple(sorted(chosen - default.plugins - checkout.plugins)),
     )
+
+
+def personal_plugins(directory: Path, environment: Mapping[str, str]) -> frozenset[str]:
+    """The plugins the personal layer of the clone holding `directory` names."""
+    repo = _Repository.discover(directory, environment)
+    return repo.personal() if repo else frozenset()
 
 
 def checkout_roots(directory: Path, environment: Mapping[str, str]) -> tuple[Path, ...]:

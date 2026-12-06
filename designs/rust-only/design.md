@@ -293,6 +293,7 @@ Stages 5a and 6a also take these cases from [#435](https://github.com/tjentic/tj
 | 2 | A handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it. | 6a, once [question 6](#9-open-questions) is settled |
 | 1 | Only if [question 7](#9-open-questions) is yes: a native Claude subagent's first request holds the conventions too. | 5a |
 | [#456](https://github.com/tjentic/tjentic/issues/456) | In a clone whose personal layer names a plugin from another marketplace that Claude has installed, a `tj claude` session's first request holds that plugin's conventions beside the project's, and `tj review`'s comment never names it. A clone with no personal layer is unchanged. | 5a |
+| [#456](https://github.com/tjentic/tjentic/issues/456), for Codex | In a clone whose personal layer names a `@tjentic` plugin that the committed settings don't, a `tj codex` session's first request holds that plugin's conventions beside the project's. A clone with no personal layer is unchanged. Following Tommy's 6 Dec 2026 decision; awaiting his check. | 5b |
 
 ---
 
@@ -425,6 +426,7 @@ Stage 10's pull request writes the exact steps for both.
 <summary>Change log</summary>
 
 - 6 Dec 2026: Tommy decided that a user's private plugins live in a private marketplace under the user's own account, `<login>/marketplace`; R16's note says so, and R16 is otherwise unchanged.
+- 6 Dec 2026: §5 gains a stage 5b case, a `tj codex` session's conventions from a personal `@tjentic` plugin, following Tommy's 6 Dec 2026 personal-layer decision and the plan's gap row; awaiting Tommy's check.
 - 6 Dec 2026: a second exception to the freeze, which Tommy approved: the Python `tj` gives a Claude session the conventions of the clone's personal plugins, from any marketplace, which Tommy decided for the personal layer that day; stage 5a takes its [acceptance case](#5-tests) ([#456](https://github.com/tjentic/tjentic/issues/456)).
 - 5 Dec 2026: one exception to the freeze, which Tommy approved: the Python `tj` puts the selected conventions in Claude's system prompt until stage 5a ([#435](https://github.com/tjentic/tjentic/issues/435)). Stages 5a and 6a take its [acceptance cases](#5-tests), and questions 6 and 7 are open.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.

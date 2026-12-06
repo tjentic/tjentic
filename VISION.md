@@ -203,7 +203,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Layer | One of the three `config.toml` files: repository, clone or you |
 | Level | How much requirements and design a change needs before code: none, brief or full, decided by `design:levels` |
 | Marketplace | The list of plugins and where to get them. TJentic's is `tjentic/marketplace`, and every public plugin is `<plugin>@tjentic`. A user's private plugins are in a private one, `<login>/marketplace`, as `<plugin>@<login>`. |
-| Pin | The exact publisher commit the marketplace holds for a plugin. Every project uses it. |
+| Pin | The exact publisher commit a marketplace holds for a plugin. Every project that selects the plugin from that marketplace uses it. |
 | Plugin | A package of skills a client loads, published by a publisher |
 | Publisher | A repository of standards plugins, such as `rust-standards`, that also works without TJ |
 | Reload | Loading a moved pin into a running session, between turns |

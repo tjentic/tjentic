@@ -170,7 +170,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 
 ## 8. Open questions
 
-- [ ] **Is TJ for other people too?** (owner: Tommy) TJ Agents' [product vision](https://github.com/tj-agents/.github/blob/main/VISION.md) aimed at a product anyone can install. TJentic's sources say Tommy first. *Recommendation:* keep it a later goal. Nothing may depend on Tommy's machine, accounts or plugins, as the plan already requires.
+- [ ] **Is TJ for other people too?** (owner: Tommy) TJ Agents' product vision aimed at a product anyone can install. TJentic's sources say Tommy first. *Recommendation:* keep it a later goal. Nothing may depend on Tommy's machine, accounts or plugins, as the plan already requires.
 - [ ] **Can a repository name its own marketplace?** (owner: Tommy) TJ works in any repository, but one marketplace, `tjentic/marketplace`, pins every plugin. *Recommendation:* yes. A repository with no setting uses `tjentic/marketplace`, and TJ watches and reloads every named marketplace's pins the same way.
 - [ ] **Which document wins** when the vision, the core design and the plan disagree? (owner: Tommy) *Recommendation:* the order proposed in [where things are decided](#7-where-things-are-decided).
 - [ ] **One home for the principles.** (owner: Tommy) They are now in both `AGENTS.md` and this page. *Recommendation:* this page owns them, and `AGENTS.md` keeps only its link once TJ puts this page in front of every session.
@@ -216,4 +216,4 @@ A publisher's rule wins on its own subject in every repository that selects it.
 
 The [core design's glossary](designs/core.md#8-glossary) has the technical terms.
 
-Sources, read 30 Nov 2026: [contributor instructions](AGENTS.md), [core design](designs/core.md) and [migration plan](plans/migration/PLAN.md) on `docs/core-design` at `21c3589`, [PR #30](https://github.com/tjentic/tjentic/pull/30), [tj-agents/docs](https://github.com/tj-agents/docs), [TJ Agents' product vision](https://github.com/tj-agents/.github/blob/main/VISION.md), and the `design-first` skill in [tj-agents/company](https://github.com/tj-agents/company).
+Sources, read 30 Nov 2026: [contributor instructions](AGENTS.md), [core design](designs/core.md) and [migration plan](plans/migration/PLAN.md) on `docs/core-design` at `21c3589`, [PR #30](https://github.com/tjentic/tjentic/pull/30), tj-agents/docs, TJ Agents' product vision, and the `design-first` skill in tj-agents/company.

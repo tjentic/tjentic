@@ -234,3 +234,40 @@ def test_a_claude_session_takes_the_conventions_of_the_clones_personal_plugins(
         "captions@editorial",
         "voice@editorial",
     ]
+
+
+def test_plugins_commands_include_personal_plugins_for_claude_alone(
+    editorial: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(editorial)
+    layer = editorial / ".git" / "tjentic"
+    layer.mkdir()
+    (layer / "config.toml").write_text('plugins = ["notes@journal"]\n', "utf-8")
+
+    assert main(["plugins", "update", "--dry-run", "--host", "claude"]) == 0
+    assert "notes@journal from marketplace journal" in capsys.readouterr().out
+    assert main(["plugins", "update", "--dry-run", "--host", "codex"]) == 0
+    output = capsys.readouterr()
+    assert "notes@journal" not in output.out
+    assert "Codex doesn't load the plugins this clone selects personally" in (
+        output.err
+    )
+
+
+def test_a_personal_plugin_alone_leaves_an_unselected_projects_notes_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "AGENTS.md").write_text(
+        "<!-- tjentic:standards:start -->\nold rules\n", encoding="utf-8"
+    )
+    (tmp_path / ".git" / "tjentic").mkdir()
+    (tmp_path / ".git" / "tjentic" / "config.toml").write_text(
+        'plugins = ["notes@journal"]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(claude, "resolve", lambda catalog, *_, **__: catalog)
+    monkeypatch.setattr(claude, "check_startup", lambda *_: {})
+
+    assert standards.verified(Host.CLAUDE, tmp_path, {}, personal=True) == {}

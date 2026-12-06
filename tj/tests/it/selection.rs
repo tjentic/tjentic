@@ -282,6 +282,22 @@ fn a_personal_selection_applies_to_its_repository_and_worktrees_only() {
 }
 
 #[test]
+fn a_personal_plugin_from_another_marketplace_is_named_and_not_pinned() {
+    let profile = Profile::new();
+    let root = profile.repository("mine");
+    root.enable(&["rust@tjentic"]);
+    profile.commit(&root);
+    root.join(".git")
+        .join("tjentic")
+        .join("config.toml")
+        .put("plugins = [\"notes@journal\"]\n");
+
+    assert_eq!(profile.selected(&root), ["rust"]);
+    let (_, notes) = profile.printed(&root);
+    assert!(notes.contains("notes@journal"), "{notes}");
+}
+
+#[test]
 fn a_repository_with_only_a_personal_selection_needs_no_committed_file() {
     let profile = Profile::new();
     let root = profile.repository("employer");

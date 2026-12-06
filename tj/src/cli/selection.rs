@@ -39,7 +39,12 @@ impl Selection {
                 "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
             )
         });
-        for note in unread.chain(left_out) {
+        let personal = selection.personal().map(|(identity, location)| {
+            format!(
+                "{identity}, which {location} names, comes from its own marketplace: the client loads it, and TJ neither pins it nor reviews against it"
+            )
+        });
+        for note in unread.chain(left_out).chain(personal) {
             writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
                 .context("cannot print a note")?;
         }

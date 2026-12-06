@@ -557,3 +557,36 @@ def test_a_personal_layer_tj_cannot_use_is_refused_naming_the_file(
     with pytest.raises(TjenticError, match=error) as refused:
         session_selection(adopted, claude.settings, {}, personal=True)
     assert str(Path("tjentic", "config.toml")) in str(refused.value)
+
+
+def test_a_branch_cannot_redirect_a_marketplace_it_shares_with_a_personal_plugin(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    _git(tmp_path, "init", "-q", "--initial-branch=trunk", str(project))
+    _declare(project, ["voice@editorial"], {"editorial": "https://example.org/a.git"})
+    _commit(project, "Adopt the contributor standards")
+    _select_personally(project, 'plugins = ["notes@editorial"]\n')
+    checkout = _branch(project, "HEAD")
+    _declare(checkout, ["voice@editorial"], {"editorial": "https://example.org/b.git"})
+
+    selection = session_selection(checkout, claude.settings, {}, personal=True)
+
+    assert selection.plugins == ["notes@editorial", "voice@editorial"]
+    assert selection.catalog is not None
+    assert selection.catalog.marketplaces["editorial"] == Marketplace(
+        "https://example.org/a.git"
+    )
+
+
+def test_a_broken_link_in_place_of_the_personal_layer_is_refused(
+    adopted: Path, tmp_path: Path
+) -> None:
+    folder = Path(_git(adopted, "rev-parse", "--absolute-git-dir")) / "tjentic"
+    folder.mkdir()
+    try:
+        (folder / "config.toml").symlink_to(tmp_path / "moved.toml")
+    except OSError:
+        pytest.skip("this system can't create a symbolic link")
+    with pytest.raises(TjenticError, match="links to nothing"):
+        session_selection(adopted, claude.settings, {}, personal=True)

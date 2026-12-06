@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Mapping, Sequence
 from itertools import chain
 from pathlib import Path
@@ -16,7 +17,7 @@ from tjentic.locking import exclusive
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
 from tjentic.plugins.conventions import Conventions
 from tjentic.plugins.startup import Installation
-from tjentic.plugins.worktree import session_selection
+from tjentic.plugins.worktree import personal_plugins, session_selection
 
 
 class _Adapter(Protocol):
@@ -100,7 +101,8 @@ def verified(
     )
     selection.require_native()
     if catalog := selection.catalog:
-        catalog.check_legacy(directory)
+        if selection.committed:
+            catalog.check_legacy(directory)
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False
         )
@@ -121,6 +123,16 @@ def conventions(
     """
     personal = host is Host.CLAUDE
     return _collect(verified(host, directory, environment, personal=personal))
+
+
+def codex_gap(directory: Path, environment: Mapping[str, str]) -> str | None:
+    """What to tell a Codex user about the clone's personal plugins, if it has any."""
+    if plugins := personal_plugins(directory, environment):
+        return (
+            f"Codex doesn't load the plugins this clone selects personally "
+            f"({', '.join(sorted(plugins))}): it has no setting for one clone."
+        )
+    return None
 
 
 def _collect(installs: Mapping[str, Installation]) -> Conventions:
@@ -145,11 +157,14 @@ def run(
     selection = session_selection(
         directory, adapter.settings, environment, personal=host is Host.CLAUDE
     )
+    if host is Host.CODEX and (gap := codex_gap(directory, environment)):
+        print(gap, file=sys.stderr, flush=True)
     selection.require_native()
     catalog, plugins = selection.catalog, selection.plugins
     if catalog is None:
         raise TjenticError(f"No {host} contributor plugins selected in this checkout.")
-    catalog.check_legacy(directory)
+    if selection.committed:
+        catalog.check_legacy(directory)
     if args.plugins_action == "update":
         if args.dry_run:
             for identity in plugins:

@@ -431,6 +431,7 @@ impl Versions {
 pub struct Selection {
     names: BTreeMap<Name, Location>,
     replaced: BTreeMap<String, Location>,
+    personal: BTreeMap<String, Location>,
     unread: Vec<Location>,
 }
 
@@ -470,12 +471,14 @@ impl Selection {
         Self {
             names,
             replaced: BTreeMap::new(),
+            personal: BTreeMap::new(),
             unread: Vec::new(),
         }
     }
 
     /// What a checkout's sessions load: each client's committed plugins, which must be the same
-    /// for both, and then the personal ones.
+    /// for both, and then the personal ones. A personal plugin may come from any marketplace
+    /// but a replaced one.
     pub(crate) fn from_settings(
         claude: &Versions,
         codex: &Versions,
@@ -486,21 +489,30 @@ impl Selection {
         let theirs = codex.selection(&mut replaced)?;
         ours.check_within(&theirs, codex)?;
         theirs.check_within(&ours, claude)?;
-        let personal = personal
-            .into_iter()
-            .flat_map(Listing::entries)
-            .map(
-                |(identity, location)| match Name::parse_qualified(identity) {
-                    Ok(name) => Ok((name, location.clone())),
-                    Err(source) => Err(SelectError::Name {
+        let mut mine = Vec::new();
+        let mut elsewhere = BTreeMap::new();
+        for (identity, location) in personal.into_iter().flat_map(Listing::entries) {
+            match Name::parse_qualified(identity) {
+                Ok(name) => mine.push((name, location.clone())),
+                Err(NameError::OtherMarketplace { marketplace, .. })
+                    if !Marketplace::REPLACED.contains(&marketplace.as_str())
+                        && !marketplace.is_empty() =>
+                {
+                    elsewhere
+                        .entry(identity.clone())
+                        .or_insert_with(|| location.clone());
+                }
+                Err(source) => {
+                    return Err(SelectError::Name {
                         location: location.clone(),
                         source,
-                    }),
-                },
-            )
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut selection = Self::new(ours.names.into_iter().chain(personal));
+                    });
+                }
+            }
+        }
+        let mut selection = Self::new(ours.names.into_iter().chain(mine));
         selection.replaced = replaced;
+        selection.personal = elsewhere;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
@@ -530,6 +542,14 @@ impl Selection {
     /// the checkout enables in them counts as the branch's own.
     pub fn unread(&self) -> &[Location] {
         &self.unread
+    }
+
+    /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
+    /// that names it. The client loads them; TJ neither pins nor reviews against them.
+    pub fn personal(&self) -> impl Iterator<Item = (&str, &Location)> {
+        self.personal
+            .iter()
+            .map(|(identity, location)| (identity.as_str(), location))
     }
 
     /// What was left out because the marketplace replaced its own: each `plugin@marketplace`
@@ -951,6 +971,22 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(error, SelectError::Differ { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
+        let empty = |file| uncommitted(file, &[]);
+        let personal = listing("personal", &["notes@journal", "work@tjentic"]);
+
+        let selection =
+            Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
+
+        assert_eq!(
+            selection.personal().collect::<Vec<_>>(),
+            [("notes@journal", &Location::new("personal".into()))]
+        );
+        assert!(selection.location(&name("notes")).is_none());
+        assert!(selection.location(&name("work")).is_some());
     }
 
     #[test]

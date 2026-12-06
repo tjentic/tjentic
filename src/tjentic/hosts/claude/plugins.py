@@ -148,9 +148,17 @@ def resolve(
             if publisher is None:
                 # Such as a personal plugin's: TJ can only fetch it where it is.
                 if name in known:
-                    _plugin_command(
-                        catalog.root, environment, "marketplace", "update", name
-                    )
+                    try:
+                        _plugin_command(
+                            catalog.root, environment, "marketplace", "update", name
+                        )
+                    except TjenticError as error:
+                        print(
+                            f"Could not refresh marketplace {name}, so its plugins "
+                            f"stay at the commit Claude has. {error}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                 continue
             source = publisher.source
             if publisher.local:

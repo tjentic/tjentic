@@ -75,9 +75,10 @@ def run(
     set, and 2 when it was killed.
 
     Until core step 2h, when the Rust core reads its own plugin trees, this passes it
-    each plugin the launcher checks for a session in `directory`. `state` holds TJ's
-    item requests, through which the listener files findings outside the change, and
-    `config` the approved Azure DevOps servers.
+    each plugin the project selects for a session in `directory`, never the clone's
+    personal ones, which a review and its public comment must not name. `state`
+    holds TJ's item requests, through which the listener files findings outside the
+    change, and `config` the approved Azure DevOps servers.
     """
     host = args.host or Host.current(environment)
     if host is None:

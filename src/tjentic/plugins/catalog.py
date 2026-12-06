@@ -253,8 +253,9 @@ class Catalog:
         selected. With no `base`, the checkout's declaration applies only to a
         marketplace it takes a plugin from that the default branch does not. A
         relative local marketplace the checkout lacks is read from the main worktree.
-        `personal` names more plugins. A marketplace only they use comes from the
-        host's own registration, so no branch can redirect it.
+        `personal` names more plugins, whose marketplace no branch can redirect: one
+        the project also takes a plugin from comes from the default branch's
+        declaration, and one only they use from the host's own registration.
         """
         added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
@@ -262,18 +263,18 @@ class Catalog:
             for identity in default.plugins | added
             if not is_replaced(identity)
         }
-        personal_markets = (
-            Settings(personal).used_marketplaces
-            - Settings(frozenset(enabled)).used_marketplaces
-        )
+        project_markets = Settings(frozenset(enabled)).used_marketplaces
+        personal_markets = Settings(personal).used_marketplaces
         enabled |= personal
         own_markets = Settings(added - default.plugins).used_marketplaces
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
-            if name in personal_markets:
-                continue
             mine = checkout.marketplaces.get(name)
             theirs = default.marketplaces.get(name)
+            if name in personal_markets:
+                if theirs and name in project_markets:
+                    publishers[name] = _from_main_worktree(theirs, mine, main_worktree)
+                continue
             changed = (
                 mine != base.marketplaces.get(name) if base else name in own_markets
             )
@@ -281,10 +282,7 @@ class Catalog:
             if mine and (changed or unknown):
                 publishers[name] = mine
             elif theirs:
-                if theirs.local and mine != theirs:
-                    location = (main_worktree / theirs.source).resolve()
-                    theirs = replace(theirs, source=str(location))
-                publishers[name] = theirs
+                publishers[name] = _from_main_worktree(theirs, mine, main_worktree)
         return cls.project(root, enabled, publishers)
 
     def resolved(
@@ -373,6 +371,16 @@ class Catalog:
             if current == self.root:
                 break
             current = current.parent
+
+
+def _from_main_worktree(
+    theirs: Marketplace, mine: Marketplace | None, main_worktree: Path
+) -> Marketplace:
+    """A relative local marketplace the checkout lacks is read from the main
+    worktree."""
+    if theirs.local and mine != theirs:
+        return replace(theirs, source=str((main_worktree / theirs.source).resolve()))
+    return theirs
 
 
 def _source_url(url: str) -> str:

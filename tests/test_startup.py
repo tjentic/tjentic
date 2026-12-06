@@ -1303,7 +1303,9 @@ def test_installation_conventions_refuse_an_unreadable_skill(
 
 
 def test_update_refreshes_a_marketplace_only_the_client_declares(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     profile = tmp_path / "profile"
     save(
@@ -1315,14 +1317,19 @@ def test_update_refreshes_a_marketplace_only_the_client_declares(
     )
     assert catalog is not None
     commands: list[tuple[str, ...]] = []
-    monkeypatch.setattr(
-        claude, "_plugin_command", lambda _where, _env, *args: commands.append(args)
-    )
+
+    def unreachable(_where: Path, _environment: object, *args: str) -> None:
+        commands.append(args)
+        raise TjenticError("Claude plugin command failed: the host is unreachable.")
+
+    monkeypatch.setattr(claude, "_plugin_command", unreachable)
 
     with pytest.raises(TjenticError, match="Missing marketplace"):
         claude.resolve(
             catalog, tmp_path, {"CLAUDE_CONFIG_DIR": str(profile)}, refresh=True
         )
 
-    # TJ can't add a marketplace the project doesn't declare.
+    # TJ can't add a marketplace the project doesn't declare, and a failed refresh
+    # leaves the copy Claude has.
     assert commands == [("marketplace", "update", "journal")]
+    assert "Could not refresh marketplace journal" in capsys.readouterr().err

@@ -97,23 +97,27 @@ class _Repository:
         never commits. Its other keys belong to other features."""
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         path = Path(os.fsdecode(common).rstrip("\r\n")) / "tjentic" / "config.toml"
+        for part in (path.parent, path):
+            if part.is_symlink() and not part.exists():
+                raise TjenticError(f"Invalid {path}: {part} links to nothing.")
+        # Windows reports a path through a file as missing.
+        if path.parent.exists() and not path.parent.is_dir():
+            raise TjenticError(f"Invalid {path}: expected a folder at {path.parent}.")
         try:
             contents = read_file(path)
-            if contents is None:
-                # Windows reports a path through a file as missing.
-                if path.parent.exists() and not path.parent.is_dir():
-                    raise ValueError(f"expected a folder at {path.parent}")
-                return frozenset()
-            plugins = tomllib.loads(contents.decode("utf-8-sig")).get("plugins", [])
-            if not isinstance(plugins, list) or not all(
-                isinstance(identity, str)
-                and len(parts := identity.split("@")) == 2
-                and all(parts)
-                for identity in plugins
-            ):
-                raise ValueError("expected plugins to be a list of plugin@marketplace")
-        except (OSError, ValueError) as error:
+        except OSError as error:
             raise TjenticError(f"Invalid {path}: {error}") from error
+        if contents is None:
+            return frozenset()
+        try:
+            data = tomllib.loads(contents.decode("utf-8-sig"))
+        except ValueError as error:
+            raise TjenticError(f"Invalid {path}: {error}") from error
+        plugins = data.get("plugins", [])
+        if not isinstance(plugins, list) or not all(map(_qualified, plugins)):
+            raise TjenticError(
+                f"Invalid {path}: expected plugins to be a list of plugin@marketplace."
+            )
         if replaced := sorted(filter(is_replaced, plugins)):
             raise TjenticError(
                 f"{path} names {', '.join(replaced)}, from a replaced marketplace. "
@@ -184,6 +188,13 @@ class _Repository:
         )
 
 
+def _qualified(identity: object) -> bool:
+    if not isinstance(identity, str):
+        return False
+    name, separator, marketplace = identity.partition("@")
+    return bool(name and separator and marketplace) and "@" not in marketplace
+
+
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
     repo: _Repository
@@ -226,6 +237,11 @@ class Selection:
         return sorted(self.catalog.revisions) if self.catalog else []
 
     @property
+    def committed(self) -> list[str]:
+        """The plugins the project selects, without the clone's personal ones."""
+        return [identity for identity in self.plugins if identity not in self.personal]
+
+    @property
     def checkout_edits(self) -> list[str]:
         """What to change so the checkout's own settings load exactly this."""
         edits = []
@@ -244,7 +260,7 @@ class Selection:
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
         if (
-            not set(self.plugins) - set(self.personal)
+            not self.committed
             and self.root
             and (self.root / ".tjentic" / "standards.toml").is_file()
         ):
@@ -306,6 +322,12 @@ def session_selection(
         tuple(name for name, publisher in differing.items() if not publisher),
         tuple(sorted(chosen - default.plugins - checkout.plugins)),
     )
+
+
+def personal_plugins(directory: Path, environment: Mapping[str, str]) -> frozenset[str]:
+    """The plugins the personal layer of the clone holding `directory` names."""
+    repo = _Repository.discover(directory, environment)
+    return repo.personal() if repo else frozenset()
 
 
 def checkout_roots(directory: Path, environment: Mapping[str, str]) -> tuple[Path, ...]:

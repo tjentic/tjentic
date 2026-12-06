@@ -85,7 +85,7 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | Claude Code and Codex | Your conversation, with your own account. They run unmodified. | TJ drives them through their own interfaces, so nothing inside them breaks on an upgrade |
 | Publishers, such as `rust-standards` | Their rules, skills and checkers, which work in plain clients | Each rule has one owner. TJ never edits a publisher's content. |
 | `tjentic/marketplace` | The list of every public plugin: its source, dependencies, selection rules and pin | It is the one place a public plugin's pin is written |
-| A user's `<login>/marketplace`, private | The list of that user's private plugins and their pins | Private plugins stay out of the public marketplace, and each user's names never collide (Tommy, 6 Dec 2026) |
+| A user's `<login>/marketplace`, private | The list of that user's private plugins and their pins, named `<login>` in both clients' manifests so each is `<plugin>@<login>` | Private plugins stay out of the public marketplace, and each user's names never collide (Tommy, 6 Dec 2026) |
 | Each repository | Which plugins load, its tracker and its merge authority, in its own files | Its choices travel with it and apply to every contributor |
 | You | Personal choices for one clone, and settings that follow you, such as lanes | Some choices aren't shared, and some repositories won't take TJ's files |
 
@@ -177,7 +177,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 - [ ] **One home for the principles.** (owner: Tommy) They are now in both `AGENTS.md` and this page. *Recommendation:* this page owns them, and `AGENTS.md` keeps only its link once TJ puts this page in front of every session.
 - [ ] **How TJ puts this page in front of every session.** (owner: Tommy) The sources cover publishers' standards, not a repository's own pages. *Recommendation:* a generic setting in `.tjentic/config.toml` that names pages TJ delivers with the standards, not a rule written for this repository alone.
 - [x] **Where a repository names its plugins.** (owner: Tommy) **Decided 30 Nov 2026 by Tommy ([decision D3](designs/core.md#decisions-before-building)):** the clients' own settings, `.claude/settings.json` and `.codex/config.toml`, so plain clients load the same plugins. TJ fails clearly when the two lists differ.
-- [ ] **Employer plugins per clone or per organisation.** (owner: Tommy) Selecting `work@tjentic` and `company@tjentic` in the personal layer of every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once, but it bends the rule that only a repository selects its plugins. *Recommendation:* allow it, limited to one organisation.
+- [ ] **Employer plugins per clone or per organisation.** (owner: Tommy) Selecting `work@tjentic` and an employer's private plugin in the personal layer of every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once, but it bends the rule that only a repository selects its plugins. *Recommendation:* allow it, limited to one organisation. Whether a user's own private plugins load there is a separate open decision in the [plan](plans/migration/PLAN.md#step-2b-plugin-selections-and-the-marketplace).
 - [ ] **Plugins you enabled in a client yourself.** (owner: Tommy) The sources don't say whether a TJ session still loads them. *Recommendation:* no. A TJ session loads only the repository's selection.
 - [ ] **How TJ decides when to delegate.** (owner: Tommy) The plan requires it; the core design doesn't yet say how. **Decided 30 Nov 2026 by Tommy ([decision D6](designs/core.md#decisions-before-building)):** it stays a goal, and its design comes before the [Codex delegation step](designs/core.md#65-step-5-delegation-on-codex-and-tj-open), with the 29 Nov 2026 failure as its acceptance case. Who assesses the lane is settled: the agent states it ([D2](designs/core.md#decisions-before-building)).
 - [ ] **Codex's feedback command.** (owner: Tommy) The core design removes only Claude's `SendFeedback`. *Recommendation:* remove Codex's equivalent too, or record the gap.
@@ -200,7 +200,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Lane | A capability rung that sets a subagent's model and effort, from L1 for consequential design to L6 for clerical work |
 | Layer | One of the three `config.toml` files: repository, clone or you |
 | Level | How much requirements and design a change needs before code: none, brief or full, decided by `design:levels` |
-| Marketplace | The list of plugins and where to get them. TJentic's is `tjentic/marketplace`, and every plugin is `<plugin>@tjentic`. |
+| Marketplace | The list of plugins and where to get them. TJentic's is `tjentic/marketplace`, and every public plugin is `<plugin>@tjentic`. A user's private plugins are in a private one, `<login>/marketplace`, as `<plugin>@<login>`. |
 | Pin | The exact publisher commit the marketplace holds for a plugin. Every project uses it. |
 | Plugin | A package of skills a client loads, published by a publisher |
 | Publisher | A repository of standards plugins, such as `rust-standards`, that also works without TJ |

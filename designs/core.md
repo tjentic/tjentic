@@ -1266,11 +1266,11 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 | Idea | Source | Decision |
 | --- | --- | --- |
-| An unknown lane is an error, never a fallback | lane resolver@475d4d5 (.agents/agent/resources/lanes/resolve.py) | **Kept** in `Lane::parse` |
-| A client's whole process tree ends with it | tj_hook.rs@7d650f8 (src/bin/tj_hook.rs), process.rs@7d650f8 (src/process.rs) | **Kept**, rewritten on `process-wrap` |
-| Reload between turns, never into your typing | update gate@7d650f8 (src/run/update/gate.rs) | **Kept**; the driver sees turns, so no guessing |
+| An unknown lane is an error, never a fallback | lane resolver (agent@475d4d5, .agents/agent/resources/lanes/resolve.py) | **Kept** in `Lane::parse` |
+| A client's whole process tree ends with it | tj_hook.rs (cli@7d650f8, src/bin/tj_hook.rs), process.rs (cli@7d650f8, src/process.rs) | **Kept**, rewritten on `process-wrap` |
+| Reload between turns, never into your typing | update gate (cli@7d650f8, src/run/update/gate.rs) | **Kept**; the driver sees turns, so no guessing |
 | Write the pinned tree directly | agent#197 at `9c01819` | **Kept** in `revisions` |
-| One message route with explicit outcomes and no fallback | message.rs@7d650f8 (src/message.rs) | **Kept** in `message` |
+| One message route with explicit outcomes and no fallback | message.rs (cli@7d650f8, src/message.rs) | **Kept** in `message` |
 | Codex `--remote`: same terminal, draft kept, next turn sees the new skill | cli#172 at `2e406f2` | **Kept** as an acceptance case |
 | One central marketplace for every plugin, projected into both clients' manifests | tj-agents/marketplace@7ebc67b | **Taken**: `tjentic/marketplace`, named `tjentic` in both manifests |
 | Pin updates by Renovate | renovate-config@b4877a0 (default.json) | **Kept as the interim**: the preset moved to `tjentic/renovate-config`, and the Renovate app was installed for the marketplace on 30 Nov 2026 ([decision D7](#decisions-before-building)). |

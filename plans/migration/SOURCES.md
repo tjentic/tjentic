@@ -6,6 +6,8 @@ The old documentation index identified which repository owned a capability, and 
 
 ## Where to trace a user action
 
+This table is historical. Read a source only where a saved copy of its repository exists; otherwise use the TJentic cases and tests the plan names.
+
 | User action | Where to start |
 | --- | --- |
 | Find an earlier conversation and resume it in the right worktree | The CLI documents phrase search and implements recovery. Agent's worktree tests exercise ownership. Workboard shows how the developer picked a conversation. CLI search (cli@7d650f8, README.md#L141-L175) · Recovery implementation (cli@7d650f8, src/run/recovery.rs) · Ownership tests (agent@475d4d5, tests/test_worktree_ownership.py) · [Workboard](https://github.com/tomjseery/agent-workboard/blob/571a41daecebd2cb22ec39c3ccefb6995fff6536/README.md#L44-L60) |

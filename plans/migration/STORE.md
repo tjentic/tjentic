@@ -1,6 +1,6 @@
 # Session store and recovery
 
-This record covers the move of TJ Agents' Agent Store and session recovery into TJentic. It compares the whole of `tj-agents/agent-store` at `e74cf48` (0.6.1), its callers in `tj-agents/agent` at `fe0b3cb` (agent@fe0b3cb82693e2b231f9cb0dbdc505db8ef32a9) and the recovery code in `tj-agents/cli` at `7d650f8` with TJentic `main` at `a3a440b`. The [migration plan](PLAN.md#current-checkpoint) holds the checkpoint.
+This record covers the move of TJ Agents' Agent Store and session recovery into TJentic. It compares the whole of `tj-agents/agent-store` at `e74cf48` (0.6.1), its callers in `tj-agents/agent` at `fe0b3cb` and the recovery code in `tj-agents/cli` at `7d650f8` with TJentic `main` at `a3a440b`. The [migration plan](PLAN.md#current-checkpoint) holds the checkpoint.
 
 TJentic will never import TJ Agents' data (Tommy, 2 December 2026). The one-time Agent Store import this record describes was never run, and [#191](https://github.com/tjentic/tjentic/issues/191) removed it: `tj sessions import`, the `sqlite::agent_store` module, the in-memory `Store::snapshot` its preview used, and the launch `origin` column. The same change stopped upgrading the schema: the listener builds one baseline, and an older database is copied beside itself and replaced ([design](../../designs/remove-agent-store/design.md)). The sections below keep the evidence for the import and the upgrade chain as they were built.
 

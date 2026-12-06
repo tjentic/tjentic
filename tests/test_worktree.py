@@ -559,7 +559,7 @@ def test_a_personal_layer_tj_cannot_use_is_refused_naming_the_file(
     assert str(Path("tjentic", "config.toml")) in str(refused.value)
 
 
-def test_a_branch_cannot_redirect_a_marketplace_it_shares_with_a_personal_plugin(
+def test_a_marketplace_shared_with_the_project_follows_the_projects_rule(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "project"
@@ -574,8 +574,9 @@ def test_a_branch_cannot_redirect_a_marketplace_it_shares_with_a_personal_plugin
 
     assert selection.plugins == ["notes@editorial", "voice@editorial"]
     assert selection.catalog is not None
+    # The host keeps one source per marketplace, so it follows the project's rule.
     assert selection.catalog.marketplaces["editorial"] == Marketplace(
-        "https://example.org/a.git"
+        "https://example.org/b.git"
     )
 
 

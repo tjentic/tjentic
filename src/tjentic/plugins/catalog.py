@@ -253,9 +253,10 @@ class Catalog:
         selected. With no `base`, the checkout's declaration applies only to a
         marketplace it takes a plugin from that the default branch does not. A
         relative local marketplace the checkout lacks is read from the main worktree.
-        `personal` names more plugins, whose marketplace no branch can redirect: one
-        the project also takes a plugin from comes from the default branch's
-        declaration, and one only they use from the host's own registration.
+        `personal` names more plugins. A marketplace only they use comes from the
+        host's own registration, so no branch can redirect it. One the project also
+        takes a plugin from follows the project's rule, since a host keeps one source
+        per marketplace name.
         """
         added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
@@ -263,18 +264,18 @@ class Catalog:
             for identity in default.plugins | added
             if not is_replaced(identity)
         }
-        project_markets = Settings(frozenset(enabled)).used_marketplaces
-        personal_markets = Settings(personal).used_marketplaces
+        personal_markets = (
+            Settings(personal).used_marketplaces
+            - Settings(frozenset(enabled)).used_marketplaces
+        )
         enabled |= personal
         own_markets = Settings(added - default.plugins).used_marketplaces
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
+            if name in personal_markets:
+                continue
             mine = checkout.marketplaces.get(name)
             theirs = default.marketplaces.get(name)
-            if name in personal_markets:
-                if theirs and name in project_markets:
-                    publishers[name] = _from_main_worktree(theirs, mine, main_worktree)
-                continue
             changed = (
                 mine != base.marketplaces.get(name) if base else name in own_markets
             )

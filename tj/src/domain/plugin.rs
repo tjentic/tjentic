@@ -495,9 +495,19 @@ impl Selection {
             match Name::parse_qualified(identity) {
                 Ok(name) => mine.push((name, location.clone())),
                 Err(NameError::OtherMarketplace { marketplace, .. })
-                    if !Marketplace::REPLACED.contains(&marketplace.as_str())
-                        && !marketplace.is_empty() =>
+                    if !Marketplace::REPLACED.contains(&marketplace.as_str()) =>
                 {
+                    let qualified = identity.split_once('@').is_some_and(|(plugin, market)| {
+                        !plugin.is_empty() && !market.is_empty() && !market.contains('@')
+                    });
+                    if !qualified {
+                        return Err(SelectError::Name {
+                            location: location.clone(),
+                            source: NameError::Invalid {
+                                name: identity.clone(),
+                            },
+                        });
+                    }
                     elsewhere
                         .entry(identity.clone())
                         .or_insert_with(|| location.clone());
@@ -987,6 +997,23 @@ mod tests {
         );
         assert!(selection.location(&name("notes")).is_none());
         assert!(selection.location(&name("work")).is_some());
+    }
+
+    #[test]
+    fn a_personal_entry_without_a_plugin_and_one_marketplace_is_refused() {
+        let empty = |file| uncommitted(file, &[]);
+        for entry in ["@journal", "notes@", "a@b@c"] {
+            let personal = listing("personal", &[entry]);
+
+            let error =
+                Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+                    .unwrap_err();
+
+            assert!(
+                matches!(error, SelectError::Name { .. }),
+                "{entry}: {error:?}"
+            );
+        }
     }
 
     #[test]

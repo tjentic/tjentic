@@ -146,7 +146,8 @@ def resolve(
         known = read_object(registry) if registry.is_file() else {}
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
-                # Such as a personal plugin's: TJ can only fetch it where it is.
+                # No project declares it, as with a personal plugin's, so TJ can only
+                # refresh the copy Claude registered.
                 if name in known:
                     try:
                         _plugin_command(

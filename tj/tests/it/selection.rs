@@ -730,7 +730,8 @@ fn a_refusal_names_an_unreadable_old_file_only_where_it_could_be_the_cause() {
         .put("plugins = [\"rust\"]\n");
     let refusal = profile.refusal(&old);
     assert!(
-        refusal.contains("names no marketplace") && !refusal.contains("could not read"),
+        refusal.contains("is not one plugin of one marketplace")
+            && !refusal.contains("could not read"),
         "{refusal}"
     );
 }

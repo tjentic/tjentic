@@ -477,8 +477,8 @@ pub enum SelectError {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PersonalError {
     /// The entry is not one plugin of one marketplace.
-    #[error("{entry:?} names no marketplace: write it as <plugin>@<marketplace>")]
-    Unqualified {
+    #[error("{entry:?} is not one plugin of one marketplace: write it as <plugin>@<marketplace>")]
+    Malformed {
         /// The refused entry.
         entry: String,
     },
@@ -529,11 +529,16 @@ impl Selection {
                 location: location.clone(),
                 source,
             };
-            let unqualified = || {
-                refuse(PersonalError::Unqualified {
+            let shaped = identity
+                .split_once('@')
+                .is_some_and(|(plugin, marketplace)| {
+                    !plugin.is_empty() && !marketplace.is_empty() && !marketplace.contains('@')
+                });
+            if !shaped {
+                return Err(refuse(PersonalError::Malformed {
                     entry: identity.clone(),
-                })
-            };
+                }));
+            }
             match Name::parse_qualified(identity) {
                 Ok(name) => mine.push((name, location.clone())),
                 Err(NameError::OtherMarketplace { marketplace, .. })
@@ -544,18 +549,11 @@ impl Selection {
                         marketplace,
                     }));
                 }
-                Err(NameError::OtherMarketplace { marketplace, .. }) => {
-                    if identity.starts_with('@')
-                        || marketplace.is_empty()
-                        || marketplace.contains('@')
-                    {
-                        return Err(unqualified());
-                    }
+                Err(NameError::OtherMarketplace { .. }) => {
                     elsewhere
                         .entry(identity.clone())
                         .or_insert_with(|| location.clone());
                 }
-                Err(NameError::Unqualified { .. }) => return Err(unqualified()),
                 Err(source) => {
                     return Err(SelectError::Name {
                         location: location.clone(),
@@ -1046,7 +1044,14 @@ mod tests {
     #[test]
     fn a_personal_entry_without_a_plugin_and_one_marketplace_is_refused() {
         let empty = |file| uncommitted(file, &[]);
-        for entry in ["@journal", "notes@", "a@b@c", "notes"] {
+        for entry in [
+            "@journal",
+            "@tjentic",
+            "@tjentic-rust",
+            "notes@",
+            "a@b@c",
+            "notes",
+        ] {
             let personal = listing("personal", &[entry]);
 
             let error =
@@ -1057,7 +1062,7 @@ mod tests {
                 matches!(
                     error,
                     SelectError::Personal {
-                        source: PersonalError::Unqualified { .. },
+                        source: PersonalError::Malformed { .. },
                         ..
                     }
                 ),

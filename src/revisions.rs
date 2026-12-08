@@ -13,8 +13,8 @@ use easy_ext::ext;
 use thiserror::Error;
 
 use crate::domain::{
-    plugin::{Name, Revision},
-    standards::{Convention, ConventionNameError},
+    plugin::Revision,
+    standards::{Convention, ConventionNameError, TagName},
 };
 
 /// The folder holding each revision's tree, at `<plugin>/<commit>/`.
@@ -60,7 +60,7 @@ pub enum ReadError {
     #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
     Uninstalled {
         /// The plugin.
-        plugin: Name,
+        plugin: TagName,
         /// Where the client recorded it.
         path: PathBuf,
     },
@@ -179,7 +179,8 @@ impl Tree {
 
     /// The conventions, as [`PathExt::conventions_of`] reads them.
     pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
-        self.folder()?.conventions_of(self.revision.plugin())
+        self.folder()?
+            .conventions_of(&TagName::from(self.revision.plugin().clone()))
     }
 
     /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
@@ -235,13 +236,13 @@ impl Tree {
 /// keeps a plugin of the clone's personal layer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Install {
-    plugin: Name,
+    plugin: TagName,
     path: PathBuf,
 }
 
 impl Install {
     /// `plugin`'s files at `path`, where its client recorded them.
-    pub fn new(plugin: Name, path: &Path) -> Self {
+    pub fn new(plugin: TagName, path: &Path) -> Self {
         Self {
             plugin,
             path: path.to_path_buf(),
@@ -266,7 +267,7 @@ impl Path {
     /// in no order. Nothing else is read: not its tasks, nothing outside `skills/` and nothing
     /// deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and
     /// a tree without `skills/conventions/` has none.
-    fn conventions_of(&self, plugin: &Name) -> Result<Vec<Convention>, ReadError> {
+    fn conventions_of(&self, plugin: &TagName) -> Result<Vec<Convention>, ReadError> {
         let folder = self.join("skills").join("conventions");
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
@@ -370,13 +371,13 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
-        let install = Install::new(Name::parse("notes").unwrap(), folder.path());
+        let install = Install::new(TagName::parse("notes").unwrap(), folder.path());
         (folder, install)
     }
 
     fn convention(name: &str, text: &str) -> Convention {
         Convention::new(
-            Name::parse("notes").unwrap(),
+            TagName::parse("notes").unwrap(),
             name.to_owned(),
             text.to_owned(),
         )

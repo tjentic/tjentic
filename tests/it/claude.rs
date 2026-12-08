@@ -159,16 +159,25 @@ impl Rig {
     /// Have the clone's personal layer select `notes@journal`, and Claude's record hold the
     /// installs `records` of it, written beside a tree whose one convention is `pace`.
     fn personal_notes(&self, records: &[Value]) {
+        self.personal("notes@journal", records);
+    }
+
+    /// As [`Self::personal_notes`], for the plugin `identity`.
+    fn personal(&self, identity: &str, records: &[Value]) {
         let layer = self.project.join(".git").join("tjentic");
         fs::create_dir_all(&layer).unwrap();
-        fs::write(layer.join("config.toml"), "plugins = [\"notes@journal\"]\n").unwrap();
+        fs::write(
+            layer.join("config.toml"),
+            format!("plugins = [\"{identity}\"]\n"),
+        )
+        .unwrap();
         let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         // As a checkout on Windows may hold it.
         fs::write(&skill, "---\r\nname: pace\r\n---\r\nnotes' rule.\r\n").unwrap();
         let record = self.path("claude/plugins/installed_plugins.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let installs = serde_json::json!({"version": 2, "plugins": {"notes@journal": records}});
+        let installs = serde_json::json!({"version": 2, "plugins": {identity: records}});
         fs::write(record, installs.to_string()).unwrap();
     }
 }
@@ -766,4 +775,29 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
+fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_conventions() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    // An underscore and a capital, which tjentic's names don't allow.
+    rig.personal(
+        "My_notes@journal",
+        &[serde_json::json!({"scope": "user", "installPath": rig.path("installs/notes")})],
+    );
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    assert!(
+        instructions.contains("<convention name=\"My_notes:pace\">\nnotes' rule.\n</convention>"),
+        "{instructions}"
+    );
 }

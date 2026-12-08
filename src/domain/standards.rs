@@ -13,34 +13,65 @@ use super::plugin::Name;
 /// One convention of a plugin revision: the text of its `SKILL.md` after the frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Convention {
-    plugin: Name,
+    plugin: TagName,
     name: String,
     text: String,
 }
 
-/// A convention's name can't go in its tag, `<convention name="<plugin>:<name>">`.
+/// A name that can go in a convention's tag, `<convention name="<plugin>:<name>">`: not empty,
+/// and without whitespace, `"`, `<`, `>` or `:`. A plugin of another marketplace follows that
+/// marketplace's naming rules, so its name is only held to these.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TagName(String);
+
+/// The text can't go in a convention's tag.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
     "{0:?} can't name a convention: a name is not empty and has no space, quote, `<`, `>` or `:`"
 )]
 pub struct ConventionNameError(String);
 
-impl Convention {
-    /// `name` is the convention's folder, which both clients name the skill by. It goes in the
-    /// convention's tag, so it can't be empty or hold whitespace, `"`, `<`, `>` or `:`.
-    pub(crate) fn new(
-        plugin: Name,
-        name: String,
-        text: String,
-    ) -> Result<Self, ConventionNameError> {
-        if name.is_empty()
-            || name
+impl TagName {
+    /// Accept `text` if a convention's tag can hold it.
+    pub fn parse(text: &str) -> Result<Self, ConventionNameError> {
+        if text.is_empty()
+            || text
                 .chars()
                 .any(|char| char.is_whitespace() || matches!(char, '"' | '<' | '>' | ':'))
         {
-            return Err(ConventionNameError(name));
+            return Err(ConventionNameError(text.to_owned()));
         }
-        Ok(Self { plugin, name, text })
+        Ok(Self(text.to_owned()))
+    }
+}
+
+/// Every plugin name of the tjentic marketplace can go in a tag.
+impl From<Name> for TagName {
+    fn from(name: Name) -> Self {
+        Self(name.as_str().to_owned())
+    }
+}
+
+impl fmt::Display for TagName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Convention {
+    /// `name` is the convention's folder, which both clients name the skill by. It goes in the
+    /// convention's tag, as [`TagName`] says.
+    pub(crate) fn new(
+        plugin: impl Into<TagName>,
+        name: String,
+        text: String,
+    ) -> Result<Self, ConventionNameError> {
+        TagName::parse(&name)?;
+        Ok(Self {
+            plugin: plugin.into(),
+            name,
+            text,
+        })
     }
 }
 
@@ -51,7 +82,7 @@ impl Convention {
 )]
 pub struct TwiceError {
     /// The plugins' name.
-    plugin: Name,
+    plugin: TagName,
     /// The convention's name.
     name: String,
 }
@@ -63,7 +94,7 @@ pub struct TwiceError {
 /// the skill, `<plugin>:<name>`, with a blank line between conventions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Conventions {
-    texts: BTreeMap<(Name, String), String>,
+    texts: BTreeMap<(TagName, String), String>,
 }
 
 impl Conventions {
@@ -173,6 +204,24 @@ mod tests {
     }
 
     #[test]
+    fn another_marketplace_s_plugin_name_needs_only_to_fit_the_tag() {
+        let plugin = TagName::parse("My_Notes.v2").unwrap();
+        let conventions =
+            Conventions::new([Convention::new(plugin, "pace".to_owned(), "P".to_owned()).unwrap()]);
+
+        assert_eq!(
+            conventions.names().collect::<Vec<_>>(),
+            ["My_Notes.v2:pace"]
+        );
+        for refused in ["", "my notes", "a:b", "a\"b"] {
+            assert_eq!(
+                TagName::parse(refused),
+                Err(ConventionNameError(refused.to_owned()))
+            );
+        }
+    }
+
+    #[test]
     fn a_convention_named_twice_is_refused_and_one_named_once_is_added() {
         let mut conventions = Conventions::new([convention("notes", "pace", "A")]);
 
@@ -180,7 +229,7 @@ mod tests {
         assert_eq!(
             conventions.add([convention("notes", "pace", "C")]),
             Err(TwiceError {
-                plugin: Name::parse("notes").unwrap(),
+                plugin: TagName::parse("notes").unwrap(),
                 name: "pace".to_owned()
             })
         );

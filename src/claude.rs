@@ -21,9 +21,9 @@ use uuid::Uuid;
 use crate::{
     domain::{
         client::Client,
-        plugin::{Identity, Marketplace, Name, NameError, replica::Place},
+        plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::TwiceError,
+        standards::{ConventionNameError, TagName, TwiceError},
     },
     revisions::{self, Install},
 };
@@ -92,14 +92,14 @@ pub enum StartError {
         /// The plugin.
         plugin: Identity,
     },
-    /// A personal plugin's name can't name its conventions.
+    /// A personal plugin's name can't name its conventions in their tags.
     #[error("{plugin} has no plugin name TJ can name its conventions by")]
     PluginName {
         /// The plugin.
         plugin: Identity,
         /// Why.
         #[source]
-        source: NameError,
+        source: ConventionNameError,
     },
     /// A personal plugin's conventions couldn't be read from Claude's install.
     #[error("cannot read the conventions of {plugin} where Claude installed it")]
@@ -195,7 +195,7 @@ impl Driver {
                     }
                 })?;
                 let name =
-                    Name::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                    TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
                         plugin: plugin.clone(),
                         source,
                     })?;

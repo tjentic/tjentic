@@ -1,0 +1,555 @@
+//! A session's side of the socket: connecting, starting the runtime when none answers, and the
+//! messages it delivers.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs::OpenOptions,
+    io,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
+use interprocess::local_socket::{
+    GenericFilePath, ToFsName,
+    tokio::{Stream, prelude::*},
+};
+use newtype_uuid::TypedUuid;
+use process_wrap::std::{ChildWrapper, CommandWrap};
+use thiserror::Error;
+use tokio::{
+    io::{ReadHalf, WriteHalf},
+    time::{Instant, sleep, timeout},
+};
+
+use super::{
+    BUILD, FrameError, PROTOCOL,
+    endpoint::{Endpoint, SocketPath},
+    wire::{Down, Frames, Pinned, Sink, Up},
+};
+use crate::{
+    domain::{
+        message::{Body, EmptyBody, Message},
+        plugin::{
+            Plugin,
+            ports::{HoldError, Revisions},
+            replica::{Place, Replica},
+        },
+        session::Handle,
+    },
+    folders::PathExt as _,
+    revisions::copies::Archives,
+    sqlite::{Lease, OpenError},
+};
+
+/// How long a session keeps trying to reach a runtime it started.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The first wait between tries, doubled after each up to `LAST_WAIT`.
+const FIRST_WAIT: Duration = Duration::from_millis(50);
+
+/// The longest wait between tries, so a runtime ready late in the five seconds is still found.
+const LAST_WAIT: Duration = Duration::from_millis(400);
+/// How long the last try, at the deadline, has to connect and read the runtime's greeting.
+const LAST_TRY: Duration = Duration::from_millis(500);
+
+/// Connects a session to the runtime for its state folder, starting one when none answers.
+#[derive(Debug, Clone)]
+pub struct Connector {
+    endpoint: Endpoint,
+    program: PathBuf,
+    arguments: Vec<OsString>,
+    folder: PathBuf,
+}
+
+/// The session couldn't reach a runtime it can talk to.
+#[derive(Debug, Error)]
+pub enum ConnectError {
+    /// The runtime couldn't be started.
+    #[error("cannot start the runtime {}", program.display())]
+    Start {
+        /// The program it ran.
+        program: PathBuf,
+        /// Why it failed.
+        source: io::Error,
+    },
+    /// No runtime answered within five seconds of the first try.
+    #[error("no runtime answered within {} seconds; see store-runtime.log in TJ's state folder", PATIENCE.as_secs())]
+    Timeout,
+    /// The runtime speaks another protocol and its program wasn't replaced, so it stays; restart
+    /// this session for updates.
+    #[error("the runtime speaks protocol {theirs} and this session {ours}; restart for updates")]
+    Protocol {
+        /// This build's protocol.
+        ours: u32,
+        /// The runtime's.
+        theirs: u32,
+    },
+}
+
+/// What one try found.
+enum Answer {
+    Connected(Link),
+    /// Nothing listens, it closed, or it is retiring.
+    Absent,
+    Protocol(u32),
+}
+
+impl Connector {
+    /// Connect to `endpoint`, starting a runtime when none answers by running `program` with
+    /// `arguments`, detached, in `folder`, with its errors appended to `store-runtime.log` there.
+    pub fn new(
+        endpoint: Endpoint,
+        program: PathBuf,
+        arguments: Vec<OsString>,
+        folder: PathBuf,
+    ) -> Self {
+        Self {
+            endpoint,
+            program,
+            arguments,
+            folder,
+        }
+    }
+
+    /// Connect as `session`, or as no conversation yet. When nothing answers, start a runtime and
+    /// try again, waiting 50 ms and doubling up to 400 ms, for up to five seconds, the last try
+    /// given half a second to answer. Two sessions starting at once both start one; one wins the
+    /// lock, the other exits, and both connect to the winner.
+    /// A runtime that is retiring for a newer build is waited out the same way.
+    pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
+        let mut started = None;
+        let link = self.attempt(session, &mut started).await;
+        // The runtime this started outlives the call, or exits when it loses the lock. A thread
+        // waits for it, so a caller that lives as long as its session, such as `tj mcp`, doesn't
+        // keep it as a zombie.
+        if let Some(mut child) = started {
+            std::thread::spawn(move || child.wait());
+        }
+        link
+    }
+
+    /// `connect`'s tries, leaving the last runtime it started in `started`.
+    async fn attempt(
+        &self,
+        session: Option<Handle>,
+        started: &mut Option<Box<dyn ChildWrapper>>,
+    ) -> Result<Link, ConnectError> {
+        let deadline = Instant::now() + PATIENCE;
+        let mut wait = FIRST_WAIT;
+        loop {
+            // Even a try at the deadline gets time to connect and read the greeting.
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .max(LAST_TRY);
+            match timeout(left, self.answer(session)).await {
+                Ok(Answer::Connected(link)) => return Ok(link),
+                Ok(Answer::Protocol(theirs)) => {
+                    return Err(ConnectError::Protocol {
+                        ours: PROTOCOL,
+                        theirs,
+                    });
+                }
+                Ok(Answer::Absent) | Err(_) => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(ConnectError::Timeout);
+            }
+            // Start one when none is starting: the last one started may have lost the lock to a
+            // runtime that has since retired.
+            let running = match started.as_mut().map(|child| child.try_wait()) {
+                Some(Ok(None)) => true,
+                Some(Ok(Some(_)) | Err(_)) | None => false,
+            };
+            if !running {
+                *started = Some(self.start().map_err(|source| ConnectError::Start {
+                    program: self.program.clone(),
+                    source,
+                })?);
+            }
+            sleep(wait.min(deadline.saturating_duration_since(Instant::now()))).await;
+            wait = (wait * 2).min(LAST_WAIT);
+        }
+    }
+
+    /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
+    async fn answer(&self, session: Option<Handle>) -> Answer {
+        match self.answer_at(self.endpoint.socket(), session).await {
+            Answer::Absent => match self.endpoint.recorded() {
+                Some(recorded) => self.answer_at(&recorded, session).await,
+                None => Answer::Absent,
+            },
+            answer => answer,
+        }
+    }
+
+    async fn answer_at(&self, socket: &SocketPath, session: Option<Handle>) -> Answer {
+        let Ok(name) = socket.as_path().to_fs_name::<GenericFilePath>() else {
+            return Answer::Absent;
+        };
+        let Ok(stream) = Stream::connect(name).await else {
+            return Answer::Absent;
+        };
+        // What another user runs there is no runtime of this user's, whatever it answers.
+        if !stream
+            .peer_creds()
+            .is_ok_and(|peer| self.endpoint.serves(peer))
+        {
+            return Answer::Absent;
+        }
+        let (reader, writer) = tokio::io::split(stream);
+        let mut writer = Sink::new(writer);
+        let mut frames = Frames::new(reader);
+        let hello = Up::Hello {
+            protocol: PROTOCOL,
+            build: BUILD.to_owned(),
+            session: session.map(|session| session.to_string()),
+        };
+        if writer.send(&hello).await.is_err() {
+            return Answer::Absent;
+        }
+        match frames.next::<Down>().await {
+            Some(Ok(Down::Hello {
+                protocol, process, ..
+            })) => {
+                if protocol == PROTOCOL {
+                    Answer::Connected(Link {
+                        frames,
+                        writer,
+                        session,
+                        process,
+                    })
+                } else {
+                    Answer::Protocol(protocol)
+                }
+            }
+            // Retiring, closed while it exits, or not a runtime TJ can read: try again.
+            Some(
+                Ok(
+                    Down::Retiring
+                    | Down::Deliver { .. }
+                    | Down::Held { .. }
+                    | Down::Refused { .. },
+                )
+                | Err(_),
+            )
+            | None => Answer::Absent,
+        }
+    }
+
+    /// Start a runtime in a session of its own, with no terminal, so closing the tab that started
+    /// it doesn't end it.
+    #[cfg(unix)]
+    fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
+        let mut wrapped = CommandWrap::from(self.command()?);
+        wrapped.wrap(process_wrap::std::ProcessSession);
+        wrapped.spawn()
+    }
+
+    /// Start a runtime with a console of its own that has no window, so closing the tab that
+    /// started it doesn't end it and the programs it runs open no window either, in a process
+    /// group of its own, and out of the tab's job where the job allows that. A job that forbids
+    /// breaking away refuses the start, so it starts inside the job instead.
+    #[cfg(windows)]
+    fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        let mut wrapped = CommandWrap::from(self.command()?);
+        wrapped.wrap(process_wrap::std::CreationFlags(
+            flags | CREATE_BREAKAWAY_FROM_JOB,
+        ));
+        match wrapped.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                // A command keeps one set of flags, so the retry is a new command.
+                let mut wrapped = CommandWrap::from(self.command()?);
+                wrapped.wrap(process_wrap::std::CreationFlags(flags));
+                wrapped.spawn()
+            }
+            spawned => spawned,
+        }
+    }
+
+    /// The runtime's command, writing to `store-runtime.log` in its folder, with this process's
+    /// environment but for the variables that belong to one session.
+    fn command(&self) -> io::Result<Command> {
+        self.folder.create_private()?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.folder.join("store-runtime.log"))?;
+        let mut command = Command::new(&self.program);
+        for (name, _) in std::env::vars_os() {
+            if name.belongs_to_one_session() {
+                command.env_remove(name);
+            }
+        }
+        command
+            .args(&self.arguments)
+            .current_dir(&self.folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log);
+        Ok(command)
+    }
+}
+
+/// An environment variable's name.
+#[ext(OsStrExt)]
+pub(crate) impl OsStr {
+    /// Whether the variable belongs to one client session, so the runtime, which every session
+    /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,
+    /// `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and TJ's
+    /// own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
+    fn belongs_to_one_session(&self) -> bool {
+        let Some(name) = self.to_str() else {
+            return false;
+        };
+        let name = name.to_ascii_uppercase();
+        name == "CLAUDECODE"
+            || name.starts_with("CLAUDE_CODE_")
+            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
+            || name.starts_with("TJ_")
+    }
+}
+
+/// The runtime couldn't be told the session has a message, so it has gone.
+#[derive(Debug, Error)]
+pub enum AcknowledgeError {
+    /// The write failed.
+    #[error("cannot write to the runtime")]
+    Write(#[source] io::Error),
+}
+
+/// A session's connection to the runtime.
+pub struct Link {
+    frames: Frames<ReadHalf<Stream>>,
+    writer: Sink<WriteHalf<Stream>>,
+    session: Option<Handle>,
+    process: u32,
+}
+
+/// A delivered message couldn't be read.
+#[derive(Debug, Error)]
+pub enum MessageError {
+    /// The frame couldn't be read.
+    #[error(transparent)]
+    Frame(FrameError),
+    /// The runtime sent a frame where another belongs, such as a message to a session that named
+    /// no conversation.
+    #[error("the runtime sent a frame out of order")]
+    OutOfOrder,
+    /// The message's ID isn't a UUID.
+    #[error("the runtime delivered a message under {id:?}, which isn't a message ID")]
+    Id {
+        /// What it sent.
+        id: String,
+        /// Why it isn't one.
+        source: newtype_uuid::ParseError,
+    },
+    /// The message is blank.
+    #[error("the runtime delivered a blank message")]
+    Body(#[source] EmptyBody),
+}
+
+impl Link {
+    /// The runtime's process ID.
+    pub fn process(&self) -> u32 {
+        self.process
+    }
+
+    /// The next message the runtime delivers, or `None` once it has closed the connection or is
+    /// retiring; connect again then. Cancel-safe.
+    pub async fn message(&mut self) -> Option<Result<Message, MessageError>> {
+        let frame = match self.frames.next::<Down>().await? {
+            Ok(frame) => frame,
+            Err(error) => return Some(Err(MessageError::Frame(error))),
+        };
+        Some(match (frame, self.session) {
+            (Down::Retiring, _) => return None,
+            (Down::Deliver { id, body }, Some(session)) => match id.parse::<TypedUuid<Message>>() {
+                Err(source) => Err(MessageError::Id { id, source }),
+                Ok(id) => Body::new(body)
+                    .map(|body| Message::new(id, session, body))
+                    .map_err(MessageError::Body),
+            },
+            (
+                Down::Deliver { .. }
+                | Down::Hello { .. }
+                | Down::Held { .. }
+                | Down::Refused { .. },
+                _,
+            ) => Err(MessageError::OutOfOrder),
+        })
+    }
+
+    /// Tell the runtime this session has the message, so it isn't delivered again.
+    pub async fn acknowledge(&mut self, id: TypedUuid<Message>) -> Result<(), AcknowledgeError> {
+        self.writer
+            .send(&Up::Received { id: id.to_string() })
+            .await
+            .map_err(AcknowledgeError::Write)
+    }
+}
+
+impl Link {
+    /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for this
+    /// process, downloading through `archives`. The runtime records the hold before it answers.
+    pub async fn hold(
+        &mut self,
+        place: &Place,
+        plugins: &[Plugin],
+        archives: &Archives,
+    ) -> Result<Vec<Replica>, HoldError> {
+        self.ask_hold(place, plugins, archives)
+            .await
+            .unwrap_or_else(|Left| {
+                Err(HoldError::Unavailable(
+                    "the runtime left before it answered; start again".into(),
+                ))
+            })
+    }
+
+    /// [`Self::hold`], or [`Left`] when the runtime went before it answered.
+    async fn ask_hold(
+        &mut self,
+        place: &Place,
+        plugins: &[Plugin],
+        archives: &Archives,
+    ) -> Result<Result<Vec<Replica>, HoldError>, Left> {
+        let unavailable = |cause: String| HoldError::Unavailable(cause.into());
+        let codex_home = match place {
+            Place::Own => None,
+            // The runtime's own folder isn't the session's, so a relative profile is made whole.
+            Place::Codex(home) => {
+                match std::path::absolute(home)
+                    .map_err(|error| error.to_string())
+                    .and_then(|home| {
+                        home.text()
+                            .map(str::to_owned)
+                            .map_err(|error| error.to_string())
+                    }) {
+                    Ok(home) => Some(home),
+                    Err(cause) => return Ok(Err(unavailable(cause))),
+                }
+            }
+        };
+        let request = Up::Hold {
+            process: std::process::id(),
+            codex_home,
+            api: archives.api().to_string(),
+            token: archives.token().map(str::to_owned),
+            plugins: plugins.iter().map(Pinned::new).collect(),
+        };
+        // A runtime that closed its end has left; nothing reached it to answer.
+        if self.writer.send(&request).await.is_err() {
+            return Err(Left);
+        }
+        Ok(match self.frames.next::<Down>().await {
+            Some(Ok(Down::Held { copies })) => copies
+                .into_iter()
+                .map(|held| held.into_replica(place))
+                .collect::<Result<_, _>>()
+                .map_err(|error| unavailable(error.display_full().to_string())),
+            Some(Ok(Down::Refused { refusal })) => Err(refusal.into_error()),
+            Some(Ok(Down::Retiring)) | None => return Err(Left),
+            Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(unavailable(
+                "the runtime sent a frame out of order".to_owned(),
+            )),
+            Some(Err(error)) => Err(HoldError::Unavailable(Box::new(error))),
+        })
+    }
+}
+
+/// The plugin copies, as a session reaches them: through its state folder's runtime, the only
+/// process that writes them.
+///
+/// It holds the store's lock shared for as long as it lives, so no newer build resets the
+/// store, forgetting the holds that keep these copies, while the session uses them. A launcher
+/// keeps it until its client exits.
+pub struct Copies {
+    connector: Connector,
+    archives: Archives,
+    _lease: Lease,
+}
+
+impl Copies {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`, once the store is
+    /// current and no other process is building or resetting it.
+    pub fn new(connector: Connector, archives: Archives) -> Result<Self, OpenError> {
+        let lease = Lease::take(&connector.folder)?;
+        Ok(Self {
+            connector,
+            archives,
+            _lease: lease,
+        })
+    }
+
+    /// A new link to the runtime, starting one when none answers.
+    async fn link(&self) -> Result<Link, HoldError> {
+        self.connector
+            .connect(None)
+            .await
+            .map_err(|error| HoldError::Unavailable(Box::new(error)))
+    }
+}
+
+/// The runtime went before it answered, as one does when an update replaces it.
+struct Left;
+
+impl Revisions for Copies {
+    /// Ask the state folder's runtime, and ask its successor when it leaves before answering:
+    /// the copies it was writing are finished under the lock the successor waits for.
+    async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
+        const ATTEMPTS: usize = 3;
+        for _ in 1..ATTEMPTS {
+            if let Ok(answer) = self
+                .link()
+                .await?
+                .ask_hold(place, plugins, &self.archives)
+                .await
+            {
+                return answer;
+            }
+        }
+        self.link()
+            .await?
+            .hold(place, plugins, &self.archives)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runtime_takes_the_user_s_variables_but_not_one_session_s() {
+        for session in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CODEX_THREAD_ID",
+            "CODEX_SANDBOX",
+            "TJ_HOST",
+            // Windows' variable names ignore case.
+            "codex_thread_id",
+        ] {
+            assert!(OsStr::new(session).belongs_to_one_session(), "{session}");
+        }
+        for user in [
+            "PATH",
+            "HOME",
+            "GH_TOKEN",
+            "GH_CONFIG_DIR",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_STATE_HOME",
+        ] {
+            assert!(!OsStr::new(user).belongs_to_one_session(), "{user}");
+        }
+    }
+}

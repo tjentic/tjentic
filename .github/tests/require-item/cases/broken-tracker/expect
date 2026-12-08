@@ -1,0 +1,3 @@
+0
+::warning file=.tjentic/tracker.toml::Only issues in tjentic/tjentic count, because the tracker file on main is not usable: it is not valid TOML
+Links issue https://github.com/tjentic/tjentic/issues/361.

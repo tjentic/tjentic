@@ -2,45 +2,53 @@
 
 ## Install TJentic
 
-Install uv, Git, Python 3.12 or newer, and the native CLI you intend to use (`claude` or `codex`). The install builds the bundled Rust listener, so it also needs Cargo and a C compiler.
+Install Git and the native CLI you intend to use (`claude` or `codex`). On Windows, also install the MSVC build tools; the installer names the `winget` command when they're missing. Then run the installer from a clone of this repository:
 
 ```sh
-uv tool install git+https://github.com/tjentic/tjentic.git@main
+./install.sh            # Linux and macOS
+.\install.ps1           # Windows
 ```
 
-This install follows `main` and keeps itself current, as [Keep TJentic current](#keep-tjentic-current) says. An install from a folder (`uv tool install .`) or from a wheel isn't kept current. To try the command directly from a checkout, run `uv run --locked tj --help`.
+It builds `tj` from `main` with Cargo, using the toolchain `main` pins through rustup, or any Cargo at or above the crate's `rust-version`, and installs rustup's minimal profile when there is neither. The build uses `--locked`, so it gets the dependencies CI tested, and keeps its files under TJ's cache folder (`$XDG_CACHE_HOME/tjentic/build`, normally `~/.cache/tjentic/build`, or `%LOCALAPPDATA%\tjentic\cache\build` on Windows) rather than a small `/tmp`. It puts Cargo's `bin` folder on `PATH` for new shells, removes a Python `tj` that uv installed once the new one runs, and checks that `tj --version` names the commit it built. `--branch NAME` follows another branch, `--commit COMMIT` pins one commit, given in full, `--path FOLDER` builds a checkout as it is, and `--repository URL` installs from another clone; `.\install.ps1` takes `-Branch`, `-Commit`, `-Path` and `-Repository`.
 
 ## Open a session
 
-From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. The launcher uses that host's executable on your PATH, account and settings. If your project selects contributor plugins, install and check them for the host you plan to use. [Set up contributor plugins](../project-standards/README.md)
+From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. The launcher uses that host's executable on your PATH, account and settings. As the session starts, TJ loads the plugins your project selects, at their pins. [Set up contributor plugins](../project-standards/README.md)
 
-To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj codex --resume SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ opens it in the directory its host recorded, with TJ's workflow tools and the project's selected standards.
+To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
 ## Session names
 
-A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task), and TJ gives the session in it that exact name. Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. Codex stores it as the thread's name. TJ records the name, so resuming the session through TJ gives it again, replacing a name you set in the client since.
+A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).
 
 TJ titles no tab for `tj claude` or `tj codex`, so a session started that way keeps the name its client gives it.
 
 ## Keep TJentic current
 
-Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
+Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. Other commands never check.
 
-If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A background runtime still running the old build retires when the next session connects and finds its program replaced, and that session starts the new build's runtime; until a session connects, the old one keeps polling.
+If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 
-The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named for the build that wrote the data. `tj` keeps the three newest. A copy that fails stops the update.
+The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the build that wrote the data. `tj` keeps the newest copy of each of the last three builds copied, and never removes the copies a reset keeps. A copy that fails stops the update.
 
-`tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `uv` or `git` isn't on PATH, the build failed, uv changed nothing, or a uv tool didn't install it. On Windows it refuses a build that is behind and prints the command to run once every `tj` and `tj-listener` is closed. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
+`tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `git` or `cargo` isn't on PATH, the build failed, or Cargo installed nothing new. On Windows, which can't replace a running program, it refuses a build that is behind and prints the `cargo install` command to run once every `tj` is closed; running `install.ps1` again does the same. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
 
-Some builds start with a one-line notice, because none follows a branch: an install from a folder or wheel, one with no install record, and one pinned to a commit. A checkout run in place, such as `uv run tj`, starts as it is.
+A build installed from a folder or pinned to a commit starts with a one-line notice, because neither follows a branch. A build run where Cargo built it, such as `cargo run`, starts as it is.
 
-To roll back, close every `tj` tab, stop the background runtime with `pkill -f 'tj-liste[n]er.*(runtime|serve)'`, or on Windows, once no `tj review` is running, `taskkill /IM tj-listener.exe /F`, which stops every `tj-listener` since Windows can't replace a running one, and install the earlier build pinned to its commit:
+To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced:
 
 ```sh
-uv tool install --force 'git+https://github.com/tjentic/tjentic.git@COMMIT'
+pkill -f 'tj runtime$'                # Linux and macOS
+taskkill /IM tj.exe /F              # Windows, once no tj review is running
 ```
 
-Delete `workflows.sqlite3-journal` if it exists, then copy the newest `.bak` for that commit over `workflows.sqlite3`. Anything written after the copy is lost. A pinned build isn't updated: install from `@main` to follow the branch again.
+Then install the earlier build pinned to its full 40-digit commit; in a clone, `git rev-parse` gives it from the 12 digits in a `.bak` name:
+
+```sh
+./install.sh --commit COMMIT
+```
+
+Then copy the newest `.bak` for that commit over `store.sqlite3`, after deleting `store.sqlite3-journal` and `store.sqlite3-wal` if they exist. Anything written after the copy is lost. A pinned build isn't updated: run `./install.sh` to follow `main` again.
 
 ## Find a past conversation
 
@@ -48,16 +56,16 @@ Use `tj recover` to list Claude Code and Codex conversations or search their tex
 
 ```sh
 tj recover
-tj recover "the phrase you remember"
-tj recover --all "the phrase you remember"
-tj recover --resume SESSION_UUID
+tj recover --search "the phrase you remember"
+tj recover --all --search "the phrase you remember"
+tj recover SESSION_UUID
 ```
 
-From a Git checkout, the default listing includes conversations from its registered worktrees and their subdirectories, but not from a repository nested inside them. Outside Git it uses the current directory. Use `--all` to search other projects, `--limit N` for more results, and `--json` for scripts. Each result shows its provider, session ID and recorded directory. `[directory missing]` marks a deleted worktree. `[interrupted]` marks a session whose TJ terminal stopped without exiting, for example when the computer shut down. A conversation linked to a tracker item shows that item.
+From a Git checkout, the default listing includes conversations from its registered worktrees and their subdirectories, but not from a repository nested inside them. Outside Git it uses the current directory and every directory under it. Use `--all` to list or search every project's conversations from any directory, `--limit N` for more results, and `--json` for scripts. Each result shows its provider, session ID and recorded directory. `[directory missing]` marks a deleted worktree. `[interrupted]` marks a session whose TJ terminal stopped without exiting, for example when the computer shut down. A conversation linked to a tracker item shows that item.
 
 Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, normally `~/.claude`). Codex conversations come from Codex's own history service for the current account, so archived sessions are not listed. [Codex thread listing and search](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/app-server/README.md#local-history-by-account)
 
-`tj recover --resume` opens the session through the same launcher as `tj claude` and `tj codex`, so the resumed host has TJ's workflow tools and handoff instructions and receives the project's selected standards. It refuses, without starting anything, when:
+`tj recover SESSION_UUID` opens the session through the same launcher as `tj claude` and `tj codex`, so the resumed host has TJ's workflow tools and handoff instructions and receives the project's selected standards. It refuses, without starting anything, when:
 
 - the recorded directory no longer exists;
 - another TJ terminal still has the session open;
@@ -66,7 +74,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
-Recovery was verified on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332 from an installed wheel, after stopping every TJ, Claude and Codex process. Native recovery on Windows remains unverified; its automated tests run in CI.
+Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332, with the Python `tj`. CI's native session recovery jobs run the Rust `tj`'s recovery against the pinned clients on Linux and Windows.
 
 ## Link a session to a tracker item
 
@@ -81,6 +89,6 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
-## When the session database is replaced
+## When the store is reset
 
-TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. TJ never upgrades that database. The first run of a build with a new schema copies the old database beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version, and starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, worktree claims, pull-request waits, reports, undelivered messages, workflow items and handoffs stay only in the copy. The one exception is a database that holds only the tables TJ's Python side creates first: TJ copies it the same way but builds its own tables beside them, so its workflow items and handoffs stay and the rest start empty. To return to the previous TJ build, install it and restore that copy.
+TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While the store's schema is in development, TJ never upgrades it. The first run of a build with a new baseline copies the store beside it as `store.sqlite3.<version>.<time>.bak`, where the version is the old baseline's, records a report naming the copy, and starts a new, empty one. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.

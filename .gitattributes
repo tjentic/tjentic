@@ -2,5 +2,5 @@
 
 # The test plugin tree keeps LF line endings on every platform, as a publisher's tarball holds
 # it, and so does the conventions text expected from it.
-tj/tests/it/fixtures/revisions/** text eol=lf
-tj/tests/it/fixtures/expected-conventions.md text eol=lf
+tests/it/fixtures/revisions/** text eol=lf
+tests/it/fixtures/expected-conventions.md text eol=lf

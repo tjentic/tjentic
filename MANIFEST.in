@@ -1,2 +1,0 @@
-include tj/Cargo.toml tj/Cargo.lock tj/rust-toolchain.toml tj/clippy.toml tj/rustfmt.toml
-recursive-include tj/src *.rs *.sql

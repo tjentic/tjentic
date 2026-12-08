@@ -1,4 +1,4 @@
-name: Python
+name: Rust
 
 on:
   push:
@@ -8,12 +8,80 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Each push to a branch runs in a group of
+# its own, keyed on the branch and commit, so no push to `main` cancels another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: true
+
 jobs:
+  # Decides from the files a pull request changes which gates it skips, never from a label. A
+  # gate skips only on a pull request into a branch whose ruleset requires checks, when every
+  # changed file is in its skip list: the end-to-end gates' list holds only documents no build,
+  # test or installer reads. Changing a pull request's base doesn't run CI again, so a pull
+  # request into any other branch, which could later move to a protected one, runs every gate.
+  changes:
+    name: Decide which gates the change needs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      native-delivery: ${{ steps.decide.outputs.native-delivery }}
+      native-recovery: ${{ steps.decide.outputs.native-recovery }}
+      native-items: ${{ steps.decide.outputs.native-items }}
+      install: ${{ steps.decide.outputs.install }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Skip the end-to-end gates when only documents changed
+        id: decide
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          protected=$(gh api "repos/$REPOSITORY/rules/branches/$(jq -rn --arg ref "$BASE_REF" '$ref | @uri')" \
+            --jq 'any(.[]; .type == "required_status_checks")')
+          if [[ $protected != true ]]; then
+            echo "$BASE_REF requires no checks, so every gate runs."
+            exit 0
+          fi
+          # Without rename detection, a renamed file lists both its paths.
+          git diff --no-renames --name-only -z "$(git merge-base "$BASE" "$HEAD")" "$HEAD" > "$RUNNER_TEMP/changed"
+          if [[ ! -s $RUNNER_TEMP/changed ]]; then
+            echo "No file changed, so every gate runs."
+            exit 0
+          fi
+          while IFS= read -r -d '' path; do
+            case $path in
+              designs/* | docs/* | plans/* | README.md | VISION.md) ;;
+              *)
+                echo "$path isn't only a document, so every gate runs."
+                exit 0
+                ;;
+            esac
+          done < "$RUNNER_TEMP/changed"
+          echo "Only documents changed, so the native and install gates skip."
+          for gate in native-delivery native-recovery native-items install; do
+            echo "$gate=false" >> "$GITHUB_OUTPUT"
+          done
+
   checks:
+    name: checks (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A hung test fails the job rather than holding the runner; a run takes about 10 minutes.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -21,51 +89,239 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.13"
       - name: Check the tracked migration handoff in the checkout
         run: |
+          set -euo pipefail
           git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
           git grep -Fq '(plans/migration/PLAN.md#current-checkpoint)' HEAD -- AGENTS.md
           git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
       - name: Check the Rust crate
-        working-directory: tj
         run: |
+          set -euo pipefail
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
-      # Installed from `tj`, so it builds with the toolchain the crate pins.
+      # Installed from the checkout, so it builds with the toolchain the crate pins.
       - name: Check the Rust crate against the Rust standards
-        working-directory: tj
         run: |
-          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev 2b8887b1dc029606cd8202e7a38ba68f13ca46e7 check-rust-standards
-          check-rust-standards --root ..
-      # `schema.rs` must describe the database the listener's own migrations produce.
-      - name: Check the Diesel schema against a database the listener migrated
+          set -euo pipefail
+          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+          check-rust-standards --root .
+      # `schema.rs` must describe the store the baseline under `migrations/` builds.
+      - name: Check the Diesel schema against a store the baseline built
         if: runner.os == 'Linux'
-        working-directory: tj
         run: |
-          cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
-          state=$(mktemp -d)
-          cargo run --locked --quiet -- --state "$state" init
-          diesel print-schema --database-url "$state/workflows.sqlite3" | diff -u src/sqlite/schema.rs -
-      - run: uv sync --locked
-      - run: uv run --locked ruff format --check
-      - run: uv run --locked ruff check
-      - run: uv run --locked mypy
-      - run: uv run --locked pytest
-      - run: uv build
-      - run: uv run --locked tj --version
-      - run: uv run --locked tj plugins update --help
-      - name: Check the project against the Python standards the marketplace pins
-        run: |
-          manifest=https://raw.githubusercontent.com/tjentic/marketplace/main/.claude-plugin/marketplace.json
-          source_spec=$(curl --fail --silent --show-error --location --retry 3 "$manifest" | jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha')
-          uv tool run --isolated --python 3.15 --from "git+${source_spec}" check-python-standards --root .
+          set -euo pipefail
+          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
+          diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
+          git diff --exit-code -- src/sqlite/schema.rs
+      # The documentation standards publish their checker only as a Python package, run here by
+      # uv. Whether TJ waits for an action of theirs or drops it is design question 5, Tommy's.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: runner.os == 'Linux'
+        with:
+          version: "0.13.13"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
+        run: uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
+
+  workflows:
+    name: Workflows
+    permissions:
+      contents: read
+    uses: tjentic/github-standards/.github/workflows/check-workflows.yml@dd55071452e4bf27664dd286d73aa9879972c937 # main on 5 Dec 2026, which has no release
+
+  item-cases:
+    name: Item check cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the item check on each case's fixtures
+        run: .github/tests/require-item/run.sh
+
+  # The native cases, one job per area, each on Linux and Windows.
+  native-delivery:
+    name: Native standards delivery (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-delivery != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the native standards delivery cases
+        uses: ./.github/actions/native-cases
+        with:
+          area: delivery
+
+  native-recovery:
+    name: Native session recovery (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-recovery != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the native session recovery cases
+        uses: ./.github/actions/native-cases
+        with:
+          area: recovery
+
+  native-items:
+    name: Native item creation (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.native-items != 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the native item creation cases
+        uses: ./.github/actions/native-cases
+        with:
+          area: items
+
+  # The installers, from a fresh clone of the pull request's head, on a machine where Python
+  # fails and uv is gone, with empty profiles.
+  install:
+    name: Install from a fresh clone and update (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.install != 'false'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # A cold release build takes about 10 minutes on Windows.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: clone
+          persist-credentials: false
+      - name: Make Python fail, remove uv and empty the profiles
         run: |
-          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
+          set -euo pipefail
+          shims="$RUNNER_TEMP/no-python"
+          mkdir -p "$shims"
+          for name in python python3; do
+            printf '#!/bin/sh\necho "%s was called" >&2\nexit 1\n' "$name" > "$shims/$name"
+            chmod +x "$shims/$name"
+            printf '@echo %s was called 1>&2\r\n@exit /b 1\r\n' "$name" > "$shims/$name.cmd"
+          done
+          echo "$shims" >> "$GITHUB_PATH"
+          for uv_path in $(which -a uv 2>/dev/null || true); do
+            rm -f "$uv_path" 2>/dev/null || sudo rm -f "$uv_path"
+          done
+          if command -v uv; then echo "uv is still on PATH" >&2; exit 1; fi
+          profile="$RUNNER_TEMP/profile"
+          mkdir -p "$profile"/{state,config,cache,claude,codex}
+          {
+            echo "XDG_STATE_HOME=$profile/state"
+            echo "XDG_CONFIG_HOME=$profile/config"
+            echo "XDG_CACHE_HOME=$profile/cache"
+            if [ "$RUNNER_OS" = Windows ]; then
+              echo "LOCALAPPDATA=$profile/state"
+              echo "APPDATA=$profile/config"
+            fi
+            echo "CLAUDE_CONFIG_DIR=$profile/claude"
+            echo "CODEX_HOME=$profile/codex"
+          } >> "$GITHUB_ENV"
+      - name: Install with install.sh
+        if: runner.os != 'Windows'
+        run: ./clone/install.sh --path clone
+      - name: Install with install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./clone/install.ps1 -Path clone
+      - name: Check tj names the head in a new shell
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          bash -lc 'command -v tj && test "$(tj --version)" = "tj 0.1.0 $HEAD_SHA"'
+      - name: Check tj names the head in a new shell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $version = tj --version
+          if ($version -ne "tj 0.1.0 $env:HEAD_SHA") { throw "tj --version printed '$version'" }
+      # The update check end to end: a real `cargo install` rebuilds a branch install whose branch
+      # moved, before `tj review` starts. The review itself then fails, having no PR to read. The
+      # branch's name holds a #, which Cargo writes unencoded in its install record.
+      - name: Update a branch install before tj review
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/source.git"
+          git clone --quiet --bare clone "$source"
+          git -C "$source" branch --force "follow#ed" "$HEAD_SHA"
+          ./clone/install.sh --repository "file://$source" --branch "follow#ed"
+          git -C clone -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m "Move the followed branch"
+          moved=$(git -C clone rev-parse HEAD)
+          git -C clone push --quiet "$source" "HEAD:refs/heads/follow#ed"
+          timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude' > "$RUNNER_TEMP/review.log" 2>&1 || true
+          cat "$RUNNER_TEMP/review.log"
+          grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
+          test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"
+
+  # The check main.json's ruleset requires of CI, beside the item check and review. It fails
+  # unless every gate passed, or was skipped because the changes job found the change didn't
+  # need it.
+  ci-complete:
+    name: CI complete
+    if: always()
+    needs:
+      - changes
+      - checks
+      - workflows
+      - item-cases
+      - native-delivery
+      - native-recovery
+      - native-items
+      - install
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every gate passed or wasn't needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '.changes.outputs as $skips | to_entries[]
+            | select(.value.result != "success" and (.value.result != "skipped" or $skips[.key] != "false"))
+            | "\(.key) \(.value.result)"' <<<"$NEEDS")
+          if [[ -n $failed ]]; then
+            while read -r job result; do
+              echo "::error file=.github/workflows/ci.yml::$job ended $result"
+            done <<<"$failed"
+            exit 1
+          fi
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"

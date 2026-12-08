@@ -9,7 +9,7 @@
 
 ### In 30 seconds
 
-- Reviews were only an instruction. On 2 Dec 2026, [#184](https://github.com/tjentic/tjentic/pull/184) merged after its delegated review ran in the wrong worktree, and a regression got through. Tommy: "this can never happen again".
+- Reviews were only an instruction. On 2 Dec 2026, [#184](https://github.com/tjentic/tjentic/pull/184) merged after its delegated review ran in the wrong worktree, and a regression got through. Tommy asked that this never happen again.
 - `tj review <PR>` reviews the whole pull request at its exact head. It posts one comment and sets a `review` commit status on that head.
 - Every tjentic repository's `main` ruleset requires that status. The only exemption is Renovate's pin-only pull requests.
 - This is the interim gate until core step 3's "Reviewed before ready" moves it inside TJ ([#40](https://github.com/tjentic/tjentic/issues/40)).

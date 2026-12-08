@@ -109,10 +109,12 @@ pub struct Identity {
 pub struct IdentityError(String);
 
 impl Identity {
-    /// Parse `plugin@marketplace`, neither part empty.
+    /// Parse `plugin@marketplace`: one `@`, neither part empty.
     pub fn parse(text: &str) -> Result<Self, IdentityError> {
         match text.split_once('@') {
-            Some((plugin, marketplace)) if !plugin.is_empty() && !marketplace.is_empty() => {
+            Some((plugin, marketplace))
+                if !plugin.is_empty() && !marketplace.is_empty() && !marketplace.contains('@') =>
+            {
                 Ok(Self {
                     plugin: plugin.to_owned(),
                     marketplace: marketplace.to_owned(),
@@ -502,12 +504,15 @@ impl Versions {
     /// The versions of this file that could not be read, when `error` is about an entry of
     /// the checkout's file. They may be why TJ counted that entry as the branch's own.
     pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
-        let (SelectError::Name { location, .. }
-        | SelectError::Identity { location, .. }
-        | SelectError::Differ {
-            present_in: location,
-            ..
-        }) = error;
+        let location = match error {
+            SelectError::Name { location, .. }
+            | SelectError::Identity { location, .. }
+            | SelectError::Differ {
+                present_in: location,
+                ..
+            } => location,
+            SelectError::Personal { .. } => return &[],
+        };
         if *location == self.checkout.location {
             &self.unread
         } else {
@@ -598,6 +603,7 @@ pub struct Selection {
     names: BTreeMap<Name, Origin>,
     replaced: BTreeMap<String, Location>,
     others: BTreeMap<Identity, Location>,
+    personal: BTreeMap<Identity, Location>,
     unread: Vec<Location>,
 }
 
@@ -622,6 +628,15 @@ pub enum SelectError {
         #[source]
         source: IdentityError,
     },
+    /// The clone's personal layer names something that is not a plugin it can load.
+    #[error("invalid plugin in {location}")]
+    Personal {
+        /// The file.
+        location: Location,
+        /// Why its entry is refused.
+        #[source]
+        source: PersonalError,
+    },
     /// The two clients would load different plugins.
     #[error(
         "{plugin}@tjentic is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
@@ -633,6 +648,27 @@ pub enum SelectError {
         present_in: Location,
         /// The other client's file.
         missing_from: Location,
+    },
+}
+
+/// Why an entry of the clone's personal layer is refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PersonalError {
+    /// The entry is not one plugin of one marketplace.
+    #[error("{entry:?} is not one plugin of one marketplace: write it as <plugin>@<marketplace>")]
+    Malformed {
+        /// The refused entry.
+        entry: String,
+    },
+    /// The entry names a replaced marketplace.
+    #[error(
+        "{entry:?} is from the replaced marketplace {marketplace:?}: name the plugin from the tjentic marketplace instead"
+    )]
+    Replaced {
+        /// The refused entry.
+        entry: String,
+        /// The marketplace it names.
+        marketplace: String,
     },
 }
 
@@ -652,12 +688,14 @@ impl Selection {
             names,
             replaced: BTreeMap::new(),
             others: BTreeMap::new(),
+            personal: BTreeMap::new(),
             unread: Vec::new(),
         }
     }
 
     /// What a checkout's sessions load: each client's committed plugins, which must be the same
-    /// for both, and then the personal ones.
+    /// for both, and then the personal ones. A personal plugin may come from any marketplace
+    /// but a replaced one.
     pub(crate) fn from_settings(
         claude: &Versions,
         codex: &Versions,
@@ -669,22 +707,44 @@ impl Selection {
         let theirs = codex.selection(&mut replaced, &mut others)?;
         ours.check_within(&theirs, codex)?;
         theirs.check_within(&ours, claude)?;
-        let personal = personal
-            .into_iter()
-            .flat_map(Listing::entries)
-            .map(
-                |(identity, location)| match Name::parse_qualified(identity) {
-                    Ok(name) => Ok((name, location.clone())),
-                    Err(source) => Err(SelectError::Name {
+        let mut mine = Vec::new();
+        let mut elsewhere = BTreeMap::new();
+        for (identity, location) in personal.into_iter().flat_map(Listing::entries) {
+            let refuse = |source| SelectError::Personal {
+                location: location.clone(),
+                source,
+            };
+            // Its shape first, so a malformed entry gets advice for the personal layer.
+            let Ok(parsed) = Identity::parse(identity) else {
+                return Err(refuse(PersonalError::Malformed {
+                    entry: identity.clone(),
+                }));
+            };
+            match Name::parse_qualified(identity) {
+                Ok(name) => mine.push((name, location.clone())),
+                Err(NameError::OtherMarketplace { marketplace, .. })
+                    if Marketplace::REPLACED.contains(&marketplace.as_str()) =>
+                {
+                    return Err(refuse(PersonalError::Replaced {
+                        entry: identity.clone(),
+                        marketplace,
+                    }));
+                }
+                Err(NameError::OtherMarketplace { .. }) => {
+                    elsewhere.entry(parsed).or_insert_with(|| location.clone());
+                }
+                Err(source) => {
+                    return Err(SelectError::Name {
                         location: location.clone(),
                         source,
-                    }),
-                },
-            )
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut selection = Self::new(ours.into_files().chain(personal));
+                    });
+                }
+            }
+        }
+        let mut selection = Self::new(ours.into_files().chain(mine));
         selection.replaced = replaced;
         selection.others = others;
+        selection.personal = elsewhere;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
@@ -755,6 +815,12 @@ impl Selection {
     /// the checkout enables in them counts as the branch's own.
     pub fn unread(&self) -> &[Location] {
         &self.unread
+    }
+
+    /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
+    /// that names it. The client loads them; TJ neither pins nor reviews against them.
+    pub fn personal(&self) -> impl Iterator<Item = (&Identity, &Location)> {
+        self.personal.iter()
     }
 
     /// What was left out because the marketplace replaced its own: each `plugin@marketplace`
@@ -1227,25 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn a_personal_plugin_of_another_marketplace_is_refused_with_its_file() {
-        let empty = |file| uncommitted(file, &[]);
-        // A replaced marketplace is tolerated in committed history only.
-        let personal = listing("personal", &["rust@tjentic-rust"]);
-
-        let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
-            .unwrap_err();
-
-        assert!(
-            matches!(
-                &error,
-                SelectError::Name { location, source: NameError::OtherMarketplace { .. } }
-                    if *location == Location::new("personal".into())
-            ),
-            "{error:?}"
-        );
-    }
-
-    #[test]
     fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
         for identity in [
             "rust@tjentic",
@@ -1262,5 +1309,73 @@ mod tests {
         ] {
             assert!(!Marketplace::covers(identity), "{identity}");
         }
+    }
+
+    #[test]
+    fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
+        let empty = |file| uncommitted(file, &[]);
+        let personal = listing("personal", &["notes@journal", "work@tjentic"]);
+
+        let selection =
+            Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
+
+        assert_eq!(
+            selection.personal().collect::<Vec<_>>(),
+            [(
+                &Identity::parse("notes@journal").unwrap(),
+                &Location::new("personal".into())
+            )]
+        );
+        assert!(selection.location(&name("notes")).is_none());
+        assert!(selection.location(&name("work")).is_some());
+    }
+
+    #[test]
+    fn a_personal_entry_without_a_plugin_and_one_marketplace_is_refused() {
+        let empty = |file| uncommitted(file, &[]);
+        for entry in [
+            "@journal",
+            "@tjentic",
+            "@tjentic-rust",
+            "notes@",
+            "a@b@c",
+            "notes",
+        ] {
+            let personal = listing("personal", &[entry]);
+
+            let error =
+                Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+                    .unwrap_err();
+
+            assert!(
+                matches!(
+                    error,
+                    SelectError::Personal {
+                        source: PersonalError::Malformed { .. },
+                        ..
+                    }
+                ),
+                "{entry}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_personal_plugin_from_a_replaced_marketplace_is_refused_with_its_file() {
+        let empty = |file| uncommitted(file, &[]);
+        // A replaced marketplace is tolerated in committed history only.
+        let personal = listing("personal", &["rust@tjentic-rust"]);
+
+        let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                SelectError::Personal { location, source: PersonalError::Replaced { .. } }
+                    if *location == Location::new("personal".into())
+            ),
+            "{error:?}"
+        );
     }
 }

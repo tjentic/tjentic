@@ -103,7 +103,8 @@ mod tests {
             Name::parse("rust").unwrap(),
             "naming".to_owned(),
             "Name things.".to_owned(),
-        )]);
+        )
+        .unwrap()]);
 
         let text = compose(Some("Mine."), launch(), &conventions);
 

@@ -261,6 +261,10 @@ pub(super) fn open<D: Driver>(
         _ => Selection::required(),
     };
     selection::print_notes(&selection)?;
+    let personal = selection
+        .personal()
+        .map(|(identity, _)| identity.clone())
+        .collect();
     let upstream = api.upstream(endings.flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
@@ -331,6 +335,7 @@ pub(super) fn open<D: Driver>(
             folder: opening.folder,
             plugins: prepared.replicas,
             conventions,
+            personal,
             setting: opening.setting,
             title: opening.title,
             prompt: opening.prompt,

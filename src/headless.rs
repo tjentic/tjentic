@@ -624,7 +624,8 @@ mod tests {
             Name::parse("rust").unwrap(),
             "naming".to_owned(),
             "N".to_owned(),
-        )]);
+        )
+        .unwrap()]);
         let applies = Schema::new(&conventions);
         assert_eq!(
             applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],

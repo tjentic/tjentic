@@ -75,9 +75,9 @@ A session process starts each child in a process group of its own on Unix, an in
 | `plugins/cache/tj-<key>-<generation>/<plugin>/<short commit>/` and `plugins/tj-staging-<key>/` in a Codex profile | A Codex copy of a revision, under a marketplace name of its own that carries the state folder's key, so state folders sharing one profile never touch each other's | Only `tj runtime`, which copies it from TJ's own copy |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `config.toml`, whose `[lanes]` table `tj lanes` and `tj review` read | `tj lanes`, `tj review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `[review]` table `tj review` reads at the base branch, refusing the old `review` and `review-documents` keys | `tj` |
-| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection` |
+| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection`, `tj claude`, `tj codex`, `tj handoff`, `tj review` |
 | `reviews/` in TJ's cache folder (`~/.cache/tjentic`, or `%LOCALAPPDATA%\tjentic\cache` on Windows) | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
-| Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj recover` |
+| Each client's own profile | The installed plugins, where a Claude session takes the conventions of a personal plugin from another marketplace, and the saved conversations recovery reads | The client, `tj claude`, `tj recover` |
 
 A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
@@ -104,12 +104,12 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `sqlite` | The store: opening, building and resetting it, with `sqlite::baseline`, the embedded baseline and how a database's schema compares with it; waits, their eligibility and receipts, sessions, item requests, reports and messages; and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
 | `ipc` | The local socket between sessions and the runtime: where a state folder's runtime listens (`endpoint`), the runtime's side (`listener`), a session's side, which starts the runtime when none answers (`link`), and the frames, JSON lines that open with each side's protocol number |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
-| `claude`, `codex` | Each client's driver: the screen TJ starts it with, on TJ's plugins at their pins, its conventions and tools, and for Codex its app-server, trust and models |
+| `claude`, `codex` | Each client's driver: the screen TJ starts it with, on TJ's plugins at their pins, its conventions and tools; for Claude, the conventions of the personal layer's plugins from other marketplaces, from Claude's record of its installs; and for Codex its app-server, trust and models |
 | `terminal` | Kitty: the tab a handoff opens for its recipient |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `[review]` table of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
 | `marketplace` | The marketplace's manifest, and `marketplace::remote`, its pins read from GitHub at each start |
-| `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
+| `revisions` | A plugin revision's tree on disk, or a client's install of a plugin, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
 | `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |

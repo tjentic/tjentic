@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     client::{self, Client},
     lane,
-    plugin::replica::Replica,
+    plugin::{Identity, replica::Replica},
     slug::{self, Slug},
     standards::Conventions,
     tracker::Reference,
@@ -1055,6 +1055,10 @@ pub struct Start {
     pub plugins: Vec<Replica>,
     /// The selected plugins' conventions, which go into TJ's instructions.
     pub conventions: Conventions,
+    /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
+    /// neither pins nor loads: a client that keeps its own install of them adds their
+    /// conventions to TJ's instructions, as Claude does.
+    pub personal: Vec<Identity>,
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,

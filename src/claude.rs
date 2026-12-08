@@ -1,5 +1,8 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
+/// Claude's record of its own installs, which holds the personal layer's plugins of other
+/// marketplaces.
+mod installs;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
 
@@ -15,11 +18,16 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::domain::{
-    client::Client,
-    plugin::{Marketplace, replica::Place},
-    session::{Conversation, Handle, Screen, Start, ports},
+use crate::{
+    domain::{
+        client::Client,
+        plugin::{Identity, Marketplace, Name, NameError, replica::Place},
+        session::{Conversation, Handle, Screen, Start, ports},
+        standards::TwiceError,
+    },
+    revisions::{self, Install},
 };
+use installs::Installs;
 use monitor::Monitor;
 
 /// TJ's own instructions, ahead of the conventions: how to hand work to a new tab.
@@ -73,6 +81,38 @@ pub enum StartError {
         /// Why.
         source: io::Error,
     },
+    /// Claude's record of its installs couldn't be read.
+    #[error(transparent)]
+    Installs(#[from] installs::ReadError),
+    /// Claude has no install of a personal plugin for this repository, so it won't load it.
+    #[error(
+        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository: run `claude plugin install {plugin} --scope local` in it, or remove it from the personal layer"
+    )]
+    NotInstalled {
+        /// The plugin.
+        plugin: Identity,
+    },
+    /// A personal plugin's name can't name its conventions.
+    #[error("{plugin} has no plugin name TJ can name its conventions by")]
+    PluginName {
+        /// The plugin.
+        plugin: Identity,
+        /// Why.
+        #[source]
+        source: NameError,
+    },
+    /// A personal plugin's conventions couldn't be read from Claude's install.
+    #[error("cannot read the conventions of {plugin} where Claude installed it")]
+    Conventions {
+        /// The plugin.
+        plugin: Identity,
+        /// Why, boxed because a Windows path makes it large.
+        #[source]
+        source: Box<revisions::ReadError>,
+    },
+    /// A personal plugin has a convention a selected plugin of the same name has.
+    #[error(transparent)]
+    Twice(#[from] TwiceError),
 }
 
 /// Starts Claude Code's own screen with TJ's plugins at their pins, conventions and tools.
@@ -142,14 +182,38 @@ impl Driver {
         Ok(json!({ "enabledPlugins": off }))
     }
 
-    /// TJ's instructions for the session: its own, then the selected conventions.
-    fn instructions(start: &Start) -> String {
-        let conventions = start.conventions.to_string();
-        if conventions.is_empty() {
+    /// TJ's instructions for the session: its own, then the selected conventions, with those of
+    /// each personal plugin from another marketplace read from Claude's own install of it.
+    fn instructions(&self, start: &Start) -> Result<String, StartError> {
+        let mut conventions = start.conventions.clone();
+        if !start.personal.is_empty() {
+            let installs = Installs::read(&self.profile)?;
+            for plugin in &start.personal {
+                let path = installs.find(plugin, &start.folder).ok_or_else(|| {
+                    StartError::NotInstalled {
+                        plugin: plugin.clone(),
+                    }
+                })?;
+                let name =
+                    Name::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                        plugin: plugin.clone(),
+                        source,
+                    })?;
+                let found = Install::new(name, path).conventions().map_err(|source| {
+                    StartError::Conventions {
+                        plugin: plugin.clone(),
+                        source: Box::new(source),
+                    }
+                })?;
+                conventions.add(found)?;
+            }
+        }
+        let conventions = conventions.to_string();
+        Ok(if conventions.is_empty() {
             format!("{HANDOFF_HINT}\n")
         } else {
             format!("{HANDOFF_HINT}\n\n{conventions}")
-        }
+        })
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
@@ -218,7 +282,7 @@ impl Driver {
             environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
         }
         let instructions = start.scratch.join("instructions.md");
-        fs::write(&instructions, Self::instructions(start)).map_err(|source| {
+        fs::write(&instructions, self.instructions(start)?).map_err(|source| {
             StartError::Instructions {
                 path: instructions.clone(),
                 source,
@@ -345,6 +409,7 @@ mod tests {
                     None,
                 )],
                 conventions: Conventions::new([]),
+                personal: Vec::new(),
                 setting: None,
                 title: None,
                 prompt: None,

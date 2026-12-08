@@ -12,7 +12,10 @@ use std::{
 use easy_ext::ext;
 use thiserror::Error;
 
-use crate::domain::{plugin::Revision, standards::Convention};
+use crate::domain::{
+    plugin::{Name, Revision},
+    standards::{Convention, ConventionNameError},
+};
 
 /// The folder holding each revision's tree, at `<plugin>/<commit>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,6 +45,23 @@ pub enum ReadError {
     #[error("{} is not UTF-8", .path.display())]
     NotUtf8 {
         /// The file or folder.
+        path: PathBuf,
+    },
+    /// A convention's folder has a name its tag can't hold.
+    #[error("cannot name a convention after {}", .path.display())]
+    Name {
+        /// The folder.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: ConventionNameError,
+    },
+    /// A client's install of a plugin is gone from where the client recorded it.
+    #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
+    Uninstalled {
+        /// The plugin.
+        plugin: Name,
+        /// Where the client recorded it.
         path: PathBuf,
     },
 }
@@ -157,42 +177,9 @@ impl Tree {
         }
     }
 
-    /// The conventions: one for each `skills/conventions/<name>/SKILL.md`, in no order.
-    /// Nothing else is read: not its tasks, nothing outside `skills/` and nothing deeper, where
-    /// Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and a tree
-    /// without `skills/conventions/` has none.
+    /// The conventions, as [`PathExt::conventions_of`] reads them.
     pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
-        let folder = self.folder()?.join("skills").join("conventions");
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(error) if error.is_absent() => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(ReadError::Read {
-                    path: folder,
-                    source,
-                });
-            }
-        };
-        let mut conventions = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|source| ReadError::Read {
-                path: folder.clone(),
-                source,
-            })?;
-            let Some(skill) = Skill::read(&entry.path().join("SKILL.md"))? else {
-                continue;
-            };
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            conventions.push(Convention::new(
-                self.revision.plugin().clone(),
-                name,
-                skill.text().to_owned(),
-            ));
-        }
-        Ok(conventions)
+        self.folder()?.conventions_of(self.revision.plugin())
     }
 
     /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
@@ -244,6 +231,77 @@ impl Tree {
     }
 }
 
+/// A plugin's files where a client installed it from a marketplace TJ doesn't pin, as Claude
+/// keeps a plugin of the clone's personal layer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Install {
+    plugin: Name,
+    path: PathBuf,
+}
+
+impl Install {
+    /// `plugin`'s files at `path`, where its client recorded them.
+    pub fn new(plugin: Name, path: &Path) -> Self {
+        Self {
+            plugin,
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// The conventions, as [`PathExt::conventions_of`] reads them.
+    pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
+        if !self.path.is_dir() {
+            return Err(ReadError::Uninstalled {
+                plugin: self.plugin.clone(),
+                path: self.path.clone(),
+            });
+        }
+        self.path.conventions_of(&self.plugin)
+    }
+}
+
+#[ext(PathExt)]
+impl Path {
+    /// The conventions of `plugin`'s tree here: one for each `skills/conventions/<name>/SKILL.md`,
+    /// in no order. Nothing else is read: not its tasks, nothing outside `skills/` and nothing
+    /// deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and
+    /// a tree without `skills/conventions/` has none.
+    fn conventions_of(&self, plugin: &Name) -> Result<Vec<Convention>, ReadError> {
+        let folder = self.join("skills").join("conventions");
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.is_absent() => return Ok(Vec::new()),
+            Err(source) => {
+                return Err(ReadError::Read {
+                    path: folder,
+                    source,
+                });
+            }
+        };
+        let mut conventions = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|source| ReadError::Read {
+                path: folder.clone(),
+                source,
+            })?;
+            let Some(skill) = Skill::read(&entry.path().join("SKILL.md"))? else {
+                continue;
+            };
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
+            let convention = Convention::new(plugin.clone(), name, skill.text().to_owned())
+                .map_err(|source| ReadError::Name {
+                    path: entry.path(),
+                    source,
+                })?;
+            conventions.push(convention);
+        }
+        Ok(conventions)
+    }
+}
+
 impl Skill {
     /// The `SKILL.md` at `file`, or `None` when there is no file.
     fn read(file: &Path) -> Result<Option<Self>, ReadError> {
@@ -260,7 +318,9 @@ impl Skill {
         let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 {
             path: file.to_owned(),
         })?;
-        Ok(Some(Self(text)))
+        // A checkout may add carriage returns the published file lacks, as one Git makes on
+        // Windows does.
+        Ok(Some(Self(text.replace("\r\n", "\n"))))
     }
 }
 
@@ -299,5 +359,86 @@ mod tests {
         ] {
             assert_eq!(text(file), after, "{file:?}");
         }
+    }
+
+    /// A plugin `notes` installed in a new folder with `skills`, each `(path, bytes)` under
+    /// `skills/`.
+    fn installed(skills: &[(&str, &[u8])]) -> (tempfile::TempDir, Install) {
+        let folder = tempfile::tempdir().unwrap();
+        for (relative, bytes) in skills {
+            let path = folder.path().join("skills").join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let install = Install::new(Name::parse("notes").unwrap(), folder.path());
+        (folder, install)
+    }
+
+    fn convention(name: &str, text: &str) -> Convention {
+        Convention::new(
+            Name::parse("notes").unwrap(),
+            name.to_owned(),
+            text.to_owned(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_install_s_conventions_are_its_convention_skills_without_frontmatter() {
+        let (_folder, install) = installed(&[
+            ("conventions/pace/SKILL.md", b"---\nname: pace\n---\nP"),
+            ("conventions/pace/reference.md", b"not a convention"),
+            ("conventions/empty/notes.md", b"no SKILL.md"),
+            ("conventions/README.md", b"a file, not a folder"),
+            ("tasks/review/SKILL.md", b"a task"),
+        ]);
+
+        assert_eq!(install.conventions().unwrap(), [convention("pace", "P")]);
+    }
+
+    #[test]
+    fn a_crlf_checkout_of_a_convention_reads_as_published() {
+        let (_folder, install) = installed(&[(
+            "conventions/pace/SKILL.md",
+            b"---\r\nname: pace\r\n---\r\nOne\r\nTwo\r\n",
+        )]);
+
+        assert_eq!(
+            install.conventions().unwrap(),
+            [convention("pace", "One\nTwo\n")]
+        );
+    }
+
+    #[test]
+    fn an_install_without_conventions_has_none() {
+        let (_folder, install) = installed(&[("tasks/quiz/SKILL.md", b"Q")]);
+
+        assert_eq!(install.conventions().unwrap(), []);
+    }
+
+    #[test]
+    fn a_convention_that_is_not_utf8_or_can_t_be_named_is_refused() {
+        let (_folder, install) = installed(&[("conventions/pace/SKILL.md", b"\xff")]);
+        assert!(matches!(
+            install.conventions(),
+            Err(ReadError::NotUtf8 { path }) if path.ends_with("pace/SKILL.md")
+        ));
+
+        let (_folder, install) = installed(&[("conventions/bad name/SKILL.md", b"text")]);
+        assert!(matches!(
+            install.conventions(),
+            Err(ReadError::Name { path, .. }) if path.ends_with("bad name")
+        ));
+    }
+
+    #[test]
+    fn an_install_gone_from_disk_is_refused() {
+        let (folder, install) = installed(&[]);
+        drop(folder);
+
+        assert!(matches!(
+            install.conventions(),
+            Err(ReadError::Uninstalled { .. })
+        ));
     }
 }

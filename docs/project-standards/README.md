@@ -45,12 +45,16 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 
 Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the `tjentic` marketplace or one it replaced, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other copy of TJ's plugins turned off.
 
+Each plugin's conventions, its `skills/conventions/`, reach the session from its first request: Claude's in its system prompt, through a file in the launch's own folder, and Codex's in its developer instructions. Claude's own subagents don't get them. A convention whose folder name is empty or holds a space, a quote, `<`, `>` or `:` can't be named in its tag, and stops the start. A publisher's `SessionStart` hooks still run in both clients.
+
 ## Replaced marketplaces
 
 A session turns off the plugins of the marketplaces the central marketplace replaced, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, in both clients. It changes nothing in your profile.
 
 ## Personal standards
 
-A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. An individual can also enable a plugin in their own native profile. That is an account-level choice and may affect other projects using the same profile. TJ’s project check covers project-selected plugins. The migration plan tracks explicit private, user- or task-scoped policy separately. [Personal standards plugin](https://github.com/tjentic/personal-standards)
+A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. An individual can also enable a plugin in their own native profile. That is an account-level choice and may affect other projects using the same profile. [Personal standards plugin](https://github.com/tjentic/personal-standards)
+
+One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. A Claude session also gets its conventions, read from where Claude installed it: at user scope, or at local or project scope anywhere in this repository. Install it with `claude plugin install <name>@<marketplace> --scope local`, from a marketplace Claude already knows; until then a Claude session refuses to start and says so. Two plugins of one name, from different marketplaces, can't both have a convention of one name, and the start is refused. A Codex session gets none of its conventions. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
 
 Projects using the older Markdown updater should remove its delimited section from their instruction files when adopting these plugins. Keep handwritten instructions around that section. The old `.tjentic/standards.toml` selected individual documents. The selected plugin delivers the instructions maintained by its publisher.

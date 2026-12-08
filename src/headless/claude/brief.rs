@@ -386,7 +386,8 @@ mod tests {
                 dev,
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
-            )]),
+            )
+            .unwrap()]),
             vec![Part::new(
                 Subject::Code,
                 vec!["src/a.rs".to_owned()],

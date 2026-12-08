@@ -594,6 +594,29 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
 }
 
 #[test]
+fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named() {
+    let forge = Forge::new();
+    let layer = forge.path().join("clone").join(".git").join("tjentic");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(layer.join("config.toml"), "plugins = [\"notes@journal\"]\n").unwrap();
+
+    assert_eq!(code(&forge.review(&[])), 0);
+
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    let comment = &forge.comments()[0];
+    for text in [&brief, comment] {
+        assert!(
+            !text.contains("notes") && !text.contains("journal"),
+            "{text}"
+        );
+    }
+    assert!(
+        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
+        "{comment}"
+    );
+}
+
+#[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"dev:review\"\n");

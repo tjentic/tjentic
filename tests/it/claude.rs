@@ -155,6 +155,24 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// Have the clone's personal layer select `notes@journal`, and Claude's record hold the
+    /// installs `records` of it, written beside a tree whose one convention is `pace`.
+    fn personal_notes(&self, records: &[Value]) {
+        let layer = self.project.join(".git").join("tjentic");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(layer.join("config.toml"), "plugins = [\"notes@journal\"]\n").unwrap();
+        let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        // As a checkout on Windows may hold it.
+        fs::write(&skill, "---\r\nname: pace\r\n---\r\nnotes' rule.\r\n").unwrap();
+        let record = self.path("claude/plugins/installed_plugins.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let installs = serde_json::json!({"version": 2, "plugins": {"notes@journal": records}});
+        fs::write(record, installs.to_string()).unwrap();
+    }
+}
+
 fn git(folder: &Path, arguments: &[&str]) {
     fs::create_dir_all(folder).unwrap();
     let status = Command::new("git")
@@ -676,5 +694,76 @@ fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
     rig.github.state().stall = false;
 
     assert_eq!(ended.code(), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
+fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_installed() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let worktree = rig.path("linked");
+    git(
+        &rig.project,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "linked",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    // Installed at local scope in the main worktree, which applies in every worktree.
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "local",
+        "projectPath": rig.project,
+        "installPath": rig.path("installs/notes"),
+    })]);
+
+    let output = rig.claude(&worktree, None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    assert!(
+        instructions.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        "{instructions}"
+    );
+    assert!(instructions.contains(&format!("rust's rule at {RUST}.")));
+    // TJ neither pins it nor turns Claude's own copy off.
+    let arguments = rig.arguments();
+    let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+    assert!(settings["enabledPlugins"].get("notes@journal").is_none());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("notes@journal"),
+        "the start doesn't name it"
+    );
+}
+
+#[test]
+fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let elsewhere = rig.path("elsewhere");
+    git(&elsewhere, &["init", "--quiet"]);
+    // Claude installed it only for another repository.
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "local",
+        "projectPath": elsewhere,
+        "installPath": rig.path("installs/notes"),
+    })]);
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_ne!(output.status.code(), Some(EXIT));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("run `claude plugin install notes@journal --scope local`"),
+        "{errors}"
+    );
     assert!(!rig.path("args").exists(), "Claude started");
 }

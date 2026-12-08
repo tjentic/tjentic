@@ -81,7 +81,8 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
 }
 
 /// Print to standard error a note for each settings file of `selection` that couldn't be read
-/// and each plugin it left out, so whoever starts a session sees why it lacks them.
+/// and each plugin it left out or doesn't pin, so whoever starts a session sees why it lacks
+/// them.
 pub(super) fn print_notes(selection: &Selection) -> Result<()> {
     let unread = selection.unread().iter().map(|location| {
         format!(
@@ -98,8 +99,13 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
         )
     });
+    let personal = selection.personal().map(|(identity, location)| {
+        format!(
+            "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
+        )
+    });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(left_out).chain(others) {
+    for note in unread.chain(left_out).chain(others).chain(personal) {
         writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
     }
     Ok(())

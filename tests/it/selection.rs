@@ -291,6 +291,22 @@ fn a_personal_selection_applies_to_its_repository_and_worktrees_only() {
 }
 
 #[test]
+fn a_personal_plugin_from_another_marketplace_is_named_and_not_pinned() {
+    let profile = Profile::new();
+    let root = profile.repository("mine");
+    root.enable(&["rust@tjentic"]);
+    profile.commit(&root);
+    root.join(".git")
+        .join("tjentic")
+        .join("config.toml")
+        .put("plugins = [\"notes@journal\"]\n");
+
+    assert_eq!(profile.selected(&root), ["rust"]);
+    let (_, notes) = profile.printed(&root);
+    assert!(notes.contains("notes@journal"), "{notes}");
+}
+
+#[test]
 fn a_repository_with_only_a_personal_selection_needs_no_committed_file() {
     let profile = Profile::new();
     let root = profile.repository("employer");
@@ -349,7 +365,10 @@ fn another_marketplaces_plugin_is_refused_naming_it_and_the_file() {
 
     let refusal = profile.refusal(&root);
 
-    assert!(refusal.contains("\"rust@tjentic-rust\""), "{refusal}");
+    assert!(
+        refusal.contains("\"rust@tjentic-rust\" is from the replaced marketplace"),
+        "{refusal}"
+    );
     assert!(
         refusal.contains(&shown("tjentic", "config.toml")),
         "{refusal}"
@@ -718,7 +737,8 @@ fn a_refusal_names_an_unreadable_old_file_only_where_it_could_be_the_cause() {
         .put("plugins = [\"rust\"]\n");
     let refusal = profile.refusal(&old);
     assert!(
-        refusal.contains("names no marketplace") && !refusal.contains("could not read"),
+        refusal.contains("is not one plugin of one marketplace")
+            && !refusal.contains("could not read"),
         "{refusal}"
     );
 }

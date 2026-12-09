@@ -48,15 +48,16 @@ fn main() {
     if !args.iter().any(|arg| arg == "app-server") {
         return;
     }
-    // What each app-server was started with, for the tests that say what it must not inherit.
+    // The names of what each app-server was started with, for the tests that say what it must
+    // not inherit. The values stay out of the log, since the developer's own may be secrets.
     let mut environment = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(directory.join("app-server.env"))
         .expect("open the environment log");
     writeln!(environment, "--").expect("log the environment");
-    for (name, value) in env::vars() {
-        writeln!(environment, "{name}={value}").expect("log the environment");
+    for (name, _) in env::vars_os() {
+        writeln!(environment, "{}", name.to_string_lossy()).expect("log the environment");
     }
     let mut log = fs::OpenOptions::new()
         .create(true)

@@ -4,6 +4,7 @@
 
 use std::{
     fs::{self, File, TryLockError},
+    io::Write as _,
     process::{Command, Output, Stdio},
 };
 
@@ -134,11 +135,7 @@ fn codex_app_servers_keep_the_users_codex_settings_and_lose_only_the_session_mar
         .collect();
     assert!(!servers.is_empty(), "no app-server started");
     for server in servers {
-        let has = |name: &str| {
-            server
-                .lines()
-                .any(|line| line.starts_with(&format!("{name}=")))
-        };
+        let has = |name: &str| server.lines().any(|line| line == name);
         assert!(has("CODEX_SQLITE_HOME"), "{server}");
         assert!(has("CODEX_CA_CERTIFICATE"), "{server}");
         assert!(!has("CODEX_THREAD_ID"), "{server}");
@@ -292,7 +289,7 @@ fn copies(rig: &Rig) -> usize {
 #[test]
 fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds() {
     type Run = fn(&Rig) -> Output;
-    let commands: [(&str, Run); 3] = [
+    let commands: [(&str, Run); 5] = [
         ("ensure", |rig| tj(rig, &["ensure"])),
         ("selection", |rig| {
             tj(
@@ -314,6 +311,28 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
                 ],
             )
         }),
+        ("register", |rig| {
+            forge(rig, "https://github.com/paper/widget/pull/17");
+            register(rig, &Uuid::new_v4().to_string(), "Task")
+        }),
+        // It waits for a notice, so it is ended once the store has been reset.
+        ("watch", |rig| {
+            let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
+            scratch(&mut watch, rig.root.path());
+            let mut watch = watch
+                .args(["watch", "--host", "claude", "--once", "--thread"])
+                .arg(Uuid::new_v4().to_string())
+                .current_dir(&rig.project)
+                .env("HOME", rig.path("home"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            eventually("the watch never reset the store", || copies(rig) == 1);
+            watch.kill().unwrap();
+            watch.wait_with_output().unwrap()
+        }),
     ];
     for (name, run) in commands {
         let rig = Rig::new();
@@ -322,7 +341,11 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
 
         let output = run(&rig);
 
-        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert!(
+            !stderr(&output).contains("another TJ process"),
+            "{name}: {}",
+            stderr(&output)
+        );
         assert_eq!(copies(&rig), 1, "{name}: the store wasn't reset");
     }
 }
@@ -403,26 +426,43 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     );
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
 
-    // The recipient's launch holds the transfer's claim while it opens.
-    let claim = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(
-            state(rig.root.path())
-                .join("transfers")
-                .join(format!("{transfer}.lock")),
-        )
-        .unwrap();
-    claim.lock().unwrap();
+    // A launch holds the transfer's claim while its recipient opens, and says which process it is.
+    let claim = |holder: u32| {
+        fs::create_dir_all(state(rig.root.path()).join("transfers")).unwrap();
+        let claim = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(
+                state(rig.root.path())
+                    .join("transfers")
+                    .join(format!("{transfer}.lock")),
+            )
+            .unwrap();
+        claim.lock().unwrap();
+        claim.set_len(0).unwrap();
+        (&claim).write_all(holder.to_string().as_bytes()).unwrap();
+        claim
+    };
+    // Another session registering meanwhile isn't that launch's: nothing of it runs under the
+    // process that holds the claim.
+    let mut another = Command::new("sleep").arg("600").spawn().unwrap();
+    let held = claim(another.id());
+    let intruder = register(&rig, &Uuid::new_v4().to_string(), item);
+    another.kill().unwrap();
+    another.wait().unwrap();
+    drop(held);
+    assert!(!intruder.status.success());
+    assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+
+    // The launch's Codex runs under it, as `tj mcp` does.
+    let held = claim(std::process::id());
     let registered = register(&rig, &recipient, item);
+    drop(held);
 
     assert!(registered.status.success(), "{}", stderr(&registered));
     let status = rig.status(item);
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
-    // The sender's own client is the sender's: it takes nothing from the recipient's claim.
-    let other = register(&rig, &Uuid::new_v4().to_string(), item);
-    assert!(!other.status.success());
 }

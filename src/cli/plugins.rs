@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use easy_ext::ext;
 use tj::{
     domain::plugin::{
         Selection,
@@ -23,7 +24,7 @@ use tj::{
 };
 use url::Url;
 
-use super::{Service, runtime, tokio};
+use super::{Service, tokio};
 
 /// How often a wait for the plugins checks whether it was stopped.
 const STOP_POLL: Duration = Duration::from_millis(100);
@@ -73,7 +74,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
-    runtime::reach_running(state)?;
+    Service::at(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
@@ -89,7 +90,7 @@ pub(super) fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared> {
-    runtime::reach_running(state)?;
+    Service::at(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let connector = Service {
         state: state.to_path_buf(),
@@ -107,14 +108,17 @@ pub(super) fn prepare(
     tokio()?.block_on(async {
         tokio::select! {
             prepared = prepared => Ok(prepared?),
-            () = stopped(stop) => bail!("stopped before the plugins were held at their pins"),
+            () = stop.until_set() => bail!("stopped before the plugins were held at their pins"),
         }
     })
 }
 
-/// Waits until `stop` is set, for a `select!` that gives up on slow work then.
-pub(super) async fn stopped(stop: &AtomicBool) {
-    while !stop.load(Ordering::SeqCst) {
-        tokio::time::sleep(STOP_POLL).await;
+#[ext(AtomicBoolExt)]
+pub(super) impl AtomicBool {
+    /// Waits until this flag is set, for a `select!` that gives up on slow work then.
+    async fn until_set(&self) {
+        while !self.load(Ordering::SeqCst) {
+            tokio::time::sleep(STOP_POLL).await;
+        }
     }
 }

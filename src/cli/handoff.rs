@@ -2,9 +2,11 @@
 //! own, on the lane's model and effort; and `tj item status`, which shows what became of it.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
+    io::Write as _,
     ops::ControlFlow,
     path::Path,
     process::ExitCode,
@@ -16,6 +18,7 @@ use clap::Args;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tj::{
     config,
     domain::{
@@ -34,7 +37,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, runtime, update};
+use super::{Invocation, Service, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since Kitty starts a tab from its own environment.
@@ -121,13 +124,52 @@ impl RecipientClaim {
             .open(&path)
             .with_context(|| format!("cannot open {}", path.display()))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _lock: file })),
+            Ok(()) => {
+                // Who holds it, for the session that runs under this process to find.
+                file.set_len(0)
+                    .and_then(|()| (&file).write_all(std::process::id().to_string().as_bytes()))
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+                Ok(Some(Self { _lock: file }))
+            }
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => {
                 Err(anyhow::Error::new(error).context(format!("cannot lock {}", path.display())))
             }
         }
     }
+}
+
+impl RecipientClaim {
+    /// The process holding transfer `id`'s claim in the state folder `state`, as it recorded
+    /// itself: only a record, which says nothing of whether it still runs.
+    pub(super) fn holder(state: &Path, id: TypedUuid<Transfer>) -> Option<u32> {
+        std::fs::read_to_string(state.join("transfers").join(format!("{id}.lock")))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+/// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
+/// the `tj` that launched Codex.
+pub(super) fn runs_under(pid: u32) -> bool {
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut seen = HashSet::new();
+    let mut next = Some(Pid::from_u32(std::process::id()));
+    while let Some(process) = next {
+        if process.as_u32() == pid {
+            return true;
+        }
+        if !seen.insert(process) {
+            return false;
+        }
+        next = system.process(process).and_then(sysinfo::Process::parent);
+    }
+    false
 }
 
 impl Handoff {
@@ -154,7 +196,7 @@ impl Handoff {
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             let state = invocation.folders.state()?;
-            runtime::reach_running(state)?;
+            Service::at(state).reach_running();
             let mut store = Store::open(state)?;
             let handoff = store
                 .handoff(id)?
@@ -176,7 +218,7 @@ impl Handoff {
         {
             return Ok(code);
         }
-        runtime::reach_running(invocation.folders.state()?)?;
+        Service::at(invocation.folders.state()?).reach_running();
         let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
             Some(retry) => {
@@ -245,7 +287,7 @@ impl Handoff {
             })
         );
         eprintln!(
-            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread once its tab's Codex exits.",
+            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
             item.name()
         );
         Ok(ExitCode::SUCCESS)

@@ -55,7 +55,7 @@ use tj::{
 use super::handoff::RecipientClaim;
 use super::{
     Invocation, Service,
-    plugins::{self, GitHubApi},
+    plugins::{AtomicBoolExt as _, GitHubApi},
     selection, tokio, update,
 };
 
@@ -296,7 +296,7 @@ pub(super) fn open<D: Driver>(
                 Utc::now,
                 env!("CARGO_PKG_VERSION"),
             ) => Some(prepared),
-            () = plugins::stopped(endings.flag()) => None,
+            () = endings.flag().until_set() => None,
         }
     });
     let Some(prepared) = prepared else {
@@ -402,20 +402,7 @@ impl Opened {
         worktree: Option<PathBuf>,
         endings: &Endings,
     ) -> Result<ExitCode> {
-        let screen = match runtime.block_on(driver.start(start)) {
-            Ok(screen) => screen,
-            Err(error) => {
-                // A refusal to start, such as a command line the system can't take, leaves no
-                // launch to carry it, so it is recorded here for `tj report`.
-                let error = anyhow::Error::new(error);
-                let session = match start.conversation {
-                    Conversation::Resume(handle) => Some(handle),
-                    Conversation::New => None,
-                };
-                self.record_failure(runtime, D::CLIENT, session, &error);
-                return Err(error);
-            }
-        };
+        let screen = runtime.block_on(driver.start(start))?;
         let wrapper = Wrapper::running(std::process::id(), &Table)?
             .ok_or_else(|| anyhow!("cannot find tj's own process"))?;
         let placement = Placement {
@@ -489,29 +476,17 @@ impl Opened {
                 D::CLIENT.product()
             ));
             report(&error);
-            self.record_failure(runtime, D::CLIENT, None, &error);
-        }
-    }
-
-    /// Record `error`, which stopped a launch of `client`, as a report, and tell the
-    /// developer when that can't be recorded.
-    fn record_failure(
-        &self,
-        runtime: &tokio::runtime::Runtime,
-        client: Client,
-        session: Option<Handle>,
-        error: &anyhow::Error,
-    ) {
-        let failure = Failure {
-            at: Utc::now(),
-            session,
-            tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-            client_version: None,
-            command: format!("tj {}", client.as_str()),
-            output: format!("{error:#}"),
-        };
-        if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
-            report(&anyhow::Error::new(error).context("recording the failure"));
+            let failure = Failure {
+                at: Utc::now(),
+                session: None,
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: format!("tj {}", D::CLIENT.as_str()),
+                output: format!("{error:#}"),
+            };
+            if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
+                report(&anyhow::Error::new(error).context("recording the failure"));
+            }
         }
     }
 

@@ -334,6 +334,14 @@ struct Service {
 }
 
 impl Service {
+    /// The service of the state folder `state`.
+    fn at(state: &Path) -> Self {
+        Self {
+            state: state.to_path_buf(),
+            github: github::Client,
+        }
+    }
+
     fn observe(&self, db: &mut Store) -> Result<()> {
         for mut wait in db.waits()? {
             match self.github.read(wait.issue()) {
@@ -537,9 +545,10 @@ impl Service {
 
     /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
     /// its item while it runs, and its own wait on the item would be refused as another
-    /// owner's. When `owner` is a Codex session and the item `name` in `tree` has an offer
-    /// whose recipient is opening now, holding the offer's claim, `owner` is that recipient:
-    /// it takes the item here, as its launch does again once Codex exits.
+    /// owner's. When `owner` is a Codex session whose process runs under the launch holding the
+    /// claim of a waiting offer of the item `name` in `tree`, it is that recipient, and takes
+    /// the item here, as its launch does again once Codex exits. Another session's wait, and a
+    /// recipient named at the offer, change nothing.
     fn take_the_offer_opening(
         &self,
         db: &mut Store,
@@ -560,9 +569,9 @@ impl Service {
         let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
             return Ok(());
         };
-        // A recipient named at the offer is known from the start, and no claim means no
-        // recipient is opening, so this owner is neither.
-        if offer.requested().is_some() || RecipientClaim::take(&self.state, offer.id())?.is_some() {
+        let opening =
+            RecipientClaim::holder(&self.state, offer.id()).is_some_and(handoff::runs_under);
+        if offer.requested().is_some() || !opening {
             return Ok(());
         }
         db.accept_transfer(offer.id(), recipient).with_context(|| {
@@ -663,7 +672,11 @@ impl Service {
         // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
         // either way and says so.
         let reached = match command {
-            Workflow::Ensure | Workflow::Register { .. } | Workflow::Watch { .. } => self.ensure(),
+            Workflow::Ensure | Workflow::Watch { .. } => self.ensure(),
+            Workflow::Register { .. } => {
+                self.reach_running();
+                Ok(())
+            }
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
         let mut db = Store::open(&self.state)?;

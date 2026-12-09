@@ -26,6 +26,7 @@ use crate::{
     domain::{
         client::{Client, Family},
         plugin::replica::Place,
+        report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
     },
     folders::{NotUnicodeError, PathExt as _},
@@ -283,8 +284,27 @@ impl Port for Driver {
     /// TJ's tools, and the user's developer instructions joined with the launch's label and the
     /// conventions, read from an app-server loading the same plugins. A resume is refused while
     /// another process writes the thread.
-    fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
-        std::future::ready(self.screen(start))
+    async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
+        let screen = self.screen(start);
+        // A command line the system can't start is refused before any launch is recorded, so it
+        // is recorded here, for `tj report`.
+        if let Err(refused @ StartError::TooLong(_)) = &screen {
+            let failure = Failure {
+                at: Utc::now(),
+                session: match start.conversation {
+                    Conversation::Resume(handle) => Some(handle),
+                    Conversation::New => None,
+                },
+                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+                client_version: None,
+                command: "tj codex".to_owned(),
+                output: refused.to_string(),
+            };
+            // The refusal returned is what the user reads, so a report that can't be recorded
+            // changes nothing they see.
+            let _ = self.worker.record(&failure).await;
+        }
+        screen
     }
 
     /// The thread the last new launch started, found by its instructions among the threads

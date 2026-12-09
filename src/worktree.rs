@@ -117,8 +117,10 @@ impl DiscoverError {
         matches!(
             self,
             Self::Root(GitError::Rejected { message, .. })
-                if message.starts_with("fatal: not a git repository (")
-                    || message == "fatal: this operation must be run in a work tree"
+                if message.lines().any(|line| {
+                    line.starts_with("fatal: not a git repository (")
+                        || line == "fatal: this operation must be run in a work tree"
+                })
         )
     }
 }

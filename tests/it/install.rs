@@ -178,22 +178,27 @@ fn line(bin: &Path) -> String {
 
 #[test]
 fn a_new_terminal_finds_tj_whatever_the_installing_callers_path_held() {
-    let cases: [(&str, fn(&Machine) -> Vec<PathBuf>, bool); 3] = [
+    // What the caller's PATH holds, as a folder under the scratch machine, and whether the
+    // installation root is another than Cargo's.
+    let cases = [
         (
             "Cargo's bin folder is on it",
-            |m| vec![m.cargo_bin()],
+            Some("home/.cargo/bin"),
             false,
         ),
-        ("it lacks the folder", |_| Vec::new(), false),
+        ("it lacks the folder", None, false),
         (
             "the install root's bin folder is on it",
-            |m| vec![m.path("root/bin")],
+            Some("root/bin"),
             true,
         ),
     ];
-    for (case, caller, custom_root) in cases {
+    for (case, held, custom_root) in cases {
         let machine = Machine::new();
-        let folders = caller(&machine);
+        let folders: Vec<PathBuf> = held
+            .map(|folder| machine.path(folder))
+            .into_iter()
+            .collect();
         let held: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
         let root = machine.path("root");
         let bin = if custom_root {

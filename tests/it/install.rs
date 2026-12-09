@@ -8,6 +8,7 @@ use std::{
     process::{Command, Output},
 };
 
+use easy_ext::ext;
 use tempfile::TempDir;
 
 /// The system folders the script's own tools come from, and the only ones a run's `PATH` holds
@@ -47,7 +48,7 @@ impl Machine {
         }
         let cargo = machine.path("stand-in/cargo");
         fs::write(&cargo, STAND_IN_CARGO).unwrap();
-        make_executable(&cargo);
+        cargo.make_executable();
         fs::write(
             machine.path("checkout/Cargo.toml"),
             "[package]\nname = \"tj\"\n",
@@ -69,11 +70,21 @@ impl Machine {
                 "A checkout",
             ],
         ] {
-            let status = Command::new("git")
-                .args(arguments)
+            let mut git = Command::new("git");
+            git.args(arguments)
                 .current_dir(machine.path("checkout"))
-                .status()
-                .unwrap();
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            // What a hook sets, which would make this the developer's repository.
+            for variable in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+            ] {
+                git.env_remove(variable);
+            }
+            let status = git.status().unwrap();
             assert!(status.success(), "git {arguments:?}");
         }
         machine
@@ -136,64 +147,75 @@ impl Machine {
     }
 }
 
-fn make_executable(file: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+#[ext(PathExt)]
+impl Path {
+    /// Make this file one the owner may run.
+    fn make_executable(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(self, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
-fn succeeded(output: &Output) {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+#[ext(OutputExt)]
+impl Output {
+    /// Fail the test with what the command printed, unless it succeeded.
+    fn succeeded(&self) {
+        assert!(
+            self.status.success(),
+            "{}",
+            String::from_utf8_lossy(&self.stderr)
+        );
+    }
+}
+
+/// The profile line for the folder `bin`, as `install.sh` writes it.
+fn line(bin: &Path) -> String {
+    format!(
+        "case \":$PATH:\" in *\":{0}:\"*) ;; *) export PATH=\"{0}:$PATH\" ;; esac",
+        bin.display()
+    )
 }
 
 #[test]
-fn a_caller_whose_path_already_holds_cargos_bin_folder_still_gets_the_profile_line() {
-    let machine = Machine::new();
-    let bin = machine.cargo_bin();
+fn a_new_terminal_finds_tj_whatever_the_installing_callers_path_held() {
+    let cases: [(&str, fn(&Machine) -> Vec<PathBuf>, bool); 3] = [
+        (
+            "Cargo's bin folder is on it",
+            |m| vec![m.cargo_bin()],
+            false,
+        ),
+        ("it lacks the folder", |_| Vec::new(), false),
+        (
+            "the install root's bin folder is on it",
+            |m| vec![m.path("root/bin")],
+            true,
+        ),
+    ];
+    for (case, caller, custom_root) in cases {
+        let machine = Machine::new();
+        let folders = caller(&machine);
+        let held: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        let root = machine.path("root");
+        let bin = if custom_root {
+            root.join("bin")
+        } else {
+            machine.cargo_bin()
+        };
 
-    succeeded(&machine.install(&[&bin], None));
-
-    assert!(
         machine
-            .profile()
-            .lines()
-            .any(|line| line == format!("export PATH=\"{}:$PATH\"", bin.display())),
-        "{}",
-        machine.profile()
-    );
-    assert_eq!(
-        machine.new_terminal_finds_tj(),
-        bin.join("tj").to_str().unwrap()
-    );
-}
+            .install(&held, custom_root.then_some(root.as_path()))
+            .succeeded();
 
-#[test]
-fn a_caller_whose_path_lacks_cargos_bin_folder_gets_the_profile_line() {
-    let machine = Machine::new();
-
-    succeeded(&machine.install(&[], None));
-
-    assert_eq!(
-        machine.new_terminal_finds_tj(),
-        machine.cargo_bin().join("tj").to_str().unwrap()
-    );
-}
-
-#[test]
-fn a_caller_whose_path_holds_the_install_root_folder_still_gets_the_profile_line() {
-    let machine = Machine::new();
-    let root = machine.path("root");
-    let bin = root.join("bin");
-
-    succeeded(&machine.install(&[&bin], Some(&root)));
-
-    assert_eq!(
-        machine.new_terminal_finds_tj(),
-        bin.join("tj").to_str().unwrap()
-    );
+        assert!(
+            machine.profile().lines().any(|found| found == line(&bin)),
+            "{case}"
+        );
+        assert_eq!(
+            machine.new_terminal_finds_tj(),
+            bin.join("tj").to_str().unwrap(),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -201,14 +223,81 @@ fn installing_twice_writes_the_profile_line_once() {
     let machine = Machine::new();
     let bin = machine.cargo_bin();
 
-    succeeded(&machine.install(&[&bin], None));
-    succeeded(&machine.install(&[&bin], None));
+    machine.install(&[&bin], None).succeeded();
+    machine.install(&[&bin], None).succeeded();
 
-    let line = format!("export PATH=\"{}:$PATH\"", bin.display());
     let written = machine.profile();
     assert_eq!(
-        written.lines().filter(|found| *found == line).count(),
+        written.lines().filter(|found| *found == line(&bin)).count(),
         1,
         "{written}"
     );
+}
+
+#[test]
+fn a_profile_already_holding_what_an_earlier_install_wrote_is_left_alone() {
+    let machine = Machine::new();
+    let bin = machine.cargo_bin();
+    let earlier = format!("export PATH=\"{}:$PATH\"\n", bin.display());
+    fs::write(machine.home().join(".profile"), &earlier).unwrap();
+
+    machine.install(&[&bin], None).succeeded();
+
+    assert_eq!(machine.profile(), earlier);
+}
+
+#[test]
+fn a_shell_that_already_holds_the_folder_keeps_its_order() {
+    let machine = Machine::new();
+    let bin = machine.cargo_bin();
+    machine.install(&[], None).succeeded();
+
+    // Another folder ahead of Cargo's, as a toolchain shim's environment puts it.
+    let output = Command::new("bash")
+        .args(["-c", ". \"$HOME/.profile\"; printf %s \"$PATH\""])
+        .env_clear()
+        .env("HOME", machine.home())
+        .env("PATH", format!("/shim:{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("/shim:{}:/usr/bin:/bin", bin.display())
+    );
+}
+
+#[test]
+fn a_tj_ahead_of_the_install_on_the_callers_path_fails_the_install() {
+    let machine = Machine::new();
+    let stale = machine.path("stale");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("tj"), "#!/bin/sh\n").unwrap();
+    stale.join("tj").make_executable();
+
+    let output = machine.install(&[&stale, &machine.cargo_bin()], None);
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("comes before"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_profile_that_cannot_be_written_is_reported_and_the_install_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let machine = Machine::new();
+    let profile = machine.home().join(".profile");
+    fs::write(&profile, "").unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let output = machine.install(&[&machine.cargo_bin()], None);
+
+    output.succeeded();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("can't write"), "{said}");
+    assert!(said.contains(&line(&machine.cargo_bin())), "{said}");
 }

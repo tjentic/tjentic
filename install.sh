@@ -122,27 +122,23 @@ if [ -z "$folder$commit" ]; then
 fi
 [ "${built##* }" = "$expected" ] || fail "$tj --version printed '$built', not the commit it was built from, $expected"
 
-# Cargo's bin folder on PATH for new shells too.
+# Cargo's bin folder on PATH for new shells too. A new login shell reads the profiles, not this
+# script's PATH, which a caller may have set up itself, so the line goes in whatever this PATH holds.
 bin=$root/bin
-case :$shell_path: in
-    *":$bin:"*) ;;
-    *)
-        shell_path=$bin:$shell_path
-        line="export PATH=\"$bin:\$PATH\""
-        # As rustup does: ~/.profile, the bash files that exist, since a login bash with
-        # ~/.bash_profile skips ~/.profile, and zsh's ~/.zshenv wherever zsh is installed, since
-        # zsh never reads ~/.profile.
-        zshenv=${ZDOTDIR:-$HOME}/.zshenv
-        for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$zshenv"; do
-            case $profile in
-                "$HOME/.profile") ;;
-                "$zshenv") [ -f "$profile" ] || command -v zsh >/dev/null || continue ;;
-                *) [ -f "$profile" ] || continue ;;
-            esac
-            grep -qxF "$line" "$profile" 2>/dev/null || printf '\n# Added by tjentic install.sh\n%s\n' "$line" >>"$profile"
-        done
-        ;;
-esac
+shell_path=$bin:$shell_path
+line="export PATH=\"$bin:\$PATH\""
+# As rustup does: ~/.profile, the bash files that exist, since a login bash with
+# ~/.bash_profile skips ~/.profile, and zsh's ~/.zshenv wherever zsh is installed, since
+# zsh never reads ~/.profile.
+zshenv=${ZDOTDIR:-$HOME}/.zshenv
+for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$zshenv"; do
+    case $profile in
+        "$HOME/.profile") ;;
+        "$zshenv") [ -f "$profile" ] || command -v zsh >/dev/null || continue ;;
+        *) [ -f "$profile" ] || continue ;;
+    esac
+    grep -qxF "$line" "$profile" 2>/dev/null || printf '\n# Added by tjentic install.sh\n%s\n' "$line" >>"$profile"
+done
 
 # The Python tj, which uv installed, goes once the new one runs.
 if command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^tjentic '; then

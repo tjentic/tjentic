@@ -23,7 +23,7 @@ use tj::{
 };
 use url::Url;
 
-use super::{Service, tokio};
+use super::{Service, runtime, tokio};
 
 /// How often a wait for the plugins checks whether it was stopped.
 const STOP_POLL: Duration = Duration::from_millis(100);
@@ -73,6 +73,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
+    runtime::reach_running(state)?;
     let worker = Worker::spawn(Store::open(state)?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
@@ -88,6 +89,7 @@ pub(super) fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared> {
+    runtime::reach_running(state)?;
     let worker = Worker::spawn(Store::open(state)?)?;
     let connector = Service {
         state: state.to_path_buf(),
@@ -103,14 +105,16 @@ pub(super) fn prepare(
     };
     let prepared = service::prepare(selection, &Place::Own, ports, chrono::Utc::now, BUILD);
     tokio()?.block_on(async {
-        let stopped = async {
-            while !stop.load(Ordering::SeqCst) {
-                tokio::time::sleep(STOP_POLL).await;
-            }
-        };
         tokio::select! {
             prepared = prepared => Ok(prepared?),
-            () = stopped => bail!("stopped before the plugins were held at their pins"),
+            () = stopped(stop) => bail!("stopped before the plugins were held at their pins"),
         }
     })
+}
+
+/// Waits until `stop` is set, for a `select!` that gives up on slow work then.
+pub(super) async fn stopped(stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(STOP_POLL).await;
+    }
 }

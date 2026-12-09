@@ -34,7 +34,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, update};
+use super::{Invocation, runtime, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since Kitty starts a tab from its own environment.
@@ -139,9 +139,22 @@ impl Handoff {
                 "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
             );
         }
+        if let Some(task) = &self.item {
+            if task.trim().is_empty() {
+                bail!("the task or item's name can't be blank");
+            }
+            if self
+                .next
+                .as_deref()
+                .is_some_and(|next| next.trim().is_empty())
+            {
+                bail!("--next needs the recipient's next action, not a blank one");
+            }
+        }
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             let state = invocation.folders.state()?;
+            runtime::reach_running(state)?;
             let mut store = Store::open(state)?;
             let handoff = store
                 .handoff(id)?
@@ -163,6 +176,7 @@ impl Handoff {
         {
             return Ok(code);
         }
+        runtime::reach_running(invocation.folders.state()?)?;
         let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
             Some(retry) => {

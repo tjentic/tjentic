@@ -108,6 +108,21 @@ pub enum DiscoverError {
     Path(#[from] PathError),
 }
 
+impl DiscoverError {
+    /// Whether Git answered that the folder is in no worktree, as Git says it in English
+    /// ([`Answer::prepare`] asks it to), because it holds none or is in a bare repository. Any
+    /// other failure, such as corrupt metadata or a folder Git won't open, says nothing of where
+    /// the folder is.
+    fn is_outside_git(&self) -> bool {
+        matches!(
+            self,
+            Self::Root(GitError::Rejected { message, .. })
+                if message.starts_with("fatal: not a git repository (")
+                    || message == "fatal: this operation must be run in a work tree"
+        )
+    }
+}
+
 /// A checked-out revision could not be compared with a pull request.
 #[derive(Debug, Error)]
 pub enum HeadError {
@@ -245,11 +260,13 @@ impl Answer {
         Ok(Self { command, output })
     }
 
-    /// `git` with `arguments`, without [`REPOSITORY_VARIABLES`].
+    /// `git` with `arguments`, without [`REPOSITORY_VARIABLES`], and with its messages in
+    /// English, which [`DiscoverError::is_outside_git`] reads.
     fn prepare(mut git: Command, arguments: &[&str]) -> Command {
         for variable in REPOSITORY_VARIABLES {
             git.env_remove(variable);
         }
+        git.env("LC_ALL", "C");
         git.args(arguments);
         git
     }
@@ -307,6 +324,17 @@ impl Worktree {
     /// Resolve the same binding from the root or any subdirectory of a linked checkout.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
         Self::find(directory, None)
+    }
+
+    /// The worktree of `directory`, or `None` when it is in no worktree. Any other failure to
+    /// tell, such as corrupt metadata, is an error: the folder may be in a repository whose
+    /// rules would then be skipped.
+    pub fn discover_if_in_git(directory: &Path) -> Result<Option<Self>, DiscoverError> {
+        match Self::discover(directory) {
+            Ok(worktree) => Ok(Some(worktree)),
+            Err(error) if error.is_outside_git() => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// As [`Self::discover`], with each query, these and later ones, in Git's own process
@@ -607,6 +635,19 @@ pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+];
+
+/// The variables a hook or alias sets to point Git at another repository, index or work tree: the
+/// part of [`REPOSITORY_VARIABLES`] taken from a client's environment. The rest adjust what Git
+/// reads, and a person may set them for a session.
+pub const LOCATION_VARIABLES: [&str; 7] = [
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
 ];
 
 /// The change's binary files could not be written out for the reviewer.
@@ -1209,6 +1250,15 @@ impl [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_location_variable_is_a_repository_variable() {
+        assert!(
+            LOCATION_VARIABLES
+                .iter()
+                .all(|name| REPOSITORY_VARIABLES.contains(name))
+        );
+    }
 
     #[test]
     fn a_rendering_escapes_control_bytes_counts_their_runs_and_breaks_long_lines() {

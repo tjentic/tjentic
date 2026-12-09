@@ -49,11 +49,15 @@ use tj::{
     project::selection::Checkout,
     revisions::Tree,
     sqlite::{Store, waits::Claim, worker::Worker},
-    worktree::Worktree,
+    worktree::{LOCATION_VARIABLES, Worktree},
 };
 
 use super::handoff::RecipientClaim;
-use super::{Invocation, Service, plugins::GitHubApi, selection, tokio, update};
+use super::{
+    Invocation, Service,
+    plugins::{self, GitHubApi},
+    selection, tokio, update,
+};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -192,13 +196,14 @@ impl Opening {
     }
 }
 
-/// Open `opening` in the client of the driver `make` builds on the launch's store, from the
+/// Open `opening` in the client of the driver `make` builds on the launch's store and the flag
+/// that says this process was asked to end, from the
 /// command `command` (`tj <command>`): make sure this build is current, reach the runtime,
 /// hold the selected plugins at their pins, record the launch, and run the client's own screen
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
 pub(super) fn open<D: Driver>(
-    make: impl FnOnce(Arc<Worker>) -> Result<D>,
+    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D>,
     opening: Opening,
     command: &str,
     invocation: &Invocation,
@@ -247,8 +252,15 @@ pub(super) fn open<D: Driver>(
             opening.folder.display()
         );
     }
-    let mut driver = make(Arc::clone(&worker))?;
-    let worktree = Worktree::discover(&opening.folder).ok();
+    // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
+    // metadata, may hold a repository's rules the session would skip.
+    let worktree = Worktree::discover_if_in_git(&opening.folder).with_context(|| {
+        format!(
+            "cannot identify the Git worktree of {}",
+            opening.folder.display()
+        )
+    })?;
+    let mut driver = make(Arc::clone(&worker), endings.shared_flag())?;
     let admitted = runtime.block_on(driver.admits(&opening.folder))?;
     // Asked to end while starting: nothing has started that needs ending.
     if endings.asked() {
@@ -268,18 +280,28 @@ pub(super) fn open<D: Driver>(
     let upstream = api.upstream(endings.flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
-    let prepared: Result<Prepared, _> = runtime.block_on(prepare(
-        selection,
-        &driver.place(),
-        Ports {
-            pins: &pins,
-            revisions: &copies,
-            reports: &*worker,
-        },
-        Utc::now,
-        env!("CARGO_PKG_VERSION"),
-    ));
-    // A download stops when this process is asked to end, which is no failure.
+    // Raced against the ending, so a slow download, which may take minutes, stops at once when
+    // this process is asked to end, which is no failure.
+    let place = driver.place();
+    let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
+        tokio::select! {
+            prepared = prepare(
+                selection,
+                &place,
+                Ports {
+                    pins: &pins,
+                    revisions: &copies,
+                    reports: &*worker,
+                },
+                Utc::now,
+                env!("CARGO_PKG_VERSION"),
+            ) => Some(prepared),
+            () = plugins::stopped(endings.flag()) => None,
+        }
+    });
+    let Some(prepared) = prepared else {
+        return Ok(ExitCode::from(ENDED));
+    };
     if endings.asked() {
         return Ok(ExitCode::from(ENDED));
     }
@@ -380,7 +402,20 @@ impl Opened {
         worktree: Option<PathBuf>,
         endings: &Endings,
     ) -> Result<ExitCode> {
-        let screen = runtime.block_on(driver.start(start))?;
+        let screen = match runtime.block_on(driver.start(start)) {
+            Ok(screen) => screen,
+            Err(error) => {
+                // A refusal to start, such as a command line the system can't take, leaves no
+                // launch to carry it, so it is recorded here for `tj report`.
+                let error = anyhow::Error::new(error);
+                let session = match start.conversation {
+                    Conversation::Resume(handle) => Some(handle),
+                    Conversation::New => None,
+                };
+                self.record_failure(runtime, D::CLIENT, session, &error);
+                return Err(error);
+            }
+        };
         let wrapper = Wrapper::running(std::process::id(), &Table)?
             .ok_or_else(|| anyhow!("cannot find tj's own process"))?;
         let placement = Placement {
@@ -454,17 +489,29 @@ impl Opened {
                 D::CLIENT.product()
             ));
             report(&error);
-            let failure = Failure {
-                at: Utc::now(),
-                session: None,
-                tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-                client_version: None,
-                command: format!("tj {}", D::CLIENT.as_str()),
-                output: format!("{error:#}"),
-            };
-            if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
-                report(&anyhow::Error::new(error).context("recording the failure"));
-            }
+            self.record_failure(runtime, D::CLIENT, None, &error);
+        }
+    }
+
+    /// Record `error`, which stopped a launch of `client`, as a report, and tell the
+    /// developer when that can't be recorded.
+    fn record_failure(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        client: Client,
+        session: Option<Handle>,
+        error: &anyhow::Error,
+    ) {
+        let failure = Failure {
+            at: Utc::now(),
+            session,
+            tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+            client_version: None,
+            command: format!("tj {}", client.as_str()),
+            output: format!("{error:#}"),
+        };
+        if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
+            report(&anyhow::Error::new(error).context("recording the failure"));
         }
     }
 
@@ -532,9 +579,11 @@ impl Opened {
     ) -> Result<ExitCode> {
         let mut command = Command::new(&screen.program);
         command.args(&screen.arguments).current_dir(folder);
-        // No parent session's markers: the client marks its own session.
-        for marker in Caller::MARKERS {
-            command.env_remove(marker);
+        // No parent session's markers: the client marks its own session. Nor Git's location
+        // variables, which a hook or alias that started `tj` exports: the client's own Git
+        // commands would act on that repository, not the folder's.
+        for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
+            command.env_remove(name);
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
         // The last moment an ending stops the client before it starts; held notices then stay

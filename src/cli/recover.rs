@@ -161,7 +161,8 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
 }
 
 /// The saved conversation `id`, of `client` when one is given: its handle and the folder it was
-/// recorded in. Refused when the folder is gone, or while a Claude Code process has it open.
+/// recorded in. Refused when the folder is gone, or while a Claude Code process or a plain Codex
+/// terminal has it open.
 pub(super) fn saved(
     id: Uuid,
     client: Option<Client>,
@@ -201,6 +202,13 @@ pub(super) fn saved(
         && let Some(pid) = claude.running(id, &Table)?
     {
         bail!("cannot open session {id}: Claude Code process {pid} has it open");
+    }
+    // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
+    // process table.
+    if handle.client() == Client::Codex
+        && let Some(pid) = Table.codex_holding(id)?
+    {
+        bail!("cannot open session {id}: Codex process {pid} has it open");
     }
     Ok((handle, folder))
 }

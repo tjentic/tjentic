@@ -1,0 +1,193 @@
+//! Integration tests of `tj` against native subprocesses and real `SQLite` databases.
+
+#[cfg(test)]
+mod azure;
+#[cfg(all(test, unix))]
+mod claude;
+mod codex;
+#[cfg(test)]
+mod commands;
+#[cfg(test)]
+mod conventions;
+#[cfg(test)]
+mod dispatch;
+#[cfg(test)]
+mod github;
+#[cfg(all(test, unix))]
+mod install;
+#[cfg(test)]
+mod items;
+#[cfg(test)]
+mod lanes;
+#[cfg(all(test, unix))]
+mod launch;
+#[cfg(test)]
+mod local_github;
+#[cfg(test)]
+mod mcp;
+#[cfg(test)]
+mod messages;
+#[cfg(test)]
+mod native;
+#[cfg(test)]
+mod plugins;
+#[cfg(test)]
+mod processes;
+#[cfg(test)]
+mod python;
+#[cfg(test)]
+mod reports;
+#[cfg(test)]
+mod review;
+#[cfg(test)]
+mod rulesets;
+#[cfg(test)]
+mod runtime;
+#[cfg(test)]
+mod selection;
+#[cfg(test)]
+mod sessions;
+#[cfg(test)]
+mod store;
+#[cfg(test)]
+mod update;
+#[cfg(test)]
+mod waits;
+#[cfg(test)]
+mod write_outcomes;
+
+use diesel::{Connection, sqlite::SqliteConnection};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tj::domain::session::Caller;
+use url::Url;
+
+/// Ends, when a test ends however it ends, every runtime it started under `root`: they are
+/// detached, so nothing else would. A runtime runs as `tj runtime` in its state folder, so it is
+/// found by its folder as well as by a command line naming `root`.
+struct Reaper<'a>(&'a Path);
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        let Ok(mut system) = System::new() else {
+            return;
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always),
+        );
+        let root = self.0.to_string_lossy();
+        let own = sysinfo::get_current_pid().ok();
+        for (pid, process) in system.processes() {
+            let under = process
+                .cwd()
+                .is_some_and(|folder| folder.starts_with(self.0));
+            let naming = process
+                .cmd()
+                .iter()
+                .any(|argument| argument.to_string_lossy().contains(&*root));
+            if Some(*pid) != own && (under || naming) {
+                process.kill();
+            }
+        }
+    }
+}
+
+const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
+const NEXT: &str = "019a0000-0000-7000-8000-000000000002";
+const ISSUE: &str = "https://github.com/paper/widget/issues/7";
+const PR: &str = "https://github.com/paper/widget/pull/17";
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
+fn tj(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, root);
+    command
+}
+
+/// Point TJ's folders and both clients' profiles at folders under `root`, and remove every
+/// client's markers, so `command` runs as from a plain shell and never touches the developer's
+/// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
+/// `root/claude` and Codex's `root/codex`.
+fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
+    for marker in Caller::MARKERS {
+        command.env_remove(marker);
+    }
+    command
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("LOCALAPPDATA", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("CODEX_HOME", root.join("codex"))
+}
+
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+/// its other folders under that.
+fn tj_at(state: &Path) -> Command {
+    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    let mut command = tj(state);
+    command
+        .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
+        .env("LOCALAPPDATA", state.parent().expect("a parent folder"));
+    command
+}
+
+/// TJ's state folder under a scratch `root`.
+fn state(root: &Path) -> PathBuf {
+    root.join("state").join("tjentic")
+}
+
+/// TJ's settings folder under a scratch `root`.
+fn settings(root: &Path) -> PathBuf {
+    root.join("config").join("tjentic")
+}
+
+/// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
+fn cache(root: &Path) -> PathBuf {
+    if cfg!(windows) {
+        state(root).join("cache")
+    } else {
+        root.join("cache").join("tjentic")
+    }
+}
+
+/// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
+fn tokio() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start tokio")
+}
+
+fn sql(path: &Path) -> SqliteConnection {
+    open(&path.join("store.sqlite3"))
+}
+
+/// Open a fixture database file, creating it when absent, and wait up to five seconds for another
+/// connection's lock.
+fn open(file: &Path) -> SqliteConnection {
+    connect(file.to_str().expect("a Unicode fixture path"))
+}
+
+/// Open an existing database file only to read it.
+fn read_only(file: &Path) -> SqliteConnection {
+    let url = Url::from_file_path(file).expect("an absolute fixture path");
+    connect(&format!("{url}?mode=ro"))
+}
+
+fn connect(name: &str) -> SqliteConnection {
+    let mut db = SqliteConnection::establish(name).expect("open the fixture database");
+    db.set_busy_timeout(Duration::from_secs(5));
+    db
+}

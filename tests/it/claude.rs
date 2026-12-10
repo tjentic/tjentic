@@ -1,0 +1,895 @@
+//! `tj claude` through its launcher, with a stand-in `claude` that records how it was started,
+//! a local GitHub serving the marketplace and the plugins' tarballs, and a real store.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Output, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+use tj::{domain::session::Handle, sqlite::Store};
+use uuid::Uuid;
+
+use super::{Reaper, local_github::GitHub, scratch, state};
+
+pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
+pub(super) const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// What the stand-in exits with, so the case sees `tj claude` pass it on.
+pub(super) const EXIT: i32 = 7;
+
+/// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
+/// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
+/// and TJ's instructions to `instructions`, all in the folder named by its own location's
+/// parent. A new conversation it records in Claude's history, as Claude does, unless
+/// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
+/// its process ID to `pid` instead and runs until it is ended.
+const STAND_IN: &str = r#"#!/bin/sh
+out="$(dirname "$0")/.."
+printf '%s\n' "$PWD" > "$out/cwd"
+printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
+env | grep '^GIT_' | sort > "$out/git-env" || true
+: > "$out/args"
+next=
+session=
+for argument in "$@"; do
+    printf '%s\n' "$argument" >> "$out/args"
+    if [ "$next" = instructions ]; then cp "$argument" "$out/instructions"; fi
+    if [ "$next" = session ]; then session="$argument"; fi
+    next=
+    if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+    if [ "$argument" = --session-id ]; then next=session; fi
+done
+if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/stand-in"
+    printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
+        "$session" "$PWD" > "$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl"
+fi
+if [ -n "$STAND_IN_WAIT" ]; then
+    printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
+    exec sleep 600
+fi
+exit 7
+"#;
+
+/// A scratch user with the stand-in first on `PATH`, a local GitHub and a project that selects
+/// `rust`.
+pub(super) struct Rig {
+    pub(super) root: TempDir,
+    pub(super) github: GitHub,
+    pub(super) project: PathBuf,
+}
+
+impl Rig {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stand_in = bin.join("claude");
+        fs::write(&stand_in, STAND_IN).unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        // No `gh` login: the launcher asks GitHub without a token.
+        let gh = bin.join("gh");
+        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let github = GitHub::start();
+        github.marketplace(
+            MARKETPLACE,
+            &[("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)],
+        );
+        for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
+            github.publish(
+                plugin,
+                pin,
+                &[(
+                    "skills/conventions/rules/SKILL.md",
+                    &format!("---\nname: rules\n---\n{plugin}'s rule at {pin}.\n"),
+                )],
+                &[],
+            );
+        }
+        let project = root.path().join("project");
+        let settings = r#"{"enabledPlugins": {"rust@tjentic": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
+        let codex = "[plugins.\"rust@tjentic\"]\nenabled = true\n";
+        for (path, text) in [
+            (".claude/settings.json", settings),
+            (".codex/config.toml", codex),
+        ] {
+            let file = project.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        git(&project, &["init", "--quiet"]);
+        git(&project, &["add", "."]);
+        git(&project, &["commit", "--quiet", "-m", "Select rust"]);
+        Self {
+            root,
+            github,
+            project,
+        }
+    }
+
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// `tj claude` in `folder`, from a plain shell, or from inside the Claude session `inside`.
+    pub(super) fn claude(&self, folder: &Path, inside: Option<&str>) -> Output {
+        self.command(folder, inside).output().unwrap()
+    }
+
+    /// The command [`Self::claude`] runs.
+    pub(super) fn command(&self, folder: &Path, inside: Option<&str>) -> Command {
+        self.launcher("claude", folder, inside)
+    }
+
+    /// `tj codex` in `folder`, from a plain shell, as [`Self::with_codex`] sets up.
+    pub(super) fn codex_command(&self, folder: &Path) -> Command {
+        self.launcher("codex", folder, None)
+    }
+
+    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
+    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        let path = std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        command
+            .args([client, "--github-api", self.github.api().as_str()])
+            .current_dir(folder)
+            .env("PATH", path)
+            .env("HOME", self.path("home"))
+            .stdin(Stdio::null());
+        if let Some(session) = inside {
+            command
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CODE_SESSION_ID", session);
+        }
+        command
+    }
+
+    /// Put a stand-in `codex` among the executables: an app-server double that answers what a
+    /// launch asks and logs the environment it started with to `app-server.env`.
+    pub(super) fn with_codex(&self) {
+        fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
+    }
+
+    pub(super) fn arguments(&self) -> Vec<String> {
+        fs::read_to_string(self.path("args"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Rig {
+    /// Have the clone's personal layer select `notes@journal`, and Claude's record hold the
+    /// installs `records` of it, written beside a tree whose one convention is `pace`.
+    fn personal_notes(&self, records: &[Value]) {
+        self.personal("notes@journal", records);
+    }
+
+    /// As [`Self::personal_notes`], for the plugin `identity`.
+    fn personal(&self, identity: &str, records: &[Value]) {
+        let layer = self.project.join(".git").join("tjentic");
+        fs::create_dir_all(&layer).unwrap();
+        fs::write(
+            layer.join("config.toml"),
+            format!("plugins = [\"{identity}\"]\n"),
+        )
+        .unwrap();
+        let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        // As a checkout on Windows may hold it.
+        fs::write(&skill, "---\r\nname: pace\r\n---\r\nnotes' rule.\r\n").unwrap();
+        let record = self.path("claude/plugins/installed_plugins.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let installs = serde_json::json!({"version": 2, "plugins": {identity: records}});
+        fs::write(record, installs.to_string()).unwrap();
+    }
+}
+
+pub(super) fn git(folder: &Path, arguments: &[&str]) {
+    fs::create_dir_all(folder).unwrap();
+    let status = Command::new("git")
+        .args(["-c", "user.name=TJ", "-c", "user.email=tj@example.com"])
+        .args(arguments)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {arguments:?}");
+}
+
+/// The value after the first `flag` in `arguments`.
+pub(super) fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
+    let at = arguments
+        .iter()
+        .position(|argument| argument == flag)
+        .unwrap_or_else(|| panic!("no {flag} in {arguments:#?}"));
+    &arguments[at + 1]
+}
+
+#[test]
+fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let folder = rig.project.join("src");
+    fs::create_dir_all(&folder).unwrap();
+
+    let output = rig.claude(&folder, None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&folder).unwrap()
+    );
+    let arguments = rig.arguments();
+    let session: Uuid = after(&arguments, "--session-id").parse().unwrap();
+    assert_eq!(after(&arguments, "--system-prompt-snapshot"), "off");
+    let folders: Vec<&String> = arguments
+        .iter()
+        .zip(arguments.iter().skip(1))
+        .filter(|(flag, _)| *flag == "--plugin-dir")
+        .map(|(_, folder)| folder)
+        .collect();
+    let revisions = state(rig.root.path()).join("revisions");
+    for plugin in ["design", "personal", "rust"] {
+        assert!(
+            folders
+                .iter()
+                .any(|folder| Path::new(folder).starts_with(revisions.join(plugin))),
+            "{plugin} isn't loaded from TJ's copy: {folders:#?}"
+        );
+    }
+    // The monitor plugin, which runs this build's `tj watch`.
+    let monitor = folders.last().unwrap();
+    let monitors =
+        fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
+    assert!(monitors.contains(" watch"), "{monitors}");
+    let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+    for identity in [
+        "design@tjentic",
+        "personal@tjentic",
+        "rust@tjentic",
+        "old@tjentic-rust",
+    ] {
+        assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
+    }
+    assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
+    let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
+    assert_eq!(
+        tools["mcpServers"]["tj"]["args"],
+        serde_json::json!(["mcp"])
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
+        assert_eq!(
+            instructions
+                .matches(&format!("{plugin}'s rule at {pin}."))
+                .count(),
+            1,
+            "{instructions}"
+        );
+    }
+    assert!(instructions.contains("tj handoff"));
+    // The launch was recorded and ended, with the session it started.
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let recorded = store
+        .session(Handle::new(tj::domain::client::Client::Claude, session))
+        .unwrap()
+        .expect("the session is recorded");
+    assert!(matches!(
+        recorded.state(),
+        tj::domain::session::State::Ended { .. }
+    ));
+    assert_eq!(store.groups().unwrap(), []);
+    // The launch's own folder went with it.
+    assert_eq!(
+        fs::read_dir(state(rig.root.path()).join("launches"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_session_inside_another_gets_none_of_its_markers() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let parent = Uuid::new_v4().to_string();
+
+    let output = rig.claude(&rig.project, Some(&parent));
+
+    assert_eq!(output.status.code(), Some(EXIT), "{output:?}");
+    assert_eq!(fs::read_to_string(rig.path("markers")).unwrap(), "||\n");
+    assert_ne!(after(&rig.arguments(), "--session-id"), parent);
+}
+
+#[test]
+fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.unpublish("rust", RUST);
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(output.status.code(), Some(1));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("rust") && errors.contains(RUST), "{errors}");
+    assert!(!rig.path("args").exists(), "Claude started anyway");
+}
+
+/// The test fixture `tests/it/fixtures/<name>.rs`, compiled once for the whole run, since every
+/// compile is a load the tests that time a runtime's start feel.
+pub(super) fn compiled(name: &'static str) -> PathBuf {
+    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
+    let mut built = BUILT.lock().unwrap();
+    built
+        .entry(name)
+        .or_insert_with(|| {
+            let output = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("fixture-{name}{}", std::env::consts::EXE_SUFFIX));
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/it/fixtures")
+                .join(format!("{name}.rs"));
+            let status = Command::new("rustc")
+                .args(["--edition", "2024"])
+                .arg(source)
+                .arg("-o")
+                .arg(&output)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            output
+        })
+        .clone()
+}
+
+/// Waits up to a minute for `done`, failing with `what` if it never holds.
+pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether the process `pid` still exists.
+fn exists(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn a_killed_launch_s_client_holds_and_group_go_with_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let mut command = rig.command(&rig.project, None);
+    command
+        .env("STAND_IN_WAIT", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut launch = command.spawn().unwrap();
+    eventually("the stand-in never started", || rig.path("pid").exists());
+    let client = fs::read_to_string(rig.path("pid"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    assert!(
+        !store.holds().unwrap().is_empty(),
+        "the launch holds no copies"
+    );
+    assert_eq!(store.groups().unwrap().len(), 1);
+
+    launch.kill().unwrap();
+    launch.wait().unwrap();
+
+    eventually("the runtime never ended the client", || !exists(&client));
+    eventually("the client's group is still recorded", || {
+        store.groups().unwrap().is_empty()
+    });
+    eventually("the killed launch still holds copies", || {
+        store.holds().unwrap().is_empty()
+    });
+}
+
+/// A stand-in `kitten` that writes its arguments to `kitten-args` beside its folder and answers
+/// with a new window's number, as Kitty's remote control does.
+const KITTEN: &str = r#"#!/bin/sh
+out="$(dirname "$0")/.."
+: > "$out/kitten-args"
+for argument in "$@"; do printf '%s\n' "$argument" >> "$out/kitten-args"; done
+echo 42
+"#;
+
+impl Rig {
+    /// `tj handoff` with `arguments` in the project, from inside the Claude session `sender`,
+    /// in a Kitty window with the stand-in `kitten`.
+    pub(super) fn handoff(&self, sender: &str, arguments: &[&str]) -> Output {
+        self.handoff_as(
+            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", sender)],
+            arguments,
+        )
+    }
+
+    /// As [`Self::handoff`], from the session `markers` name.
+    pub(super) fn handoff_as(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        let kitten = self.path("bin/kitten");
+        fs::write(&kitten, KITTEN).unwrap();
+        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        command
+            .arg("handoff")
+            .args(arguments)
+            .current_dir(&self.project)
+            .env("PATH", path)
+            .env("HOME", self.path("home"))
+            .envs(markers.iter().copied())
+            .env("KITTY_LISTEN_ON", "unix:/kitty")
+            .env("KITTY_WINDOW_ID", "3")
+            .stdin(Stdio::null());
+        command.output().unwrap()
+    }
+
+    /// `tj item status ITEM --json` in the project.
+    pub(super) fn status(&self, item: &str) -> Value {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        let output = command
+            .args(["item", "status", item, "--json"])
+            .current_dir(&self.project)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_handoff_opens_claude_as_the_recipient_which_takes_the_item_on_its_lane() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+
+    let offered = rig.handoff(
+        &sender,
+        &[
+            "Review the parser change",
+            "--title",
+            "Parser review",
+            "--lane",
+            "L4",
+            "--reason",
+            "Ordinary review of an agreed change",
+        ],
+    );
+
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    let tab: Vec<String> = fs::read_to_string(rig.path("kitten-args"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(after(&tab, "--tab-title"), "Parser review");
+    assert_eq!(after(&tab, "--match"), "window_id:3");
+    let opened = tab
+        .iter()
+        .position(|argument| argument == "--hold")
+        .unwrap();
+    assert_eq!(
+        &tab[opened + 2..],
+        ["claude", "--handoff", transfer.as_str()]
+    );
+    let status = rig.status("Review the parser change");
+    assert_eq!(
+        status["owner"],
+        Value::Null,
+        "a new task is no one's until taken"
+    );
+    assert_eq!(status["transfers"][0]["state"], "offered");
+    assert_eq!(status["transfers"][0]["lane"], "L4");
+    assert_eq!(status["transfers"][0]["model"], "sonnet");
+    assert_eq!(status["transfers"][0]["effort"], "high");
+
+    // The tab runs this, from the sender's environment.
+    let mut recipient = rig.command(&rig.path("home"), None);
+    recipient.args(["--handoff", &transfer]);
+    fs::create_dir_all(rig.path("home")).unwrap();
+    let ran = recipient.output().unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&rig.project).unwrap()
+    );
+    let arguments = rig.arguments();
+    assert_eq!(after(&arguments, "--model"), "sonnet");
+    assert_eq!(after(&arguments, "--effort"), "high");
+    assert!(
+        arguments.contains(&"--name=Parser review".to_owned()),
+        "{arguments:#?}"
+    );
+    // The stand-in writes one line per line of an argument, so the prompt starts after `--`.
+    let prompt = &arguments[arguments
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap()
+        + 1];
+    assert!(
+        prompt.starts_with(&format!("TJ handoff {transfer}")),
+        "{prompt}"
+    );
+    let recipient = after(&arguments, "--session-id").to_owned();
+    let status = rig.status("Review the parser change");
+    assert_eq!(status["owner"], recipient.as_str());
+    assert_eq!(status["transfers"][0]["state"], "accepted");
+    assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+
+    // The recipient now owns it, so it can't hand the same item off again.
+    let again = rig.handoff(
+        &recipient,
+        &[
+            "Review the parser change",
+            "--lane",
+            "L4",
+            "--reason",
+            "again",
+        ],
+    );
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("this session owns"));
+}
+
+#[test]
+fn a_handoff_without_a_lane_or_outside_kitty_is_refused_before_anything_is_recorded() {
+    let rig = Rig::new();
+    let sender = Uuid::new_v4().to_string();
+
+    let unlaned = rig.handoff(&sender, &["Task", "--title", "A task"]);
+
+    assert!(!unlaned.status.success());
+    assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
+    let mut outside = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut outside, rig.root.path());
+    let refused = outside
+        .args([
+            "handoff", "Task", "--title", "A task", "--lane", "L4", "--reason", "r", "--host",
+            "claude",
+        ])
+        .current_dir(&rig.project)
+        .env_remove("KITTY_LISTEN_ON")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Kitty"));
+}
+
+#[test]
+fn a_recipient_whose_claude_records_no_conversation_leaves_the_offer_waiting() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let offered = rig.handoff(
+        &sender,
+        &[
+            "Review the lexer change",
+            "--title",
+            "Lexer review",
+            "--lane",
+            "L4",
+            "--reason",
+            "Ordinary review of an agreed change",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+
+    // Claude exits before it records anything, as at a dialog the user closed.
+    let ran = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .env("STAND_IN_NO_RECORD", "1")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let status = rig.status("Review the lexer change");
+    assert_eq!(status["owner"], Value::Null);
+    assert_eq!(status["transfers"][0]["state"], "offered");
+}
+
+#[test]
+fn a_named_recipient_resumes_in_its_own_folder_of_this_worktree_and_no_other() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let saved = |id: &str, cwd: &Path| {
+        let path = rig.path(&format!("claude/projects/saved/{id}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = serde_json::json!(
+            {"type": "user", "sessionId": id, "cwd": cwd, "message": {"content": "hi"}}
+        );
+        fs::write(path, format!("{record}\n")).unwrap();
+    };
+    let offer = |to: &str| {
+        rig.handoff(
+            &sender,
+            &[
+                "Review the lexer change",
+                "--title",
+                "Lexer review",
+                "--to",
+                to,
+                "--lane",
+                "L4",
+                "--reason",
+                "Ordinary review of an agreed change",
+            ],
+        )
+    };
+    // A session recorded in a worktree nested in this one is another worktree's.
+    let nested = rig.project.join(".worktrees/other");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]);
+    let elsewhere = Uuid::new_v4().to_string();
+    saved(&elsewhere, &nested);
+
+    let refused = offer(&elsewhere);
+
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("isn't in this worktree"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A session recorded in a folder of this worktree resumes there.
+    let folder = rig.project.join("src");
+    fs::create_dir_all(&folder).unwrap();
+    let recipient = Uuid::new_v4().to_string();
+    saved(&recipient, &folder);
+    let offered = offer(&recipient);
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+
+    let ran = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&folder).unwrap()
+    );
+    assert_eq!(after(&rig.arguments(), "--resume"), recipient);
+    assert_eq!(
+        rig.status("Review the lexer change")["owner"],
+        recipient.as_str()
+    );
+}
+
+#[test]
+fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for the pins", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-TERM", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    rig.github.state().stall = false;
+    let _ = launch.kill();
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+/// How long a launch asked to end while it starts may take to do so: far less than the five
+/// minutes a plugin download is given.
+pub(super) const ENDS_WITHIN: Duration = Duration::from_secs(8);
+
+/// Waits up to `limit` for `child` to exit, and returns how, `None` while it runs.
+pub(super) fn exit_within(child: &mut std::process::Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+#[test]
+fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall_archives = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for a plugin", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-INT", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    rig.github.state().stall_archives = false;
+    let _ = launch.kill();
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
+fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_installed() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let worktree = rig.path("linked");
+    git(
+        &rig.project,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "linked",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    // Installed at local scope in the main worktree, which applies in every worktree.
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "local",
+        "projectPath": rig.project,
+        "installPath": rig.path("installs/notes"),
+    })]);
+
+    let output = rig.claude(&worktree, None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    assert!(
+        instructions.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        "{instructions}"
+    );
+    assert!(instructions.contains(&format!("rust's rule at {RUST}.")));
+    // TJ neither pins it nor turns Claude's own copy off.
+    let arguments = rig.arguments();
+    let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+    assert!(settings["enabledPlugins"].get("notes@journal").is_none());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("notes@journal"),
+        "the start doesn't name it"
+    );
+}
+
+#[test]
+fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let elsewhere = rig.path("elsewhere");
+    git(&elsewhere, &["init", "--quiet"]);
+    // Claude installed it only for another repository.
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "local",
+        "projectPath": elsewhere,
+        "installPath": rig.path("installs/notes"),
+    })]);
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_ne!(output.status.code(), Some(EXIT));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("run `claude plugin install notes@journal --scope local`"),
+        "{errors}"
+    );
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
+fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_conventions() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    // An underscore and a capital, which tjentic's names don't allow.
+    rig.personal(
+        "My_notes@journal",
+        &[serde_json::json!({"scope": "user", "installPath": rig.path("installs/notes")})],
+    );
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    assert!(
+        instructions.contains("<convention name=\"My_notes:pace\">\nnotes' rule.\n</convention>"),
+        "{instructions}"
+    );
+}

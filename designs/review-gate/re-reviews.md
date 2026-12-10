@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026; revised 5 Dec 2026 |
+| Status | Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026 |
 | Level | Full: it changes the gate every agent's merge waits on (B5), and the vision sets full as the floor for TJ's gates |
 | Builds | Step 1 of the [review system's requirements](requirements.md#3-steps): requirements 2, 8, 10 and 11, and their part of 12 |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308) (cap and hand over), [#368](https://github.com/tjentic/tjentic/issues/368) (review only what changed) |
@@ -222,6 +222,7 @@ What each state looks like, and what you do:
 | Nothing new | Nothing: no reviewer runs |
 
 - Both the built-in review and the review skill read the same range.
+- Every round takes its lane and each subject's procedure from the whole pull request's paths, as the built gate gives them, not from the range it reads. A later round that reads only a fix to a document still runs on the lane the pull request's critical code needs, because its verdicts judge findings from the whole pull request.
 - Until step 3 trims `dev:review`, TJ's brief tells the reviewer, in a re-review, to read only that range, overriding its rule to review the whole change again.
 
 ### 4.2 What's tracked
@@ -258,7 +259,7 @@ What each state looks like, and what you do:
 | "Allow another round" ticked | Exactly one more failing round runs, whether the handover came at the cap or early |
 | A round after the cap that still fails | Hand over again |
 
-- **The cap** is 3. It becomes a setting in the `[review]` table at the Rust-only switch, when every repository's settings change once, as the [Rust-only design's settings rule (R10)](../rust-only/design.md) decides.
+- **The cap** is 3. It was to become a setting in the `[review]` table at the Rust-only switch, as the [Rust-only design's settings rule (R10)](../rust-only/design.md) decides. The switch shipped that table without it, so the cap stays 3 until a `cap` key is added to it ([#491](https://github.com/tjentic/tjentic/issues/491)). An optional key with a default of 3 changes no repository's settings. *Awaiting Tommy.*
 - **Desktop approval,** `tj approve`, replaces ticking later: step 6, with its own design.
 
 ---
@@ -324,7 +325,7 @@ What each state looks like, and what you do:
 | Odd text in the record | A summary holding `-->` and `--` round-trips and keeps the comment's blocks intact | – |
 
 - **Unit tests** for the record's rules: transitions, verdict merging, the cap, the next step.
-- **Integration tests** in `tj/tests/it/review.rs`, whose fake `gh` gains comment pages, permissions and edited bodies, with real Git for the ranges.
+- **Integration tests** in `tests/it/review.rs`, whose fake `gh` gains comment pages, permissions and edited bodies, with real Git for the ranges.
 - **Once for real:** two rounds and a handover on a real pull request, before this is called done.
 
 ---
@@ -456,7 +457,7 @@ stateDiagram-v2
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
 | Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RestoreError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
 | Crates compared | The record uses `serde_json`, already a dependency. For the hunks: `unidiff` 0.4.1 (released 18 Jul 2026, 11 dependents) and `patch` 0.7.0 (last released 28 Dec 2022, 18 dependents) each parse whole diffs, read on crates.io 5 Dec 2026. TJ reads only the `@@` headers of one path at a time, so a line parser of about 30 lines is enough, and `patch` is unmaintained |
-| Tests | Unit tests beside the record's module; integration tests in `tj/tests/it/review.rs`, as [the tests](#7-tests) say |
+| Tests | Unit tests beside the record's module; integration tests in `tests/it/review.rs`, as [the tests](#7-tests) say |
 | Storage, panics, toolchain | Unchanged. The lock is a file in TJ's state, beside the filing lock |
 
 </details>
@@ -487,7 +488,7 @@ stateDiagram-v2
 
 ## 13. Status
 
-Proposed, 4 Dec 2026; revised 5 Dec 2026.
+Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026.
 
 <details>
 <summary>Change log and what isn't verified</summary>
@@ -498,6 +499,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | 5 Dec 2026 | The run's flowchart redrawn as a decision flow with `draw-diagram`, its spec beside it. Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
 | 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
+| 10 Dec 2026 | Brought up to date with `main` after the Rust-only switch: every round takes its lane and procedures from the whole pull request's subjects, and the cap stays 3 until the `[review]` table gains a `cap` key ([#491](https://github.com/tjentic/tjentic/issues/491)), since the switch shipped the table without one |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.
 - **Not verified:** the open questions above.

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#193](https://github.com/tjentic/tjentic/pull/193), 2 Dec 2026, documented in [when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced). Accepted by Tommy the same day ("yes approve the removal"). |
+| Status | Built in [#193](https://github.com/tjentic/tjentic/pull/193), 2 Dec 2026, documented in [when the session database is replaced](../../docs/sessions/README.md#when-the-store-is-reset), since replaced by the store's reset. Accepted by Tommy the same day ("yes approve the removal"). |
 | Requirements | [requirements.md](requirements.md) |
 | Item | [#191](https://github.com/tjentic/tjentic/issues/191) |
 | Delivery | One pull request, [#193](https://github.com/tjentic/tjentic/pull/193) |

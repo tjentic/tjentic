@@ -1,0 +1,1155 @@
+//! Filing a review's findings outside the pull request's change as tracker items, and the
+//! tracked findings the maintainer ticks to file.
+
+use std::{
+    cell::{Cell, RefCell},
+    fs::{File, TryLockError},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt;
+use easy_ext::ext;
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
+use uuid::Uuid;
+
+use super::{CHECKOUT, Pull, StrExt as _};
+use crate::domain::{
+    item::{
+        Draft, Request, Title,
+        ports::{Requests, StoreError, Tracker},
+        service::{self, CreateError, Outcome, Source},
+    },
+    review::{
+        Candidate, Filed, Finding,
+        ports::{Backlog, FileError},
+        record::{Comment, Tracked},
+    },
+    tracker::Reference,
+};
+use crate::excerpt::StrExt as _;
+use crate::github::issues::Issues;
+
+/// The most of a finding's summary an item's title holds, in characters.
+const TITLE_ROOM: usize = 80;
+/// The longest title every tracker TJ files in takes, in characters: Azure Boards' 255, one
+/// less than GitHub's.
+const TITLE_LIMIT: usize = 255;
+/// The longest description every tracker TJ files in takes, in characters: GitHub's 65,536,
+/// less than Azure Boards'.
+const DESCRIPTION_LIMIT: usize = 65_536;
+/// How often a review waiting for another's turn to file checks for a stop.
+const LOCK_POLL: Duration = Duration::from_millis(100);
+/// How each marker starts.
+const MARK: &str = "tjreview";
+/// The room a description keeps to say how many findings it left out.
+const LEFT_OUT_ROOM: usize = 100;
+
+/// Where a review files its findings outside the change.
+pub enum Target {
+    /// This tracker.
+    Tracker(Box<dyn Tracker>),
+    /// These GitHub issues, once GitHub says the repository has them turned on, or nowhere,
+    /// saying so with `more`.
+    Issues {
+        /// The issues.
+        issues: Issues,
+        /// What the comment adds when Issues are off, such as why TJ files there.
+        more: String,
+    },
+    /// Nowhere, such as where the tracker selection can't be used. The review goes on and
+    /// files nothing.
+    Unavailable {
+        /// Why, in TJ's own words, which the comment shows.
+        reason: String,
+        /// The error behind it, which may name things on your machine, so it is shown only to
+        /// you.
+        detail: Option<String>,
+    },
+}
+
+impl Target {
+    /// Nowhere, for `reason`, which the comment shows, because of `error`, which only you see.
+    pub fn unavailable(reason: impl Into<String>, error: Option<&dyn std::error::Error>) -> Self {
+        Self::Unavailable {
+            reason: reason.into(),
+            detail: error.map(DisplayFullErrorExt::to_string_full),
+        }
+    }
+}
+
+/// A review's findings outside the pull request's change, filed as items in a tracker
+/// through TJ's item service, as `tj item create` files them. A finding this pull request's
+/// reviews already filed, on the same file and rule, is linked to its open item instead.
+pub struct Filing<'a, R> {
+    pull: &'a Pull,
+    /// Checked when the review first files, so a review with nothing to file asks nothing of
+    /// the tracker.
+    target: RefCell<Target>,
+    checked: Cell<bool>,
+    /// Whether the review tried to file, so the terminal hears why it couldn't.
+    tried: Cell<bool>,
+    /// TJ's record of each item request, without which it files nothing.
+    requests: Option<RefCell<R>>,
+    /// The file each review on this machine locks while it searches for an item and files it,
+    /// so two reviews of one pull request don't both file one.
+    lock: PathBuf,
+    /// When an item request is recorded.
+    clock: fn() -> DateTime<Utc>,
+    interrupted: Arc<AtomicBool>,
+    /// The error that stopped the filing, in full, for you alone.
+    detail: RefCell<Option<String>>,
+    /// Where each item this review filed or linked is.
+    places: RefCell<Vec<String>>,
+}
+
+impl<'a, R: Requests> Filing<'a, R> {
+    pub(super) fn new(
+        pull: &'a Pull,
+        target: Target,
+        requests: Option<R>,
+        lock: PathBuf,
+        clock: fn() -> DateTime<Utc>,
+        interrupted: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            pull,
+            target: RefCell::new(target),
+            checked: Cell::new(false),
+            tried: Cell::new(false),
+            requests: requests.map(RefCell::new),
+            lock,
+            clock,
+            interrupted,
+            detail: RefCell::new(None),
+            places: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Where each item this review filed or linked is, for your terminal when the comment that
+    /// names them can't be posted.
+    pub fn places(&self) -> Vec<String> {
+        self.places.borrow().clone()
+    }
+
+    /// The error that stopped the filing, in full, when the review tried to file anything. It may name
+    /// things on your machine, so it is for your terminal, never the comment.
+    pub fn detail(&self) -> Option<String> {
+        if !self.tried.get() {
+            return None;
+        }
+        self.detail
+            .borrow()
+            .clone()
+            .or_else(|| match &*self.target.borrow() {
+                Target::Unavailable { detail, .. } => detail.clone(),
+                Target::Tracker(_) | Target::Issues { .. } => None,
+            })
+    }
+
+    /// Check, once, that the tracker takes the items TJ files, which carry no fields. One that
+    /// refuses them, such as a repository with Issues turned off, an Azure Boards project that
+    /// declares fields or one TJ has no credential for, becomes [`Target::Unavailable`], so the
+    /// review files nothing.
+    fn check(&self) {
+        if self.checked.replace(true) {
+            return;
+        }
+        let mut target = self.target.borrow_mut();
+        *target = match std::mem::replace(&mut *target, Target::unavailable("", None)) {
+            Target::Issues { issues, more } => {
+                let repository = issues.repository().clone();
+                match issues.turned_on() {
+                    Ok(true) => Target::Tracker(Box::new(issues)),
+                    Ok(false) => Target::unavailable(
+                        format!("{repository} has Issues turned off{more}"),
+                        None,
+                    ),
+                    Err(error) => Target::unavailable(
+                        format!("GitHub didn't say whether {repository} has Issues turned on"),
+                        Some(&error),
+                    ),
+                }
+            }
+            settled => settled,
+        };
+        let Target::Tracker(tracker) = &*target else {
+            return;
+        };
+        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> = match Title::parse(
+            &self
+                .pull
+                .title(&self.pull.outside(), &"x".repeat(TITLE_ROOM + 1)),
+        ) {
+            Ok(title) => match Draft::new(title, "", [], None) {
+                Ok(draft) => tracker.check(&draft).err().map(Into::into),
+                Err(error) => Some(error.into()),
+            },
+            Err(error) => Some(error.into()),
+        };
+        if let Some(refusal) = refusal {
+            *target = Target::unavailable(
+                "the tracker can't take the items TJ files from this machine",
+                Some(refusal.as_ref()),
+            );
+        }
+    }
+
+    /// The word TJ writes into the item for `finding`, the same for each finding of this pull
+    /// request with the same subject, so a later review finds the item and files no other.
+    fn marker(&self, finding: &Finding) -> String {
+        let (_, rule) = finding.subject();
+        // A reviewer may name the file by its path in the checkout, which differs each review,
+        // or spell it as the brief shows it, so the key takes its path in the repository.
+        let checkout: Vec<String> = self
+            .pull
+            .hidden
+            .0
+            .iter()
+            .filter(|(_, shown)| *shown == CHECKOUT)
+            .map(|(folder, _)| folder.clone())
+            .chain([CHECKOUT.to_owned()])
+            .collect();
+        // A path outside the checkout keeps no local folder either.
+        let file = self
+            .pull
+            .hidden
+            .apply(finding.location().relative(&checkout).file());
+        // The pull request as `owner/repo#N`: no reader sees the key. Items filed before the
+        // rule became the convention's full name have other keys, so a later review files
+        // those again.
+        let subject = format!(
+            "{}#{}\n{file}\n{rule}",
+            self.pull.repository(),
+            self.pull.reference().number()
+        );
+        format!(
+            "{MARK}{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
+        )
+    }
+
+    /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
+    /// for them, which its search no longer finds open. Reviewer text is shown as code, as in the comment, since the pull
+    /// request can steer it and the item is filed as you.
+    fn draft(
+        &self,
+        candidate: &Candidate,
+        findings: &[&Finding],
+        marker: &str,
+        earlier: Option<&str>,
+    ) -> Result<Draft, FileError> {
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let title = Title::parse(&self.pull.title(&self.pull.outside(), first.summary()))
+            .map_err(|error| FileError::Refused(error.into()))?;
+        let earlier = earlier
+            .map_or_default(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
+        let lead = format!(
+            "TJ's review of {} at {} found what follows outside the pull request's change: \
+             each was there before, and the change doesn't worsen it.\n\n",
+            self.pull.reference(),
+            candidate.head().as_str(),
+        );
+        let close = format!(
+            "Close it once the base branch no longer has what it describes.\n\n\
+             {earlier}\
+             TJ links a later review's finding of this pull request on the same file and rule \
+             here instead of filing another: {marker}\n"
+        );
+        let room = DESCRIPTION_LIMIT.saturating_sub(lead.chars().count() + close.chars().count());
+        let body = self.described(findings, room);
+        let description = format!("{lead}{body}\n{close}");
+        Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
+    }
+
+    /// `findings` described within `room` characters, each summary and consequence on one
+    /// line of at most 2,000 characters, as in the comment: cut further only as far as `room`
+    /// needs, the longest first, and only when even their places don't fit, as many as fit and
+    /// how many more there are.
+    fn described(&self, findings: &[&Finding], room: usize) -> String {
+        let body = |findings: &[&Finding], cap: usize| -> String {
+            findings
+                .iter()
+                .map(|finding| self.describe(finding, cap))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let fits = |findings: &[&Finding], cap: usize, room: usize| {
+            body(findings, cap).chars().count() < room
+        };
+        if fits(findings, usize::MAX, room) {
+            return body(findings, usize::MAX);
+        }
+        if fits(findings, 0, room) {
+            // The largest cap that fits, so text a short finding doesn't use goes to the
+            // longer ones.
+            let (mut fitting, mut over) = (0, self.longest(findings));
+            while over - fitting > 1 {
+                let cap = fitting + (over - fitting) / 2;
+                if fits(findings, cap, room) {
+                    fitting = cap;
+                } else {
+                    over = cap;
+                }
+            }
+            return body(findings, fitting);
+        }
+        let room = room.saturating_sub(LEFT_OUT_ROOM);
+        let mut used = 0;
+        let kept: Vec<String> = findings
+            .iter()
+            .map(|finding| self.describe(finding, 0))
+            .take_while(|text| {
+                used += text.chars().count() + 1;
+                used <= room
+            })
+            .collect();
+        format!(
+            "{}\nTJ left out {} more of these findings, to keep within the tracker's limit.\n",
+            kept.join("\n"),
+            findings.len() - kept.len()
+        )
+    }
+
+    /// The longest summary or consequence among `findings` once local folders are hidden, in
+    /// characters.
+    fn longest(&self, findings: &[&Finding]) -> usize {
+        findings
+            .iter()
+            .flat_map(|finding| [finding.summary(), finding.consequence()])
+            .map(|text| self.pull.hidden.apply(text).chars().count())
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// `finding` as its item describes it, with its summary and consequence each cut to `cap`
+    /// characters once local folders are hidden, so no cut leaves part of one.
+    fn describe(&self, finding: &Finding, cap: usize) -> String {
+        let shown = |text: &str, cap: usize| {
+            let hidden = self.pull.hidden.apply(text);
+            let mut kept: String = hidden.chars().take(cap).collect();
+            if kept.len() < hidden.len() {
+                kept.push('…');
+            }
+            kept.unmarked().inline()
+        };
+        let convention = finding
+            .convention()
+            .map_or_default(|convention| format!(", convention {}", shown(convention, usize::MAX)));
+        format!(
+            "- Where: {}\n\
+             - Rated: {}, {}{convention}\n\
+             - Finding: {}\n\
+             - Consequence: {}\n",
+            shown(&finding.location().to_string(), usize::MAX),
+            finding.kind(),
+            finding.severity(),
+            shown(finding.summary(), cap),
+            shown(finding.consequence(), cap),
+        )
+    }
+
+    /// The item marked `marker`: the open one, or a new one that `draft` writes, given the
+    /// earlier item TJ filed for it that is no longer open.
+    fn item(
+        &self,
+        tracker: &dyn Tracker,
+        marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
+    ) -> Result<Filed, FileError> {
+        // Held until the item is filed; closing the file releases it.
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock)
+            .map_err(|error| FileError::Refused(error.into()))?;
+        // Waiting for another review's turn ends at a stop.
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    if self.interrupted.load(Ordering::SeqCst) {
+                        return Err(FileError::Interrupted(None));
+                    }
+                    thread::sleep(LOCK_POLL);
+                }
+                Err(TryLockError::Error(error)) => return Err(FileError::Refused(error.into())),
+            }
+        }
+        let filed = self.search_or_file(tracker, marker, draft);
+        drop(lock);
+        filed
+    }
+
+    /// The open item marked `marker`, or a new one `draft` writes, while this review holds the
+    /// lock.
+    fn search_or_file(
+        &self,
+        tracker: &dyn Tracker,
+        marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
+    ) -> Result<Filed, FileError> {
+        let found = tracker
+            .open_marked(marker)
+            .map_err(|error| FileError::Refused(error.into()))?;
+        if let Some(item) = found.first() {
+            return Ok(Filed::new(
+                item.reference().to_string(),
+                item.url().map(str::to_owned),
+            ));
+        }
+        let requests = self.requests.as_ref().ok_or_else(|| {
+            FileError::Unavailable("TJ's state can't record what it files".to_owned())
+        })?;
+        let mut earlier = None;
+        loop {
+            // The search can take a while, and a stop must come before anything is created.
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(FileError::Interrupted(None));
+            }
+            let draft = draft(earlier.as_deref())?;
+            let mut recorded = requests.borrow_mut();
+            let mut stoppable = Stoppable {
+                requests: &mut *recorded,
+                interrupted: &self.interrupted,
+            };
+            let Outcome { request, source } =
+                service::create(&mut stoppable, tracker, draft, None, self.clock).map_err(
+                    |error| match error {
+                        // Only the wait for another request stops for Ctrl-C; any other
+                        // failure keeps its cause for the terminal.
+                        CreateError::Lock(_) if self.interrupted.load(Ordering::SeqCst) => {
+                            FileError::Interrupted(None)
+                        }
+                        error => FileError::Refused(error.into()),
+                    },
+                )?;
+            let item = request
+                .progress()
+                .item()
+                .ok_or_else(|| FileError::Refused("the tracker returned no item".into()))?;
+            // An item TJ recorded for this same draft that the search didn't find open is
+            // closed, so TJ files another, naming it.
+            if source == Source::Recorded {
+                earlier = Some(
+                    item.url()
+                        .map_or_else(|| item.reference().to_string(), str::to_owned),
+                );
+                continue;
+            }
+            return Ok(Filed::new(
+                item.reference().to_string(),
+                item.url().map(str::to_owned),
+            ));
+        }
+    }
+}
+
+impl<R: Requests> Filing<'_, R> {
+    /// File in the checked tracker the item marked `marker`, which `draft` writes, keeping
+    /// the error for your terminal and the item's place.
+    fn filed(
+        &self,
+        marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
+    ) -> Result<Filed, FileError> {
+        self.tried.set(true);
+        // Before and after the check, which can take a while, so a stop asks the tracker
+        // nothing more.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
+        self.check();
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
+        let target = self.target.borrow();
+        let tracker = match &*target {
+            Target::Tracker(tracker) => tracker.as_ref(),
+            Target::Unavailable { reason, .. } => {
+                return Err(FileError::Unavailable(reason.clone()));
+            }
+            // Checking settles it, so this isn't reached.
+            Target::Issues { .. } => {
+                return Err(FileError::Unavailable(
+                    "TJ didn't check the tracker".to_owned(),
+                ));
+            }
+        };
+        let filed = self.item(tracker, marker, draft).inspect_err(|error| {
+            *self.detail.borrow_mut() = Some(error.to_string_full());
+        });
+        if let Ok(filed) = &filed {
+            self.places.borrow_mut().push(filed.place().to_owned());
+        }
+        // A stop during the request stops the filing, keeping what the request filed.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(filed.ok()));
+        }
+        filed
+    }
+
+    /// The word TJ writes into the item for `tracked`: the pull request, `origin`, the comment
+    /// that holds its record's first round, and the finding's ID, whichever comment it was
+    /// ticked in, so a rerun after a failure, or a tick on a newer comment, links the item
+    /// instead of filing another, and IDs that restart after a lost record never match it.
+    fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
+        let subject = format!(
+            "{}#{}\n{origin}\n{}",
+            self.pull.repository(),
+            self.pull.reference().number(),
+            tracked.id(),
+        );
+        format!(
+            "{MARK}{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
+        )
+    }
+
+    /// The item for `tracked`, which the maintainer ticked to file in `comment`, or which TJ
+    /// found outside the change and files again, naming the `earlier` item TJ filed for it,
+    /// which its search no longer finds open.
+    fn ticked_draft(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        marker: &str,
+        earlier: Option<&str>,
+    ) -> Result<Draft, FileError> {
+        let wording = tracked.wording();
+        let lead = format!(
+            "Review finding {} in {}: ",
+            tracked.id(),
+            self.pull.reference()
+        );
+        let title = Title::parse(&self.pull.title(&lead, wording.summary()))
+            .map_err(|error| FileError::Refused(error.into()))?;
+        let shown = |text: &str| {
+            let mut kept: String = self
+                .pull
+                .hidden
+                .apply(text)
+                .chars()
+                .take(super::ITEM_LIMIT)
+                .collect();
+            kept = kept.unmarked();
+            kept.inline()
+        };
+        let recommendation = tracked
+            .recommendation()
+            .map_or_else(String::new, |recommendation| {
+                format!(
+                    "- Recommendation: {}, {}\n",
+                    recommendation.action(),
+                    shown(recommendation.reason())
+                )
+            });
+        let earlier = earlier
+            .map_or_else(String::new, |earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
+        let why = if tracked.effect().in_change() {
+            format!(
+                "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
+                 fixed here rather than in the pull request.",
+                tracked.id(),
+                self.pull.reference(),
+                comment.url()
+            )
+        } else {
+            format!(
+                "TJ's review of {} ({}) found {} outside the pull request's change, so it is \
+                 fixed here.",
+                self.pull.reference(),
+                comment.url(),
+                tracked.id()
+            )
+        };
+        let description = format!(
+            "{why}\n\n\
+             - Where: {}\n\
+             - Rated: {}\n\
+             - Finding: {}\n\
+             - Consequence: {}\n\
+             {recommendation}\n\
+             Close it once the code no longer has what it describes.\n\n\
+             {earlier}\
+             TJ links this finding here again instead of filing another: {marker}\n",
+            shown(&wording.location().to_string()),
+            shown(wording.label()),
+            shown(wording.summary()),
+            shown(wording.consequence()),
+        );
+        Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
+    }
+}
+
+impl<R: Requests> Backlog for Filing<'_, R> {
+    fn subject(&self, finding: &Finding) -> String {
+        self.marker(finding)
+    }
+
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let marker = self.marker(first);
+        self.filed(&marker, |earlier| {
+            self.draft(candidate, findings, &marker, earlier)
+        })
+    }
+
+    fn files(&self) -> bool {
+        self.check();
+        self.requests.is_some() && matches!(&*self.target.borrow(), Target::Tracker(_))
+    }
+
+    fn follow_up(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        origin: u64,
+    ) -> Result<Filed, FileError> {
+        // Its own item, which describes it, wherever it is.
+        let marker = self.ticked_marker(tracked, origin);
+        self.filed(&marker, |earlier| {
+            self.ticked_draft(tracked, comment, &marker, earlier)
+        })
+    }
+}
+
+/// TJ's record of item requests, as a review files: waiting while another caller works on a
+/// request, such as `tj item create`, ends at a stop.
+struct Stoppable<'r, R> {
+    requests: &'r mut R,
+    interrupted: &'r AtomicBool,
+}
+
+/// A stop came while another caller worked on an item request.
+#[derive(Debug, Error)]
+#[error("stopped while another caller worked on an item request")]
+struct Stopped;
+
+impl<R: Requests> Requests for Stoppable<'_, R> {
+    type Guard = R::Guard;
+
+    fn exclusive(&self) -> Result<Self::Guard, StoreError> {
+        loop {
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(StoreError::new(Stopped));
+            }
+            if let Some(guard) = self.requests.try_exclusive()? {
+                return Ok(guard);
+            }
+            thread::sleep(LOCK_POLL);
+        }
+    }
+
+    fn try_exclusive(&self) -> Result<Option<Self::Guard>, StoreError> {
+        self.requests.try_exclusive()
+    }
+
+    fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
+        self.requests.request(id)
+    }
+
+    fn owner(&mut self, item: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError> {
+        self.requests.owner(item)
+    }
+
+    fn record(&mut self, request: &Request) -> Result<(), StoreError> {
+        self.requests.record(request)
+    }
+}
+
+/// Reviewer text in a filed item.
+#[ext(StrExt)]
+impl str {
+    /// The text with each `tjreview`, in any case, spelled `tj-review`, so it can't carry a
+    /// marker that would make another finding's search find its item.
+    fn unmarked(&self) -> String {
+        // ASCII lower case keeps every byte where it was.
+        let lower = self.to_ascii_lowercase();
+        let mut spelled = String::with_capacity(self.len());
+        let mut from = 0;
+        for (at, _) in lower.match_indices(MARK) {
+            spelled.push_str(&self[from..at + 2]);
+            spelled.push('-');
+            from = at + 2;
+        }
+        spelled.push_str(&self[from..]);
+        spelled
+    }
+}
+
+impl Pull {
+    /// How the title of an item for findings outside the change starts.
+    fn outside(&self) -> String {
+        format!("Review finding outside {}: ", self.reference())
+    }
+
+    /// The title of this pull request's item for a finding summarised as `summary`, after
+    /// `lead`: on one line, without the local folders TJ hides, control characters or mentions, and cut short
+    /// to fit [`TITLE_LIMIT`] after the pull request's address.
+    fn title(&self, lead: &str, summary: &str) -> String {
+        let summary: String = self
+            .hidden
+            .apply(summary)
+            .one_line()
+            .chars()
+            .filter(|character| !character.is_control())
+            .map(|character| {
+                if character == '@' {
+                    '\u{ff20}'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        // One character is kept for the ellipsis.
+        let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
+        let mut short: String = summary.chars().take(room).collect();
+        if short.len() < summary.len() {
+            short.push('…');
+        }
+        format!("{lead}{short}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Returned;
+    use std::{fs, rc::Rc, time::Instant};
+
+    use super::*;
+    use crate::domain::{
+        forge::Oid,
+        item::{
+            Created, Destination,
+            ports::{CheckError, FindError, LinkError, MarkedError, SendError},
+        },
+        review::{
+            Kind, Location, Scope, Severity,
+            record::{Effect, FindingId, Standing, Wording},
+        },
+        tracker::Selection,
+    };
+    use crate::sqlite::Store;
+
+    /// A tracker that records the description of each item it creates, and finds an item by
+    /// its marker alone.
+    struct Recording {
+        destination: Destination,
+        created: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Recording {
+        fn new(created: &Rc<RefCell<Vec<String>>>) -> Self {
+            Self {
+                destination: Destination::new(
+                    Selection::new("github", "github.com/o/r").unwrap(),
+                    "o/r",
+                ),
+                created: Rc::clone(created),
+            }
+        }
+    }
+
+    impl Tracker for Recording {
+        fn destination(&self) -> &Destination {
+            &self.destination
+        }
+
+        fn check(&self, _: &Draft) -> Result<(), CheckError> {
+            Ok(())
+        }
+
+        fn create(&self, draft: &Draft) -> Result<Created, SendError> {
+            let mut created = self.created.borrow_mut();
+            created.push(draft.description().to_owned());
+            Ok(Created::new(
+                Reference::new("github", "github.com/o/r", &created.len().to_string()).unwrap(),
+                None,
+            ))
+        }
+
+        fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+            Ok(Vec::new())
+        }
+
+        /// Each item it created whose description holds `marker`, as GitHub's search finds it.
+        fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError> {
+            Ok(self
+                .created
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|(_, description)| description.contains(marker))
+                .map(|(index, _)| {
+                    Created::new(
+                        Reference::new("github", "github.com/o/r", &(index + 1).to_string())
+                            .unwrap(),
+                        None,
+                    )
+                })
+                .collect())
+        }
+
+        fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
+            Ok(())
+        }
+    }
+
+    /// What `pull`'s filing of `findings` describes, through the tracker.
+    fn filed(pull: &Pull, findings: &[Finding]) -> String {
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let findings: Vec<&Finding> = findings.iter().collect();
+        filing.file(&candidate(), &findings).unwrap();
+        created.borrow_mut().pop().unwrap()
+    }
+
+    fn candidate() -> Candidate {
+        Candidate::new(
+            "main".to_owned(),
+            Oid::parse(&"a".repeat(40)).unwrap(),
+            Oid::parse(&"b".repeat(40)).unwrap(),
+        )
+    }
+
+    /// A tracker that finds no item and must never be asked to create one.
+    struct Untouched(Destination);
+
+    impl Tracker for Untouched {
+        fn destination(&self) -> &Destination {
+            &self.0
+        }
+
+        fn check(&self, _: &Draft) -> Result<(), CheckError> {
+            Ok(())
+        }
+
+        fn create(&self, _: &Draft) -> Result<Created, SendError> {
+            panic!("a stopped review created an item")
+        }
+
+        fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+            Ok(Vec::new())
+        }
+
+        fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
+            Ok(Vec::new())
+        }
+
+        fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
+            Ok(())
+        }
+    }
+
+    fn pull(address: &str) -> Pull {
+        Pull::try_from(Returned::open(address)).unwrap()
+    }
+
+    #[test]
+    fn a_title_names_the_pull_request_by_address_and_fits_every_tracker() {
+        let short = {
+            let pull = pull("https://github.com/o/r/pull/7");
+            pull.title(&pull.outside(), "Short")
+        };
+        assert_eq!(
+            short,
+            "Review finding outside https://github.com/o/r/pull/7: Short"
+        );
+
+        // GitHub's longest owner and repository names, and the largest pull request number.
+        let address = format!(
+            "https://github.com/{}/{}/pull/{}",
+            "o".repeat(39),
+            "r".repeat(100),
+            u32::MAX
+        );
+        let long = {
+            let pull = pull(&address);
+            pull.title(&pull.outside(), &"é".repeat(TITLE_ROOM + 1))
+        };
+        assert!(long.chars().count() <= TITLE_LIMIT, "{long}");
+        assert!(
+            long.starts_with(&format!("Review finding outside {address}: é")),
+            "{long}"
+        );
+        assert!(long.ends_with('…'), "{long}");
+    }
+
+    #[test]
+    fn a_finding_ticked_again_on_a_newer_comment_links_the_item_already_filed() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let tracked = Tracked::restore(
+            FindingId::parse("R1-2").unwrap(),
+            Wording::new(
+                Location::new("a.rs".to_owned(), Some(1)).unwrap(),
+                "LOW · defect".to_owned(),
+                "Slow.".to_owned(),
+                "It waits.".to_owned(),
+            )
+            .unwrap(),
+            Effect::new(false, false, true),
+            Standing::Open,
+            None,
+        );
+        let older = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let newer = Comment::new(2, "https://github.com/o/r/pull/7#issuecomment-2".to_owned());
+
+        let first = filing.follow_up(&tracked, &older, 1).unwrap();
+        let second = filing.follow_up(&tracked, &newer, 1).unwrap();
+
+        assert_eq!(created.borrow().len(), 1);
+        assert_eq!(first.place(), second.place());
+    }
+
+    #[test]
+    fn an_id_restarted_after_a_lost_record_never_links_the_older_records_item() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let tracked = Tracked::restore(
+            FindingId::parse("R1-1").unwrap(),
+            Wording::new(
+                Location::new("a.rs".to_owned(), Some(1)).unwrap(),
+                "HIGH · defect".to_owned(),
+                "Wrong.".to_owned(),
+                "It breaks.".to_owned(),
+            )
+            .unwrap(),
+            Effect::new(true, false, true),
+            Standing::Open,
+            None,
+        );
+        let comment = Comment::new(9, "https://github.com/o/r/pull/7#issuecomment-9".to_owned());
+
+        let lost = filing.follow_up(&tracked, &comment, 1).unwrap();
+        let restarted = filing.follow_up(&tracked, &comment, 9).unwrap();
+
+        assert_eq!(created.borrow().len(), 2);
+        assert_ne!(lost.place(), restarted.place());
+    }
+
+    #[test]
+    fn a_finding_ticked_outside_the_change_gets_its_own_item_not_its_file_and_rule_s() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let outside = Finding::new(
+            Location::new("a.rs".to_owned(), Some(1)).unwrap(),
+            Kind::Standards,
+            Severity::Low,
+            Some("dev:comments".to_owned()),
+            "Old.".to_owned(),
+            "It misleads.".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false);
+        let first = filing.file(&candidate(), &[&outside]).unwrap();
+        let tracked = Tracked::restore(
+            FindingId::parse("R1-2").unwrap(),
+            Wording::new(
+                Location::new("a.rs".to_owned(), Some(9)).unwrap(),
+                "LOW · standards · dev:comments".to_owned(),
+                "Older.".to_owned(),
+                "It misleads.".to_owned(),
+            )
+            .unwrap()
+            .breaking(Some("dev:comments".to_owned())),
+            Effect::new(false, false, false),
+            Standing::Open,
+            None,
+        );
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+
+        let own = filing.follow_up(&tracked, &comment, 1).unwrap();
+
+        assert_eq!(created.borrow().len(), 2);
+        assert_ne!(own.place(), first.place());
+        assert!(created.borrow()[1].contains("Older."));
+    }
+
+    #[test]
+    fn reviewer_text_carries_no_marker() {
+        assert_eq!(
+            "see TJReview0a and tjreviewtjreview, é".unmarked(),
+            "see TJ-Review0a and tj-reviewtj-review, é"
+        );
+        assert_eq!("plain".unmarked(), "plain");
+    }
+
+    #[test]
+    fn a_large_group_is_described_within_the_tracker_s_limit() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let findings = |count: u32, short: u32| -> Vec<Finding> {
+            (0..count)
+                .map(|index| {
+                    let long = if index < short { 1 } else { 3_000 };
+                    Finding::new(
+                        Location::new("app.rs".to_owned(), Some(index)).unwrap(),
+                        Kind::Defect,
+                        Severity::Low,
+                        None,
+                        format!("`a` {}", "é".repeat(long)),
+                        "c`d`".repeat(long),
+                        None,
+                    )
+                    .unwrap()
+                    .reaching(Scope::Outside, false)
+                })
+                .collect()
+        };
+
+        for (count, short) in [(40, 0), (40, 20), (2_000, 0)] {
+            let description = filed(&pull, &findings(count, short));
+
+            let size = description.chars().count();
+            assert!(size <= DESCRIPTION_LIMIT, "{count}");
+            assert!(description.trim_end().contains("tjreview"), "{count}");
+            // Every code span the cut leaves is closed by its own fence.
+            for line in description.lines() {
+                let Some(text) = line
+                    .strip_prefix("- Finding: ")
+                    .or_else(|| line.strip_prefix("- Consequence: "))
+                else {
+                    continue;
+                };
+                let fence: String = text.chars().take_while(|&c| c == '`').collect();
+                assert!(!fence.is_empty() && text.ends_with(&fence), "{line}");
+            }
+            if count == 40 {
+                assert!(description.contains("app.rs:39"), "{description}");
+                assert!(description.contains('…'));
+                assert!(size > DESCRIPTION_LIMIT - 2_000, "{count} {short}: {size}");
+            } else {
+                assert!(description.contains("TJ left out "));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_keeps_local_folders_hidden() {
+        let state = tempfile::tempdir().unwrap();
+        // Longer than the share each of many findings gets, so a cut can land inside it.
+        let home = state.path().join("a-long-folder-name-".repeat(6));
+        fs::create_dir_all(&home).unwrap();
+        let pull = pull("https://github.com/o/r/pull/7").hiding(&home, "~");
+        let findings: Vec<Finding> = (0..300)
+            .map(|index| {
+                Finding::new(
+                    Location::new("app.rs".to_owned(), Some(index)).unwrap(),
+                    Kind::Defect,
+                    Severity::Low,
+                    None,
+                    format!("{}/file {}", home.display(), "y".repeat(3_000)),
+                    "c".to_owned(),
+                    None,
+                )
+                .unwrap()
+                .reaching(Scope::Outside, false)
+            })
+            .collect();
+
+        let description = filed(&pull, &findings);
+
+        assert!(
+            description.contains("- Finding: ` ~/file y"),
+            "{description}"
+        );
+        assert!(description.contains('…'), "{description}");
+        assert!(!description.contains("a-long-folder"), "{description}");
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_another_item_request() {
+        let state = tempfile::tempdir().unwrap();
+        let other = Store::open(state.path()).unwrap();
+        let held = other.exclusive().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Untouched(Destination::new(
+                Selection::new("github", "github.com/o/r").unwrap(),
+                "o/r",
+            )))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::clone(&interrupted),
+        );
+        let candidate = candidate();
+        let finding = Finding::new(
+            Location::new("app.rs".to_owned(), None).unwrap(),
+            Kind::Defect,
+            Severity::Low,
+            None,
+            "x".to_owned(),
+            "y".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false);
+        let started = Instant::now();
+
+        let (filed, waited) = thread::scope(|scope| {
+            scope.spawn(|| {
+                // The stop comes while the review waits; the other caller lets go only much
+                // later, so a wait that ignored the stop would go on to create the item.
+                thread::sleep(Duration::from_millis(300));
+                interrupted.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_secs(5));
+                drop(held);
+            });
+            let filed = filing.file(&candidate, &[&finding]);
+            (filed, started.elapsed())
+        });
+
+        assert!(
+            matches!(filed, Err(FileError::Interrupted(None))),
+            "{filed:?}"
+        );
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
+    }
+}

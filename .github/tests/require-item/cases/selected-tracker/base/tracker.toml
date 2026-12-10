@@ -1,0 +1,11 @@
+﻿[trackers.issues]
+provider = "github"
+repository = "Paper/Widget"
+
+[trackers.boards]
+provider = "azure"
+organization = "paper"
+
+[trackers.odd]
+provider = "github"
+repository = "a/b/c"

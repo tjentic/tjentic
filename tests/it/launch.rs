@@ -4,7 +4,6 @@
 
 use std::{
     fs::{self, File, TryLockError},
-    io::Write as _,
     process::{Command, Output, Stdio},
 };
 
@@ -415,25 +414,24 @@ fn offer(rig: &Rig, item: &str) -> String {
     receipt["transfer"].as_str().unwrap().to_owned()
 }
 
-/// The claim a launch holds on `transfer` while its recipient opens, saying that the launch is
-/// the process `holder` and started Codex in the rig's project.
+/// The claim a launch holds on `transfer` while its recipient opens, and the record in which it
+/// says it is the process `holder` and started Codex in the rig's project. The record outlives
+/// the claim when dropping the claim's file is all that is done.
 fn claim(rig: &Rig, transfer: &str, holder: u32) -> File {
-    fs::create_dir_all(state(rig.root.path()).join("transfers")).unwrap();
+    let folder = state(rig.root.path()).join("transfers");
+    fs::create_dir_all(&folder).unwrap();
     let claim = File::options()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(
-            state(rig.root.path())
-                .join("transfers")
-                .join(format!("{transfer}.lock")),
-        )
+        .open(folder.join(format!("{transfer}.lock")))
         .unwrap();
     claim.lock().unwrap();
-    claim.set_len(0).unwrap();
-    (&claim)
-        .write_all(format!("{holder} {LAUNCH} 0 {}", rig.project.display()).as_bytes())
-        .unwrap();
+    fs::write(
+        folder.join(format!("{transfer}.holder")),
+        format!("{holder} {LAUNCH} 0 {}", rig.project.display()),
+    )
+    .unwrap();
     claim
 }
 

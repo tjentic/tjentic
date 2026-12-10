@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
-    io::Write as _,
+    io,
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -105,12 +105,14 @@ pub(crate) struct StatusArgs {
 /// it ends.
 pub(super) struct RecipientClaim {
     /// The locked file, held to keep the lock.
-    lock: File,
-    path: PathBuf,
+    _lock: File,
+    /// Where the holder records itself, a file of its own since a lock keeps other processes
+    /// from reading the locked file on Windows.
+    record: PathBuf,
 }
 
 /// What the launch holding a claim records of itself, for the session that runs under it to
-/// find, as one line in the claim's file.
+/// find, as one line in the claim's record file.
 pub(super) struct Holder {
     /// The launch's `tj` process.
     process: u32,
@@ -189,10 +191,20 @@ impl RecipientClaim {
             .with_context(|| format!("cannot open {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => {
+                let record = folder.join(format!("{id}.holder"));
                 // What an earlier holder recorded isn't this one's.
-                file.set_len(0)
-                    .with_context(|| format!("cannot write {}", path.display()))?;
-                Ok(Some(Self { lock: file, path }))
+                match std::fs::remove_file(&record) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(anyhow::Error::new(error)
+                            .context(format!("cannot clear {}", record.display())));
+                    }
+                }
+                Ok(Some(Self {
+                    _lock: file,
+                    record,
+                }))
             }
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => {
@@ -203,29 +215,37 @@ impl RecipientClaim {
 
     /// Record who holds the claim, for the session that runs under this process to find.
     pub(super) fn record(&self, holder: &Holder) -> Result<()> {
-        (&self.lock)
-            .write_all(holder.to_string().as_bytes())
-            .with_context(|| format!("cannot write {}", self.path.display()))
+        std::fs::write(&self.record, holder.to_string())
+            .with_context(|| format!("cannot write {}", self.record.display()))
     }
 
     /// The launch holding transfer `id`'s claim in the state folder `state`, when this process
-    /// runs under it and its lock is still held. A record whose launch ended, or was killed
-    /// without clearing it, holds nothing: the system released its lock.
+    /// runs under it and its lock is still held. A record whose launch was killed without
+    /// clearing it holds nothing: the system released the lock.
     pub(super) fn holder(state: &Path, id: TypedUuid<Transfer>) -> Option<Holder> {
-        let path = state.join("transfers").join(format!("{id}.lock"));
-        let holder = Holder::parse(&std::fs::read_to_string(&path).ok()?)?;
+        let folder = state.join("transfers");
+        let holder =
+            Holder::parse(&std::fs::read_to_string(folder.join(format!("{id}.holder"))).ok()?)?;
         // Before the lock is asked about, since asking holds it for a moment, which would
         // refuse a recipient that takes the claim just then.
         if !runs_under(holder.process) {
             return None;
         }
-        let file = File::open(&path).ok()?;
+        let file = File::open(folder.join(format!("{id}.lock"))).ok()?;
         // A shared lock is refused only while the launch holds the claim exclusively. Any other
         // failure leaves the claim unconfirmed, which counts as gone.
         match file.try_lock_shared() {
             Err(TryLockError::WouldBlock) => Some(holder),
             Ok(()) | Err(TryLockError::Error(_)) => None,
         }
+    }
+}
+
+impl Drop for RecipientClaim {
+    /// The record goes with the claim, while the lock is still held.
+    fn drop(&mut self) {
+        // A record that stays is refused anyway, once the lock is released.
+        let _ = std::fs::remove_file(&self.record);
     }
 }
 
@@ -639,15 +659,36 @@ mod tests {
         assert_eq!(found.folder, PathBuf::from("/work/with space"));
     }
 
+    /// Where `id`'s holder records itself in `state`.
+    fn record_of(state: &TempDir, id: TypedUuid<Transfer>) -> PathBuf {
+        state.path().join("transfers").join(format!("{id}.holder"))
+    }
+
     #[test]
-    fn a_claim_whose_lock_is_gone_names_no_launch() {
+    fn a_record_whose_lock_is_gone_names_no_launch() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        // A launch that was killed leaves its record, and the system releases its lock.
+        drop(RecipientClaim::take(state.path(), id).unwrap().unwrap());
+        std::fs::write(record_of(&state, id), holder().to_string()).unwrap();
+
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
+    }
+
+    #[test]
+    fn a_claim_that_ends_takes_its_record_with_it_and_the_next_holder_starts_clean() {
         let state = TempDir::new().unwrap();
         let id = transfer();
         let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
         held.record(&holder()).unwrap();
         drop(held);
+        assert!(!record_of(&state, id).exists());
+
+        std::fs::write(record_of(&state, id), holder().to_string()).unwrap();
+        let next = RecipientClaim::take(state.path(), id).unwrap().unwrap();
 
         assert!(RecipientClaim::holder(state.path(), id).is_none());
+        drop(next);
     }
 
     #[test]
@@ -655,24 +696,12 @@ mod tests {
         let state = TempDir::new().unwrap();
         let id = transfer();
         let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
-        held.record(&holder()).unwrap();
-        let mut elsewhere = std::process::Command::new("sleep")
-            .arg("600")
-            .spawn()
-            .unwrap();
         let mut other = holder();
-        other.process = elsewhere.id();
-        std::fs::write(
-            state.path().join("transfers").join(format!("{id}.lock")),
-            other.to_string(),
-        )
-        .unwrap();
+        // No process has this number, so none of this process's ancestors does.
+        other.process = u32::MAX;
+        held.record(&other).unwrap();
 
-        let found = RecipientClaim::holder(state.path(), id);
-
-        elsewhere.kill().unwrap();
-        elsewhere.wait().unwrap();
-        assert!(found.is_none());
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
     }
 
     #[test]

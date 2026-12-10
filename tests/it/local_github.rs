@@ -31,6 +31,8 @@ pub(crate) struct State {
     pub(crate) down: bool,
     /// Hold every request unanswered while set.
     pub(crate) stall: bool,
+    /// Hold every request for a tarball unanswered while set.
+    pub(crate) stall_archives: bool,
     /// How many requests arrived while requests were held.
     pub(crate) stalled: usize,
     /// Each request's path and status.
@@ -221,7 +223,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
     let mut counted = false;
     loop {
         let mut held = state.lock().unwrap();
-        if !held.stall {
+        if !(held.stall || held.stall_archives && target.contains("/tarball/")) {
             break;
         }
         if !counted {

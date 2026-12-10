@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use easy_ext::ext;
 use tj::{
     domain::plugin::{
         Selection,
@@ -73,6 +74,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
+    Service::at(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
@@ -88,6 +90,7 @@ pub(super) fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared> {
+    Service::at(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let connector = Service {
         state: state.to_path_buf(),
@@ -103,14 +106,19 @@ pub(super) fn prepare(
     };
     let prepared = service::prepare(selection, &Place::Own, ports, chrono::Utc::now, BUILD);
     tokio()?.block_on(async {
-        let stopped = async {
-            while !stop.load(Ordering::SeqCst) {
-                tokio::time::sleep(STOP_POLL).await;
-            }
-        };
         tokio::select! {
             prepared = prepared => Ok(prepared?),
-            () = stopped => bail!("stopped before the plugins were held at their pins"),
+            () = stop.until_set() => bail!("stopped before the plugins were held at their pins"),
         }
     })
+}
+
+#[ext(AtomicBoolExt)]
+pub(super) impl AtomicBool {
+    /// Waits until this flag is set, for a `select!` that gives up on slow work then.
+    async fn until_set(&self) {
+        while !self.load(Ordering::SeqCst) {
+            tokio::time::sleep(STOP_POLL).await;
+        }
+    }
 }

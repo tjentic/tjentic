@@ -76,9 +76,10 @@ The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree, or for `--to` in the folder that session
 was recorded in. TJ sends the assignment as the first prompt and transfers
 ownership once the client records the session. Claude records it as it starts.
-A new Codex thread is found only after its tab's Codex exits, so until then the
-item is no one's and its recipient can't register a pull request. A client that
-exits before recording anything leaves the offer waiting, to retry or cancel.
+A new Codex thread is found only after its tab's Codex exits, but its recipient
+can register a pull request meanwhile: its first `watch_pull_request` on the
+item takes the item then. A client that exits before recording anything leaves
+the offer waiting, to retry or cancel.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use

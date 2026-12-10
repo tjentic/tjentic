@@ -2,10 +2,12 @@
 //! a local GitHub serving the marketplace and the plugins' tarballs, and a real store.
 
 use std::{
+    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, ExitStatus, Output, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -17,23 +19,25 @@ use uuid::Uuid;
 
 use super::{Reaper, local_github::GitHub, scratch, state};
 
-const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
+pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
+pub(super) const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// What the stand-in exits with, so the case sees `tj claude` pass it on.
-const EXIT: i32 = 7;
+pub(super) const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
-/// session markers it was given to `markers`, and TJ's instructions to `instructions`, all in
-/// the folder named by its own location's parent. A new conversation it records in Claude's
-/// history, as Claude does, unless `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`].
-/// With `STAND_IN_WAIT` set it writes its process ID to `pid` instead and runs until it is ended.
+/// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
+/// and TJ's instructions to `instructions`, all in the folder named by its own location's
+/// parent. A new conversation it records in Claude's history, as Claude does, unless
+/// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
+/// its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
+env | grep '^GIT_' | sort > "$out/git-env" || true
 : > "$out/args"
 next=
 session=
@@ -59,14 +63,14 @@ exit 7
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub and a project that selects
 /// `rust`.
-struct Rig {
-    root: TempDir,
-    github: GitHub,
-    project: PathBuf,
+pub(super) struct Rig {
+    pub(super) root: TempDir,
+    pub(super) github: GitHub,
+    pub(super) project: PathBuf,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -114,17 +118,27 @@ impl Rig {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
     }
 
     /// `tj claude` in `folder`, from a plain shell, or from inside the Claude session `inside`.
-    fn claude(&self, folder: &Path, inside: Option<&str>) -> Output {
+    pub(super) fn claude(&self, folder: &Path, inside: Option<&str>) -> Output {
         self.command(folder, inside).output().unwrap()
     }
 
     /// The command [`Self::claude`] runs.
-    fn command(&self, folder: &Path, inside: Option<&str>) -> Command {
+    pub(super) fn command(&self, folder: &Path, inside: Option<&str>) -> Command {
+        self.launcher("claude", folder, inside)
+    }
+
+    /// `tj codex` in `folder`, from a plain shell, as [`Self::with_codex`] sets up.
+    pub(super) fn codex_command(&self, folder: &Path) -> Command {
+        self.launcher("codex", folder, None)
+    }
+
+    /// `tj <client>` in `folder`, from a plain shell, or from inside the Claude session `inside`.
+    fn launcher(&self, client: &str, folder: &Path, inside: Option<&str>) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         let path = std::env::join_paths(
@@ -133,7 +147,7 @@ impl Rig {
         )
         .unwrap();
         command
-            .args(["claude", "--github-api", self.github.api().as_str()])
+            .args([client, "--github-api", self.github.api().as_str()])
             .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
@@ -146,7 +160,13 @@ impl Rig {
         command
     }
 
-    fn arguments(&self) -> Vec<String> {
+    /// Put a stand-in `codex` among the executables: an app-server double that answers what a
+    /// launch asks and logs the environment it started with to `app-server.env`.
+    pub(super) fn with_codex(&self) {
+        fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
+    }
+
+    pub(super) fn arguments(&self) -> Vec<String> {
         fs::read_to_string(self.path("args"))
             .unwrap()
             .lines()
@@ -182,7 +202,7 @@ impl Rig {
     }
 }
 
-fn git(folder: &Path, arguments: &[&str]) {
+pub(super) fn git(folder: &Path, arguments: &[&str]) {
     fs::create_dir_all(folder).unwrap();
     let status = Command::new("git")
         .args(["-c", "user.name=TJ", "-c", "user.email=tj@example.com"])
@@ -196,7 +216,7 @@ fn git(folder: &Path, arguments: &[&str]) {
 }
 
 /// The value after the first `flag` in `arguments`.
-fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
+pub(super) fn after<'a>(arguments: &'a [String], flag: &str) -> &'a str {
     let at = arguments
         .iter()
         .position(|argument| argument == flag)
@@ -319,8 +339,34 @@ fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
     assert!(!rig.path("args").exists(), "Claude started anyway");
 }
 
+/// The test fixture `tests/it/fixtures/<name>.rs`, compiled once for the whole run, since every
+/// compile is a load the tests that time a runtime's start feel.
+pub(super) fn compiled(name: &'static str) -> PathBuf {
+    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
+    let mut built = BUILT.lock().unwrap();
+    built
+        .entry(name)
+        .or_insert_with(|| {
+            let output = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("fixture-{name}{}", std::env::consts::EXE_SUFFIX));
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/it/fixtures")
+                .join(format!("{name}.rs"));
+            let status = Command::new("rustc")
+                .args(["--edition", "2024"])
+                .arg(source)
+                .arg("-o")
+                .arg(&output)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            output
+        })
+        .clone()
+}
+
 /// Waits up to a minute for `done`, failing with `what` if it never holds.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_mins(1);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -384,7 +430,15 @@ echo 42
 impl Rig {
     /// `tj handoff` with `arguments` in the project, from inside the Claude session `sender`,
     /// in a Kitty window with the stand-in `kitten`.
-    fn handoff(&self, sender: &str, arguments: &[&str]) -> Output {
+    pub(super) fn handoff(&self, sender: &str, arguments: &[&str]) -> Output {
+        self.handoff_as(
+            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", sender)],
+            arguments,
+        )
+    }
+
+    /// As [`Self::handoff`], from the session `markers` name.
+    pub(super) fn handoff_as(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
         let kitten = self.path("bin/kitten");
         fs::write(&kitten, KITTEN).unwrap();
         fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
@@ -401,8 +455,7 @@ impl Rig {
             .current_dir(&self.project)
             .env("PATH", path)
             .env("HOME", self.path("home"))
-            .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", sender)
+            .envs(markers.iter().copied())
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
             .stdin(Stdio::null());
@@ -410,7 +463,7 @@ impl Rig {
     }
 
     /// `tj item status ITEM --json` in the project.
-    fn status(&self, item: &str) -> Value {
+    pub(super) fn status(&self, item: &str) -> Value {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         let output = command
@@ -703,6 +756,44 @@ fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
     rig.github.state().stall = false;
 
     assert_eq!(ended.code(), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+/// How long a launch asked to end while it starts may take to do so: far less than the five
+/// minutes a plugin download is given.
+pub(super) const ENDS_WITHIN: Duration = Duration::from_secs(8);
+
+/// Waits up to `limit` for `child` to exit, and returns how, `None` while it runs.
+pub(super) fn exit_within(child: &mut std::process::Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+#[test]
+fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall_archives = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for a plugin", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-INT", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    rig.github.state().stall_archives = false;
+    let _ = launch.kill();
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
     assert!(!rig.path("args").exists(), "Claude started");
 }
 

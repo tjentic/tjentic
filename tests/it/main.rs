@@ -19,6 +19,8 @@ mod install;
 mod items;
 #[cfg(test)]
 mod lanes;
+#[cfg(all(test, unix))]
+mod launch;
 #[cfg(test)]
 mod local_github;
 #[cfg(test)]

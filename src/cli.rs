@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
+use handoff::RecipientClaim;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -40,7 +41,7 @@ use tj::{
         client::Client,
         forge::IssueRef,
         owner::Owner,
-        session::Caller,
+        session::{Caller, Handle},
         wait::{Candidate, ItemName},
     },
     folders::Folders,
@@ -333,6 +334,14 @@ struct Service {
 }
 
 impl Service {
+    /// The service of the state folder `state`.
+    fn at(state: &Path) -> Self {
+        Self {
+            state: state.to_path_buf(),
+            github: github::Client,
+        }
+    }
+
     fn observe(&self, db: &mut Store) -> Result<()> {
         for mut wait in db.waits()? {
             match self.github.read(wait.issue()) {
@@ -534,6 +543,46 @@ impl Service {
         }
     }
 
+    /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
+    /// its item while it runs, and its own wait on the item would be refused as another
+    /// owner's. When `owner` is a Codex session whose process runs under the launch holding the
+    /// claim of a waiting offer of the item `name` in `tree`, it is that recipient, and takes
+    /// the item here, as its launch does again once Codex exits. Another session's wait, and a
+    /// recipient named at the offer, change nothing.
+    fn take_the_offer_opening(
+        &self,
+        db: &mut Store,
+        owner: &Owner,
+        name: &ItemName,
+        tree: &Worktree,
+    ) -> Result<()> {
+        let recipient = Handle::new(owner.client(), owner.thread());
+        let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
+            return Ok(());
+        };
+        if owner.client() != Client::Codex
+            || item.client() != Client::Codex
+            || item.owner() == Some(recipient)
+        {
+            return Ok(());
+        }
+        let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
+            return Ok(());
+        };
+        let opening =
+            RecipientClaim::holder(&self.state, offer.id()).is_some_and(handoff::runs_under);
+        if offer.requested().is_some() || !opening {
+            return Ok(());
+        }
+        db.accept_transfer(offer.id(), recipient).with_context(|| {
+            format!(
+                "{} couldn't take the item {}",
+                owner.thread(),
+                name.as_str()
+            )
+        })
+    }
+
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
     /// `from_shell` says no session's client called, so the session can't see where the wait is.
@@ -551,6 +600,7 @@ impl Service {
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
+        self.take_the_offer_opening(db, owner, &name, &tree)?;
         let mut wait = db.bind(&Binding {
             item: &name,
             issue: &issue,
@@ -618,10 +668,21 @@ impl Service {
     }
 
     fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
+        // The runtime is reached first, so an older build's runtime has retired before the store
+        // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
+        // either way and says so.
+        let reached = match command {
+            Workflow::Ensure | Workflow::Watch { .. } => self.ensure(),
+            Workflow::Register { .. } => {
+                self.reach_running();
+                Ok(())
+            }
+            Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
+        };
         let mut db = Store::open(&self.state)?;
         match command {
             Workflow::Init => Ok(()),
-            Workflow::Ensure => self.ensure(),
+            Workflow::Ensure => reached,
             Workflow::Runtime { grace } => {
                 drop(db);
                 self.runtime(Duration::from_secs(grace))
@@ -647,7 +708,7 @@ impl Service {
             Workflow::Watch { owner, once } => {
                 let owner = owner.owner(invocation)?;
                 // Only the runtime polls the waits whose notices this prints.
-                self.ensure()
+                reached
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
                     Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
@@ -733,7 +794,7 @@ fn claude(
     opening: launch::Opening,
     api: &plugins::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_| {
+    let make = |_, _| {
         Ok(tj::claude::Driver::locate(
             &runtime::Upgrade::installed()?,
             invocation.folders.claude()?,

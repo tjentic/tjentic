@@ -51,6 +51,12 @@ impl Endings {
         &self.asked
     }
 
+    /// The flag [`Self::flag`] gives, for a wait that outlives a borrow of these endings, such
+    /// as a question put to the user.
+    pub fn shared_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.asked)
+    }
+
     /// Wait up to `timeout` for a request to end, and say whether one has come.
     pub fn wait(&self, timeout: Duration) -> bool {
         if !self.asked() {

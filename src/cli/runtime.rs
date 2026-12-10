@@ -115,6 +115,28 @@ impl Service {
         Ok(())
     }
 
+    /// Reach this state folder's runtime, when one may be running, before the caller opens the
+    /// store. Reaching it is what makes an older build's runtime retire, and one that has the
+    /// store open keeps a newer build from resetting it, so a command that opened the store
+    /// first would fail with "another TJ process has it open" after an update. With no socket
+    /// none is running, and starting one would only cost a process for the next thirty seconds,
+    /// which the commands that need one start for themselves. A runtime that can't be reached
+    /// doesn't stop a command that needs none: the store then says what holds it.
+    pub(super) fn reach_running(&self) {
+        let reached = self.endpoint().and_then(|endpoint| {
+            if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
+                self.ensure()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = reached {
+            eprintln!(
+                "tj: cannot reach TJ's background runtime, which an older build may have left holding the store: {error:#}"
+            );
+        }
+    }
+
     /// Run as the runtime until no session is connected and no wait remains for `grace`, or until
     /// a session of a newer build finds this program replaced. Exits at once, successfully, when
     /// another runtime holds the lock.

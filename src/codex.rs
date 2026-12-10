@@ -17,14 +17,13 @@ pub mod trust;
 pub mod wire;
 
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use thiserror::Error;
 
-use crate::{ipc::link::OsStrExt as _, worktree::REPOSITORY_VARIABLES};
+use crate::{domain::session::Caller, worktree::REPOSITORY_VARIABLES};
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -146,17 +145,17 @@ impl Program {
     }
 
     /// A command running it with this process's environment, but without a parent session's
-    /// variables, so it carries only its own, nor a hook's that would point Git at another
-    /// repository than its folder's.
+    /// markers, so it carries only its own, nor a hook's variables that would point Git at
+    /// another repository than its folder's. The user's own `CODEX_*` settings, such as
+    /// `CODEX_SQLITE_HOME` and `CODEX_CA_CERTIFICATE`, stay, since the screen keeps them and
+    /// the app-server must read the same history and trust the same certificates.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.0);
-        for (name, _) in std::env::vars_os() {
-            if name.belongs_to_one_session() {
-                command.env_remove(name);
-            }
+        for marker in Caller::MARKERS {
+            command.env_remove(marker);
         }
         for name in REPOSITORY_VARIABLES {
-            command.env_remove(OsStr::new(name));
+            command.env_remove(name);
         }
         command
     }

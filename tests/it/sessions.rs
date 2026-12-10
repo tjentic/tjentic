@@ -451,6 +451,31 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
 }
 
 #[test]
+fn a_codex_session_a_plain_codex_terminal_has_open_is_refused() {
+    let bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.thread(CODEX, &work, "Fix the parser", 1_800_000_000);
+    // `codex resume <id>` in another terminal: a process named codex that names the thread.
+    let mut holder = Command::new(&bench.fixture)
+        .args(["wait", CODEX])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let refused = bench.resume(CODEX);
+
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(
+        stderr(&refused).contains(&format!("Codex process {} has it open", holder.id())),
+        "{}",
+        stderr(&refused)
+    );
+    // Refused before TJ opened its store, so nothing was launched.
+    assert!(!bench.state().join("store.sqlite3").exists());
+}
+
+#[test]
 fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");

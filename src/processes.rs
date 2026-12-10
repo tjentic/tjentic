@@ -93,8 +93,9 @@ impl Table {
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
-    /// `codex resume <id>`. TJ's own launcher, this process and their ancestors do not count.
-    pub fn codex_holding(&self, id: Uuid, launcher: u32) -> Result<Option<u32>, ProcessTableError> {
+    /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
+    /// not count.
+    pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
         let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -102,14 +103,12 @@ impl Table {
             ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
         let mut ours = HashSet::new();
-        for start in [launcher, std::process::id()] {
-            let mut next = Some(Pid::from_u32(start));
-            while let Some(pid) = next {
-                if !ours.insert(pid) {
-                    break;
-                }
-                next = system.process(pid).and_then(sysinfo::Process::parent);
+        let mut next = Some(Pid::from_u32(std::process::id()));
+        while let Some(pid) = next {
+            if !ours.insert(pid) {
+                break;
             }
+            next = system.process(pid).and_then(sysinfo::Process::parent);
         }
         let session = id.to_string();
         for (pid, process) in system.processes() {

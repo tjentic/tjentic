@@ -78,7 +78,8 @@ was recorded in. TJ sends the assignment as the first prompt and transfers
 ownership once the client records the session. Claude records it as it starts.
 A new Codex thread is found only after its tab's Codex exits, but its recipient
 can register a pull request meanwhile: its first `watch_pull_request` on the
-item takes the item then. A client that exits before recording anything leaves
+item takes the item then, if it is the tab's first conversation. A subagent, a
+fork or a thread `/new` starts is refused as another owner's. A client that exits before recording anything leaves
 the offer waiting, to retry or cancel.
 Your original tab carries on with its own item while the recipient starts.
 

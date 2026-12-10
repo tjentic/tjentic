@@ -1,8 +1,9 @@
 //! Which thread a new launch started. Codex gives a new thread its ID only once it runs, so TJ
-//! finds it after the client exits: the one thread the CLI started in the launch's folder since
-//! it began, not a fork or a subagent's, whose rollout holds the launch's exact instructions as
-//! a developer message. The instructions name the launch, so no other launch's thread holds
-//! them.
+//! finds it by searching: the one thread the CLI started in the launch's folder since it began,
+//! not a fork or a subagent's, whose rollout holds the launch's exact instructions as a
+//! developer message. The instructions name the launch, so no other launch's thread holds them.
+//! [`search`] does it once the client exits, and binds none when several match; [`first`] does
+//! it while the client runs, for the earliest of them.
 
 use std::{
     collections::HashSet,

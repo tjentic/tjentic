@@ -113,6 +113,7 @@ pub(super) struct RecipientClaim {
 
 /// What the launch holding a claim records of itself, for the session that runs under it to
 /// find, as one line in the claim's record file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Holder {
     /// The launch's `tj` process.
     process: u32,
@@ -138,7 +139,9 @@ impl Holder {
 
     /// The record `text` holds, if it holds one.
     fn parse(text: &str) -> Option<Self> {
-        let mut fields = text.trim().splitn(4, ' ');
+        // The folder is last and may end in a space, so nothing is trimmed: the record has no
+        // line ending.
+        let mut fields = text.splitn(4, ' ');
         Some(Self {
             process: fields.next()?.parse().ok()?,
             launch: fields.next()?.parse().ok()?,
@@ -655,8 +658,7 @@ mod tests {
 
         let found = RecipientClaim::holder(state.path(), id).unwrap();
 
-        assert_eq!(found.to_string(), record.to_string());
-        assert_eq!(found.folder, PathBuf::from("/work/with space"));
+        assert_eq!(found, record);
     }
 
     /// Where `id`'s holder records itself in `state`.
@@ -702,6 +704,13 @@ mod tests {
         held.record(&other).unwrap();
 
         assert!(RecipientClaim::holder(state.path(), id).is_none());
+    }
+
+    #[test]
+    fn a_record_reads_back_whole_even_when_its_folder_ends_in_a_space() {
+        let record = Holder::new(TypedUuid::new_v4(), 7, PathBuf::from("/work/proj "));
+
+        assert_eq!(Holder::parse(&record.to_string()), Some(record));
     }
 
     #[test]

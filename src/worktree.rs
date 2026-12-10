@@ -1135,17 +1135,16 @@ impl Detached {
             .with_held(held))
     }
 
-    /// What changed since `record`'s head `P`, fetched from `url`, to `candidate`'s head: the
+    /// What changed since `record`'s head `P` to `candidate`'s head: the
     /// diff from `P` moved onto today's merge base, written to `diff` relative to the checkout's
     /// root, and the lines it touches. `git merge-tree` moves `P` onto the base, so a merge of
     /// the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
     /// `None` when there is no such change to read: the pull request has another base branch
-    /// than the record's, `P` can't be fetched or isn't in the head's history, as after a
+    /// than the record's, `P` isn't in the head's history, as after a
     /// rebase, the record's merge base isn't in today's, as after a retarget, or `P` doesn't
     /// move onto the base cleanly. The review then reads the whole pull request again.
     pub fn since(
         &self,
-        url: &str,
         record: &Record,
         candidate: &Candidate,
         diff: &Path,
@@ -1166,34 +1165,15 @@ impl Detached {
         };
         let git = |arguments: &[&str]| Self::run(self.root(), arguments, &self.interrupted);
         let commit = format!("{}^{{commit}}", previous.as_str());
-        // `cat-file -e` fails, 128 or 1, for a commit this repository lacks.
+        // `cat-file -e` fails, 128 or 1, for a commit this repository lacks. The fetch brought
+        // the head's whole history, so a missing commit isn't in it, as after a rebase.
         let present = git(&["cat-file", "-e", &commit])
             .map_err(failed)?
             .output
             .status
             .success();
         if !present {
-            // GitHub may have dropped a head that a force-push left behind.
-            let fetched = Self::network(
-                self.root(),
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    "--",
-                    url,
-                    previous.as_str(),
-                ],
-                &self.interrupted,
-            )
-            .and_then(Answer::printed);
-            if self.interrupted.load(Ordering::SeqCst) {
-                return Err(SinceError::Interrupted);
-            }
-            if fetched.is_err() {
-                return Ok(None);
-            }
+            return Ok(None);
         }
         // `--is-ancestor` exits 1 for no, and 128 for a commit this repository lacks.
         let holds = |ancestor: &Oid, descendant: &Oid| -> Result<bool, SinceError> {

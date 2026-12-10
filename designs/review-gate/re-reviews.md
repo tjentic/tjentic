@@ -216,7 +216,7 @@ What each state looks like, and what you do:
 | No record yet | The whole pull request, as today |
 | New commits after the last reviewed commit | Only what the author changed since, with the whole pull request for context |
 | The author merged the base branch in | The same: the base branch's changes drop out |
-| A rebase, or the last reviewed commit can't be fetched | The whole pull request again |
+| A rebase, or any push that leaves the last reviewed commit out of the head's history | The whole pull request again |
 | A retarget to another base branch, even with nothing pushed | The whole pull request again |
 | A merge of the base that needed conflicts resolved | The whole pull request again |
 | Nothing new | Nothing: no reviewer runs |
@@ -235,7 +235,7 @@ What each state looks like, and what you do:
 | A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, and filed when someone ticks it | No |
 
 - **Lines this round read** means the changed lines and three either side. A finding with no line counts if its file changed.
-- **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived one stays waived: that was the maintainer's call.
+- **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived or filed one stays as it is: that was the maintainer's call, so the brief tells the reviewer not to report it again while its code is unchanged, even when a rebase makes a round read it again. Only one a later change made worse is reported, naming its ID, and it's tracked as a new finding.
 
 ### 4.3 Verdicts
 
@@ -255,6 +255,7 @@ What each state looks like, and what you do:
 | The 3rd failing round | Hand over |
 | A round fixed none of the blockers it started with, and found a new one | Hand over early |
 | Waiting, and a push arrives | Status `failure`, waiting for a decision. No reviewer |
+| Waiting, a push arrives, and boxes ticked during that run clear the last blocker | Status `failure`, since no reviewer read the push. The next run reviews it |
 | Some boxes ticked, others not | The next comment has fresh boxes for what's left |
 | "Allow another round" ticked | Exactly one more failing round runs, whether the handover came at the cap or early |
 | A round after the cap that still fails | Hand over again |
@@ -361,7 +362,7 @@ git diff "$tree" <head>                              # only what the author chan
 
 - Read only the range when `P` is an ancestor of the head **and** the recorded merge base is an ancestor of, or equal to, today's. Otherwise read the whole pull request.
 - `merge-tree` exiting 1, for conflicts: read the whole pull request.
-- `P` is fetched with the head. A failed fetch of `P` alone: read the whole pull request.
+- `P` comes with the head's history. When the review's repository lacks it, it isn't an ancestor of the head, so read the whole pull request without fetching it.
 - Don't use `git commit-tree`: the review's repository has no Git identity, so it fails.
 
 </details>
@@ -443,7 +444,7 @@ stateDiagram-v2
 
 | Decision | Answer |
 | --- | --- |
-| Crates | The existing `tj-listener` package. No new dependency |
+| Crates | The existing `tj` package at the repository root. No new dependency |
 | Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: the record's JSON and the comment's blocks. Listing comments and permissions joins the existing `Forge` adapter. `worktree::Detached::since`: the range. `Hunks`, the range's line spans, lives in `domain::review::record`, since the domain reads it and may not name an adapter. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
 | Visibility | Domain types `pub` within the crate's domain; wire types private to their adapter module |
 | Names | `Record`: the domain's word for what TJ remembers between rounds, as requirement 11 uses it. `Tracked`: a finding with an ID, where `Finding` stays one round's output. `FindingId`: the ID a finding gets once tracked. `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Recount`, `Proceed`), `Cap`, `Hunks` |
@@ -499,7 +500,7 @@ Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026.
 | 5 Dec 2026 | The run's flowchart redrawn as a decision flow with `draw-diagram`, its spec beside it. Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
 | 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
-| 10 Dec 2026 | Brought up to date with `main` after the Rust-only switch: every round takes its lane and procedures from the whole pull request's subjects, and the cap stays 3 until the `[review]` table gains a `cap` key ([#491](https://github.com/tjentic/tjentic/issues/491)), since the switch shipped the table without one |
+| 10 Dec 2026 | Brought up to date with `main` after the Rust-only switch: every round takes its lane and procedures from the whole pull request's subjects, and the cap stays 3 until the `[review]` table gains a `cap` key ([#491](https://github.com/tjentic/tjentic/issues/491)), since the switch shipped the table without one. From the review of the merge: a run that waited never passes a pushed head, even when late ticks clear the last blocker; the brief tells the reviewer not to report a waived or filed finding again while its code is unchanged; and a last reviewed commit missing from the review's repository reads the whole pull request without a fetch, since the head's history would hold it |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.
 - **Not verified:** the open questions above.

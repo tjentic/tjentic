@@ -115,7 +115,13 @@ impl Review {
         let state = invocation.folders.state()?;
         // One review of a pull request at a time on this machine, from reading its record to
         // posting the next.
-        let _turn = turn(state, &pull, &interrupted)?;
+        let (_turn, waited) = turn(state, &pull, &interrupted)?;
+        // The head and the base branch may have moved while another review ran.
+        let pull = if waited {
+            Pull::read(&named, clone.root(), &interrupted)?
+        } else {
+            pull
+        };
         let (posted, skipped) = pull
             .newest()
             .context("cannot read the review record on the pull request")?;
@@ -174,6 +180,11 @@ impl Review {
                 skipped,
             ),
         };
+        // A stop while a ticked finding was filed posts nothing, so the boxes stay ticked for
+        // the next run, which finds an item filed before the stop by its marker.
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted while it applied the boxes ticked");
+        }
         // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
         let settled = match ledger.next(&candidate) {
             Next::Wait => Some(Settled::Wait),
@@ -191,12 +202,7 @@ impl Review {
         }
         let mut candidate = candidate;
         if ledger.record().round() > 0 {
-            match checkout.since(
-                &pull.clone_url(),
-                ledger.record(),
-                &candidate,
-                Path::new(claude::SINCE_DIFF),
-            )? {
+            match checkout.since(ledger.record(), &candidate, Path::new(claude::SINCE_DIFF))? {
                 Some(since) if since.is_empty() => {
                     ledger.carry(&candidate);
                     let concluded = service::conclude(
@@ -585,7 +591,7 @@ fn report<R: tj::domain::item::ports::Requests>(
             let _ = writeln!(
                 stderr,
                 "{}",
-                format!("{:#}", anyhow::Error::from(error)).for_terminal()
+                format!("tj: {:#}", anyhow::Error::from(error)).for_terminal()
             );
             return ExitCode::from(Status::Error.exit_code());
         }
@@ -612,9 +618,10 @@ fn report<R: tj::domain::item::ports::Requests>(
 }
 
 /// This machine's turn to review `pull`: a lock on a file of its own in TJ's state, held until
-/// dropped, so two runs never read one record and both post the next. Waiting ends once
-/// `interrupted` is set.
-fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<fs::File> {
+/// dropped, so two runs never read one record and both post the next, and whether it had to
+/// wait for another review, which it says on the terminal. Waiting ends once `interrupted` is
+/// set.
+fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<(fs::File, bool)> {
     let repository = pull.repository();
     let file = state.join(format!(
         "review-{}+{}-{}.lock",
@@ -630,10 +637,19 @@ fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<fs::File>
         .write(true)
         .open(&file)
         .with_context(|| format!("cannot make {}", file.display()))?;
+    let mut waited = false;
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(lock),
+            Ok(()) => return Ok((lock, waited)),
             Err(fs::TryLockError::WouldBlock) => {
+                if !waited {
+                    waited = true;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "tj review is waiting for another review of {} to finish",
+                        pull.reference().to_string().for_terminal()
+                    );
+                }
                 if interrupted.load(Ordering::SeqCst) {
                     bail!(
                         "the review was interrupted while another review of this pull request ran"

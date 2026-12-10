@@ -1485,9 +1485,20 @@ impl<'a> Settlement<'a> {
         matches!(self.settled, Settled::Recount | Settled::Carry)
     }
 
-    /// `failure` while a finding blocks, and `success` otherwise, waiting or not.
+    /// Whether the head holds commits pushed since the record's head, which no reviewer read:
+    /// the run waited, or applied decisions, rather than carrying the record to the head.
+    pub(crate) fn unreviewed(&self) -> bool {
+        self.settled != Settled::Carry && self.head != &self.ledger.record.head
+    }
+
+    /// `failure` while a finding blocks, or while the head holds commits no reviewer read, so
+    /// a push is never passed unread, and `success` otherwise.
     pub(crate) fn status(&self) -> Status {
-        self.ledger.record.status()
+        if self.unreviewed() {
+            Status::Failure
+        } else {
+            self.ledger.record.status()
+        }
     }
 }
 
@@ -1502,6 +1513,13 @@ impl fmt::Display for Settlement<'_> {
                 f,
                 "Waiting for a decision on {} after round {round}",
                 Counted(blocking, "blocking finding")
+            );
+        }
+        if self.unreviewed() {
+            return write!(
+                f,
+                "Decisions applied after round {round}: what was pushed since isn't reviewed \
+                 yet, so run tj review again"
             );
         }
         let lead = match self.settled {
@@ -2319,6 +2337,14 @@ mod tests {
         assert_eq!(
             recount.to_string(),
             "Decisions applied: no blocking findings after round 3"
+        );
+        // Ticks that clear the last blocker at a head pushed since never pass it unread.
+        let unread = Settlement::new(Settled::Recount, &waived, &pushed, true);
+        assert_eq!(unread.status(), Status::Failure);
+        assert_eq!(
+            unread.to_string(),
+            "Decisions applied after round 3: what was pushed since isn't reviewed yet, so run \
+             tj review again"
         );
     }
 

@@ -167,6 +167,31 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
 }
 
 #[test]
+fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_reporting_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for the pins", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-INT", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    rig.github.state().stall = false;
+    let _ = launch.kill();
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+    // Ending is no failure to record.
+    let reported = String::from_utf8(tj(&rig, &["report"]).stdout).unwrap();
+    assert!(!reported.contains("hold the plugins"), "{reported}");
+}
+
+#[test]
 fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

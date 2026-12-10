@@ -112,7 +112,7 @@ pub struct Ports<'a, P, R, S> {
 /// The plugins a session loads at `place`: `selection`, with the plugins TJ requires and
 /// everything each needs, held at the pins of the marketplace's default branch. A marketplace
 /// read as before, because GitHub couldn't be asked, and a refusal are each recorded as a
-/// report, at `now`, by this `tj_version`.
+/// report, at `now`, by this `tj_version`; a read stopped by the process's ending is not.
 pub async fn prepare(
     selection: Selection,
     place: &Place,
@@ -134,6 +134,8 @@ pub async fn prepare(
     };
     let reading = match ports.pins.read().await {
         Ok(reading) => reading,
+        // A stop is no failure, so it has nothing to record.
+        Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
         Err(error) => {
             report(error.display_full().to_string()).await;
             return Err(PrepareError::Pins(error));
@@ -545,6 +547,25 @@ mod tests {
             "0.1.0",
         ));
         (outcome, reports.0.into_inner())
+    }
+
+    struct Stopped;
+
+    impl Pins for Stopped {
+        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+            std::future::ready(Err(PinsError::Stopped))
+        }
+    }
+
+    #[test]
+    fn a_marketplace_read_stopped_by_an_ending_records_nothing() {
+        let (outcome, reports) = refused(&Stopped);
+
+        assert!(matches!(
+            outcome,
+            Err(PrepareError::Pins(PinsError::Stopped))
+        ));
+        assert!(reports.is_empty(), "{reports:?}");
     }
 
     #[test]

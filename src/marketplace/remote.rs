@@ -1,4 +1,14 @@
-use std::time::Duration;
+use std::{
+    io,
+    panic::resume_unwind,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
@@ -25,17 +35,31 @@ use crate::{
 /// The marketplace's repository on GitHub.
 const REPOSITORY: &str = "repos/tjentic/marketplace";
 
+/// How often a request waiting for GitHub checks whether it was stopped.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
 /// `tjentic/marketplace` on GitHub, read through its REST API.
 #[derive(Debug, Clone)]
 pub struct Remote {
     api: Url,
     token: Option<String>,
     agent: Agent,
+    /// Set when the process is asked to end, which stops a request waiting for GitHub.
+    stop: Arc<AtomicBool>,
 }
 
 /// Why GitHub gave no marketplace.
 #[derive(Debug, Error)]
 pub enum GitHubError {
+    /// The process was asked to end before GitHub answered.
+    #[error("stopped before {url} answered")]
+    Stopped {
+        /// What was asked.
+        url: String,
+    },
+    /// No thread could be started to ask.
+    #[error("cannot start a thread to ask GitHub")]
+    Thread(#[source] io::Error),
     /// The request failed before GitHub answered.
     #[error("cannot ask {url}")]
     Request {
@@ -128,10 +152,20 @@ impl Remote {
             api,
             token,
             agent: Agent::new_with_config(config),
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    /// This remote, whose requests stop at once when `stop` is set, rather than at their own
+    /// timeout.
+    #[must_use]
+    pub fn stopping_on(self, stop: Arc<AtomicBool>) -> Self {
+        Self { stop, ..self }
+    }
+
     /// Ask for `path` under the API, with `accept`, sending `etag` to be told nothing changed.
+    /// The request runs on a thread of its own, which a stop leaves to end at its timeout: the
+    /// answer, and the call, are given up at once.
     fn get(
         &self,
         path: &str,
@@ -142,19 +176,67 @@ impl Remote {
             .api
             .join(path)
             .map_or_else(|_| path.to_owned(), String::from);
-        let mut request = self
-            .agent
-            .get(&url)
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(GitHubError::Stopped { url });
+        }
+        let (agent, token) = (self.agent.clone(), self.token.clone());
+        let (accept, etag, asked) = (accept.to_owned(), etag.map(str::to_owned), url.clone());
+        match self.until_stopped(move || {
+            Self::ask(&agent, &asked, token.as_deref(), &accept, etag.as_deref())
+        }) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(GitHubError::Stopped { url }),
+            Err(source) => Err(GitHubError::Thread(source)),
+        }
+    }
+
+    /// What `work` gives, run on a thread of its own, or `None` once this remote's stop is set.
+    /// The thread is left to finish by itself.
+    fn until_stopped<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let (sender, answer) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("github request".to_owned())
+            .spawn(move || {
+                // Nobody is left to read it once the request was given up.
+                let _ = sender.send(work());
+            })?;
+        loop {
+            match answer.recv_timeout(STOP_POLL) {
+                Ok(value) => return Ok(Some(value)),
+                Err(RecvTimeoutError::Timeout) if !self.stop.load(Ordering::SeqCst) => {}
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                // The work ended without an answer, as a panic does.
+                Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                    Err(panic) => resume_unwind(panic),
+                    Ok(()) => unreachable!("the thread sends its answer before it ends"),
+                },
+            }
+        }
+    }
+
+    /// Ask `agent` for `url`, with `accept`, sending `token` and `etag` when given.
+    fn ask(
+        agent: &Agent,
+        url: &str,
+        token: Option<&str>,
+        accept: &str,
+        etag: Option<&str>,
+    ) -> Result<(u16, Option<String>, String), GitHubError> {
+        let mut request = agent
+            .get(url)
             .header("Accept", accept)
             .header("User-Agent", "tjentic");
-        if let Some(token) = &self.token {
+        if let Some(token) = token {
             request = request.header("Authorization", &format!("Bearer {token}"));
         }
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
         let mut response = request.call().map_err(|source| GitHubError::Request {
-            url: url.clone(),
+            url: url.to_owned(),
             source,
         })?;
         let status = response.status().as_u16();
@@ -167,13 +249,16 @@ impl Remote {
             return Ok((status, etag, String::new()));
         }
         if !response.status().is_success() {
-            return Err(GitHubError::Status { url, status });
+            return Err(GitHubError::Status {
+                url: url.to_owned(),
+                status,
+            });
         }
         let body = response
             .body_mut()
             .read_to_string()
             .map_err(|source| GitHubError::Body {
-                url: url.clone(),
+                url: url.to_owned(),
                 source,
             })?;
         Ok((status, etag, body))
@@ -244,7 +329,8 @@ impl Remote {
     /// The marketplace at its default branch's commit now, or, when GitHub can't be asked or
     /// its answer can't be read, as `store` kept it last, saying why. A manifest TJ refuses is
     /// refused, naming why, and so is a store that can't keep what GitHub gave: the last read
-    /// stands in only for GitHub.
+    /// stands in only for GitHub. A read stopped by the process's ending gives
+    /// [`PinsError::Stopped`], not the last read.
     pub fn read(&self, store: &mut Store, now: DateTime<Utc>) -> Result<Reading, PinsError> {
         let last = store
             .marketplace()
@@ -258,6 +344,8 @@ impl Remote {
                 });
             }
             Err(FetchError::Store(error)) => return Err(PinsError::Store(Box::new(error))),
+            // The process is ending, so the last read isn't used instead.
+            Err(FetchError::GitHub(GitHubError::Stopped { .. })) => return Err(PinsError::Stopped),
             Err(FetchError::GitHub(
                 error @ (GitHubError::Parse { .. } | GitHubError::Manifest { .. }),
             )) => return Err(PinsError::Refused(Box::new(error))),

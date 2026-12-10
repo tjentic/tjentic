@@ -5,6 +5,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
@@ -498,6 +504,64 @@ fn offline_a_session_uses_the_marketplace_last_read_and_says_why() {
 
     assert_eq!(offline.commit.as_str(), FIRST);
     assert!(offline.stale.unwrap().contains("503"));
+}
+
+/// A flag that is set after `delay`.
+fn set_after(delay: Duration) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&flag);
+    thread::spawn(move || {
+        thread::sleep(delay);
+        setter.store(true, Ordering::SeqCst);
+    });
+    flag
+}
+
+#[test]
+fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
+    let rig = Rig::new();
+    rig.github.state().stall = true;
+    let remote = rig
+        .remote()
+        .stopping_on(set_after(Duration::from_millis(300)));
+
+    let started = Instant::now();
+    let read = remote.read(&mut rig.store(), Utc::now());
+
+    // Well under the request's 20 seconds.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
+    rig.github.state().stall = false;
+}
+
+#[test]
+fn a_read_stopped_by_an_ending_is_no_offline_start() {
+    let rig = Rig::new();
+    let mut store = rig.store();
+    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.github.state().stall = true;
+    let remote = rig
+        .remote()
+        .stopping_on(set_after(Duration::from_millis(300)));
+
+    let read = remote.read(&mut store, Utc::now());
+
+    // The marketplace as last read isn't given in its place, as it is when GitHub is down.
+    assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
+    rig.github.state().stall = false;
+}
+
+#[test]
+fn a_read_asked_to_end_before_it_starts_asks_nothing() {
+    let rig = Rig::new();
+    rig.github.state().stall = true;
+    let remote = rig.remote().stopping_on(Arc::new(AtomicBool::new(true)));
+
+    let read = remote.read(&mut rig.store(), Utc::now());
+
+    assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
+    assert_eq!(rig.github.state().stalled, 0, "GitHub was asked");
+    rig.github.state().stall = false;
 }
 
 #[test]

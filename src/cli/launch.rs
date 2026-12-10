@@ -287,7 +287,7 @@ pub(super) fn open<D: Driver>(
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(endings.flag())?;
+    let upstream = api.upstream(&endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when

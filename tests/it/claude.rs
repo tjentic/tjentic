@@ -752,10 +752,11 @@ fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
         .args(["-TERM", &launch.id().to_string()])
         .status()
         .unwrap();
-    let ended = launch.wait().unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
+    let _ = launch.kill();
 
-    assert_eq!(ended.code(), Some(143));
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
     assert!(!rig.path("args").exists(), "Claude started");
 }
 

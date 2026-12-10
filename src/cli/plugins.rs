@@ -113,7 +113,13 @@ pub(super) fn prepare(
     let prepared = service::prepare(selection, &Place::Own, ports, chrono::Utc::now, BUILD);
     tokio()?.block_on(async {
         tokio::select! {
-            prepared = prepared => Ok(prepared?),
+            prepared = prepared => {
+                // A stop that ended the marketplace read resolves this branch first.
+                if stop.load(Ordering::SeqCst) {
+                    bail!("stopped before the plugins were held at their pins");
+                }
+                Ok(prepared?)
+            }
             () = stop.until_set() => bail!("stopped before the plugins were held at their pins"),
         }
     })

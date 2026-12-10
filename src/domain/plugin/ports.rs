@@ -34,6 +34,10 @@ pub enum PinsError {
     /// pins GitHub has moved are never passed over in silence.
     #[error("cannot keep the tjentic marketplace in TJ's store")]
     Store(#[source] Box<dyn Error + Send + Sync>),
+    /// The process was asked to end before the marketplace was read. The last read isn't used
+    /// instead, and nothing is recorded: the process is ending, not failing.
+    #[error("stopped before the tjentic marketplace was read")]
+    Stopped,
 }
 
 /// The marketplace's pins: its default branch's commit, or the one last read.

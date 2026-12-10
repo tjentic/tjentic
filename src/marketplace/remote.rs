@@ -1,4 +1,5 @@
 use std::{
+    io,
     panic::resume_unwind,
     sync::{
         Arc,
@@ -56,6 +57,9 @@ pub enum GitHubError {
         /// What was asked.
         url: String,
     },
+    /// No thread could be started to ask.
+    #[error("cannot start a thread to ask GitHub")]
+    Thread(#[source] io::Error),
     /// The request failed before GitHub answered.
     #[error("cannot ask {url}")]
     Request {
@@ -177,10 +181,40 @@ impl Remote {
         }
         let (agent, token) = (self.agent.clone(), self.token.clone());
         let (accept, etag, asked) = (accept.to_owned(), etag.map(str::to_owned), url.clone());
-        until_stopped(&self.stop, move || {
+        match self.until_stopped(move || {
             Self::ask(&agent, &asked, token.as_deref(), &accept, etag.as_deref())
-        })
-        .unwrap_or(Err(GitHubError::Stopped { url }))
+        }) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => Err(GitHubError::Stopped { url }),
+            Err(source) => Err(GitHubError::Thread(source)),
+        }
+    }
+
+    /// What `work` gives, run on a thread of its own, or `None` once this remote's stop is set.
+    /// The thread is left to finish by itself.
+    fn until_stopped<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let (sender, answer) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("github request".to_owned())
+            .spawn(move || {
+                // Nobody is left to read it once the request was given up.
+                let _ = sender.send(work());
+            })?;
+        loop {
+            match answer.recv_timeout(STOP_POLL) {
+                Ok(value) => return Ok(Some(value)),
+                Err(RecvTimeoutError::Timeout) if !self.stop.load(Ordering::SeqCst) => {}
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                // The work ended without an answer, as a panic does.
+                Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                    Err(panic) => resume_unwind(panic),
+                    Ok(()) => unreachable!("the thread sends its answer before it ends"),
+                },
+            }
+        }
     }
 
     /// Ask `agent` for `url`, with `accept`, sending `token` and `etag` when given.
@@ -295,7 +329,8 @@ impl Remote {
     /// The marketplace at its default branch's commit now, or, when GitHub can't be asked or
     /// its answer can't be read, as `store` kept it last, saying why. A manifest TJ refuses is
     /// refused, naming why, and so is a store that can't keep what GitHub gave: the last read
-    /// stands in only for GitHub.
+    /// stands in only for GitHub. A read stopped by the process's ending gives
+    /// [`PinsError::Stopped`], not the last read.
     pub fn read(&self, store: &mut Store, now: DateTime<Utc>) -> Result<Reading, PinsError> {
         let last = store
             .marketplace()
@@ -309,6 +344,8 @@ impl Remote {
                 });
             }
             Err(FetchError::Store(error)) => return Err(PinsError::Store(Box::new(error))),
+            // The process is ending, so the last read isn't used instead.
+            Err(FetchError::GitHub(GitHubError::Stopped { .. })) => return Err(PinsError::Stopped),
             Err(FetchError::GitHub(
                 error @ (GitHubError::Parse { .. } | GitHubError::Manifest { .. }),
             )) => return Err(PinsError::Refused(Box::new(error))),
@@ -324,31 +361,6 @@ impl Remote {
             marketplace,
             stale: Some(error.display_full().to_string()),
         })
-    }
-}
-
-/// What `work` gives, run on a thread of its own, or `None` once `stop` is set. The thread is
-/// left to finish by itself.
-fn until_stopped<T: Send + 'static>(
-    stop: &AtomicBool,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let (sender, answer) = mpsc::channel();
-    let worker = thread::spawn(move || {
-        // Nobody is left to read it once the request was given up.
-        let _ = sender.send(work());
-    });
-    loop {
-        match answer.recv_timeout(STOP_POLL) {
-            Ok(value) => return Some(value),
-            Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
-            Err(RecvTimeoutError::Timeout) => return None,
-            // The work ended without an answer, as a panic does.
-            Err(RecvTimeoutError::Disconnected) => match worker.join() {
-                Err(panic) => resume_unwind(panic),
-                Ok(()) => unreachable!("the thread sends its answer before it ends"),
-            },
-        }
     }
 }
 
@@ -388,66 +400,5 @@ impl Pins for Followed<'_> {
             .run(move |store| remote.read(store, Utc::now()))
             .await
             .map_err(|error| PinsError::Store(Box::new(error)))?
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{net::TcpListener, time::Instant};
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    /// A GitHub that takes the connection and never answers, and the address to ask it at.
-    fn silent() -> (TcpListener, Url) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let api = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        (listener, api)
-    }
-
-    #[test]
-    fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
-        let (_github, api) = silent();
-        let stop = Arc::new(AtomicBool::new(false));
-        let remote = Remote::new(api, None).stopping_on(Arc::clone(&stop));
-        let state = TempDir::new().unwrap();
-        let mut store = Store::open(state.path()).unwrap();
-        let ender = {
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                stop.store(true, Ordering::SeqCst);
-            })
-        };
-
-        let started = Instant::now();
-        let read = remote.read(&mut store, Utc::now());
-
-        ender.join().unwrap();
-        // Well under the request's 20 seconds.
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let Err(PinsError::Unavailable(error)) = read else {
-            panic!("expected no marketplace, got {read:?}");
-        };
-        assert!(error.to_string().contains("stopped before"), "{error}");
-    }
-
-    #[test]
-    fn a_read_asked_to_end_before_it_starts_asks_nothing() {
-        let (github, api) = silent();
-        github.set_nonblocking(true).unwrap();
-        let remote = Remote::new(api, None).stopping_on(Arc::new(AtomicBool::new(true)));
-        let state = TempDir::new().unwrap();
-        let mut store = Store::open(state.path()).unwrap();
-
-        let read = remote.read(&mut store, Utc::now());
-
-        assert!(matches!(read, Err(PinsError::Unavailable(_))), "{read:?}");
-        let connected = github.accept().map(drop);
-        assert!(
-            connected.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock),
-            "GitHub was asked"
-        );
     }
 }

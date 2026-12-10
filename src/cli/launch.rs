@@ -52,7 +52,7 @@ use tj::{
     worktree::{LOCATION_VARIABLES, Worktree},
 };
 
-use super::handoff::RecipientClaim;
+use super::handoff::{Holder, RecipientClaim};
 use super::{
     Invocation, Service,
     plugins::{AtomicBoolExt as _, GitHubApi},
@@ -252,6 +252,16 @@ pub(super) fn open<D: Driver>(
             opening.folder.display()
         );
     }
+    let launch = TypedUuid::<Launch>::new_v4();
+    // Which launch and folder hold the claim, so only the client's first conversation takes the
+    // item before the launch binds it.
+    if let Some(claim) = &claim {
+        claim.record(&Holder::new(
+            launch,
+            Utc::now().timestamp(),
+            opening.folder.clone(),
+        ))?;
+    }
     // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
     // metadata, may hold a repository's rules the session would skip.
     let worktree = Worktree::discover_if_in_git(&opening.folder).with_context(|| {
@@ -322,7 +332,6 @@ pub(super) fn open<D: Driver>(
             .into_iter()
             .flatten(),
     );
-    let launch = TypedUuid::<Launch>::new_v4();
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
     if endings.asked() {

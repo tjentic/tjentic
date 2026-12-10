@@ -4,7 +4,6 @@
 
 use std::{
     fs::{self, File, TryLockError},
-    io::Write as _,
     process::{Command, Output, Stdio},
 };
 
@@ -392,18 +391,16 @@ fn register(rig: &Rig, thread: &str, item: &str) -> Output {
         .unwrap()
 }
 
-#[test]
-fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_request() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    forge(&rig, "https://github.com/paper/widget/pull/17");
+/// The launch that opens the handoff's recipient in the tests below.
+const LAUNCH: &str = "019a0000-0000-7000-8000-0000000000aa";
+
+/// A Codex session in `rig` hands the item `item` off, and the transfer's ID.
+fn offer(rig: &Rig, item: &str) -> String {
     let sender = Uuid::new_v4().to_string();
-    let recipient = Uuid::new_v4().to_string();
-    let item = "Review the parser change";
     let offered = rig.handoff_as(
         &[("CODEX_THREAD_ID", &sender)],
         &[
-            "Review the parser change",
+            item,
             "--title",
             "Parser review",
             "--lane",
@@ -414,7 +411,104 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     );
     assert!(offered.status.success(), "{}", stderr(&offered));
     let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
-    let transfer = receipt["transfer"].as_str().unwrap();
+    receipt["transfer"].as_str().unwrap().to_owned()
+}
+
+/// The claim a launch holds on `transfer` while its recipient opens, and the record in which it
+/// says it is the process `holder` and started Codex in the rig's project. The record outlives
+/// the claim when dropping the claim's file is all that is done.
+fn claim(rig: &Rig, transfer: &str, holder: u32) -> File {
+    let folder = state(rig.root.path()).join("transfers");
+    fs::create_dir_all(&folder).unwrap();
+    let claim = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(folder.join(format!("{transfer}.lock")))
+        .unwrap();
+    claim.lock().unwrap();
+    fs::write(
+        folder.join(format!("{transfer}.holder")),
+        format!("{holder} {LAUNCH} 0 {}", rig.project.display()),
+    )
+    .unwrap();
+    claim
+}
+
+/// A thread of the launch, as the Codex stand-in lists it.
+struct Listed<'a> {
+    id: &'a str,
+    created_at: i64,
+    /// The field that names its parent, `forkedFromId` or `parentThreadId`, and the parent.
+    parent: Option<(&'static str, &'a str)>,
+}
+
+impl<'a> Listed<'a> {
+    /// A main thread.
+    fn main(id: &'a str, created_at: i64) -> Self {
+        Self {
+            id,
+            created_at,
+            parent: None,
+        }
+    }
+
+    /// A fork of `parent`.
+    fn fork(id: &'a str, created_at: i64, parent: &'a str) -> Self {
+        Self {
+            parent: Some(("forkedFromId", parent)),
+            ..Self::main(id, created_at)
+        }
+    }
+
+    /// A subagent of `parent`.
+    fn subagent(id: &'a str, created_at: i64, parent: &'a str) -> Self {
+        Self {
+            parent: Some(("parentThreadId", parent)),
+            ..Self::main(id, created_at)
+        }
+    }
+}
+
+/// Make the Codex stand-in list `threads` of the launch, newest first.
+fn list_threads(rig: &Rig, threads: &[Listed]) {
+    let listed: Vec<Value> = threads
+        .iter()
+        .map(|thread| {
+            let rollout = rig.path(&format!("rollout-{}.jsonl", thread.id));
+            fs::write(
+                &rollout,
+                json!({"type": "response_item", "payload": {
+                    "type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": format!("TJ managed launch {LAUNCH}")}],
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let mut listed = json!({
+                "id": thread.id,
+                "createdAt": thread.created_at,
+                "cwd": rig.project,
+                "path": rollout,
+            });
+            if let Some((field, parent)) = thread.parent {
+                listed[field] = json!(parent);
+            }
+            listed
+        })
+        .collect();
+    fs::write(rig.path("list.json"), json!({"data": listed}).to_string()).unwrap();
+}
+
+#[test]
+fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let recipient = Uuid::new_v4().to_string();
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
 
     // No recipient is opening: the thread is anyone's, so the item stays the sender's.
     let refused = register(&rig, &recipient, item);
@@ -426,37 +520,20 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     );
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
 
-    // A launch holds the transfer's claim while its recipient opens, and says which process it is.
-    let claim = |holder: u32| {
-        fs::create_dir_all(state(rig.root.path()).join("transfers")).unwrap();
-        let claim = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(
-                state(rig.root.path())
-                    .join("transfers")
-                    .join(format!("{transfer}.lock")),
-            )
-            .unwrap();
-        claim.lock().unwrap();
-        claim.set_len(0).unwrap();
-        (&claim).write_all(holder.to_string().as_bytes()).unwrap();
-        claim
-    };
     // Another session registering meanwhile isn't that launch's: nothing of it runs under the
     // process that holds the claim.
     let mut another = Command::new("sleep").arg("600").spawn().unwrap();
-    let held = claim(another.id());
-    let intruder = register(&rig, &Uuid::new_v4().to_string(), item);
+    let held = claim(&rig, &transfer, another.id());
+    list_threads(&rig, &[Listed::main(&recipient, 100)]);
+    let intruder = register(&rig, &recipient, item);
     another.kill().unwrap();
     another.wait().unwrap();
     drop(held);
     assert!(!intruder.status.success());
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
 
-    // The launch's Codex runs under it, as `tj mcp` does.
-    let held = claim(std::process::id());
+    // The launch's Codex runs under it, as `tj mcp` does, and this is its first conversation.
+    let held = claim(&rig, &transfer, std::process::id());
     let registered = register(&rig, &recipient, item);
     drop(held);
 
@@ -465,4 +542,70 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn only_the_first_conversation_of_a_recipient_s_codex_takes_the_item() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
+    let first = Uuid::new_v4().to_string();
+    let later = Uuid::new_v4().to_string();
+    let subagent = Uuid::new_v4().to_string();
+    let fork = Uuid::new_v4().to_string();
+    list_threads(
+        &rig,
+        &[
+            Listed::fork(&fork, 400, &first),
+            Listed::subagent(&subagent, 300, &first),
+            // Started with `/new`, after the first, by the same launch.
+            Listed::main(&later, 200),
+            Listed::main(&first, 100),
+        ],
+    );
+
+    let held = claim(&rig, &transfer, std::process::id());
+    for thread in [&subagent, &fork, &later] {
+        let refused = register(&rig, thread, item);
+        assert!(!refused.status.success(), "{thread} took the item");
+        assert!(
+            stderr(&refused).contains("different owner"),
+            "{thread}: {}",
+            stderr(&refused)
+        );
+        assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+    }
+    let registered = register(&rig, &first, item);
+    drop(held);
+
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(rig.status(item)["owner"], first.as_str());
+}
+
+#[test]
+fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
+    let first = Uuid::new_v4().to_string();
+    list_threads(&rig, &[Listed::main(&first, 100)]);
+
+    // The launch is gone but its record stays, and this process, standing in for the launch,
+    // still has the registering process running under it.
+    drop(claim(&rig, &transfer, std::process::id()));
+    let refused = register(&rig, &first, item);
+
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("different owner"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
 }

@@ -545,10 +545,11 @@ impl Service {
 
     /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
     /// its item while it runs, and its own wait on the item would be refused as another
-    /// owner's. When `owner` is a Codex session whose process runs under the launch holding the
-    /// claim of a waiting offer of the item `name` in `tree`, it is that recipient, and takes
-    /// the item here, as its launch does again once Codex exits. Another session's wait, and a
-    /// recipient named at the offer, change nothing.
+    /// owner's. When `owner` is a Codex session whose process runs under a launch that still
+    /// holds the claim of a waiting offer of the item `name` in `tree`, and its thread is the
+    /// first that launch's Codex started, it is that recipient, and takes the item here, as its
+    /// launch does again once Codex exits. Another session's wait, a subagent's, a fork's or a
+    /// later thread's, and a recipient named at the offer, change nothing.
     fn take_the_offer_opening(
         &self,
         db: &mut Store,
@@ -569,9 +570,15 @@ impl Service {
         let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
             return Ok(());
         };
-        let opening =
-            RecipientClaim::holder(&self.state, offer.id()).is_some_and(handoff::runs_under);
-        if offer.requested().is_some() || !opening {
+        if offer.requested().is_some() {
+            return Ok(());
+        }
+        // Only the client's first conversation is the recipient, not a subagent, a fork or a
+        // thread opened later in the same screen.
+        let Some(holder) = RecipientClaim::holder(&self.state, offer.id()) else {
+            return Ok(());
+        };
+        if !holder.started(owner.thread())? {
             return Ok(());
         }
         db.accept_transfer(offer.id(), recipient).with_context(|| {

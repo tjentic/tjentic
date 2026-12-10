@@ -131,9 +131,9 @@ impl Loading {
 }
 
 /// The variables, beyond [`Folders::VARIABLES`], that TJ's tools need to reach the same
-/// accounts, network and temporary folders as the session, since Codex passes its servers only
-/// the variables it is told to.
-pub const TOOL_VARIABLES: [&str; 22] = [
+/// accounts, network, temporary folders and Codex history as the session, since Codex passes its
+/// servers only the variables it is told to.
+pub const TOOL_VARIABLES: [&str; 24] = [
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -157,6 +157,10 @@ pub const TOOL_VARIABLES: [&str; 22] = [
     "no_proxy",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    // The Codex settings an app-server a tool starts needs, to read the history the screen
+    // writes and trust the certificates it trusts.
+    "CODEX_SQLITE_HOME",
+    "CODEX_CA_CERTIFICATE",
 ];
 
 /// The settings only the interactive client gets: TJ's tools, the tab's title and TJ's

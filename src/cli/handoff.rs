@@ -8,7 +8,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     io::Write as _,
     ops::ControlFlow,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::AtomicBool,
 };
@@ -20,12 +20,13 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tj::{
+    codex::{Program, binding, server::Server},
     config,
     domain::{
         client::Client,
         item::handoff::{self, Decision, Item, State, Transfer},
         lane::Lane,
-        session::Handle,
+        session::{Handle, Launch},
     },
     folders::PathExt as _,
     sqlite::{
@@ -103,13 +104,76 @@ pub(crate) struct StatusArgs {
 /// cancel meanwhile. The system's file lock is released when the recipient's `tj` ends, however
 /// it ends.
 pub(super) struct RecipientClaim {
-    /// The locked file, held only to keep the lock.
-    _lock: File,
+    /// The locked file, held to keep the lock.
+    lock: File,
+    path: PathBuf,
+}
+
+/// What the launch holding a claim records of itself, for the session that runs under it to
+/// find, as one line in the claim's file.
+pub(super) struct Holder {
+    /// The launch's `tj` process.
+    process: u32,
+    /// The launch, whose label names its Codex threads' instructions.
+    launch: TypedUuid<Launch>,
+    /// When the launch recorded this, in seconds since the Unix epoch, before it started its
+    /// client.
+    since: i64,
+    /// The folder the client runs in.
+    folder: PathBuf,
+}
+
+impl Holder {
+    /// The record of the launch of this process, `launch`, that starts its client in `folder`.
+    pub(super) fn new(launch: TypedUuid<Launch>, since: i64, folder: PathBuf) -> Self {
+        Self {
+            process: std::process::id(),
+            launch,
+            since,
+            folder,
+        }
+    }
+
+    /// The record `text` holds, if it holds one.
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.trim().splitn(4, ' ');
+        Some(Self {
+            process: fields.next()?.parse().ok()?,
+            launch: fields.next()?.parse().ok()?,
+            since: fields.next()?.parse().ok()?,
+            folder: PathBuf::from(fields.next()?),
+        })
+    }
+
+    /// Whether `thread` is the first conversation the launch started: no subagent, fork or
+    /// later `/new` thread of it is.
+    pub(super) fn started(&self, thread: Uuid) -> Result<bool> {
+        let program = Program::find()?;
+        let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))
+            .context("cannot start Codex to read its threads")?;
+        let first = binding::first(&mut server, &self.folder, self.since, self.launch)
+            .context("cannot find the launch's first Codex thread")?;
+        server.close();
+        Ok(first == Some(thread))
+    }
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} {} {} {}",
+            self.process,
+            self.launch,
+            self.since,
+            self.folder.display()
+        )
+    }
 }
 
 impl RecipientClaim {
     /// The claim on transfer `id` in TJ's state folder `state`, or `None` while another process
-    /// holds it.
+    /// holds it. The holder says who it is with [`RecipientClaim::record`].
     pub(super) fn take(state: &Path, id: TypedUuid<Transfer>) -> Result<Option<Self>> {
         let folder = state.join("transfers");
         folder
@@ -125,11 +189,10 @@ impl RecipientClaim {
             .with_context(|| format!("cannot open {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => {
-                // Who holds it, for the session that runs under this process to find.
+                // What an earlier holder recorded isn't this one's.
                 file.set_len(0)
-                    .and_then(|()| (&file).write_all(std::process::id().to_string().as_bytes()))
                     .with_context(|| format!("cannot write {}", path.display()))?;
-                Ok(Some(Self { _lock: file }))
+                Ok(Some(Self { lock: file, path }))
             }
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => {
@@ -137,23 +200,38 @@ impl RecipientClaim {
             }
         }
     }
-}
 
-impl RecipientClaim {
-    /// The process holding transfer `id`'s claim in the state folder `state`, as it recorded
-    /// itself: only a record, which says nothing of whether it still runs.
-    pub(super) fn holder(state: &Path, id: TypedUuid<Transfer>) -> Option<u32> {
-        std::fs::read_to_string(state.join("transfers").join(format!("{id}.lock")))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+    /// Record who holds the claim, for the session that runs under this process to find.
+    pub(super) fn record(&self, holder: &Holder) -> Result<()> {
+        (&self.lock)
+            .write_all(holder.to_string().as_bytes())
+            .with_context(|| format!("cannot write {}", self.path.display()))
+    }
+
+    /// The launch holding transfer `id`'s claim in the state folder `state`, when this process
+    /// runs under it and its lock is still held. A record whose launch ended, or was killed
+    /// without clearing it, holds nothing: the system released its lock.
+    pub(super) fn holder(state: &Path, id: TypedUuid<Transfer>) -> Option<Holder> {
+        let path = state.join("transfers").join(format!("{id}.lock"));
+        let holder = Holder::parse(&std::fs::read_to_string(&path).ok()?)?;
+        // Before the lock is asked about, since asking holds it for a moment, which would
+        // refuse a recipient that takes the claim just then.
+        if !runs_under(holder.process) {
+            return None;
+        }
+        let file = File::open(&path).ok()?;
+        // A shared lock is refused only while the launch holds the claim exclusively. Any other
+        // failure leaves the claim unconfirmed, which counts as gone.
+        match file.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => Some(holder),
+            Ok(()) | Err(TryLockError::Error(_)) => None,
+        }
     }
 }
 
 /// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
 /// the `tj` that launched Codex.
-pub(super) fn runs_under(pid: u32) -> bool {
+fn runs_under(pid: u32) -> bool {
     let Ok(mut system) = System::new() else {
         return false;
     };
@@ -531,4 +609,76 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
         println!("  notice {}: {receipt}", notice.id);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn transfer() -> TypedUuid<Transfer> {
+        TypedUuid::new_v4()
+    }
+
+    fn holder() -> Holder {
+        Holder::new(TypedUuid::new_v4(), 7, PathBuf::from("/work/with space"))
+    }
+
+    #[test]
+    fn a_claim_held_by_a_launch_this_process_runs_under_names_it() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        let record = holder();
+        held.record(&record).unwrap();
+
+        let found = RecipientClaim::holder(state.path(), id).unwrap();
+
+        assert_eq!(found.to_string(), record.to_string());
+        assert_eq!(found.folder, PathBuf::from("/work/with space"));
+    }
+
+    #[test]
+    fn a_claim_whose_lock_is_gone_names_no_launch() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        held.record(&holder()).unwrap();
+        drop(held);
+
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
+    }
+
+    #[test]
+    fn a_launch_this_process_doesn_t_run_under_names_no_launch() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        held.record(&holder()).unwrap();
+        let mut elsewhere = std::process::Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let mut other = holder();
+        other.process = elsewhere.id();
+        std::fs::write(
+            state.path().join("transfers").join(format!("{id}.lock")),
+            other.to_string(),
+        )
+        .unwrap();
+
+        let found = RecipientClaim::holder(state.path(), id);
+
+        elsewhere.kill().unwrap();
+        elsewhere.wait().unwrap();
+        assert!(found.is_none());
+    }
+
+    #[test]
+    fn a_record_that_isn_t_a_launch_s_names_none() {
+        assert!(Holder::parse("").is_none());
+        assert!(Holder::parse("42").is_none());
+        assert!(Holder::parse("x 019a0000-0000-7000-8000-0000000000aa 0 /work").is_none());
+    }
 }

@@ -8,17 +8,21 @@ use std::{
     collections::HashSet,
     fs::File,
     io::{self, BufRead, BufReader},
+    ops::ControlFlow,
     path::Path,
 };
 
+use newtype_uuid::TypedUuid;
 use serde::Deserialize;
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
+    instructions::LAUNCH_LABEL,
     server::{self, Server},
     wire::{Thread, ThreadList, ThreadPage},
 };
+use crate::domain::session::Launch;
 
 /// How many threads one page of the listing holds.
 const PAGE: u32 = 50;
@@ -59,12 +63,73 @@ pub fn search(
 
 /// [`search`], with each page from `list`.
 fn search_pages(
-    mut list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
+    list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
     folder: &Path,
     since: i64,
     instructions: &str,
 ) -> Result<Found, SearchError> {
     let mut found = Found::Nothing;
+    walk(list, folder, since, |thread| {
+        let Some(id) = launched(thread, folder, instructions) else {
+            return ControlFlow::Continue(());
+        };
+        found = match found {
+            Found::Nothing => Found::One(id),
+            Found::One(earlier) if earlier == id => found,
+            Found::One(_) | Found::Several => {
+                found = Found::Several;
+                return ControlFlow::Break(());
+            }
+        };
+        ControlFlow::Continue(())
+    })?;
+    Ok(found)
+}
+
+/// The first conversation of `launch`: the earliest thread the CLI started in `folder` at or
+/// after `since`, in seconds since the Unix epoch, that is no fork or subagent's and whose
+/// rollout holds the launch's label in a developer message. A thread of the same launch
+/// started later, as by `/new`, is not it.
+pub fn first(
+    server: &mut Server,
+    folder: &Path,
+    since: i64,
+    launch: TypedUuid<Launch>,
+) -> Result<Option<Uuid>, SearchError> {
+    first_pages(
+        |request| server.call(request),
+        folder,
+        since,
+        &format!("{LAUNCH_LABEL} {launch}"),
+    )
+}
+
+/// [`first`], with each page from `list` and the launch's `label`.
+fn first_pages(
+    list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
+    folder: &Path,
+    since: i64,
+    label: &str,
+) -> Result<Option<Uuid>, SearchError> {
+    let mut first = None;
+    walk(list, folder, since, |thread| {
+        // Newest first, so the last thread of the launch seen is its earliest.
+        if let Some(id) = started(thread, folder, |text| text.contains(label)) {
+            first = Some(id);
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(first)
+}
+
+/// Each thread the CLI started in `folder` at or after `since`, newest first, as `list` pages
+/// them, until `visit` breaks.
+fn walk(
+    mut list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
+    folder: &Path,
+    since: i64,
+    mut visit: impl FnMut(&Thread) -> ControlFlow<()>,
+) -> Result<(), SearchError> {
     let mut cursors = HashSet::new();
     let mut cursor = None;
     loop {
@@ -80,20 +145,12 @@ fn search_pages(
         })?;
         for thread in &page.data {
             // Newest first: the rest began before the launch.
-            if thread.created_at < since {
-                return Ok(found);
+            if thread.created_at < since || visit(thread).is_break() {
+                return Ok(());
             }
-            let Some(id) = launched(thread, folder, instructions) else {
-                continue;
-            };
-            found = match found {
-                Found::Nothing => Found::One(id),
-                Found::One(earlier) if earlier == id => found,
-                Found::One(_) | Found::Several => return Ok(Found::Several),
-            };
         }
         match page.next_cursor {
-            None => return Ok(found),
+            None => return Ok(()),
             Some(next) if !cursors.insert(next.clone()) => return Err(SearchError::Cursor(next)),
             Some(next) => cursor = Some(next),
         }
@@ -103,12 +160,18 @@ fn search_pages(
 /// `thread`'s ID, when it is the main thread of a launch in `folder` whose rollout carries
 /// `instructions`. Forks and subagents can inherit their parent's developer messages.
 fn launched(thread: &Thread, folder: &Path, instructions: &str) -> Option<Uuid> {
+    started(thread, folder, |text| text == instructions)
+}
+
+/// `thread`'s ID, when it is a main thread in `folder`, no fork or subagent's, one of whose
+/// developer messages has a part `says` holds of.
+fn started(thread: &Thread, folder: &Path, says: impl Fn(&str) -> bool) -> Option<Uuid> {
     if thread.forked_from_id.is_some() || thread.parent_thread_id.is_some() {
         return None;
     }
     let id = Uuid::parse_str(&thread.id).ok()?;
     let rollout = thread.path.as_deref().filter(|path| path.is_absolute())?;
-    (same(&thread.cwd, folder) && carries(rollout, instructions).unwrap_or(false)).then_some(id)
+    (same(&thread.cwd, folder) && carries(rollout, says).unwrap_or(false)).then_some(id)
 }
 
 /// Whether two names reach the same folder.
@@ -150,8 +213,8 @@ enum Part {
     Other,
 }
 
-/// Whether the rollout at `path` holds `instructions` as one part of a developer message.
-fn carries(path: &Path, instructions: &str) -> io::Result<bool> {
+/// Whether the rollout at `path` holds a developer message with a part `says` holds of.
+fn carries(path: &Path, says: impl Fn(&str) -> bool) -> io::Result<bool> {
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
         // Most lines aren't the message, and reading each one whole is slow.
@@ -167,7 +230,7 @@ fn carries(path: &Path, instructions: &str) -> io::Result<bool> {
         if role == "developer"
             && content
                 .iter()
-                .any(|part| matches!(part, Part::InputText { text } if text == instructions))
+                .any(|part| matches!(part, Part::InputText { text } if says(text)))
         {
             return Ok(true);
         }
@@ -318,6 +381,70 @@ mod tests {
         let found = search_pages(pages(vec![older]), root.path(), 100, INSTRUCTIONS).unwrap();
 
         assert_eq!(found, Found::Nothing);
+    }
+
+    const LAUNCH: &str = "TJ managed launch 019a0000-0000-7000-8000-0000000000aa";
+
+    #[test]
+    fn the_first_conversation_is_the_launch_s_earliest_thread_not_one_started_later() {
+        let root = TempDir::new().unwrap();
+        let ours = rollout(
+            root.path(),
+            "a.jsonl",
+            &[developer(&format!("user\n\n{LAUNCH}\n\nconventions"))],
+        );
+        let other = rollout(root.path(), "b.jsonl", &[developer("other")]);
+        let mut newest = thread("019a0000-0000-7000-8000-000000000003", root.path(), &ours);
+        newest.created_at = 300;
+        let mut between = thread("019a0000-0000-7000-8000-000000000002", root.path(), &other);
+        between.created_at = 200;
+        let first = thread(ID, root.path(), &ours);
+
+        let found = first_pages(
+            pages(vec![newest, between, first]),
+            root.path(),
+            100,
+            LAUNCH,
+        )
+        .unwrap();
+
+        assert_eq!(found, Some(Uuid::parse_str(ID).unwrap()));
+    }
+
+    #[test]
+    fn a_fork_or_a_subagent_is_never_the_first_conversation() {
+        let root = TempDir::new().unwrap();
+        let ours = rollout(root.path(), "a.jsonl", &[developer(LAUNCH)]);
+        let mut fork = thread(ID, root.path(), &ours);
+        fork.forked_from_id = Some("parent".to_owned());
+        let mut subagent = thread("019a0000-0000-7000-8000-000000000002", root.path(), &ours);
+        subagent.parent_thread_id = Some("parent".to_owned());
+
+        let found = first_pages(pages(vec![subagent, fork]), root.path(), 100, LAUNCH).unwrap();
+
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn another_launch_s_thread_is_never_the_first_conversation() {
+        let root = TempDir::new().unwrap();
+        let theirs = rollout(
+            root.path(),
+            "a.jsonl",
+            &[developer(
+                "TJ managed launch 019a0000-0000-7000-8000-0000000000bb",
+            )],
+        );
+
+        let found = first_pages(
+            pages(vec![thread(ID, root.path(), &theirs)]),
+            root.path(),
+            100,
+            LAUNCH,
+        )
+        .unwrap();
+
+        assert_eq!(found, None);
     }
 
     #[test]

@@ -1,4 +1,13 @@
-use std::time::Duration;
+use std::{
+    panic::resume_unwind,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
@@ -25,17 +34,28 @@ use crate::{
 /// The marketplace's repository on GitHub.
 const REPOSITORY: &str = "repos/tjentic/marketplace";
 
+/// How often a request waiting for GitHub checks whether it was stopped.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
 /// `tjentic/marketplace` on GitHub, read through its REST API.
 #[derive(Debug, Clone)]
 pub struct Remote {
     api: Url,
     token: Option<String>,
     agent: Agent,
+    /// Set when the process is asked to end, which stops a request waiting for GitHub.
+    stop: Arc<AtomicBool>,
 }
 
 /// Why GitHub gave no marketplace.
 #[derive(Debug, Error)]
 pub enum GitHubError {
+    /// The process was asked to end before GitHub answered.
+    #[error("stopped before {url} answered")]
+    Stopped {
+        /// What was asked.
+        url: String,
+    },
     /// The request failed before GitHub answered.
     #[error("cannot ask {url}")]
     Request {
@@ -128,10 +148,20 @@ impl Remote {
             api,
             token,
             agent: Agent::new_with_config(config),
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    /// This remote, whose requests stop at once when `stop` is set, rather than at their own
+    /// timeout.
+    #[must_use]
+    pub fn stopping_on(self, stop: Arc<AtomicBool>) -> Self {
+        Self { stop, ..self }
+    }
+
     /// Ask for `path` under the API, with `accept`, sending `etag` to be told nothing changed.
+    /// The request runs on a thread of its own, which a stop leaves to end at its timeout: the
+    /// answer, and the call, are given up at once.
     fn get(
         &self,
         path: &str,
@@ -142,19 +172,37 @@ impl Remote {
             .api
             .join(path)
             .map_or_else(|_| path.to_owned(), String::from);
-        let mut request = self
-            .agent
-            .get(&url)
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(GitHubError::Stopped { url });
+        }
+        let (agent, token) = (self.agent.clone(), self.token.clone());
+        let (accept, etag, asked) = (accept.to_owned(), etag.map(str::to_owned), url.clone());
+        until_stopped(&self.stop, move || {
+            Self::ask(&agent, &asked, token.as_deref(), &accept, etag.as_deref())
+        })
+        .unwrap_or(Err(GitHubError::Stopped { url }))
+    }
+
+    /// Ask `agent` for `url`, with `accept`, sending `token` and `etag` when given.
+    fn ask(
+        agent: &Agent,
+        url: &str,
+        token: Option<&str>,
+        accept: &str,
+        etag: Option<&str>,
+    ) -> Result<(u16, Option<String>, String), GitHubError> {
+        let mut request = agent
+            .get(url)
             .header("Accept", accept)
             .header("User-Agent", "tjentic");
-        if let Some(token) = &self.token {
+        if let Some(token) = token {
             request = request.header("Authorization", &format!("Bearer {token}"));
         }
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
         let mut response = request.call().map_err(|source| GitHubError::Request {
-            url: url.clone(),
+            url: url.to_owned(),
             source,
         })?;
         let status = response.status().as_u16();
@@ -167,13 +215,16 @@ impl Remote {
             return Ok((status, etag, String::new()));
         }
         if !response.status().is_success() {
-            return Err(GitHubError::Status { url, status });
+            return Err(GitHubError::Status {
+                url: url.to_owned(),
+                status,
+            });
         }
         let body = response
             .body_mut()
             .read_to_string()
             .map_err(|source| GitHubError::Body {
-                url: url.clone(),
+                url: url.to_owned(),
                 source,
             })?;
         Ok((status, etag, body))
@@ -276,6 +327,31 @@ impl Remote {
     }
 }
 
+/// What `work` gives, run on a thread of its own, or `None` once `stop` is set. The thread is
+/// left to finish by itself.
+fn until_stopped<T: Send + 'static>(
+    stop: &AtomicBool,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, answer) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        // Nobody is left to read it once the request was given up.
+        let _ = sender.send(work());
+    });
+    loop {
+        match answer.recv_timeout(STOP_POLL) {
+            Ok(value) => return Some(value),
+            Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
+            Err(RecvTimeoutError::Timeout) => return None,
+            // The work ended without an answer, as a panic does.
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => resume_unwind(panic),
+                Ok(()) => unreachable!("the thread sends its answer before it ends"),
+            },
+        }
+    }
+}
+
 /// The marketplace `text`, its manifest at `commit`, lists.
 fn parse(commit: &Oid, text: &str) -> Result<Marketplace, GitHubError> {
     let manifest: Manifest =
@@ -312,5 +388,66 @@ impl Pins for Followed<'_> {
             .run(move |store| remote.read(store, Utc::now()))
             .await
             .map_err(|error| PinsError::Store(Box::new(error)))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::TcpListener, time::Instant};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// A GitHub that takes the connection and never answers, and the address to ask it at.
+    fn silent() -> (TcpListener, Url) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        (listener, api)
+    }
+
+    #[test]
+    fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
+        let (_github, api) = silent();
+        let stop = Arc::new(AtomicBool::new(false));
+        let remote = Remote::new(api, None).stopping_on(Arc::clone(&stop));
+        let state = TempDir::new().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+        let ender = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::SeqCst);
+            })
+        };
+
+        let started = Instant::now();
+        let read = remote.read(&mut store, Utc::now());
+
+        ender.join().unwrap();
+        // Well under the request's 20 seconds.
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let Err(PinsError::Unavailable(error)) = read else {
+            panic!("expected no marketplace, got {read:?}");
+        };
+        assert!(error.to_string().contains("stopped before"), "{error}");
+    }
+
+    #[test]
+    fn a_read_asked_to_end_before_it_starts_asks_nothing() {
+        let (github, api) = silent();
+        github.set_nonblocking(true).unwrap();
+        let remote = Remote::new(api, None).stopping_on(Arc::new(AtomicBool::new(true)));
+        let state = TempDir::new().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+
+        let read = remote.read(&mut store, Utc::now());
+
+        assert!(matches!(read, Err(PinsError::Unavailable(_))), "{read:?}");
+        let connected = github.accept().map(drop);
+        assert!(
+            connected.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock),
+            "GitHub was asked"
+        );
     }
 }

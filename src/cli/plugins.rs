@@ -3,7 +3,10 @@
 
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,11 +45,13 @@ pub(super) struct GitHubApi {
 pub(super) struct Upstream {
     api: Url,
     token: Option<String>,
+    /// Set when the process is asked to end, which stops the marketplace read.
+    stop: Arc<AtomicBool>,
 }
 
 impl GitHubApi {
     /// GitHub's API with the token `gh` holds, asked until `stop` is set.
-    pub(super) fn upstream(&self, stop: &AtomicBool) -> Result<Upstream> {
+    pub(super) fn upstream(&self, stop: &Arc<AtomicBool>) -> Result<Upstream> {
         let api = match &self.github_api {
             None => Url::parse(Remote::GITHUB).context("cannot read GitHub's address")?,
             Some(api) if cfg!(debug_assertions) => api.clone(),
@@ -55,6 +60,7 @@ impl GitHubApi {
         Ok(Upstream {
             api,
             token: tj::github::token(stop),
+            stop: Arc::clone(stop),
         })
     }
 }
@@ -62,7 +68,7 @@ impl GitHubApi {
 impl Upstream {
     /// The marketplace's pins, as GitHub holds them.
     pub(super) fn remote(&self) -> Remote {
-        Remote::new(self.api.clone(), self.token.clone())
+        Remote::new(self.api.clone(), self.token.clone()).stopping_on(Arc::clone(&self.stop))
     }
 
     /// The publishers' tarballs, as GitHub serves them.

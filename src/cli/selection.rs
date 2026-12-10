@@ -1,7 +1,10 @@
 //! The `selection` command: the plugins a project's sessions load, and the commit the
 //! marketplace pins each to.
 
-use std::{io::Write, sync::atomic::AtomicBool};
+use std::{
+    io::Write,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use anyhow::{Context, Result};
 use comfy_table::Table;
@@ -30,7 +33,7 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
         Vec::new()
     } else {
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
-        let upstream = api.upstream(&AtomicBool::new(false))?;
+        let upstream = api.upstream(&Arc::new(AtomicBool::new(false)))?;
         let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
         if let Some(stale) = &reading.stale {
             writeln!(

@@ -770,7 +770,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
   - `tj recover` refuses a Codex thread a plain `codex resume` holds (§2.5);
   - a blank `tj handoff` task or `--next` is refused;
   - a Codex start refused for a command line too long records its `Report`, from the driver;
-  - a launch stops on Ctrl+C while it waits for plugins or the trust answer, though the marketplace read before them keeps its own timeout ([#479](https://github.com/tjentic/tjentic/issues/479));
+  - a launch stops on Ctrl+C while it waits for plugins or the trust answer, and so does the marketplace read before them, which gives up its request at once instead of at its 20-second timeout ([#479](https://github.com/tjentic/tjentic/issues/479));
   - `ensure`, `register`, `watch`, `selection`, `handoff` and `review` reach the runtime before they open the store, the last three only when a socket says one may be running; other commands that open the store don't yet ([#480](https://github.com/tjentic/tjentic/issues/480));
   - a Codex recipient takes its handed-off item when it first registers a wait (§2.5).
 - 8 Dec 2026: `main`'s changes during the freeze, [#439](https://github.com/tjentic/tjentic/pull/439), [#457](https://github.com/tjentic/tjentic/pull/457) and [#461](https://github.com/tjentic/tjentic/pull/461), merged in and mapped to the Rust `tj` (§2.3): a personal plugin from another marketplace is kept and named, a Claude session takes its conventions from Claude's install, a convention name that would break its tag is refused, and CRLF reads as published.

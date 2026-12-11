@@ -719,13 +719,13 @@ impl fmt::Display for Note<'_> {
                 ),
                 // A handed over pull request isn't reviewed again until a decision allows it.
                 _ if settlement.unreviewed() && record.handover() => format!(
-                    "Not reviewed: what was pushed since round {} waits for a decision on its \
+                    "Not reviewed: what changed since round {} waits for a decision on its \
                      findings, so no reviewer ran.",
                     record.round()
                 ),
                 // Boxes ticked during the run ended the wait after it chose not to review.
                 _ if settlement.unreviewed() => format!(
-                    "Not reviewed: what was pushed since round {} isn't reviewed yet, so no \
+                    "Not reviewed: what changed since round {} isn't reviewed yet, so no \
                      reviewer ran. Run tj review again to review it.",
                     record.round()
                 ),

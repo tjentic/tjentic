@@ -703,9 +703,6 @@ pub enum RoundError {
     /// The reviewer gave a verdict on a finding that isn't open.
     #[error("the reviewer gave a verdict on {0}, which isn't open")]
     Unknown(FindingId),
-    /// The reviewer found a finding still open and recommended nothing for it.
-    #[error("the reviewer recommended nothing for {0}, which is still open")]
-    Unrecommended(FindingId),
     /// A verdict moved a finding its standing doesn't allow.
     #[error(transparent)]
     Transition(TransitionError),
@@ -1067,13 +1064,6 @@ impl Record {
         if let Some(id) = findings.verdicts.keys().find(|id| !earlier.contains(id)) {
             return Err(RoundError::Unknown(*id));
         }
-        if let Some((id, _)) = findings
-            .verdicts
-            .iter()
-            .find(|(_, verdict)| !verdict.fixed && verdict.recommendation.is_none())
-        {
-            return Err(RoundError::Unrecommended(*id));
-        }
         let started: Vec<FindingId> = self.blockers().map(|tracked| tracked.id).collect();
         let round = self.round + 1;
         for (id, verdict) in &findings.verdicts {
@@ -1082,6 +1072,7 @@ impl Record {
             };
             if verdict.fixed {
                 tracked.fix(round).map_err(RoundError::Transition)?;
+            // A verdict that recommends nothing leaves the finding's earlier recommendation.
             } else if let Some(recommendation) = &verdict.recommendation {
                 let recommendation = recommendation.clone();
                 tracked.recommendation = Some(if tracked.effect.exposes {
@@ -1436,23 +1427,23 @@ pub enum Settled {
 pub struct Settlement<'a> {
     settled: Settled,
     ledger: &'a Ledger,
-    head: &'a Oid,
+    candidate: &'a Candidate,
     follows_up: bool,
 }
 
 impl<'a> Settlement<'a> {
-    /// `ledger`'s record after a run at `head` that `settled`, where TJ can file ticked findings
-    /// when `follows_up`.
+    /// `ledger`'s record after a run of `candidate` that `settled`, where TJ can file ticked
+    /// findings when `follows_up`.
     pub(crate) fn new(
         settled: Settled,
         ledger: &'a Ledger,
-        head: &'a Oid,
+        candidate: &'a Candidate,
         follows_up: bool,
     ) -> Self {
         Self {
             settled,
             ledger,
-            head,
+            candidate,
             follows_up,
         }
     }
@@ -1467,7 +1458,7 @@ impl<'a> Settlement<'a> {
 
     /// The head the status goes on.
     pub(crate) fn head(&self) -> &'a Oid {
-        self.head
+        self.candidate.head()
     }
 
     /// Whether TJ can file a finding ticked to file, so its comment offers that box.
@@ -1485,10 +1476,15 @@ impl<'a> Settlement<'a> {
         matches!(self.settled, Settled::Recount | Settled::Carry)
     }
 
-    /// Whether the head holds commits pushed since the record's head, which no reviewer read:
-    /// the run waited, or applied decisions, rather than carrying the record to the head.
+    /// Whether the pull request changed since the record in a way no reviewer read: its head,
+    /// base branch or merge base moved, and the run waited, or applied decisions, rather than
+    /// carrying the record to the head.
     pub(crate) fn unreviewed(&self) -> bool {
-        self.settled != Settled::Carry && self.head != &self.ledger.record.head
+        let record = &self.ledger.record;
+        self.settled != Settled::Carry
+            && (*self.candidate.head() != record.head
+                || self.candidate.base() != record.base
+                || *self.candidate.merge_base() != record.merge_base)
     }
 
     /// `failure` while a finding blocks, or while the head holds commits no reviewer read, so
@@ -1518,8 +1514,8 @@ impl fmt::Display for Settlement<'_> {
         if self.unreviewed() {
             return write!(
                 f,
-                "Decisions applied after round {round}: what was pushed since isn't reviewed \
-                 yet, so run tj review again"
+                "Decisions applied after round {round}: what changed since isn't reviewed yet, \
+                 so run tj review again"
             );
         }
         let lead = match self.settled {
@@ -1735,6 +1731,28 @@ mod tests {
         assert_eq!(record.status(), Status::Success);
         assert_eq!((record.round(), record.failing()), (2, 1));
         assert_eq!(record.head(), &oid('c'));
+    }
+
+    #[test]
+    fn a_not_fixed_verdict_that_recommends_nothing_keeps_the_earlier_recommendation() {
+        let mut record = record();
+        let earlier =
+            high("a.rs", 1).following(None, Recommendation::new(Action::Waive, "safe".to_owned()));
+        merge(&mut record, 'b', vec![earlier], &[]).unwrap();
+        let mut findings = Findings::new(Vec::new(), Vec::new(), Vec::new()).with_verdicts(
+            [(
+                id("R1-1"),
+                Verdict::new(false, "still there".to_owned(), None),
+            )]
+            .into_iter()
+            .collect(),
+        );
+
+        record.merge(&candidate('c'), &mut findings, &[]).unwrap();
+
+        assert_eq!(standing(&record, "R1-1"), Standing::Open);
+        let kept = record.find(id("R1-1")).unwrap().recommendation().unwrap();
+        assert_eq!(kept.action(), Action::Waive);
     }
 
     #[test]
@@ -2319,7 +2337,7 @@ mod tests {
         let waiting = Ledger::decided(posted(Decisions::default()), |_, _, _| {
             unreachable!("nothing is followed up")
         });
-        let (pushed, same) = (oid('e'), oid('d'));
+        let (pushed, same) = (candidate('e'), candidate('d'));
         let settlement = Settlement::new(Settled::Wait, &waiting, &pushed, true);
         assert_eq!(settlement.status(), Status::Failure);
         assert!(!settlement.posts());
@@ -2338,14 +2356,19 @@ mod tests {
             recount.to_string(),
             "Decisions applied: no blocking findings after round 3"
         );
-        // Ticks that clear the last blocker at a head pushed since never pass it unread.
-        let unread = Settlement::new(Settled::Recount, &waived, &pushed, true);
-        assert_eq!(unread.status(), Status::Failure);
-        assert_eq!(
-            unread.to_string(),
-            "Decisions applied after round 3: what was pushed since isn't reviewed yet, so run \
-             tj review again"
-        );
+        // Ticks that clear the last blocker never pass what no reviewer read: a head pushed
+        // since, a retarget with nothing pushed, or a base branch that moved under the head.
+        let retargeted = Candidate::new("release".to_owned(), oid('a'), oid('d'));
+        let rebased_base = Candidate::new("main".to_owned(), oid('f'), oid('d'));
+        for moved in [&pushed, &retargeted, &rebased_base] {
+            let unread = Settlement::new(Settled::Recount, &waived, moved, true);
+            assert_eq!(unread.status(), Status::Failure, "{moved:?}");
+            assert_eq!(
+                unread.to_string(),
+                "Decisions applied after round 3: what changed since isn't reviewed yet, so run \
+                 tj review again"
+            );
+        }
     }
 
     #[test]

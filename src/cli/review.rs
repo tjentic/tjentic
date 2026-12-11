@@ -194,9 +194,9 @@ impl Review {
         };
         if let Some(settled) = settled {
             let concluded = if settled == Settled::Recount {
-                service::conclude(&pull, &backlog, settled, &mut ledger, candidate.head())
+                service::conclude(&pull, &backlog, settled, &mut ledger, &candidate)
             } else {
-                service::restate(&pull, settled, &ledger, candidate.head())
+                service::restate(&pull, settled, &ledger, &candidate)
             };
             return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
         }
@@ -205,13 +205,8 @@ impl Review {
             match checkout.since(ledger.record(), &candidate, Path::new(claude::SINCE_DIFF))? {
                 Some(since) if since.is_empty() => {
                     ledger.carry(&candidate);
-                    let concluded = service::conclude(
-                        &pull,
-                        &backlog,
-                        Settled::Carry,
-                        &mut ledger,
-                        candidate.head(),
-                    );
+                    let concluded =
+                        service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
                     return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
                 }
                 Some(since) => candidate = candidate.with_since(since),

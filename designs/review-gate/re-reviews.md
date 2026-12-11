@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026 |
+| Status | Proposed, 4 Dec 2026; revised 5, 10 and 11 Dec 2026 |
 | Level | Full: it changes the gate every agent's merge waits on (B5), and the vision sets full as the floor for TJ's gates |
 | Builds | Step 1 of the [review system's requirements](requirements.md#3-steps): requirements 2, 8, 10 and 11, and their part of 12 |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308) (cap and hand over), [#368](https://github.com/tjentic/tjentic/issues/368) (review only what changed) |
@@ -240,7 +240,7 @@ What each state looks like, and what you do:
 ### 4.3 Verdicts
 
 - Every round after the first gives exactly one verdict for each open tracked finding: fixed or not, with its evidence.
-- A verdict that says not fixed carries a recommendation: fix, and how; waive, and why that's safe; or file.
+- A verdict that says not fixed carries a recommendation: fix, and how; waive, and why that's safe; or file. One that recommends nothing keeps the finding's earlier recommendation, so the round still finishes.
 - A missing verdict means the review didn't finish: status `error`, and no record is posted. The last finished record still counts, so nothing pushed after it goes unreviewed.
 
 ### 4.4 The status
@@ -255,7 +255,7 @@ What each state looks like, and what you do:
 | The 3rd failing round | Hand over |
 | A round fixed none of the blockers it started with, and found a new one | Hand over early |
 | Waiting, and a push arrives | Status `failure`, waiting for a decision. No reviewer |
-| Waiting, a push arrives, and boxes ticked during that run clear the last blocker | Status `failure`, since no reviewer read the push. The next run reviews it |
+| Waiting, a push or a retarget arrives, and boxes ticked during that run clear the last blocker | Status `failure`, since no reviewer read what changed. The next run reviews it |
 | Some boxes ticked, others not | The next comment has fresh boxes for what's left |
 | "Allow another round" ticked | Exactly one more failing round runs, whether the handover came at the cap or early |
 | A round after the cap that still fails | Hand over again |
@@ -396,7 +396,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 - `in_change` says the finding is about code the pull request changed. Only those are tracked.
 - `label` is shown, never read, so step 2 can hand "what blocks" to the review skill without changing the record.
 - Every `-` in its strings is written as the JSON escape `\u002d`, so nothing in it can end the hidden block.
-- The record is never cut. Settled findings leave it first when it gets large. If the open ones alone pass GitHub's limit, the review ends in `error` and posts nothing.
+- The record is never cut. Settled findings leave it first when it gets large. If the open ones alone pass GitHub's limit, the review ends in `error` and posts nothing. *Waived on 11 Dec 2026, from `tj review`'s second round on #374:* it takes about 40 or more open findings of ordinary length. The cap of 3 failing rounds makes that rare, the findings still reach the terminal, and cutting what the record stores would lose the wording that the handover's recommendations and a filed item quote. Cutting each stored string, as the table cells are cut, is the fix if it happens in practice.
 - Only comments by users with write access are read. A record that doesn't parse is skipped, `skipped` counts it, and the one before counts.
 
 The boxes sit between `<!-- tj-review-decisions -->` and `<!-- /tj-review-decisions -->`, and only the newest comment's final block is read.
@@ -489,7 +489,7 @@ stateDiagram-v2
 
 ## 13. Status
 
-Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026.
+Proposed, 4 Dec 2026; revised 5, 10 and 11 Dec 2026.
 
 <details>
 <summary>Change log and what isn't verified</summary>
@@ -501,6 +501,7 @@ Proposed, 4 Dec 2026; revised 5 and 10 Dec 2026.
 | 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 | 10 Dec 2026 | Brought up to date with `main` after the Rust-only switch: every round takes its lane and procedures from the whole pull request's subjects, and the cap stays 3 until the `[review]` table gains a `cap` key ([#491](https://github.com/tjentic/tjentic/issues/491)), since the switch shipped the table without one. From the review of the merge: a run that waited never passes a pushed head, even when late ticks clear the last blocker; the brief tells the reviewer not to report a waived or filed finding again while its code is unchanged; and a last reviewed commit missing from the review's repository reads the whole pull request without a fetch, since the head's history would hold it |
+| 11 Dec 2026 | From the second review of the merge: a not-fixed verdict that recommends nothing keeps the earlier recommendation instead of ending the round in `error`; a run that waited never passes a retarget or a moved merge base either, as well as a pushed head; the record-size limit is waived, with its reason in 10.2; Windows' command-line limit on the verdict schema is filed as [#493](https://github.com/tjentic/tjentic/issues/493) |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.
 - **Not verified:** the open questions above.

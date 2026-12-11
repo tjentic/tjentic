@@ -6,7 +6,6 @@ use super::{
     ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
     record::{Ledger, Posted, Progress, Record, Settled, Settlement},
 };
-use crate::domain::forge::Oid;
 
 /// The review's result could not be put on the pull request.
 #[derive(Debug, Error)]
@@ -122,7 +121,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     let newest = forge.record();
     if let Ok(Some(newest)) = &newest {
         if ledger.is_behind(newest) {
-            return yielded(forge, newest.clone(), candidate.head());
+            return yielded(forge, newest.clone(), candidate);
         }
         if matches!(&passed, Ok((_, _, Some(_)))) {
             ledger.tick_late(newest, |tracked, comment, origin| {
@@ -167,18 +166,18 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     }
 }
 
-/// Set the status of a run at `head` that reviewed nothing and changed nothing in `ledger`'s
-/// record: one that waits for a decision, or finds nothing new since the record.
+/// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
+/// `ledger`'s record: one that waits for a decision, or finds nothing new since the record.
 pub fn restate(
     forge: &impl Forge,
     settled: Settled,
     ledger: &Ledger,
-    head: &Oid,
+    candidate: &Candidate,
 ) -> Result<Concluded, ReviewError> {
-    settle(forge, Settlement::new(settled, ledger, head, false))
+    settle(forge, Settlement::new(settled, ledger, candidate, false))
 }
 
-/// Report a run at `head` that reviewed nothing but changed `ledger`'s record: decisions
+/// Report a run of `candidate` that reviewed nothing but changed `ledger`'s record: decisions
 /// applied, or the record carried to a head whose author changed nothing. It posts a comment
 /// with the record, unless another review posted a newer one first, after applying any box
 /// ticked since the record was read.
@@ -187,16 +186,18 @@ pub fn conclude(
     backlog: &impl Backlog,
     settled: Settled,
     ledger: &mut Ledger,
-    head: &Oid,
+    candidate: &Candidate,
 ) -> Result<Concluded, ReviewError> {
     match forge.record() {
-        Ok(Some(newest)) if ledger.is_behind(&newest) => return yielded(forge, newest, head),
+        Ok(Some(newest)) if ledger.is_behind(&newest) => {
+            return yielded(forge, newest, candidate);
+        }
         Ok(Some(newest)) => ledger.tick_late(&newest, |tracked, comment, origin| {
             backlog.follow_up(tracked, comment, origin)
         }),
         Ok(None) => {}
         Err(source) => {
-            let _ = forge.abandon(head, &source.to_string());
+            let _ = forge.abandon(candidate.head(), &source.to_string());
             return Err(ReviewError::Finish {
                 source,
                 unfinished: None,
@@ -204,7 +205,10 @@ pub fn conclude(
         }
     }
     let follows_up = follows_up(backlog, ledger);
-    settle(forge, Settlement::new(settled, ledger, head, follows_up))
+    settle(
+        forge,
+        Settlement::new(settled, ledger, candidate, follows_up),
+    )
 }
 
 /// Report `settlement` on GitHub.
@@ -224,12 +228,21 @@ fn settle(forge: &impl Forge, settlement: Settlement<'_>) -> Result<Concluded, R
     })
 }
 
-/// Leave `newer`, a record another review posted first, as the word on `head`: its status
-/// again when it covers `head`, and otherwise `error`, since nothing posted covers it.
-fn yielded(forge: &impl Forge, newer: Posted, head: &Oid) -> Result<Concluded, ReviewError> {
+/// Leave `newer`, a record another review posted first, as the word on `candidate`'s head: its
+/// status again when it covers that head, and otherwise `error`, since nothing posted covers
+/// it.
+fn yielded(
+    forge: &impl Forge,
+    newer: Posted,
+    candidate: &Candidate,
+) -> Result<Concluded, ReviewError> {
+    let head = candidate.head();
     if newer.record().head() == head {
         let ledger = Ledger::kept(newer);
-        let mut concluded = settle(forge, Settlement::new(Settled::Again, &ledger, head, false))?;
+        let mut concluded = settle(
+            forge,
+            Settlement::new(Settled::Again, &ledger, candidate, false),
+        )?;
         concluded.verdict = format!("Another review finished first. {}", concluded.verdict);
         return Ok(concluded);
     }
@@ -294,6 +307,7 @@ mod tests {
     use crate::domain::review::ports::{CheckoutError, FileError, PassError};
     use crate::domain::{
         client::{Client, Effort},
+        forge::Oid,
         lane::Lane,
         review::{
             Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity,
@@ -606,8 +620,14 @@ mod tests {
             ..Recorded::default()
         };
 
-        let concluded =
-            conclude(&forge, &backlog, Settled::Recount, &mut ledger, &oid('b')).unwrap();
+        let concluded = conclude(
+            &forge,
+            &backlog,
+            Settled::Recount,
+            &mut ledger,
+            &Candidate::new("main".to_owned(), oid('a'), oid('b')),
+        )
+        .unwrap();
 
         assert_eq!(concluded.status, Status::Success, "{}", concluded.verdict);
         assert!(!ledger.record().find(waive).unwrap().is_open());
@@ -838,7 +858,13 @@ mod tests {
     fn a_recount_posts_the_decided_record_and_a_rerun_only_sets_the_status() {
         let forge = Recorded::default();
         let ledger = Ledger::kept(posted(Decisions::default()));
-        let concluded = restate(&forge, Settled::Again, &ledger, &oid('b')).unwrap();
+        let concluded = restate(
+            &forge,
+            Settled::Again,
+            &ledger,
+            &Candidate::new("main".to_owned(), oid('a'), oid('b')),
+        )
+        .unwrap();
         assert_eq!(concluded.status, Status::Failure);
         assert_eq!(
             concluded.comment,
@@ -880,8 +906,14 @@ mod tests {
         );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);
         let forge = Recorded::default();
-        let concluded =
-            conclude(&forge, &backlog, Settled::Recount, &mut ledger, &oid('c')).unwrap();
+        let concluded = conclude(
+            &forge,
+            &backlog,
+            Settled::Recount,
+            &mut ledger,
+            &Candidate::new("main".to_owned(), oid('a'), oid('c')),
+        )
+        .unwrap();
         assert_eq!(concluded.status, Status::Success);
         assert_eq!(*forge.calls.borrow(), ["posted success"]);
     }

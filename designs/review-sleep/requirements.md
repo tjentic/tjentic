@@ -18,7 +18,7 @@
 
 ## 1. The problem
 
-`tj review 374 --host claude` stalled twice: on 10 Dec 2026 for 23 hours, and on 11 Dec 2026 for almost 6. Each time the reviewer, `claude -p /code-review`, sat in `epoll_wait` with open sockets and seconds of CPU. A healthy review of the same pull request takes about 14 minutes a pass.
+`tj review 374 --host claude` stalled twice: on 10 Dec 2026 for 23 hours, and on 11 Dec 2026 for almost 6. Each time the reviewer, `claude -p /code-review`, sat in `epoll_wait` with open sockets and seconds of CPU. The last review of the same pull request that finished, on 11 Dec, needed about 38 minutes awake: about 25 for its first pass and 13 for its second.
 
 The system journal shows the computer asleep for nearly all of both stalls:
 
@@ -33,8 +33,8 @@ The system journal shows the computer asleep for nearly all of both stalls:
 
 Two things went wrong:
 
-1. **Nothing kept the computer awake.** The agent ran `tj review` in the background and ended its turn to wait. The keep-awake service on this machine holds sleep off only while an agent's turn is active, by design, and the reviewer itself keeps no transcript, so it is invisible to that service. A review of #374 needs two passes of about 14 minutes each, longer than the 15-minute idle timer.
-2. **Waking up is slow.** The reviewer's connections to Anthropic's API died during the sleep without it being told. On 11 Dec it was still waiting 10 minutes after the computer woke, when it was stopped; on 10 Dec it was stopped a minute after waking. A reproduction on 11 Dec 2026, with Claude Code 2.1.340, made a `claude -p` request's open connections silently stop carrying data, as a sleep leaves them. Claude Code noticed and retried on a new connection after 3 minutes for its own request, and after 8 minutes when the request was a subagent's, as `/code-review`'s is. So the reproduced reviewer recovered by itself, slowly. Whether the 11 Dec run would have, past its 10 minutes, isn't known. Either way, the hours were the computer asleep, not the reviewer stuck.
+1. **Nothing kept the computer awake.** The agent ran `tj review` in the background and ended its turn to wait. The keep-awake service on this machine holds sleep off only while an agent's turn is active, by design, and the reviewer itself keeps no transcript, so it is invisible to that service. A review of #374 needs far longer than the 15-minute idle timer.
+2. **Waking up is slow.** The reviewer's connections to Anthropic's API died during the sleep without it being told. On 11 Dec it was still waiting 10 minutes after the computer woke, when it was stopped; on 10 Dec it was stopped a minute after waking. A reproduction on 11 Dec 2026, with Claude Code 2.1.340, made a `claude -p` request's open connections silently stop carrying data, as a sleep leaves them. Claude Code noticed and retried on a new connection after 3 minutes for its own request, and after 8 minutes when the request was a subagent's, as `/code-review`'s is. So the reproduced reviewer recovered by itself, slowly, and so did a real one: the review of #374 that finished on 11 Dec slept for 35 minutes during its first pass, and that pass ended about 6 minutes after the computer woke. Whether the 11 Dec run would have, past its 10 minutes, isn't known. Either way, the hours were the computer asleep, not the reviewer stuck.
 
 TJ's 30-minute deadline for a pass didn't stop either run, because it counts only time the computer is awake.
 

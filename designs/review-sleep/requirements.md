@@ -29,10 +29,10 @@ Each stalled reviewer, `claude -p /code-review`, sat in `epoll_wait` with open s
 | The reviewer is found idle and stopped | about 13:08 | 18:55:41 |
 | Time awake while the review ran | about 16 minutes | about 25 minutes |
 
-- **Nothing kept the computer awake.** The keep-awake service on this machine holds sleep off only while an agent's turn is active, by design. The reviewer keeps no transcript, so the service can't see it. The last #374 review that finished needed about 38 minutes awake, against a 15-minute idle timer.
-- **Waking is slow.** A sleep kills open connections without telling the client. On 11 Dec 2026, with Claude Code 2.1.340, a reproduction silently stopped a `claude -p` request's connections. Claude Code retried on a new one after 3 minutes for its own request, and after 8 for a subagent's, as `/code-review` uses.
-- **Real runs differ.** The #374 review that finished on 11 Dec slept 35 minutes in its first pass and ended 6 minutes after waking. The 11 Dec stall was still waiting 10 minutes after waking; whether it would have recovered isn't known.
-- **The deadline doesn't help.** On Linux the 30-minute pass deadline counts only time awake, so neither run reached it. Platforms differ: Windows' clock may keep counting through sleep.
+- **Nothing kept the computer awake.** The keep-awake service on this machine holds sleep off only while an agent's turn is active, by design. The reviewer keeps no transcript, so the service can't see it.
+- **Waking is slow.** A sleep kills open connections without telling the client. On 11 Dec 2026, with Claude Code 2.1.340, a reproduction silently stopped a `claude -p` request's connections. Claude Code retried on a new one after 3 minutes for its own request, and after 8 for a subagent's, as `/code-review` uses. With its `CLAUDE_STREAM_IDLE_TIMEOUT_MS` setting at 30 seconds, the subagent's request still took 5 minutes.
+- **Real runs differ.** The #374 review that finished on 11 Dec, from 18:56 to 20:08, needed about 38 minutes awake against a 15-minute idle timer. It slept 35 minutes in its first pass, and that pass ended 6 minutes after waking. The 11 Dec stall, after a 5-hour sleep, was still waiting 10 minutes after waking.
+- **The deadline ends it as `error`.** On Linux the 30-minute pass deadline counts only time awake. The 11 Dec pass had about 5 awake minutes left when it was stopped, so it would then have ended in `error`, blocking the merge until someone reran the review. Windows' clock may keep counting through sleep.
 
 ---
 
@@ -46,9 +46,9 @@ Each stalled reviewer, `claude -p /code-review`, sat in `epoll_wait` with open s
 
 ## 3. Goals
 
-1. While a review runs, the computer doesn't idle-sleep, whether or not an agent's turn or a person is active, on Linux, macOS and Windows.
+1. While a review runs, the computer doesn't idle-sleep, whether or not an agent's turn or a person is active. This holds on Linux where idle sleep honours systemd-logind's idle blocks, as KDE's and GNOME's do, and on Windows and macOS.
 2. Sleep that someone asks for, such as the power menu, the sleep key or closing the lid, still happens at once.
-3. A review the computer sleeps through anyway reaches its verdict, `success` or `failure`, after it wakes, with no one stopping or rerunning it. Time asleep never counts against a pass's deadline.
+3. A sleep never causes a stall or an `error`, at any point of a review: once the computer wakes, the review carries on to its verdict, `success` or `failure`, without a person or agent rerunning it. TJ may run a pass the computer slept through again by itself, with a fresh deadline.
 4. When TJ can't keep the computer awake, the terminal says so and why.
 
 ---
@@ -57,7 +57,7 @@ Each stalled reviewer, `claude -p /code-review`, sat in `epoll_wait` with open s
 
 - Keeping the computer awake for agent turns or other work in general, which the keep-awake service in Tommy's dotfiles does today. See the [open questions](#9-open-questions).
 - Changing the length of the pass deadline, or adding a time limit as the fix. Tommy, 11 Dec 2026: a time limit isn't the fix.
-- Changing how Claude Code itself notices a dead connection.
+- Changing Claude Code itself. A setting it offers, such as its stream idle timeout, is TJ's to use.
 - Codex, which `tj review` refuses as a reviewer today.
 
 ---
@@ -73,11 +73,13 @@ Each stalled reviewer, `claude -p /code-review`, sat in `epoll_wait` with open s
 
 ## 6. Done when
 
-1. On Linux, macOS and Windows, while `tj review` runs, the system's list of sleep blockers names TJ and the review. That list is `systemd-inhibit --list`, `pmset -g assertions` and `powercfg /requests`.
+Tommy checks cases 1 to 6 on his Linux machine. CI checks case 1 on Linux and Windows; Windows' `powercfg /requests` needs an administrator, as CI's runners are. No one can check macOS yet, so its cases are recorded as not verified.
+
+1. While `tj review` runs, the system's list of sleep blockers names TJ and the review: `systemd-inhibit --list`, `powercfg /requests` or `pmset -g assertions`.
 2. Once the review ends, whether with a verdict, by Ctrl-C or with `tj` killed outright mid-pass, the entry is gone and the computer idle-sleeps again.
 3. With the idle-sleep timer at 5 minutes and no agent turn or person active, a review that runs for at least 15 minutes finishes, and the computer stays awake until it does.
-4. Pressing sleep during a review still puts the computer to sleep.
-5. A review slept through for 40 minutes in its first pass, with the sleep key, ends in `success` or `failure`, not `error`, once the computer wakes, with no one rerunning it.
+4. During a review, the power menu, the sleep key and closing the lid each still put the computer to sleep at once.
+5. A review the computer sleeps through for at least an hour, put to sleep late in its first pass, ends in `success` or `failure`, not `error`, with no one rerunning it, and its reviewer is working again within 2 minutes of waking.
 6. Where TJ can't hold off sleep, because the computer offers no way or refuses, the review runs as before and prints one line saying the computer may sleep, and why.
 7. All local and CI checks pass.
 
@@ -85,7 +87,13 @@ Each stalled reviewer, `claude -p /code-review`, sat in `epoll_wait` with open s
 
 ## 7. Blast radius and proposed level
 
-**Full.** It changes how TJ's review gate runs and adds to the Rust core's structure; the vision puts both [at least full](../../VISION.md#5-how-work-happens). `git revert` undoes it (B1). Agents and scripts that run `tj review` depend on its exit codes and comment, which stay as they are; only a warning line on standard error is new (B2). It writes no shared data (B3). It reaches the computer's power settings only while a review runs, and only to hold off idle sleep (B4). It changes no one's permissions (B5).
+**Full.** It changes how TJ's review gate runs and adds to the Rust core's structure; the vision puts both [at least full](../../VISION.md#5-how-work-happens).
+
+- B1: `git revert` undoes it.
+- B2: agents and scripts that run `tj review` depend on its exit codes and comment, which stay as they are. Only a warning line on standard error is new.
+- B3: it writes no shared data.
+- B4: it reaches the computer's power settings only while a review runs, and only to hold off idle sleep.
+- B5: it changes no one's permissions.
 
 ---
 

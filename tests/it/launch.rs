@@ -137,6 +137,18 @@ fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
 }
 
 #[test]
+fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let asked = rig.record_gh();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    assert!(asked.exists(), "gh was not asked for a token");
+}
+
+#[test]
 fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

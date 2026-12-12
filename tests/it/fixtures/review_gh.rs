@@ -8,7 +8,10 @@
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
 //! each comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
-//! as one JSON line, and each new issue to `open-issues`, which lists the open issues.
+//! as one JSON line, and each new issue to `open-issues`, which lists the open issues. Each
+//! comment is also kept in `comments`, one JSON line each, oldest first, which a test may edit
+//! to tick a box or add another user's comment, listed in pages of 100. `permission-<login>` holds a user's permission: `admin` for `you` if absent, and
+//! a 404 for anyone else.
 
 use std::{
     env, fs,
@@ -130,6 +133,35 @@ fn main() {
             ),
         );
     }
+    if method == "GET" && path.ends_with("/issues/7/comments") {
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find_map(|field| field.strip_prefix(&format!("{name}=")))
+                .unwrap_or_else(|| panic!("no {name} in {fields:?}"))
+                .to_owned()
+        };
+        assert_eq!(field("per_page"), "100");
+        let page: usize = field("page").parse().unwrap();
+        let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
+        let listed: Vec<&str> = all.lines().skip((page - 1) * 100).take(100).collect();
+        let listed = listed.join(",");
+        reply("200 OK", &format!("[{listed}]"));
+    }
+    if let Some(login) = path
+        .strip_suffix("/permission")
+        .and_then(|rest| rest.rsplit_once("/collaborators/"))
+        .map(|(_, login)| login)
+    {
+        match fs::read_to_string(folder.join(format!("permission-{login}"))) {
+            Ok(permission) => reply(
+                "200 OK",
+                &format!("{{\"permission\":{}}}", quote(permission.trim())),
+            ),
+            Err(_) if login == "you" => reply("200 OK", "{\"permission\":\"admin\"}"),
+            Err(_) => reply("404 Not Found", "{\"message\":\"Not Found\"}"),
+        }
+    }
     if path.ends_with("/issues/7/comments") {
         assert_eq!(fields, ["-F", "body=@-"]);
         let mut body = String::new();
@@ -144,9 +176,21 @@ fn main() {
             folder,
             &format!("{{\"path\":{},\"comment\":{}}}", quote(path), quote(&body)),
         );
+        let address = quote(&format!("{url}#comment-{count}"));
+        let mut comments = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("comments"))
+            .unwrap();
+        writeln!(
+            comments,
+            "{{\"id\":{count},\"html_url\":{address},\"body\":{},\"user\":{{\"login\":\"you\"}}}}",
+            quote(&body)
+        )
+        .unwrap();
         reply(
             "201 Created",
-            &format!("{{\"html_url\":{}}}", quote(&format!("{url}#comment-{count}"))),
+            &format!("{{\"id\":{count},\"html_url\":{address}}}"),
         );
     }
     if method == "POST" && path.ends_with("/issues") {

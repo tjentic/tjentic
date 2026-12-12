@@ -25,7 +25,8 @@ use tj::{
         plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
-            service::{self, ReviewError},
+            record::{Cap, Ledger, Next, Record, Settled},
+            service::{self, Concluded, Ports, ReviewError},
             subject::Subjects,
         },
         standards::Conventions,
@@ -34,7 +35,10 @@ use tj::{
     folders,
     github::{
         issues::Issues,
-        pull::{self, Named, Pull, filing::Target},
+        pull::{
+            self, Named, Pull,
+            filing::{Filing, Target},
+        },
     },
     headless::{
         Pass,
@@ -109,11 +113,32 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = invocation.folders.state()?;
+        // One review of a pull request at a time on this machine, from reading its record to
+        // posting the next.
+        let (_turn, waited) = turn(state, &pull, &interrupted)?;
+        // The head and the base branch may have moved while another review ran.
+        let pull = if waited {
+            Pull::read(&named, clone.root(), &interrupted)?
+        } else {
+            pull
+        };
+        let (posted, skipped) = pull
+            .newest()
+            .context("cannot read the review record on the pull request")?;
         let scratch = Scratch::make(invocation.folders.cache()?, &interrupted)?;
+        let home = std::env::home_dir();
+        // The checkout's folder before the review's, which holds it.
+        let hide = |pull: Pull| {
+            let pull = pull.hiding(scratch.path(), "<review folder>");
+            match &home {
+                Some(home) => pull.hiding(home, "~"),
+                None => pull,
+            }
+        };
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
-            pull.base_head(),
+            pull.base(),
             pull.head(),
             &scratch.path().join("checkout"),
             Path::new(claude::DIFF),
@@ -121,11 +146,72 @@ impl Review {
         )?;
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
-        let mut pull = pull
-            .hiding(checkout.root(), pull::CHECKOUT)
-            .hiding(scratch.path(), "<review folder>");
-        if let Some(home) = std::env::home_dir() {
-            pull = pull.hiding(&home, "~");
+        let pull = hide(pull.hiding(checkout.root(), pull::CHECKOUT));
+        // Where findings are filed, and TJ's record of what it files there, which the item
+        // service needs. Nowhere doesn't stop the review.
+        let (target, requests) = match Store::open(state) {
+            Ok(store) => (
+                Self::backlog(
+                    checkout.repository(),
+                    &pull,
+                    credential,
+                    invocation.folders.config(),
+                    &interrupted,
+                ),
+                Some(store),
+            ),
+            Err(error) => (
+                Target::unavailable("TJ's state can't record what it files", Some(&error)),
+                None,
+            ),
+        };
+        let backlog = pull.filing(
+            target,
+            requests,
+            state.join("review-filing.lock"),
+            Utc::now,
+            Arc::clone(&interrupted),
+        );
+        // The boxes ticked come first, whether or not anything new was pushed.
+        let mut ledger = match posted {
+            Some(posted) => service::decide(&backlog, posted),
+            None => Ledger::first(
+                Record::new(pull.number(), Cap::default(), &candidate),
+                skipped,
+            ),
+        };
+        // A stop while a ticked finding was filed posts nothing, so the boxes stay ticked for
+        // the next run, which finds an item filed before the stop by its marker.
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted while it applied the boxes ticked");
+        }
+        // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
+        let settled = match ledger.next(&candidate) {
+            Next::Wait => Some(Settled::Wait),
+            Next::Again => Some(Settled::Again),
+            Next::Recount => Some(Settled::Recount),
+            Next::Proceed => None,
+        };
+        if let Some(settled) = settled {
+            let concluded = if settled == Settled::Recount {
+                service::conclude(&pull, &backlog, settled, &mut ledger, &candidate)
+            } else {
+                service::restate(&pull, settled, &ledger, &candidate)
+            };
+            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+        }
+        let mut candidate = candidate;
+        if ledger.record().round() > 0 {
+            match checkout.since(ledger.record(), &candidate, Path::new(claude::SINCE_DIFF))? {
+                Some(since) if since.is_empty() => {
+                    ledger.carry(&candidate);
+                    let concluded =
+                        service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
+                    return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+                }
+                Some(since) => candidate = candidate.with_since(since),
+                None => {}
+            }
         }
         let change = checkout
             .change(&candidate)
@@ -156,24 +242,6 @@ impl Review {
             .context("can't read which plugins this review applies")?;
         let upstream = self.api.upstream(&interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
-        // Where findings outside the change go, and TJ's record of what it files there, which
-        // the item service needs. Nowhere doesn't stop the review.
-        let (target, requests) = match Store::open(state) {
-            Ok(store) => (
-                Self::backlog(
-                    checkout.repository(),
-                    &pull,
-                    credential,
-                    invocation.folders.config(),
-                    &interrupted,
-                ),
-                Some(store),
-            ),
-            Err(error) => (
-                Target::unavailable("TJ's state can't record what it files", Some(&error)),
-                None,
-            ),
-        };
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
         let lane = lead.lane();
@@ -182,13 +250,6 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
-        let backlog = pull.filing(
-            target,
-            requests,
-            state.join("review-filing.lock"),
-            Utc::now,
-            Arc::clone(&interrupted),
-        );
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
@@ -202,68 +263,22 @@ impl Review {
             lane,
         )?;
         let concluded = service::review(
-            &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
+            &Ports {
+                forge: &pull,
+                passes: &passes,
+                checkout: &checkout,
+                backlog: &backlog,
+            },
+            &candidate,
+            &change,
+            &standards,
+            ledger,
         );
-        // Even when posting failed, since only the terminal says why filing stopped.
-        if let Some(detail) = backlog.detail() {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "tj review filed no more findings outside the change: {}",
-                detail.for_terminal()
-            );
-        }
-        let places = backlog.places();
-        if concluded.is_err() && !places.is_empty() {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "tj review filed or linked, for findings outside the change: {}",
-                places.join(", ").for_terminal()
-            );
-        }
-        // The comment didn't reach GitHub, so the terminal is the only place left for its
-        // findings.
-        if let Err(ReviewError::Finish { source, .. }) = &concluded
-            && let Some(report) = source.report()
-        {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "tj review could not post its comment, which said:\n\n{}\n",
-                report.for_terminal()
-            );
-        }
-        // Even when posting failed, since only the terminal says what the client said.
-        let unfinished = match &concluded {
-            Ok(concluded) => concluded.cause.as_deref(),
-            Err(error) => error.unfinished(),
-        };
-        if let Some(cause) = unfinished {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "tj review did not finish: {}",
-                cause.for_terminal()
-            );
-        }
-        let concluded = concluded?;
+        let code = report(concluded, Some(&backlog), &pull, candidate.head());
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
-        // The status is set, so the exit code is its; a closed output can't change that.
-        let _ = writeln!(
-            std::io::stdout().lock(),
-            "{}\n{}",
-            concluded.verdict.for_terminal(),
-            concluded.comment.for_terminal()
-        );
-        if let Some(now) = pull.moved_on(candidate.head()) {
-            let _ = writeln!(
-                std::io::stdout().lock(),
-                "The pull request moved on to {} during the review. This status is for {} \
-                 only: the new head needs a new review.",
-                now.as_str(),
-                candidate.head().as_str()
-            );
-        }
-        Ok(ExitCode::from(concluded.status.exit_code()))
+        Ok(code)
     }
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
@@ -515,5 +530,131 @@ fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) ->
     Target::Issues {
         issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
         more: more.to_owned(),
+    }
+}
+
+/// Say on the terminal how a run at `head` ended, and what only the terminal may hear: why
+/// `backlog`, when it filed, stopped, and a comment `pull` couldn't post. The exit code is the
+/// status's.
+fn report<R: tj::domain::item::ports::Requests>(
+    concluded: Result<Concluded, ReviewError>,
+    backlog: Option<&Filing<'_, R>>,
+    pull: &Pull,
+    head: &tj::domain::forge::Oid,
+) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    if let Some(backlog) = backlog {
+        // Even when posting failed, since only the terminal says why filing stopped.
+        if let Some(detail) = backlog.detail() {
+            let _ = writeln!(
+                stderr,
+                "tj review filed no more findings outside the change or ticked to file: {}",
+                detail.for_terminal()
+            );
+        }
+        let places = backlog.places();
+        if concluded.is_err() && !places.is_empty() {
+            let _ = writeln!(
+                stderr,
+                "tj review filed or linked, for findings outside the change or ticked to file: {}",
+                places.join(", ").for_terminal()
+            );
+        }
+    }
+    // The comment didn't reach GitHub, so the terminal is the only place left for its
+    // findings.
+    if let Err(ReviewError::Finish { source, .. }) = &concluded
+        && let Some(report) = source.report()
+    {
+        let _ = writeln!(
+            stderr,
+            "tj review could not post its comment, which said:\n\n{}\n",
+            report.for_terminal()
+        );
+    }
+    // Even when posting failed, since only the terminal says what the client said.
+    let unfinished = match &concluded {
+        Ok(concluded) => concluded.cause.as_deref(),
+        Err(error) => error.unfinished(),
+    };
+    if let Some(cause) = unfinished {
+        let _ = writeln!(stderr, "tj review did not finish: {}", cause.for_terminal());
+    }
+    let concluded = match concluded {
+        Ok(concluded) => concluded,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                format!("tj: {:#}", anyhow::Error::from(error)).for_terminal()
+            );
+            return ExitCode::from(Status::Error.exit_code());
+        }
+    };
+    drop(stderr);
+    // The status is set, so the exit code is its; a closed output can't change that.
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(
+        stdout,
+        "{}\n{}",
+        concluded.verdict.for_terminal(),
+        concluded.comment.for_terminal()
+    );
+    if let Some(now) = pull.moved_on(head) {
+        let _ = writeln!(
+            stdout,
+            "The pull request moved on to {} during the review. This status is for {} \
+             only: the new head needs a new review.",
+            now.as_str(),
+            head.as_str()
+        );
+    }
+    ExitCode::from(concluded.status.exit_code())
+}
+
+/// This machine's turn to review `pull`: a lock on a file of its own in TJ's state, held until
+/// dropped, so two runs never read one record and both post the next, and whether it had to
+/// wait for another review, which it says on the terminal. Waiting ends once `interrupted` is
+/// set.
+fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<(fs::File, bool)> {
+    let repository = pull.repository();
+    let file = state.join(format!(
+        "review-{}+{}-{}.lock",
+        repository.owner(),
+        repository.name(),
+        pull.number()
+    ));
+    // The state folder exists only once something of TJ's has needed it.
+    fs::create_dir_all(state).with_context(|| format!("cannot make {}", state.display()))?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&file)
+        .with_context(|| format!("cannot make {}", file.display()))?;
+    let mut waited = false;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok((lock, waited)),
+            Err(fs::TryLockError::WouldBlock) => {
+                if !waited {
+                    waited = true;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "tj review is waiting for another review of {} to finish",
+                        pull.reference().to_string().for_terminal()
+                    );
+                }
+                if interrupted.load(Ordering::SeqCst) {
+                    bail!(
+                        "the review was interrupted while another review of this pull request ran"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("cannot lock {}", file.display()));
+            }
+        }
     }
 }

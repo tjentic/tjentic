@@ -3,8 +3,9 @@ use crate::{
     domain::{
         forge::{Oid, OidError, PullRef},
         review::{
-            Candidate, Change, Held, Rendering,
+            Base, Candidate, Change, Held, Rendering,
             ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+            record::{Hunks, Record, Since},
         },
     },
 };
@@ -678,6 +679,32 @@ pub enum RenderError {
     Interrupted,
 }
 
+/// The change since an earlier review could not be worked out.
+#[derive(Debug, Error)]
+pub enum SinceError {
+    /// Git could not fetch, compare or diff the commits.
+    #[error("could not work out the change since {previous}")]
+    Git {
+        /// The head the earlier review covered.
+        previous: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// Its diff could not be written.
+    #[error("could not write {}", .file.display())]
+    Write {
+        /// The diff's file.
+        file: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped Git.
+    #[error("the review was stopped while working out the change since the last review")]
+    Interrupted,
+}
+
 /// The review's checkout could not be made from the pull request's commits.
 #[derive(Debug, Error)]
 pub enum FetchError {
@@ -770,7 +797,7 @@ pub struct Detached {
 
 impl Detached {
     /// Make the checkout at `folder` from pull request `pull`, fetched from `url`: its `head` and its
-    /// base branch's head `base`, as GitHub reported them. The head must still be the one
+    /// `base` branch's tip, as GitHub reported them. The head must still be the one
     /// GitHub reported. The change from the merge base to the head is written to `diff`,
     /// relative to the checkout's root, for passes that have no shell.
     ///
@@ -780,7 +807,7 @@ impl Detached {
     pub fn fetch(
         url: &str,
         pull: &PullRef,
-        base: &Oid,
+        base: &Base,
         head: &Oid,
         folder: &Path,
         diff: &Path,
@@ -866,7 +893,7 @@ impl Detached {
                 "--",
                 url,
                 head.as_str(),
-                base.as_str(),
+                base.tip().as_str(),
             ],
             interrupted,
         )
@@ -879,18 +906,18 @@ impl Detached {
         })?;
         let found = Self::run(
             folder,
-            &["merge-base", base.as_str(), head.as_str()],
+            &["merge-base", base.tip().as_str(), head.as_str()],
             interrupted,
         )
         .and_then(Answer::found)
         .map_err(|source| stopped(FetchError::MergeBase(QueryError::Git(source))))?
         .ok_or_else(|| FetchError::Unrelated {
             head: head.as_str().to_owned(),
-            base: base.as_str().to_owned(),
+            base: base.tip().as_str().to_owned(),
         })?;
         let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
             .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
-        let candidate = Candidate::new(merge_base, head.clone());
+        let candidate = Candidate::new(base.name().to_owned(), merge_base, head.clone());
         let checkout = |source| {
             stopped(FetchError::Checkout {
                 head: head.as_str().to_owned(),
@@ -1108,6 +1135,154 @@ impl Detached {
             .with_held(held))
     }
 
+    /// What changed since `record`'s head `P` to `candidate`'s head: the
+    /// diff from `P` moved onto today's merge base, written to `diff` relative to the checkout's
+    /// root, and the lines it touches. `git merge-tree` moves `P` onto the base, so a merge of
+    /// the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
+    /// `None` when there is no such change to read: the pull request has another base branch
+    /// than the record's, `P` isn't in the head's history, as after a
+    /// rebase, the record's merge base isn't in today's, as after a retarget, or `P` doesn't
+    /// move onto the base cleanly. The review then reads the whole pull request again.
+    pub fn since(
+        &self,
+        record: &Record,
+        candidate: &Candidate,
+        diff: &Path,
+    ) -> Result<Option<Since>, SinceError> {
+        if record.base() != candidate.base() {
+            return Ok(None);
+        }
+        let previous = record.head();
+        let failed = |source| {
+            if self.interrupted.load(Ordering::SeqCst) {
+                SinceError::Interrupted
+            } else {
+                SinceError::Git {
+                    previous: previous.as_str().to_owned(),
+                    source,
+                }
+            }
+        };
+        let git = |arguments: &[&str]| Self::run(self.root(), arguments, &self.interrupted);
+        let commit = format!("{}^{{commit}}", previous.as_str());
+        // `cat-file -e` fails, 128 or 1, for a commit this repository lacks. The fetch brought
+        // the head's whole history, so a missing commit isn't in it, as after a rebase.
+        let present = git(&["cat-file", "-e", &commit])
+            .map_err(failed)?
+            .output
+            .status
+            .success();
+        if !present {
+            return Ok(None);
+        }
+        // `--is-ancestor` exits 1 for no, and 128 for a commit this repository lacks.
+        let holds = |ancestor: &Oid, descendant: &Oid| -> Result<bool, SinceError> {
+            let answer = git(&[
+                "merge-base",
+                "--is-ancestor",
+                ancestor.as_str(),
+                descendant.as_str(),
+            ])
+            .map_err(failed)?;
+            Ok(answer.output.status.success())
+        };
+        if !holds(previous, candidate.head())?
+            || !holds(record.merge_base(), candidate.merge_base())?
+        {
+            return Ok(None);
+        }
+        // Merge attributes come from the merge base, as the diffs' do, so the pull request's own
+        // `.gitattributes` can't make a conflicted merge look clean.
+        let attributes = candidate.merge_base().as_str();
+        let Some(merged) = git(&[
+            "--attr-source",
+            attributes,
+            "merge-tree",
+            "--write-tree",
+            previous.as_str(),
+            candidate.merge_base().as_str(),
+        ])
+        .and_then(Answer::found)
+        .map_err(failed)?
+        else {
+            // Exit status 1: `P` doesn't move onto the base without conflicts.
+            return Ok(None);
+        };
+        let Ok(tree) = Oid::parse(
+            String::from_utf8_lossy(&merged)
+                .lines()
+                .next()
+                .unwrap_or_default(),
+        ) else {
+            return Ok(None);
+        };
+        let printed = git(&[
+            "-c",
+            "core.quotePath=false",
+            "--attr-source",
+            attributes,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            tree.as_str(),
+            candidate.head().as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let file = self.root().join(diff);
+        fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
+        let listed = git(&[
+            "--attr-source",
+            attributes,
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            tree.as_str(),
+            candidate.head().as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let mut hunks = Hunks::default();
+        // Each record is `<added>\t<deleted>\t<path>`; each path's hunks are read on their own,
+        // so a path's own text can't pass for another's header.
+        for record in listed
+            .split(|&byte| byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let Some(path) = record.splitn(3, |&byte| byte == b'\t').nth(2) else {
+                continue;
+            };
+            let path = String::from_utf8_lossy(path).into_owned();
+            let literal = format!(":(literal){path}");
+            let one = git(&[
+                "--attr-source",
+                attributes,
+                "diff",
+                "-U0",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--ignore-submodules=none",
+                tree.as_str(),
+                candidate.head().as_str(),
+                "--",
+                &literal,
+            ])
+            .and_then(Answer::printed)
+            .map_err(failed)?;
+            hunks.read(&path, &String::from_utf8_lossy(&one));
+        }
+        Ok(Some(Since::new(
+            previous.clone(),
+            record.round(),
+            tree,
+            hunks,
+        )))
+    }
+
     /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout
     /// holds the pull request's files, and a hook such as one that installs dependencies
     /// would run them.
@@ -1178,6 +1353,15 @@ impl Detached {
 }
 
 impl Checkout for Detached {
+    fn folder(&self) -> Vec<String> {
+        let root = self.root();
+        let mut spellings = vec![root.display().to_string()];
+        if let Ok(canonical) = fs::canonicalize(root) {
+            spellings.push(canonical.display().to_string());
+        }
+        spellings
+    }
+
     fn require_unchanged(&self) -> Result<(), CheckoutError> {
         let unread = |source: GitError| CheckoutError::Unreadable(source.into());
         // Not stopped: a stop after the last pass only stops the filing, so its findings

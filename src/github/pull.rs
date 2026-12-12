@@ -3,8 +3,11 @@
 /// The comment a review posts.
 mod comment;
 pub mod filing;
+/// The record that ends the comment, and the boxes before it.
+mod record;
 
 use std::{
+    collections::HashMap,
     error::Error,
     fs,
     num::NonZeroU32,
@@ -18,15 +21,16 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use thiserror::Error;
 
-use self::comment::Comment;
+use self::comment::{Comment, Note, Tail};
 use super::api::{RequestError, Stop, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
         item::ports::Requests,
         review::{
-            Candidate, Report, Reviewer, Status,
+            Base, Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
+            record::{self as kept, Posted, Settlement},
         },
     },
     excerpt::StrExt as _,
@@ -42,6 +46,10 @@ pub const CHECKOUT: &str = "<checkout>";
 const CONTEXT: &str = "review";
 /// GitHub's limit for a commit status's description, in characters.
 const DESCRIPTION_LIMIT: usize = 140;
+/// The most comments GitHub lists on one page.
+const PAGE: usize = 100;
+/// The permissions that let a user write to a repository, as GitHub names them.
+const WRITERS: [&str; 2] = ["admin", "write"];
 
 /// How the command line names a pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -147,7 +155,7 @@ pub enum ReadError {
 #[derive(Debug, Clone)]
 pub struct Pull {
     reference: PullRef,
-    base_head: Oid,
+    base: Base,
     head: Oid,
     hidden: Hidden,
     /// The head GitHub reported after the review, once read: the comment and the terminal
@@ -252,8 +260,11 @@ impl Pull {
                     source: source.into(),
                 }
             })?;
-        pull.base_head = Oid::parse(&branch.object.sha)
-            .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?;
+        pull.base = Base::new(
+            pull.base.name().to_owned(),
+            Oid::parse(&branch.object.sha)
+                .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?,
+        );
         if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository().clone(),
@@ -268,14 +279,24 @@ impl Pull {
         self.reference.repository()
     }
 
+    /// Its base branch.
+    pub fn base(&self) -> &Base {
+        &self.base
+    }
+
     /// The commit its base branch is at.
     pub fn base_head(&self) -> &Oid {
-        &self.base_head
+        self.base.tip()
     }
 
     /// The commit its head is at.
     pub fn head(&self) -> &Oid {
         &self.head
+    }
+
+    /// Its number in its repository.
+    pub fn number(&self) -> NonZeroU32 {
+        NonZeroU32::new(self.reference.number()).expect("a pull request's reference is never 0")
     }
 
     /// Where it is on GitHub, which names it in TJ's text as its full URL.
@@ -339,21 +360,114 @@ impl Pull {
             .map(drop)
     }
 
-    /// Post `body` as a new comment, and return its address.
-    fn comment(&self, body: &str) -> Result<String, RequestError> {
+    /// Post `body` as a new comment.
+    fn comment(&self, body: &str) -> Result<kept::Comment, RequestError> {
         let path = format!(
             "repos/{}/issues/{}/comments",
             self.repository(),
             self.reference.number()
         );
-        let posted: Posted = api(
+        let posted: Created = api(
             &[&path, "-F", "body=@-"],
             Some(body),
             Stop::Apart(&AtomicBool::new(false)),
         )
         .map_err(RequestError::Exchange)?
         .success()?;
-        Ok(posted.html_url)
+        Ok(kept::Comment::new(posted.id, posted.html_url))
+    }
+
+    /// Every comment on the pull request, oldest first.
+    fn comments(&self) -> Result<Vec<Listed>, RequestError> {
+        let path = format!(
+            "repos/{}/issues/{}/comments",
+            self.repository(),
+            self.reference.number()
+        );
+        let mut comments = Vec::new();
+        for page in 1.. {
+            let page = format!("page={page}");
+            let listed: Vec<Listed> = read(
+                &[
+                    "--method",
+                    "GET",
+                    &path,
+                    "-f",
+                    &format!("per_page={PAGE}"),
+                    "-f",
+                    &page,
+                ],
+                Stop::Apart(&AtomicBool::new(false)),
+            )?;
+            let last = listed.len() < PAGE;
+            comments.extend(listed);
+            if last {
+                break;
+            }
+        }
+        Ok(comments)
+    }
+
+    /// Whether `login` can write to the repository, asking GitHub once per run of `known`. A
+    /// user GitHub doesn't know as a collaborator can't.
+    fn writes(&self, login: &str, known: &mut HashMap<String, bool>) -> Result<bool, RequestError> {
+        if let Some(writes) = known.get(login) {
+            return Ok(*writes);
+        }
+        let path = format!(
+            "repos/{}/collaborators/{}/permission",
+            self.repository(),
+            utf8_percent_encode(login, BRANCH)
+        );
+        let response = api(&[&path], None, Stop::Apart(&AtomicBool::new(false)))
+            .map_err(RequestError::Exchange)?;
+        let writes = if response.status == http::StatusCode::NOT_FOUND {
+            false
+        } else {
+            let permission: Permission = response.success()?;
+            WRITERS.contains(&permission.permission.as_str())
+        };
+        known.insert(login.to_owned(), writes);
+        Ok(writes)
+    }
+
+    /// The newest record from someone with write access, after any newer ones that couldn't be
+    /// read, which are skipped, and how many were skipped when none could be read. A record in
+    /// a later version than this `tj` reads is refused.
+    pub fn newest(&self) -> Result<(Option<Posted>, usize), ForgeError> {
+        let reading =
+            |source: RequestError| ForgeError::new("read the review record", source.into());
+        let mut known = HashMap::new();
+        let mut skipped = 0;
+        for listed in self.comments().map_err(reading)?.into_iter().rev() {
+            let Some(found) = listed
+                .body
+                .as_deref()
+                .and_then(|body| record::read(body, self.number()))
+            else {
+                continue;
+            };
+            let Some(user) = &listed.user else {
+                continue;
+            };
+            if !self.writes(&user.login, &mut known).map_err(reading)? {
+                continue;
+            }
+            match found {
+                Ok((record, decisions)) => {
+                    let comment = kept::Comment::new(listed.id, listed.html_url);
+                    return Ok((
+                        Some(Posted::new(record, decisions, comment).after_skipping(skipped)),
+                        0,
+                    ));
+                }
+                Err(error @ record::Unreadable::Newer(_)) => {
+                    return Err(ForgeError::new("read the review record", error.into()));
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok((None, skipped))
     }
 }
 
@@ -374,7 +488,16 @@ impl Forge for Pull {
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
-        let mut body = Comment::new(*report, &self.hidden).to_string();
+        let tail = report
+            .round()
+            .filter(|_| report.status() != Status::Error)
+            .map(|round| Tail::new(round.ledger(), round.follows_up(), &self.hidden))
+            .transpose()
+            .map_err(|source| {
+                ForgeError::new("fit the review record in a comment", source.into())
+                    .unposted(self.draft(report))
+            })?;
+        let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
         let reviewed = report.candidate().head();
         // An `error` says nothing of the head, and after a stop the comment comes first.
         if report.status() != Status::Error
@@ -394,21 +517,53 @@ impl Forge for Pull {
             report.candidate().head(),
             &report.status().to_string(),
             &report.to_string(),
-            &comment,
+            comment.url(),
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
-        Ok(comment)
+        Ok(comment.url().to_owned())
     }
 
-    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError> {
+    fn draft(&self, report: &Report<'_>) -> String {
+        Comment::new(*report, &self.hidden, None).to_string()
+    }
+
+    fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError> {
         let description = format!("Review did not finish: {reason}");
+        self.set(head, "error", &description, &self.reference.to_string())
+            .map_err(|source| ForgeError::new("set the review status", source.into()))
+    }
+
+    fn record(&self) -> Result<Option<Posted>, ForgeError> {
+        self.newest().map(|(posted, _)| posted)
+    }
+
+    fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError> {
+        let url = if settlement.posts() {
+            let tail = Tail::new(settlement.ledger(), settlement.follows_up(), &self.hidden)
+                .map_err(|source| {
+                    ForgeError::new("fit the review record in a comment", source.into())
+                })?;
+            let body = Note::new(*settlement, &self.hidden, &tail).to_string();
+            self.comment(&body)
+                .map_err(|source| {
+                    ForgeError::new("post the review comment", source.into()).unposted(body.clone())
+                })?
+                .url()
+                .to_owned()
+        } else {
+            settlement.previous().map_or_else(
+                || self.reference.to_string(),
+                |comment| comment.url().to_owned(),
+            )
+        };
         self.set(
-            candidate.head(),
-            "error",
-            &description,
-            &self.reference.to_string(),
+            settlement.head(),
+            &settlement.status().to_string(),
+            &settlement.to_string(),
+            &url,
         )
-        .map_err(|source| ForgeError::new("set the review status", source.into()))
+        .map_err(|source| ForgeError::new("set the review status", source.into()))?;
+        Ok(url)
     }
 }
 
@@ -583,10 +738,32 @@ struct Target {
     sha: String,
 }
 
-/// A comment as GitHub returns it.
+/// A comment as GitHub returns it once posted.
 #[derive(Deserialize)]
-struct Posted {
+struct Created {
+    id: u64,
     html_url: String,
+}
+
+/// A comment as GitHub lists it.
+#[derive(Deserialize)]
+struct Listed {
+    id: u64,
+    html_url: String,
+    body: Option<String>,
+    user: Option<User>,
+}
+
+/// A comment's author.
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+
+/// A user's permission on a repository, as GitHub returns it.
+#[derive(Deserialize)]
+struct Permission {
+    permission: String,
 }
 
 impl TryFrom<Returned> for Pull {
@@ -606,7 +783,7 @@ impl TryFrom<Returned> for Pull {
         };
         Ok(Self {
             reference: address,
-            base_head: commit(&returned.base.sha)?,
+            base: Base::new(returned.base.branch, commit(&returned.base.sha)?),
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
             moved: OnceLock::new(),

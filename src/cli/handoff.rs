@@ -54,6 +54,14 @@ const PASSED: [&str; 9] = [
     "CODEX_HOME",
 ];
 
+/// The full help of the option that takes a delegation's lane: what each lane is for.
+fn lane_help() -> String {
+    format!(
+        "The delegation's lane: the capability the work needs, {}. TJ sets the model and effort.",
+        Lane::purposes()
+    )
+}
+
 /// `tj handoff`.
 #[derive(Args)]
 pub(crate) struct Handoff {
@@ -80,7 +88,7 @@ pub(crate) struct Handoff {
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     title: Option<String>,
     /// The delegation's lane, from L1, the most capable, to L6; TJ sets the model and effort.
-    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = Lane::help())]
+    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = lane_help())]
     lane: Option<String>,
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]

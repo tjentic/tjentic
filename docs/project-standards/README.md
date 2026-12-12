@@ -109,7 +109,7 @@ A session turns off the plugins of the marketplaces the central marketplace repl
 
 ## Personal standards
 
-A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. An individual can also enable a plugin in their own native profile. That is an account-level choice and may affect other projects using the same profile.
+A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no plugin of its own and turns off, for the session, a `tjentic` plugin your native profile enables, so a plugin you want in every project is selected in each clone's personal layer, below.
 
 One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
 

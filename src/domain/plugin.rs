@@ -212,7 +212,7 @@ pub struct Source {
 /// The folder is not one inside the repository.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "{folder:?} is not a folder inside the repository: use a relative path such as plugins/rust"
+    "{folder:?} is not a folder inside the repository: use a relative path such as plugins/example"
 )]
 pub struct FolderError {
     folder: String,
@@ -228,7 +228,7 @@ impl Source {
     }
 
     /// The plugin in `folder` of `repository`, a relative path whose parts are `/`-separated
-    /// names, such as `plugins/rust`.
+    /// names, such as `plugins/example`.
     pub fn folder(repository: Repository, folder: &str) -> Result<Self, FolderError> {
         let folder = folder.trim_end_matches('/');
         let inside = !folder.is_empty()

@@ -73,15 +73,6 @@ impl Lane {
         }
     }
 
-    /// The full help of an option that takes a delegation's lane: what each lane is for.
-    pub fn help() -> String {
-        format!(
-            "The delegation's lane: the capability the work needs, {}. TJ sets the model and \
-             effort.",
-            Self::purposes()
-        )
-    }
-
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
@@ -242,7 +233,6 @@ mod tests {
              specified implementation or an ordinary review, L5 for mechanical work and L6 for \
              clerical work"
         );
-        assert!(Lane::help().contains(&Lane::purposes()));
     }
 
     fn change(client: Client, lane: Lane, model: Option<&str>, effort: Option<&str>) -> Override {

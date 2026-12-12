@@ -5,17 +5,19 @@ use std::ffi::OsString;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{session::Launch, standards::Conventions};
+use crate::domain::{item::handoff, session::Launch, standards::Conventions};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, then the selected always-on skills, each part apart by a blank line.
+/// then the launch's label, TJ's hint about handing work off, then the selected always-on
+/// skills, each part apart by a blank line.
 pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Conventions) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
+    let hint = handoff::hint();
     let always_on = always_on.to_string();
-    [own.unwrap_or_default(), &label, always_on.trim_end()]
+    [own.unwrap_or_default(), &label, &hint, always_on.trim_end()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -98,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_then_the_always_on_skills() {
+    fn the_user_s_own_text_comes_first_then_the_label_the_handoff_hint_and_the_always_on_skills() {
         let conventions = Conventions::new([Convention::new(
             Name::parse("example").unwrap(),
             "naming".to_owned(),
@@ -111,9 +113,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n<convention name=\"example:naming\">\nName \
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n<convention name=\"example:naming\">\nName \
                  things.\n</convention>",
-                launch()
+                launch(),
+                handoff::hint()
             )
         );
     }
@@ -122,7 +125,7 @@ mod tests {
     fn missing_parts_leave_no_blank_lines() {
         assert_eq!(
             compose(Some(""), launch(), &Conventions::new([])),
-            format!("{LAUNCH_LABEL} {}", launch())
+            format!("{LAUNCH_LABEL} {}\n\n{}", launch(), handoff::hint())
         );
     }
 

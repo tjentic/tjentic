@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::{
     domain::{
         client::Client,
-        lane::Lane,
+        item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{ConventionNameError, TagName, TwiceError},
@@ -30,13 +30,6 @@ use crate::{
 };
 use installs::Installs;
 use monitor::Monitor;
-
-/// TJ's own instructions, ahead of the always-on skills: how to hand work to a new tab.
-const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
---lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
---title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
-and 32 characters, and is more than a number. LANE is the capability the work needs, from L1, \
-the most capable, to L6; TJ sets the model and effort. The lanes:";
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
 /// takes errors; and setting a commit's status, which only `tj review` sets. The second is a
@@ -305,7 +298,7 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let hint = format!("{HANDOFF_HINT} {}.\n", Lane::purposes());
+        let hint = format!("{}\n", handoff::hint());
         let instructions = if always_on.is_empty() {
             hint
         } else {

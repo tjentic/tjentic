@@ -12,6 +12,20 @@ use crate::domain::{
     session::{self, Handle},
 };
 
+/// What TJ tells an agent about handing work to a new tab, whichever client it runs on: the
+/// command's two forms and what each lane is for.
+pub fn hint() -> String {
+    format!(
+        "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
+         --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM \
+         --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work \
+         is in at most 6 words and 32 characters, and is more than a number. LANE is the \
+         capability the work needs, from L1, the most capable, to L6; TJ sets the model and \
+         effort. The lanes: {}.",
+        Lane::purposes()
+    )
+}
+
 /// An item as handoff sees it: its name in one worktree, and the session that owns its work.
 #[derive(Debug, Clone)]
 pub struct Item {

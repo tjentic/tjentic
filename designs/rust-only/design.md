@@ -762,6 +762,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 <details>
 <summary>Change log</summary>
 
+- 12 Dec 2026: TJ loads no plugin of its own, Tommy's decision that TJ and the standards are separate (§2.4). The `design` and `personal` plugins load only where the repository or the clone's personal layer selects them, a session outside a repository loads none, and `tj review` applies only the selection. A design under review is a path the base branch's `design-paths` patterns match, none by default, not the `designs/` folder (§2.9).
 - 10 Dec 2026: the marketplace read stops when the launch is asked to end, [#479](https://github.com/tjentic/tjentic/issues/479): its request gives up at once, not at its 20-second timeout, and a stopped read is an error of its own that uses no last read and records no `Report` (§2.4).
 - 10 Dec 2026: only a handoff recipient's first conversation takes the item, [#483](https://github.com/tjentic/tjentic/issues/483): a subagent, a fork or a later `/new` thread, and a claim whose lock is gone, take nothing (§2.5).
 - 9 Dec 2026: the launch behaviour the switch dropped, [#448](https://github.com/tjentic/tjentic/issues/448), in nine parts:

@@ -24,6 +24,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 4 Dec 2026 | The cutover, step 8, moves ahead of steps 3 to 7 and is built as the [Rust-only design](rust-only/design.md): `tj` gets its own store and never shares Python's, the native rig is rewritten in Rust, and step 2h is built without `reqwest`. Steps 3 and 9 now depend on it (Tommy, 4 Dec 2026). |
 | 5 Dec 2026 | The step 3 gate refuses code, build delegations and merges before each stage the change's level needs is accepted, so a level-none change has no stage to wait for, as [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) says |
 | 6 Dec 2026 | **Decided by Tommy, 6 Dec 2026** ([#456](https://github.com/tjentic/tjentic/issues/456)): the personal layer takes a plugin from any marketplace but a replaced one, such as a private one, and the `tjentic`-only rule keeps applying to committed selections. TJ neither pins such a plugin nor reviews against it; the client loads it, and a Claude session gets its conventions. A marketplace only personal plugins use comes from the client's own registration, so no branch redirects it; one the project also uses follows the project's declaration. |
+| 12 Dec 2026 | **Decided by Tommy, 12 Dec 2026:** TJ and the standards are separate. TJ requires no plugin and holds no design level or stage, so step 3's gate no longer waits for [#164](https://github.com/tjentic/tjentic/issues/164)'s design, and the 5 Dec 2026 row above no longer applies. |
 
 </details>
 
@@ -1490,7 +1491,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before each stage its level needs is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](../VISION.md#5-how-work-happens)).
 
 `tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 

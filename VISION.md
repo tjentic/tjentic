@@ -4,7 +4,7 @@
 | --- | --- |
 | Owner | Tommy (maintainer). Every decision on this page is his; the page only writes them down in one place. |
 | Read it | First, before any work in this repository, and before the core design or the plan |
-| Decided | Tommy, 29 Nov 2026: the [contributor principles](AGENTS.md#principles), who owns what and what TJ never does. Tommy, 30 Nov 2026: this page, merged with the [core design](designs/core.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30), and the core design's [decisions before building](designs/core.md#decisions-before-building), D1 to D7. Tommy, 2 Dec 2026: the vision lives here as `VISION.md`, TJ requires the `design` plugin in every session, and work goes by levels and stages ([#169](https://github.com/tjentic/tjentic/issues/169)). |
+| Decided | Tommy, 29 Nov 2026: the [contributor principles](AGENTS.md#principles), who owns what and what TJ never does. Tommy, 30 Nov 2026: this page, merged with the [core design](designs/core.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30), and the core design's [decisions before building](designs/core.md#decisions-before-building), D1 to D7. Tommy, 2 Dec 2026: the vision lives here as `VISION.md` ([#169](https://github.com/tjentic/tjentic/issues/169)). Tommy, 26 Nov, 5 Dec and 12 Dec 2026: TJ and the standards are separate, TJ requires no plugin and names none, and TJ holds no design level or floor ([how work happens](#5-how-work-happens)). |
 | Not on this page | How TJ works today: the [architecture](docs/architecture/README.md). How the core is being built: the [core design](designs/core.md). What happens next: the [plan](plans/migration/PLAN.md#current-checkpoint). |
 
 ### In 30 seconds
@@ -12,8 +12,8 @@
 - **TJentic is the one program you start to work with coding agents.** You run `tj claude` or `tj codex`. TJ runs Claude Code or Codex, unmodified, and controls it through the client's own interface.
 - **Everything else is automatic.** The repository's plugins load, a publisher's merge reaches running sessions, TJ requires a lane for each delegation and chooses its model and effort, and green pull requests merge where the repository allows it. TJ deciding when to delegate is a goal, not yet designed.
 - **A mistake TJ could prevent is a TJ gap.** TJ fixes it in its own code. Never with a note, an agent memory entry or a report to the client's vendor.
-- **Only a repository chooses its plugins and settings.** Nothing is selected globally: a Rust project loads only Rust standards. The one exception is TJ's own: it requires the `design` plugin in every session.
-- **Publishers own their rules and work without TJ.** TJ owns sessions, lanes, delegation, merging, pins and reloads.
+- **Only a repository chooses its plugins and settings.** Nothing is selected globally, and TJ adds no plugin of its own: a Rust project loads only Rust standards, and a repository that selects none loads none.
+- **TJ and the standards are separate.** Publishers own their rules, which work without TJ. TJ owns sessions, lanes, delegation, merging, pins and reloads, works without any standards, and loads whichever a repository selects.
 
 ---
 
@@ -66,14 +66,14 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | Nothing is kept current by hand | Lane rules merged in agent-standards reached no session, because nobody moved the pin | Tommy, 29 Nov 2026 |
 | TJ requires the agent's lane and reason for each delegation, chooses the model and effort and shows the lane. Deciding when to delegate is a goal, not yet designed, and its design comes before the Codex delegation step. | A lane must never depend on an agent remembering a rule. A main conversation read files across several repositories itself and filled its context. | Tommy, 29 Nov 2026; settled 30 Nov 2026 ([D2](designs/core.md#decisions-before-building), [D6](designs/core.md#decisions-before-building)) |
 | A tab owns one item, and the item's work stays in that tab. A subagent does only part of it, such as investigation the tab directly needs. Separate work goes to a tab of its own: work Tommy reviews, approves and watches being built, work the item can merge without, work with its own tracker item, or work in another repository. A full context is compacted in its tab and never moves to a new one. TJ enforces this by refusing the move, not with instructions. | On 2 Dec 2026 a session handed its own item to a new tab and carried on with unrelated work, so two tabs looked like its owner ([#150](https://github.com/tjentic/tjentic/issues/150)). On 3 Dec 2026 the session that owned #187 filed five items in 24 hours and handed none of them off ([#260](https://github.com/tjentic/tjentic/issues/260)). An instruction only asks an agent to behave; a refusal holds every time. | Tommy, 2 Dec 2026, one owning session; 3 Dec 2026, the rest ([#265](https://github.com/tjentic/tjentic/issues/265)) |
-| Only a repository selects its plugins, never a user-level setting. TJ itself requires one plugin, `design`, in every session, and no setting adds or removes it. | "a rust project should only load rust standards… since its part of the repo". `design` isn't a user's choice: it is part of TJ, the same in every session, so the rules for requirements and design before code hold wherever TJ runs. | Tommy, 29 Nov 2026; the `design` exception, Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)) |
+| Only a repository selects its plugins, never a user-level setting, and TJ adds none of its own | "a rust project should only load rust standards… since its part of the repo". From 2 to 12 Dec 2026 TJ also required one plugin, for design, in every session ([#169](https://github.com/tjentic/tjentic/issues/169)); that exception is withdrawn, because TJ relies on no standard. | Tommy, 29 Nov 2026; no plugin of TJ's own, Tommy, 12 Dec 2026 |
 | One marketplace, `tjentic/marketplace`, pins every plugin; projects name plugins only | One pin pull request per publisher merge, one repository for TJ to watch, and every session and fresh clone agree | Tommy, 29 Nov 2026 |
 | TJ works in any repository that uses it. No feature is specific to tjentic's own repositories: each takes its settings from the layers in [settings](#41-settings), and the marketplace waits on its open question. Pages that still assume otherwise are listed in [#393](https://github.com/tjentic/tjentic/issues/393). | A feature written for tjentic's repositories alone fails everywhere else, and agents read an example as the scope. | Tommy, 5 Dec 2026 |
 | Agents merge their own pull requests once the required checks pass, where the repository grants it | The grant belongs to the repository, because merging changes history every contributor shares | Tommy, 29 Nov 2026 |
 | Publishers work without TJ | Their rules stay usable in plain Claude Code and Codex. TJ adds loading and refresh, not the rules. | Tommy, 29 Nov 2026, in the [core rebuild](https://github.com/tjentic/tjentic/blob/941fbbe17fef67536c28514938815e9cb4c8db79/plans/migration/PLAN.md#core-rebuild) |
 | A lasting rule never lives in agent memory | Memory stays on one machine and one client, unreviewed. Another contributor, or a fresh clone, never sees it. | Tommy, 29 Nov 2026, in the [core rebuild](https://github.com/tjentic/tjentic/blob/941fbbe17fef67536c28514938815e9cb4c8db79/plans/migration/PLAN.md#core-rebuild) |
 | Legacy code is a reference, not a template | Copying TJ Agents' code unchanged carries over the design TJentic exists to replace | Tommy, 29 Nov 2026 |
-| Standards hold conventions and tasks; TJentic holds the harness. Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. A standards plugin holds conventions, the rules work follows, and tasks, procedures such as review or design. Standards are optional: every TJ feature works in a repository that selects none, and a selected standard only adds its conventions and tasks. Where TJ applies a procedure, such as review, a repository names the one it wants in `.tjentic/config.toml`, for example `review = "dev:review"`, and with none named TJ uses its own default. TJ itself still loads its `design` plugin in every session. | Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. A skill only asks an agent to behave, and an agent that forgets it repeats the mistake; a tool behaves the same every time. | Tommy, 30 Nov 2026; optional standards and named procedures, 2 Dec 2026 |
+| Standards hold skills, for judgement and exploration; TJentic holds everything deterministic. Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. TJ and the standards are separate, and neither relies on the other: every TJ feature works in a repository that selects none, TJ's code and docs name no particular standard, and TJ loads whichever plugins a repository selects, generically, so anyone can load their own. Where TJ applies a procedure, such as review, a repository names a skill of a plugin it selects in `.tjentic/config.toml`, and with none named TJ uses its own default. | Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. A skill only asks an agent to behave, and an agent that forgets it repeats the mistake; a tool behaves the same every time. A TJ that relied on one publisher's standards would fail for everyone who loads their own. | Tommy, 30 Nov 2026; optional standards and named procedures, 2 Dec 2026; separate, 26 Nov and 5 Dec 2026; skills for judgement and exploration, TJ for the deterministic, 12 Dec 2026 |
 
 ---
 
@@ -83,7 +83,7 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | --- | --- | --- |
 | TJ (`tj`) | Sessions, a driver per client, the harness (background runtime, messages, TJ's tools), lanes, delegation, merging, reading pins and reloading | Only something outside the client can control it reliably across client updates |
 | Claude Code and Codex | Your conversation, with your own account. They run unmodified. | TJ drives them through their own interfaces, so nothing inside them breaks on an upgrade |
-| Publishers, such as `rust-standards` | Their rules, skills and checkers, which work in plain clients | Each rule has one owner. TJ never edits a publisher's content. |
+| Publishers of standards | Their rules, skills and checkers, which work in plain clients | Each rule has one owner. TJ never edits a publisher's content, and relies on none. |
 | `tjentic/marketplace` | The list of every plugin: its source, dependencies, selection rules and pin | It is the one place a pin is written |
 | Each repository | Which plugins load, its tracker and its merge authority, in its own files | Its choices travel with it and apply to every contributor |
 | You | Personal choices for one clone, and settings that follow you, such as lanes | Some choices aren't shared, and some repositories won't take TJ's files |
@@ -96,7 +96,7 @@ Each layer has one `config.toml`. A narrower layer overrides a wider one key by 
 
 | Layer | File | Committed | Holds |
 | --- | --- | --- | --- |
-| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the `[review]` table: the procedure `tj review` follows for each kind of change, and which paths are critical code (Tommy, 4 Dec 2026) |
+| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the `[review]` table: the procedure `tj review` follows for each kind of change, and which paths are designs and which are critical code (Tommy, 4 Dec 2026) |
 | Your clone | `.git/tjentic/config.toml` | No; every worktree of the clone shares it | Personal plugin names and other personal settings |
 | You | `~/.config/tjentic/config.toml` | No | Settings that follow you, such as lanes. Never plugins. |
 
@@ -106,28 +106,9 @@ No repository needs a `.tjentic/` folder to use TJ. Without one, a person merges
 
 ## 5. How work happens
 
-Tommy works design first: before any code, a change has the requirements and design its level calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for the level, its documents and their acceptance, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
+How work is designed is the selected standards' business: TJ holds no design level, floor or stage. Source: Tommy, 12 Dec 2026.
 
-`design:levels` decides each change's level: none, brief or full. Source: Tommy, 5 Dec 2026.
-
-In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core, the crate `tj` at the repository's root, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
-
-The work then goes through its stages:
-
-| Stage | What happens | Who |
-| --- | --- | --- |
-| 1. Level | The agent chooses the level as `design:levels` says, naming the factors that decide it | The agent; `design:levels` says who confirms it |
-| 2. Requirements | What and why, naming no module, type or file. Skipped at level none. | An agent writes them; Tommy accepts them |
-| 3. Design | How, answering each selected stack's design checklist. An independent reviewer checks it, with the selected standards as a primary dimension. Skipped at level none. | An agent writes it; a separate agent reviews it, on a lane TJ requires; Tommy accepts it |
-| 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built, where there is one. | Agents |
-| 5. Merge | An agent merges its own green pull request where the repository grants it; otherwise a person does | The agent, through TJ |
-
-Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes. Tommy accepts at the end, with the pull request, and agents don't stop work to ask him decision questions mid-build. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before each stage its level needs is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.
-
-Two rules hold at every stage:
-
-- Before a pull request leaves draft, every new or moved function and type is checked against the selected standards.
-- When an agent gets something wrong that TJ could have prevented, the failure becomes an acceptance case in the plan step that gives TJ the control.
+From 2 to 12 Dec 2026 this section set a design floor: each change had a level, none, brief or full, and went through stages before code, and TJ required a plugin for design in every session. Designs accepted then link here for it. It no longer applies; the [section as it stood](https://github.com/tjentic/tjentic/blob/698068759e8bcb0f416bb33c06f7c225e59ab359/VISION.md#5-how-work-happens) is kept in history.
 
 ---
 
@@ -136,7 +117,8 @@ Two rules hold at every stage:
 | TJ never | Why |
 | --- | --- |
 | Hooks into a client, injects `TJ_*` variables or types into a client's composer | That is how TJ Agents worked, and it broke whenever a client changed |
-| Selects a plugin from a user-level or global setting | A repository chooses its plugins, so a Rust project loads only Rust standards. The one exception is TJ's own `design` plugin, which TJ requires in every session and no setting adds or removes (Tommy, 2 Dec 2026). |
+| Selects a plugin from a user-level or global setting, or adds one of its own | A repository chooses its plugins, so a Rust project loads only Rust standards, and a repository that selects none loads none (Tommy, 12 Dec 2026) |
+| Names or relies on a particular standards plugin or skill, in its code, messages or docs | TJ and the standards are separate: TJ loads standards generically, and other people load their own. CI fails when TJ's code or docs name one, apart from marked examples of a repository's settings (Tommy, 26 Nov, 5 Dec and 12 Dec 2026). |
 | Holds a pin in a project, or lets anyone move a pin by hand | One marketplace pins every plugin; a pin moved by hand is a defect |
 | Gives agents a bot identity, or wraps `gh` or `git` | Agents use your own `gh` and never hold the key of TJ's own GitHub App. Only TJ's code uses that App, to post checks TJ has verified, such as a finished review, and the approvals you give with `tj approve`. Approving stays yours: TJ never approves on your behalf (Tommy, 2 Dec 2026) |
 | Reads or proposes TJ Agents' configuration, such as `.agents/repository.json` | TJ's settings live in `.tjentic/`. A stale note made an agent propose the old file on 29 Nov 2026. |
@@ -155,11 +137,11 @@ One temporary exception: notices reach Claude's own screen through TJ's `tj watc
 | --- | --- |
 | This vision | What TJ is, who it's for, its principles, who owns what and what TJ never does. It is the one living requirements page. |
 | [Contributor instructions](AGENTS.md) | How to work in this repository today |
-| A change's requirements, in `designs/` | What one change must do and why, accepted by Tommy before its design where `design:levels` gives it its own page |
-| A change's design, in `designs/`, such as the [core design](designs/core.md) | How that change is built, accepted by Tommy before code, and frozen once built |
+| A change's requirements, in `designs/` | What one change must do and why, where the change has a page of its own |
+| A change's design, in `designs/`, such as the [core design](designs/core.md) | How that change is built, frozen once built |
 | Docs under `docs/`, such as the [architecture](docs/architecture/README.md) | What is true now: how TJ works on the default branch, updated by each pull request that changes it. They decide nothing. |
 | [Migration plan](plans/migration/PLAN.md) | Nothing: it holds the checkpoint, the evidence, the acceptance cases waiting for their step and the next action |
-| Each publisher | Its own rules, such as Rust conventions, documentation layout or lanes |
+| Each publisher | Its own rules, such as Rust conventions or documentation layout |
 | Each repository's `.tjentic/` | That repository's shared settings |
 
 **When they disagree (proposed, waiting for Tommy):** Tommy's latest dated decision wins. Otherwise this vision wins over a design, and a design over the plan. Fix the losing document in the same change.
@@ -176,7 +158,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 - [ ] **One home for the principles.** (owner: Tommy) They are now in both `AGENTS.md` and this page. *Recommendation:* this page owns them, and `AGENTS.md` keeps only its link once TJ puts this page in front of every session.
 - [ ] **How TJ puts this page in front of every session.** (owner: Tommy) The sources cover publishers' standards, not a repository's own pages. *Recommendation:* a generic setting in `.tjentic/config.toml` that names pages TJ delivers with the standards, not a rule written for this repository alone.
 - [x] **Where a repository names its plugins.** (owner: Tommy) **Decided 30 Nov 2026 by Tommy ([decision D3](designs/core.md#decisions-before-building)):** the clients' own settings, `.claude/settings.json` and `.codex/config.toml`, so plain clients load the same plugins. TJ fails clearly when the two lists differ.
-- [ ] **Employer plugins per clone or per organisation.** (owner: Tommy) Selecting `work@tjentic` and `company@tjentic` in the personal layer of every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once, but it bends the rule that only a repository selects its plugins. *Recommendation:* allow it, limited to one organisation.
+- [ ] **Employer plugins per clone or per organisation.** (owner: Tommy) Selecting an employer's plugins in the personal layer of every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once, but it bends the rule that only a repository selects its plugins. *Recommendation:* allow it, limited to one organisation.
 - [ ] **Plugins you enabled in a client yourself.** (owner: Tommy) The sources don't say whether a TJ session still loads them. *Recommendation:* no. A TJ session loads only the repository's selection.
 - [ ] **How TJ decides when to delegate.** (owner: Tommy) The plan requires it; the core design doesn't yet say how. **Decided 30 Nov 2026 by Tommy ([decision D6](designs/core.md#decisions-before-building)):** it stays a goal, and its design comes before the [Codex delegation step](designs/core.md#65-step-5-delegation-on-codex-and-tj-open), with the 29 Nov 2026 failure as its acceptance case. Who assesses the lane is settled: the agent states it ([D2](designs/core.md#decisions-before-building)).
 - [ ] **Codex's feedback command.** (owner: Tommy) The core design removes only Claude's `SendFeedback`. *Recommendation:* remove Codex's equivalent too, or record the gap.
@@ -198,16 +180,14 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Hook | Code a client runs at fixed moments, such as session start. TJ uses none. |
 | Lane | A capability rung that sets a subagent's model and effort, from L1 for consequential design to L6 for clerical work |
 | Layer | One of the three `config.toml` files: repository, clone or you |
-| Level | How much requirements and design a change needs before code: none, brief or full, decided by `design:levels` |
 | Marketplace | The list of plugins and where to get them. TJentic's is `tjentic/marketplace`, and every plugin is `<plugin>@tjentic`. |
 | Pin | The exact publisher commit the marketplace holds for a plugin. Every project uses it. |
 | Plugin | A package of skills a client loads, published by a publisher |
-| Publisher | A repository of standards plugins, such as `rust-standards`, that also works without TJ |
+| Publisher | A repository of standards plugins, which also works without TJ |
 | Reload | Loading a moved pin into a running session, between turns |
 | Required check | A CI job the repository's ruleset says must pass before a merge |
 | Requirements | The what and why of a change; the design is the how |
 | Session | One conversation with Claude or Codex |
-| Stage | Where a change stands: level, requirements, design, build or merge |
 | Standards | A publisher's rules, put in front of the model from the first message |
 | Subagent | A conversation one agent starts to do part of its work |
 | TJ gap | An agent mistake TJ could prevent but doesn't yet |

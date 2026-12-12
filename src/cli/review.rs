@@ -104,6 +104,9 @@ impl Review {
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
+        // Held until the review ends, so the computer can't idle-sleep under the fetches, the
+        // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
+        let _awake = Awake::hold(&awake::System, &mut std::io::stderr());
         let directory = invocation.directory()?;
         let clone = Worktree::discover(directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
@@ -202,12 +205,9 @@ impl Review {
             setting.effort().clone(),
             lane,
         )?;
-        // Held until the review's verdict is set, so the computer can't idle-sleep under it.
-        let passes = Awake::hold(passes, &awake::System, &mut std::io::stderr());
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         );
-        drop(passes);
         // Even when posting failed, since only the terminal says why filing stopped.
         if let Some(detail) = backlog.detail() {
             let _ = writeln!(

@@ -15,6 +15,18 @@ use std::{
     time::Duration,
 };
 
+/// The process that started this one.
+#[cfg(unix)]
+fn parent_id() -> u32 {
+    std::os::unix::process::parent_id()
+}
+
+/// Windows lists no sleep blockers this way.
+#[cfg(not(unix))]
+fn parent_id() -> u32 {
+    0
+}
+
 fn quote(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -87,6 +99,21 @@ fn main() {
         "--batch-all-objects",
         "--batch-check=%(objectname)",
     ]);
+    // The sleep blockers this pass's parent, `tj`, holds, where the computer lists them. Other
+    // reviews running beside this one hold their own.
+    let parent = parent_id().to_string();
+    let blockers: Vec<String> = Command::new("systemd-inhibit")
+        .arg("--list")
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains("tj review is running"))
+                .filter(|line| line.split_whitespace().any(|field| field == parent))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
     let overrides: Vec<String> = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]
         .into_iter()
@@ -114,7 +141,7 @@ fn main() {
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{},\"blockers\":{},\"parent\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -132,6 +159,8 @@ fn main() {
         quote(&identity),
         list(renderings),
         list(overrides),
+        list(blockers),
+        parent,
     );
     let mut log = fs::OpenOptions::new()
         .create(true)

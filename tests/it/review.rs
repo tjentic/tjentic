@@ -494,6 +494,75 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
     assert!(printed.contains(&format!("{PULL}#comment-2")), "{printed}");
 }
 
+/// How many sleep blockers `systemd-inhibit --list` shows that name a review run by process
+/// `parent`, or `None` where the computer doesn't list them.
+#[cfg(target_os = "linux")]
+fn review_blockers(parent: u64) -> Option<usize> {
+    let listed = Command::new("systemd-inhibit")
+        .arg("--list")
+        .output()
+        .ok()?;
+    let parent = parent.to_string();
+    listed.status.success().then(|| {
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|line| line.contains("tj review is running"))
+            .filter(|line| line.split_whitespace().any(|field| field == parent))
+            .count()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sleep_is_held_off_during_both_passes_and_released_when_the_review_ends() {
+    let forge = Forge::new();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    // Where the computer has no logind to hold it, the review says so and the test has nothing
+    // to show.
+    if stderr(&output).contains("could not keep the computer awake") {
+        return;
+    }
+    let calls = forge.calls();
+    for call in &calls {
+        assert_eq!(strings(call, "blockers").len(), 1, "{}", call["step"]);
+    }
+    let parent = calls[0]["parent"].as_u64().unwrap();
+    assert!(matches!(review_blockers(parent), None | Some(0)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review() {
+    let forge = Forge::new();
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let said = stderr(&output);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("could not keep the computer awake"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{said}");
+    assert!(
+        lines[0].starts_with(
+            "tj review could not keep the computer awake, so it may sleep during the review: "
+        ),
+        "{said}"
+    );
+    assert_eq!(forge.states(), ["pending", "success"]);
+    for call in forge.calls() {
+        assert_eq!(strings(&call, "blockers"), Vec::<String>::new());
+    }
+}
+
 #[test]
 fn the_range_starts_at_the_base_branch_s_tip_not_the_pull_request_s_stale_base() {
     let mut forge = Forge::new();

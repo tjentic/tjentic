@@ -110,7 +110,7 @@ Tommy works design first: before any code, a change has the requirements and des
 
 `design:levels` decides each change's level: none, brief or full. Source: Tommy, 5 Dec 2026.
 
-In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core, the crate `tj` at the repository's root, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
+In this repository, a change to who or what may approve or merge, or to a store schema that installed builds depend on, is at least full. A fix with one clear approach is level none, whatever code it touches. Source: Tommy, 2 Dec 2026; narrowed by Tommy, 12 Dec 2026, after obvious fixes got design pages.
 
 The work then goes through its stages:
 

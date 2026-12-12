@@ -221,10 +221,19 @@ fn read(text: &str) -> Result<Settings, Unread> {
     Settings::try_from(table).map_err(Unread::Settings)
 }
 
-/// The patterns `key` sets.
-fn patterns(key: &'static str, patterns: &[String]) -> Result<PathPatterns, ProceduresError> {
-    PathPatterns::parse(patterns.iter().map(String::as_str))
-        .map_err(|source| ProceduresError::Pattern { key, source })
+impl Table {
+    /// The design and critical paths the table sets, refusing the first pattern TJ can't match
+    /// and naming its key.
+    fn paths(&self) -> Result<Paths, ProceduresError> {
+        let patterns = |key, patterns: &[String]| {
+            PathPatterns::parse(patterns.iter().map(String::as_str))
+                .map_err(|source| ProceduresError::Pattern { key, source })
+        };
+        Ok(Paths {
+            design: patterns("review.design-paths", &self.design_paths)?,
+            critical: patterns("review.critical-paths", &self.critical_paths)?,
+        })
+    }
 }
 
 impl TryFrom<Table> for Settings {
@@ -234,6 +243,7 @@ impl TryFrom<Table> for Settings {
         if table.design.is_some() && table.design_paths.is_empty() {
             return Err(ProceduresError::DesignWithoutPaths);
         }
+        let paths = table.paths()?;
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
@@ -247,10 +257,7 @@ impl TryFrom<Table> for Settings {
                 skill("review.documents", table.documents)?,
                 skill("review.design", table.design)?,
             ),
-            paths: Paths {
-                design: patterns("review.design-paths", &table.design_paths)?,
-                critical: patterns("review.critical-paths", &table.critical_paths)?,
-            },
+            paths,
         })
     }
 }

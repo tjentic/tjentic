@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn the_user_s_own_text_comes_first_then_the_label_then_the_conventions() {
         let conventions = Conventions::new([Convention::new(
-            Name::parse("rust").unwrap(),
+            Name::parse("example").unwrap(),
             "naming".to_owned(),
             "Name things.".to_owned(),
         )
@@ -111,7 +111,8 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n<convention name=\"rust:naming\">\nName things.\n</convention>",
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n<convention name=\"example:naming\">\nName \
+                 things.\n</convention>",
                 launch()
             )
         );

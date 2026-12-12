@@ -166,34 +166,37 @@ mod tests {
     #[test]
     fn conventions_come_out_by_plugin_and_then_name() {
         let conventions = Conventions::new([
-            convention("rust", "testing", "T"),
-            convention("diesel", "persistence", "D"),
-            convention("rust", "naming", "N"),
+            convention("example", "testing", "T"),
+            convention("another", "persistence", "D"),
+            convention("example", "naming", "N"),
         ]);
 
         assert_eq!(
             conventions.to_string(),
-            "<convention name=\"diesel:persistence\">\nD\n</convention>\n\n\
-             <convention name=\"rust:naming\">\nN\n</convention>\n\n\
-             <convention name=\"rust:testing\">\nT\n</convention>\n"
+            "<convention name=\"another:persistence\">\nD\n</convention>\n\n\
+             <convention name=\"example:naming\">\nN\n</convention>\n\n\
+             <convention name=\"example:testing\">\nT\n</convention>\n"
         );
     }
 
     #[test]
     fn a_convention_loses_the_blank_lines_and_spaces_around_it() {
-        let conventions = Conventions::new([convention("rust", "naming", "\n  \n# Naming\n\n")]);
+        let conventions = Conventions::new([convention("example", "naming", "\n  \n# Naming\n\n")]);
 
         assert_eq!(
             conventions.to_string(),
-            "<convention name=\"rust:naming\">\n# Naming\n</convention>\n"
+            "<convention name=\"example:naming\">\n# Naming\n</convention>\n"
         );
     }
 
     #[test]
     fn a_name_that_would_break_its_tag_is_refused() {
         for name in ["", "bad name", "a\"b", "a<b", "a>b", "a:b", "tab\there"] {
-            let refused =
-                Convention::new(Name::parse("rust").unwrap(), name.to_owned(), String::new());
+            let refused = Convention::new(
+                Name::parse("example").unwrap(),
+                name.to_owned(),
+                String::new(),
+            );
 
             assert_eq!(
                 refused,

@@ -1106,7 +1106,7 @@ mod tests {
             .unwrap()
             .kind()
         };
-        assert_eq!(named(Some("rust:naming")), Kind::Standards);
+        assert_eq!(named(Some("example:naming")), Kind::Standards);
         assert_eq!(named(None), Kind::Preference);
     }
 
@@ -1154,10 +1154,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(finding(Some("python:errors")).subject().1, "python:errors");
+        assert_eq!(finding(Some("sample:errors")).subject().1, "sample:errors");
         assert_ne!(
-            finding(Some("rust:errors")).subject(),
-            finding(Some("python:errors")).subject()
+            finding(Some("example:errors")).subject(),
+            finding(Some("sample:errors")).subject()
         );
         assert_eq!(finding(None).subject(), ("app.txt", ""));
     }
@@ -1370,11 +1370,17 @@ mod tests {
 
     #[test]
     fn a_skill_is_a_plugin_and_a_skill_name() {
-        let skill = Skill::parse("dev:review").unwrap();
-        assert_eq!(skill.plugin().as_str(), "dev");
+        let skill = Skill::parse("example:review").unwrap();
+        assert_eq!(skill.plugin().as_str(), "example");
         assert_eq!(skill.name(), "review");
-        assert_eq!(skill.to_string(), "dev:review");
-        for text in ["review", "dev:", ":review", "dev:Review", "dev:a/b"] {
+        assert_eq!(skill.to_string(), "example:review");
+        for text in [
+            "review",
+            "example:",
+            ":review",
+            "example:Review",
+            "example:a/b",
+        ] {
             assert!(Skill::parse(text).is_err(), "{text}");
         }
         assert!(matches!(
@@ -1386,26 +1392,32 @@ mod tests {
     #[test]
     fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
         let skill = |text| Some(Skill::parse(text).unwrap());
-        let code = Procedures::new(skill("dev:review"), None, None, None);
-        assert_eq!(code.of(Subject::Code), skill("dev:review").as_ref());
-        assert_eq!(code.of(Subject::CriticalCode), skill("dev:review").as_ref());
+        let code = Procedures::new(skill("example:review"), None, None, None);
+        assert_eq!(code.of(Subject::Code), skill("example:review").as_ref());
+        assert_eq!(
+            code.of(Subject::CriticalCode),
+            skill("example:review").as_ref()
+        );
         assert_eq!(code.of(Subject::Documents), None);
         assert_eq!(code.of(Subject::Design), None);
         let each = Procedures::new(
-            skill("dev:review"),
-            skill("rust:review"),
-            skill("documentation:review"),
-            skill("design:review"),
+            skill("example:review"),
+            skill("example:critical-review"),
+            skill("example-docs:review"),
+            skill("example-designs:review"),
         );
         assert_eq!(
             each.of(Subject::CriticalCode),
-            skill("rust:review").as_ref()
+            skill("example:critical-review").as_ref()
         );
         assert_eq!(
             each.of(Subject::Documents),
-            skill("documentation:review").as_ref()
+            skill("example-docs:review").as_ref()
         );
-        assert_eq!(each.of(Subject::Design), skill("design:review").as_ref());
+        assert_eq!(
+            each.of(Subject::Design),
+            skill("example-designs:review").as_ref()
+        );
     }
 
     #[test]

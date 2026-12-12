@@ -578,7 +578,11 @@ mod tests {
             // A standards finding names the convention it breaks.
             let document = document("")
                 .replacen(r#""defect""#, &format!("{kind:?}"), 1)
-                .replacen(r#""convention":null"#, r#""convention":"rust:naming""#, 1);
+                .replacen(
+                    r#""convention":null"#,
+                    r#""convention":"example:naming""#,
+                    1,
+                );
             let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().chain(findings.others()).next().unwrap();
             assert_eq!(shown.kind().to_string(), kind);
@@ -621,7 +625,7 @@ mod tests {
     #[test]
     fn a_finding_names_a_convention_the_review_applies_or_none() {
         let conventions = Conventions::new([Convention::new(
-            Name::parse("rust").unwrap(),
+            Name::parse("example").unwrap(),
             "naming".to_owned(),
             "N".to_owned(),
         )
@@ -629,7 +633,7 @@ mod tests {
         let applies = Schema::new(&conventions);
         assert_eq!(
             applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
-            serde_json::json!(["rust:naming", null])
+            serde_json::json!(["example:naming", null])
         );
         let named = |convention: &str| {
             Findings::try_from(
@@ -642,8 +646,8 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(applies.check(&named("rust:naming")).is_ok());
-        assert!(applies.check(&named("rust:errors")).is_err());
+        assert!(applies.check(&named("example:naming")).is_ok());
+        assert!(applies.check(&named("example:errors")).is_err());
         let applies_none = schema().value();
         assert_eq!(
             applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],

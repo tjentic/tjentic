@@ -1,6 +1,6 @@
 ## Why
 
-<!-- The problem this solves and the issue or design it links. -->
+<!-- The problem this solves. Link the issue ("Closes #N" or "Refs #N"), and any design this change follows or departs from. -->
 
 ## What
 
@@ -8,4 +8,4 @@
 
 ## Verification
 
-<!-- What was checked, and how. -->
+<!-- What was checked, and how. Add any decision, exclusion or gap the reviewer should know. -->

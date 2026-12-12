@@ -109,10 +109,10 @@ pub struct Ports<'a, P, R, S> {
     pub reports: &'a S,
 }
 
-/// The plugins a session loads at `place`: `selection`, with the plugins TJ requires and
-/// everything each needs, held at the pins of the marketplace's default branch. A marketplace
-/// read as before, because GitHub couldn't be asked, and a refusal are each recorded as a
-/// report, at `now`, by this `tj_version`; a read stopped by the process's ending is not.
+/// The plugins a session loads at `place`: `selection` and everything each needs, held at the
+/// pins of the marketplace's default branch. A marketplace read as before, because GitHub
+/// couldn't be asked, and a refusal are each recorded as a report, at `now`, by this
+/// `tj_version`; a read stopped by the process's ending is not.
 pub async fn prepare(
     selection: Selection,
     place: &Place,
@@ -148,7 +148,6 @@ pub async fn prepare(
         ))
         .await;
     }
-    let selection = selection.with_required();
     let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
         Ok(plugins) => plugins.into_iter().cloned().collect(),
         Err(error) => {
@@ -490,11 +489,11 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_that_selects_neither_still_loads_design_and_personal() {
+    fn a_session_holds_only_what_the_repository_selects() {
         let (prepared, asked, reports) = prepared(None, false);
 
-        assert_eq!(asked, ["design", "personal", "rust"]);
-        assert_eq!(prepared.unwrap().replicas.len(), 3);
+        assert_eq!(asked, ["rust"]);
+        assert_eq!(prepared.unwrap().replicas.len(), 1);
         assert_eq!(reports, []);
     }
 
@@ -513,7 +512,7 @@ mod tests {
 
         assert!(matches!(prepared, Err(PrepareError::Hold(_))));
         assert_eq!(reports.len(), 1);
-        assert!(reports[0].output.contains("design"));
+        assert!(reports[0].output.contains("rust"));
     }
 
     struct Offline;
@@ -579,17 +578,13 @@ mod tests {
 
     #[test]
     fn a_plugin_the_marketplace_does_not_list_is_refused_and_recorded() {
-        // The marketplace lists neither `personal` nor anything else TJ requires.
-        let pins = Marketplaced(None, ["design", "rust"].map(plugin).to_vec());
+        // The marketplace doesn't list `rust`, which the repository selects.
+        let pins = Marketplaced(None, ["dev"].map(plugin).to_vec());
 
         let (outcome, reports) = refused(&pins);
 
         assert!(matches!(outcome, Err(PrepareError::Resolve(_))));
         assert_eq!(reports.len(), 1);
-        assert!(
-            reports[0].output.contains("personal"),
-            "{}",
-            reports[0].output
-        );
+        assert!(reports[0].output.contains("rust"), "{}", reports[0].output);
     }
 }

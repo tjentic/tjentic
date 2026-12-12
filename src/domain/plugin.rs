@@ -51,7 +51,7 @@ pub enum NameError {
 }
 
 impl Name {
-    /// Accept a name as the marketplace lists it, such as `rust`.
+    /// Accept a name as the marketplace lists it, without its marketplace.
     pub fn parse(name: &str) -> Result<Self, NameError> {
         if name.is_empty() {
             Err(NameError::Empty)
@@ -67,7 +67,7 @@ impl Name {
         }
     }
 
-    /// Accept a name as settings write it, such as `rust@tjentic`.
+    /// Accept a name as settings write it, `<plugin>@tjentic`.
     pub(crate) fn parse_qualified(text: &str) -> Result<Self, NameError> {
         let Some((name, marketplace)) = text.split_once('@') else {
             return Err(NameError::Unqualified {
@@ -329,8 +329,8 @@ pub enum ResolveError {
     Unknown {
         /// The selected name.
         plugin: Name,
-        /// What selects it.
-        named_in: Origin,
+        /// The file that selects it.
+        named_in: Location,
     },
     /// A listed plugin needs one that is not listed.
     #[error("{plugin} depends on {dependency}, which the marketplace does not list")]
@@ -579,28 +579,11 @@ impl Versions {
     }
 }
 
-/// What selects a plugin.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Origin {
-    /// A settings file names it.
-    File(Location),
-    /// TJ loads it in every session, whatever the project selects.
-    Required,
-}
-
-impl fmt::Display for Origin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::File(location) => location.fmt(f),
-            Self::Required => f.write_str("TJ"),
-        }
-    }
-}
-
-/// The plugins a project's sessions load, each with what selected it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The plugins a project's sessions load, each with the file that selects it. TJ adds none of
+/// its own: a session loads exactly what the repository and the clone's personal layer select.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Selection {
-    names: BTreeMap<Name, Origin>,
+    names: BTreeMap<Name, Location>,
     replaced: BTreeMap<String, Location>,
     others: BTreeMap<Identity, Location>,
     personal: BTreeMap<Identity, Location>,
@@ -673,23 +656,15 @@ pub enum PersonalError {
 }
 
 impl Selection {
-    /// The plugins TJ loads in every session, whatever the project selects: `design`, whose
-    /// rules for requirements and design hold wherever TJ runs, and `personal`, the user's own
-    /// rules (Tommy, 2 and 4 Dec 2026).
-    pub const REQUIRED: [&str; 2] = ["design", "personal"];
-
     /// Keeps the first file that names each plugin.
     fn new(entries: impl IntoIterator<Item = (Name, Location)>) -> Self {
         let mut names = BTreeMap::new();
         for (name, location) in entries {
-            names.entry(name).or_insert(Origin::File(location));
+            names.entry(name).or_insert(location);
         }
         Self {
             names,
-            replaced: BTreeMap::new(),
-            others: BTreeMap::new(),
-            personal: BTreeMap::new(),
-            unread: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -741,7 +716,7 @@ impl Selection {
                 }
             }
         }
-        let mut selection = Self::new(ours.into_files().chain(mine));
+        let mut selection = Self::new(ours.names.into_iter().chain(mine));
         selection.replaced = replaced;
         selection.others = others;
         selection.personal = elsewhere;
@@ -749,23 +724,12 @@ impl Selection {
         Ok(selection)
     }
 
-    /// The plugins and the files that select them, before TJ adds the ones it requires.
-    fn into_files(self) -> impl Iterator<Item = (Name, Location)> {
-        self.names
-            .into_iter()
-            .filter_map(|(name, origin)| match origin {
-                Origin::File(location) => Some((name, location)),
-                Origin::Required => None,
-            })
-    }
-
     /// Refuse a plugin that `other`, the selection `theirs` gave, lacks.
     fn check_within(&self, other: &Self, theirs: &Versions) -> Result<(), SelectError> {
-        // Neither client's files select what TJ requires, so only a file's plugin can differ.
-        let missing = self.names.iter().find_map(|(name, origin)| match origin {
-            Origin::File(present_in) if !other.names.contains_key(name) => Some((name, present_in)),
-            _ => None,
-        });
+        let missing = self
+            .names
+            .iter()
+            .find(|(name, _)| !other.names.contains_key(*name));
         match missing {
             None => Ok(()),
             Some((plugin, present_in)) => Err(SelectError::Differ {
@@ -776,39 +740,14 @@ impl Selection {
         }
     }
 
-    /// What a session outside any project loads: only the plugins TJ requires.
-    pub fn required() -> Self {
-        Self::new([]).with_required()
-    }
-
-    /// This selection with the plugins TJ requires in every session, each kept as the file
-    /// that selects it names it, if one does.
-    #[must_use]
-    pub fn with_required(mut self) -> Self {
-        for required in Self::REQUIRED {
-            let name = Name(required.to_owned());
-            self.names.entry(name).or_insert(Origin::Required);
-        }
-        self
-    }
-
     /// The selected plugins, by name.
     pub fn names(&self) -> impl Iterator<Item = &Name> {
         self.names.keys()
     }
 
-    /// What selects the plugin, or `None` for a plugin that is not selected itself.
-    pub fn origin(&self, name: &Name) -> Option<&Origin> {
-        self.names.get(name)
-    }
-
-    /// The file that selects the plugin, or `None` for one TJ requires or that is not selected
-    /// itself.
+    /// The file that selects the plugin, or `None` for one that is not selected itself.
     pub fn location(&self, name: &Name) -> Option<&Location> {
-        match self.names.get(name)? {
-            Origin::File(location) => Some(location),
-            Origin::Required => None,
-        }
+        self.names.get(name)
     }
 
     /// The files that could not be read where the branch left the default branch, so that what
@@ -910,17 +849,15 @@ mod tests {
     }
 
     #[test]
-    fn tj_requires_design_and_personal_beside_what_files_select() {
-        let selection = selection(&["rust", "personal"]).with_required();
+    fn a_selection_holds_only_what_files_select() {
+        let selection = selection(&["rust"]);
 
-        assert_eq!(selected(&selection), ["design", "personal", "rust"]);
-        assert_eq!(selection.origin(&name("design")), Some(&Origin::Required));
+        assert_eq!(selected(&selection), ["rust"]);
         assert_eq!(
-            selection.location(&name("personal")),
-            Some(&Location::new("settings".into())),
-            "a file that selects a required plugin is still named"
+            selection.location(&name("rust")),
+            Some(&Location::new("settings".into()))
         );
-        assert_eq!(selected(&Selection::required()), ["design", "personal"]);
+        assert_eq!(selected(&Selection::default()), Vec::<&str>::new());
     }
 
     #[test]
@@ -1030,7 +967,7 @@ mod tests {
             error,
             ResolveError::Unknown {
                 plugin: name("rsut"),
-                named_in: Origin::File(Location::new("settings".into()))
+                named_in: Location::new("settings".into())
             }
         );
         assert_eq!(

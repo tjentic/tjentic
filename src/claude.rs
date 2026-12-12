@@ -34,8 +34,9 @@ use monitor::Monitor;
 const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
 --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
 --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
-and 32 characters, and is more than a number. LANE is the agent:lanes skill's \
-choice, L1 to L6: run it first. TJ sets the model and effort.";
+and 32 characters, and is more than a number. LANE is the capability the work needs: L1 for \
+critical design, L2 for high-stakes judgment, L3 for investigation, L4 for specified \
+implementation, L5 for mechanical work and L6 for clerical work. TJ sets the model and effort.";
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
 /// takes errors; and setting a commit's status, which only `tj review` sets. The second is a

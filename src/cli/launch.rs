@@ -279,8 +279,8 @@ pub(super) fn open<D: Driver>(
     let selection = match &worktree {
         Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
         // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads only the plugins TJ requires.
-        _ => Selection::required(),
+        // loads no plugins.
+        _ => Selection::default(),
     };
     selection::print_notes(&selection)?;
     let personal = selection

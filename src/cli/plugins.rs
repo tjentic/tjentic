@@ -86,10 +86,10 @@ pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
     Ok(tokio()?.block_on(pins.read())?)
 }
 
-/// `selection`, with the plugins TJ requires and everything each needs, each held at its pin
-/// in TJ's own copies under `state` for as long as this process runs, so none is deleted while
-/// it reads them. A copy that doesn't hold exactly its pin's files is replaced once, then
-/// refused. Stops once `stop` is set.
+/// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under
+/// `state` for as long as this process runs, so none is deleted while it reads them. A copy
+/// that doesn't hold exactly its pin's files is replaced once, then refused. Stops once `stop`
+/// is set.
 pub(super) fn prepare(
     selection: Selection,
     state: &Path,

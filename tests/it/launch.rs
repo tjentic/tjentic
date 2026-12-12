@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{DESIGN, ENDS_WITHIN, EXIT, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXIT, RUST, Rig, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -91,7 +91,7 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
 }
 
 #[test]
-fn a_folder_outside_git_starts_with_only_the_plugins_tj_requires() {
+fn a_folder_outside_git_starts_with_no_plugins() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
@@ -101,13 +101,12 @@ fn a_folder_outside_git_starts_with_only_the_plugins_tj_requires() {
 
     assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
     let arguments = rig.arguments();
-    let loads = |plugin: &str| {
-        arguments
+    assert!(
+        !arguments
             .iter()
-            .any(|argument| argument.contains(&format!("revisions/{plugin}")))
-    };
-    assert!(loads("design"), "{arguments:#?}");
-    assert!(!loads("rust"), "{arguments:#?}");
+            .any(|argument| argument.contains("revisions/")),
+        "{arguments:#?}"
+    );
 }
 
 #[test]
@@ -150,11 +149,22 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     // One convention longer than Linux's limit on one argument.
     let long = format!("---\nname: rules\n---\n{}\n", "x".repeat(200_000));
     rig.github.publish(
-        "design",
-        DESIGN,
+        "rust",
+        RUST,
         &[("skills/conventions/rules/SKILL.md", &long)],
         &[],
     );
+    // Codex loads the project's plugins only in a folder it trusts.
+    let codex = rig.path("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            fs::canonicalize(&rig.project).unwrap().display()
+        ),
+    )
+    .unwrap();
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 

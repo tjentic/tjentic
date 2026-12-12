@@ -79,7 +79,7 @@ pub(crate) struct Handoff {
     /// What the work is, in at most 6 words and 32 characters, to name its tab and session.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     title: Option<String>,
-    /// The delegation's lane, L1 to L6, chosen with agent:lanes; TJ sets the model and effort.
+    /// The delegation's lane, from L1, the most capable, to L6; TJ sets the model and effort.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     lane: Option<String>,
     /// Why the delegation has that lane.
@@ -406,7 +406,7 @@ impl Handoff {
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
             bail!(
-                "a handoff needs --lane and --reason: choose the lane with the agent:lanes skill, and TJ sets the model and effort"
+                "a handoff needs --lane and --reason: the lane, from L1, the most capable, to L6, is the capability the work needs, and TJ sets the model and effort"
             );
         };
         let lane = <Lane as strum::VariantArray>::VARIANTS

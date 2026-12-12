@@ -52,7 +52,7 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
 }
 
 /// A local GitHub whose marketplace pins `design`, `personal` and `rust`, each with one
-/// convention naming its pin.
+/// convention naming its pin. A project here selects only `rust`.
 fn github() -> GitHub {
     let github = GitHub::start();
     let pins = [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)];
@@ -121,14 +121,18 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         })
         .collect();
     let revisions = profile.folder("state").join("tjentic").join("revisions");
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
-        let held = loaded.iter().find(|(_, path)| {
+    let held = |plugin: &str, pin: &str| {
+        loaded.iter().any(|(_, path)| {
             Path::new(path).starts_with(revisions.join(plugin)) && path.contains(&pin[..7])
-        });
-        assert!(
-            held.is_some(),
-            "{plugin} isn't loaded at its pin: {loaded:#?}"
-        );
+        })
+    };
+    assert!(
+        held("rust", RUST),
+        "rust isn't loaded at its pin: {loaded:#?}"
+    );
+    // TJ loads exactly what the project selects, and adds no plugin of its own.
+    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL)] {
+        assert!(!held(plugin, pin), "{plugin} is loaded: {loaded:#?}");
     }
     assert!(
         !loaded
@@ -142,10 +146,14 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
             model.requests()
         )
     });
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
+    for (plugin, pin, expected) in [
+        ("design", DESIGN, 0),
+        ("personal", PERSONAL, 0),
+        ("rust", RUST, 1),
+    ] {
         assert_eq!(
             occurrences(&request, &format!("{plugin}'s rule at {pin}.")),
-            1,
+            expected,
             "{plugin}'s convention: {request:#}"
         );
     }

@@ -165,7 +165,8 @@ impl Forge {
         };
         forge.clone_of(REPOSITORY);
         forge.write_pull();
-        // The plugins TJ loads in every session, whatever the repository selects.
+        // Plugins the marketplace lists but the repository doesn't select, which no review
+        // applies.
         for (name, commit) in [("design", 'd'), ("personal", 'e')] {
             forge.pin(name, commit, &[(".claude-plugin/plugin.json", "{}")]);
         }
@@ -586,11 +587,8 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
         comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
         "{comment}"
     );
-    // The plugins TJ loads in every session apply to every review.
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    // TJ applies no plugin of its own.
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
 }
 
 #[test]
@@ -610,10 +608,7 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
             "{text}"
         );
     }
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
 }
 
 #[test]
@@ -654,10 +649,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
         "{comment}"
     );
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`, `python` at `bbbbbbbbbbbb`."
-        ),
+        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`, `python` at `bbbbbbbbbbbb`."),
         "{comment}"
     );
 }
@@ -769,10 +761,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `ghost` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`."
-        ),
+        comment.contains("Conventions: `ghost` at `aaaaaaaaaaaa`."),
         "{comment}"
     );
     assert!(
@@ -866,7 +855,7 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
 #[test]
 fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\ncritical-paths = [\"app.txt\"]\n");
 
     // The pull request changes app.txt, which the base's settings make critical.
     let critical = forge.review(&[]);
@@ -897,6 +886,18 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
         comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
         "{comment}"
     );
+
+    // Without `design-paths`, no folder holds designs, `designs/` included.
+    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+    let undesigned = forge.review(&[]);
+
+    assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
+        "{comment}"
+    );
+    assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
 }
 
 #[test]
@@ -933,10 +934,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`."
-        ),
+        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`."),
         "{comment}"
     );
     assert!(
@@ -944,7 +942,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tjentic marketplace, TJ's own still apply.
+    // In a repository that selects no plugin of the tjentic marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
@@ -954,10 +952,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]

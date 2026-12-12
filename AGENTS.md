@@ -41,10 +41,9 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 check-rust-standards --root .
-.github/scripts/check-standards-names.sh
 ```
 
-The last fails when TJ's code or docs name a particular standards plugin or skill; its header says what it reads and how to mark an example of a repository's settings.
+On Linux, CI also runs `.github/scripts/check-standards-names.sh`, which fails when TJ's code or docs name a particular standards plugin or skill, and its cases, `.github/tests/standards-names/run.sh`. Both need bash, Git, `jq` and a grep with `-P`, such as GNU grep, so run them on Linux after changing code, docs or the check. The script's header says what it reads and how to mark an example of a repository's settings.
 
 On Unix, the process cases in `tests/it/processes.rs` drive a terminal through `tmux` and an interactive `bash`, which GitHub's Ubuntu runners have; install both first, from your system's packages.
 
@@ -54,7 +53,7 @@ The native cases in `tests/it/native` need Claude Code and Codex at the versions
 2. Put the clients first on `PATH`: `node_modules/.bin` on Linux and macOS. On Windows, put the folders holding `claude.exe` and `codex.exe` instead, `node_modules/@anthropic-ai/claude-code/bin` and the `bin` folder under Codex's `vendor`, because Windows doesn't start npm's `.cmd` shims for `tj` or the tests.
 3. Run `cargo test --locked --test it -- --ignored native::`. Each case makes its own scratch profiles.
 
-After editing a workflow or action, lint them with the tools CI's Workflows job runs. After editing `require-item.yml`, run `.github/tests/require-item/run.sh` on Linux x86_64, as CI's item check cases do: it needs `yq` 4 and GNU tools, and downloads taplo's Linux program. The Rulesets hold check reads GitHub's live rules with your `gh` login: `cargo test --locked --test it -- --ignored --nocapture rulesets::`.
+After editing a workflow or action, lint them with `actionlint` and `zizmor --persona pedantic .`, as CI's Workflows job does at the versions its reusable workflow pins. After editing `require-item.yml`, run `.github/tests/require-item/run.sh` on Linux x86_64, as CI's item check cases do: it needs `yq` 4 and GNU tools, and downloads taplo's Linux program. The Rulesets hold check reads GitHub's live rules with your `gh` login: `cargo test --locked --test it -- --ignored --nocapture rulesets::`.
 
 CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins. A change to the store's baseline under `migrations/` regenerates `src/sqlite/schema.rs`, as `diesel.toml` says, and CI fails when it is stale.
 

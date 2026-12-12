@@ -781,7 +781,8 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
 
 #[test]
 fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
-    let forge = Forge::new();
+    let mut forge = Forge::new();
+    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.github.state().down = true;
 
     let refused = forge.review(&[]);
@@ -805,6 +806,23 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
         "{}",
         stderr(&offline)
     );
+}
+
+#[test]
+fn a_review_that_applies_no_plugin_never_reads_the_marketplace() {
+    let forge = Forge::new();
+    forge.github.state().down = true;
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("marketplace"),
+        "{}",
+        stderr(&output)
+    );
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
 }
 
 #[test]

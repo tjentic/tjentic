@@ -77,12 +77,19 @@ fn settle(
 /// A session's plugins, each held at its pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
-    /// The marketplace commit whose pins they are.
-    pub commit: Oid,
     /// One copy of each plugin the session loads, in name order.
     pub replicas: Vec<Replica>,
-    /// Why the marketplace was read as before, when GitHub couldn't be asked.
-    pub stale: Option<String>,
+    /// The marketplace as read before, when GitHub couldn't be asked.
+    pub stale: Option<Stale>,
+}
+
+/// The marketplace as TJ last read it, used because GitHub couldn't be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stale {
+    /// The marketplace commit whose pins were used.
+    pub commit: Oid,
+    /// Why GitHub couldn't be asked.
+    pub reason: String,
 }
 
 /// A session can't start on its plugins.
@@ -110,9 +117,10 @@ pub struct Ports<'a, P, R, S> {
 }
 
 /// The plugins a session loads at `place`: `selection` and everything each needs, held at the
-/// pins of the marketplace's default branch. A marketplace read as before, because GitHub
-/// couldn't be asked, and a refusal are each recorded as a report, at `now`, by this
-/// `tj_version`; a read stopped by the process's ending is not.
+/// pins of the marketplace's default branch. A selection of nothing needs no pin, so the
+/// marketplace isn't read. A marketplace read as before, because GitHub couldn't be asked, and
+/// a refusal are each recorded as a report, at `now`, by this `tj_version`; a read stopped by
+/// the process's ending is not.
 pub async fn prepare(
     selection: Selection,
     place: &Place,
@@ -132,35 +140,42 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let reading = match ports.pins.read().await {
-        Ok(reading) => reading,
-        // A stop is no failure, so it has nothing to record.
-        Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
-        Err(error) => {
-            report(error.display_full().to_string()).await;
-            return Err(PrepareError::Pins(error));
+    let (plugins, stale) = if selection.names().next().is_none() {
+        (Vec::new(), None)
+    } else {
+        let reading = match ports.pins.read().await {
+            Ok(reading) => reading,
+            // A stop is no failure, so it has nothing to record.
+            Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
+            Err(error) => {
+                report(error.display_full().to_string()).await;
+                return Err(PrepareError::Pins(error));
+            }
+        };
+        let stale = reading.stale.clone().map(|reason| Stale {
+            commit: reading.commit.clone(),
+            reason,
+        });
+        if let Some(stale) = &stale {
+            report(format!(
+                "used the tjentic marketplace at {}, as last read: {}",
+                stale.commit.as_str(),
+                stale.reason
+            ))
+            .await;
         }
+        let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
+            Ok(plugins) => plugins.into_iter().cloned().collect(),
+            Err(error) => {
+                report(error.display_full().to_string()).await;
+                return Err(PrepareError::Resolve(error));
+            }
+        };
+        (plugins, stale)
     };
-    if let Some(stale) = &reading.stale {
-        report(format!(
-            "used the tjentic marketplace at {}, as last read: {stale}",
-            reading.commit.as_str()
-        ))
-        .await;
-    }
-    let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
-        Ok(plugins) => plugins.into_iter().cloned().collect(),
-        Err(error) => {
-            report(error.display_full().to_string()).await;
-            return Err(PrepareError::Resolve(error));
-        }
-    };
+    // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
-        Ok(replicas) => Ok(Prepared {
-            commit: reading.commit,
-            replicas,
-            stale: reading.stale,
-        }),
+        Ok(replicas) => Ok(Prepared { replicas, stale }),
         Err(error) => {
             report(error.display_full().to_string()).await;
             Err(PrepareError::Hold(error))

@@ -162,19 +162,19 @@ enum Action {
     /// Open Claude Code in the current folder, with the project's plugins at their pins, their
     /// conventions and TJ's tools.
     ///
-    /// The plugins are exactly the ones the project selects, at the commits the tjentic
-    /// marketplace pins. A plugin that can't be had at its pin stops the
-    /// start, naming it. Exits with Claude Code's own exit code. Resume a session with
-    /// `tj recover`.
+    /// The plugins are the ones the project and the clone's personal layer select, the tjentic
+    /// marketplace's at the commits it pins; TJ adds none of its own. A plugin that can't be had
+    /// at its pin stops the start, naming it. Exits with Claude Code's own exit code. Resume a
+    /// session with `tj recover`.
     Claude(launch::Arguments),
     /// Open Codex in the current folder, with the project's plugins at their pins, their
     /// conventions and TJ's tools.
     ///
-    /// The plugins are exactly the ones the project selects, at the commits the tjentic
-    /// marketplace pins. In a folder Codex doesn't trust, TJ asks first,
-    /// and loads the project's plugins only once you trust it. A plugin that can't be had at its
-    /// pin stops the start, naming it. Exits with Codex's own exit code. Resume a session with
-    /// `tj recover`.
+    /// The plugins are the ones the project and the clone's personal layer select, the tjentic
+    /// marketplace's at the commits it pins; TJ adds none of its own. In a folder Codex doesn't
+    /// trust, TJ asks first, and loads the project's plugins only once you trust it. A plugin
+    /// that can't be had at its pin stops the start, naming it. Exits with Codex's own exit
+    /// code. Resume a session with `tj recover`.
     Codex(launch::Arguments),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),

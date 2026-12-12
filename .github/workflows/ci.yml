@@ -100,7 +100,10 @@ jobs:
       # TJ and the standards are separate, so TJ's code and docs name none of them.
       - name: Check TJ names no particular standards plugin or skill
         if: runner.os == 'Linux'
-        run: .github/scripts/check-standards-names.sh
+        run: |
+          set -euo pipefail
+          .github/tests/standards-names/run.sh
+          .github/scripts/check-standards-names.sh
       - name: Check the Rust crate
         run: |
           set -euo pipefail

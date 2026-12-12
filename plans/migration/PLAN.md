@@ -159,7 +159,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | A `.claude` or `.codex` folder that a branch alone makes a submodule is read through in its checkout, and refused once the default branch holds it | No step yet: a follow-up |
 | TJ never contacts a remote while it selects, so after a stale `origin/HEAD` or in a blobless clone you run the Git command the refusal names | Step 2h or 3, once TJ reaches the network at launch: decide whether TJ runs it |
 | `workspace`, which lists a project's worktrees, still lets `GIT_DIR` point Git at another repository | No step yet: a follow-up |
-| A repository you own can leave out `personal@tjentic`. TJentic did until 1 Dec 2026 ([#145](https://github.com/tjentic/tjentic/issues/145)). Tommy decided that day that each personal repository selects it in its own settings and that TJ refuses to launch in one that doesn't. | Step 3's [personal projects](../../designs/core.md#63-step-3-codex-driver-and-relay) case |
+| *Closed on 12 Dec 2026:* a repository you own could leave out `personal@tjentic` ([#145](https://github.com/tjentic/tjentic/issues/145)), and step 3 was to refuse the launch. Tommy withdrew that: TJ requires no plugin. | None |
 
 ### Step 2c: conventions
 
@@ -377,7 +377,7 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
     - **Until TJ merges:** every reviewer brief for a publisher pull request names the placement rule as a primary dimension, and Tommy's approval before a merge stays the last check. That approval is what caught this one.
 - **The design's seven decisions** (Tommy, 30 November 2026, each as recommended; [options and reasons](../../designs/core.md#decisions-before-building)):
   - **D1:** TJ builds the merge tool and `tj approve` in step 3. `AGENTS.md`'s merge-authority line stays until the tool ships.
-  - **D2:** the agent states each delegation's lane and its reason. TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md`'s interim rule to run `agent:lanes` before every delegation stays until TJ's Claude driver does this.
+  - **D2:** the agent states each delegation's lane and its reason. TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md`'s interim rule for native subagents stays until TJ's Claude driver does this; since 12 Dec 2026 it gives the model and effort `tj lanes` prints instead of naming a standards skill.
   - **D3:** repositories list their plugins in the clients' own settings files, as today.
   - **D4:** TJ's pull-request watcher may notify a session through the client's own monitor feature, for notices only, until TJ's driver delivers them.
   - **D5:** TJ runs Claude programmatically and draws the conversation itself, as step 9 of the core.

@@ -98,6 +98,13 @@ pub enum ProceduresError {
         #[source]
         source: SkillError,
     },
+    /// The table names a procedure for designs but no path that is one, so the procedure could
+    /// never apply.
+    #[error(
+        "{FILE} sets review.design but no review.design-paths: name the paths that hold designs, \
+         such as [\"designs/**\"], since TJ treats no path as a design by default"
+    )]
+    DesignWithoutPaths,
     /// A design or critical path isn't a pattern.
     #[error("{FILE} sets {key} to a pattern TJ can't match")]
     Pattern {
@@ -224,6 +231,9 @@ impl TryFrom<Table> for Settings {
     type Error = ProceduresError;
 
     fn try_from(table: Table) -> Result<Self, ProceduresError> {
+        if table.design.is_some() && table.design_paths.is_empty() {
+            return Err(ProceduresError::DesignWithoutPaths);
+        }
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
@@ -358,7 +368,11 @@ mod tests {
             ProceduresError::Table { .. }
         ));
         assert!(matches!(
-            refused("[review]\ndesign = \"review\"\n"),
+            refused("[review]\ndesign = \"x:review\"\n"),
+            ProceduresError::DesignWithoutPaths
+        ));
+        assert!(matches!(
+            refused("[review]\ndesign = \"review\"\ndesign-paths = [\"designs/**\"]\n"),
             ProceduresError::Skill {
                 key: "review.design",
                 ..

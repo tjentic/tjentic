@@ -91,11 +91,13 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
 }
 
 #[test]
-fn a_folder_outside_git_starts_with_no_plugins() {
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_no_marketplace() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
     fs::create_dir(&folder).unwrap();
+    // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
+    rig.github.state().down = true;
 
     let output = rig.claude(&folder, None);
 

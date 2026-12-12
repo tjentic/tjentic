@@ -6,7 +6,7 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 
 A project names the plugins it uses and never holds a commit. It declares a marketplace under `marketplaces` in Codex (`.codex/config.toml`) or `extraKnownMarketplaces` in Claude (`.claude/settings.json`), then enables each `plugin@marketplace` ID in the same file. The marketplace pins the commit of every plugin it lists, and TJ requires the installed plugin to match that pin.
 
-Every plugin the tjentic organization publishes comes from one marketplace, [tjentic/marketplace](https://github.com/tjentic/marketplace). Its plugins are named `<plugin>@tjentic`. This repository selects `agent`, `diesel`, `python` and `rust` from it. Claude installs the plugins a plugin needs, but Codex doesn't, so both settings files list `rust` beside `diesel`.
+Every plugin the tjentic organization publishes comes from one marketplace, [tjentic/marketplace](https://github.com/tjentic/marketplace). Its plugins are named `<plugin>@tjentic`. This repository selects its plugins from it in `.claude/settings.json` and `.codex/config.toml`. Claude installs the plugins a plugin needs, but Codex doesn't, so both settings files list `rust` beside `diesel`.
 
 ```json
 {

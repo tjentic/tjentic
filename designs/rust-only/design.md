@@ -94,7 +94,7 @@ This section states the routes decided and what each part guarantees. Each stage
 | Part | Claude | Codex |
 | --- | --- | --- |
 | Conversation | `--session-id <id>` or `--resume <id>`, with `--system-prompt-snapshot off` | `--no-daemon`, `--cd` with the folder from step 4, and `resume <id>` when resuming. A new thread has no ID before launch. It is bound to its launch exactly, through a launch label in its instructions and its rollout, and never to a subagent's thread. A launch that can't be bound records a `Report`. |
-| TJ's instructions and conventions | `--append-system-prompt-file`, so no command-line limit applies, and `--disallowedTools` as today | `developer_instructions`, appended to the user's own, on a new thread and on resume. Codex applies text given on resume only after the thread's next compaction (core §3.2's measurement). Until then a resumed thread keeps its first conventions, and the plan records the gap. A text too long for the command line goes through a file if Codex has a route. Otherwise the start is refused with a `Report` ([question 4](#9-open-questions)). |
+| TJ's instructions and always-on skills | `--append-system-prompt-file`, so no command-line limit applies, and `--disallowedTools` as today | `developer_instructions`, appended to the user's own, on a new thread and on resume. Codex applies text given on resume only after the thread's next compaction (core §3.2's measurement). Until then a resumed thread keeps its first conventions, and the plan records the gap. A text too long for the command line goes through a file if Codex has a route. Otherwise the start is refused with a `Report` ([question 4](#9-open-questions)). |
 | Plugins | `--plugin-dir` on each pinned revision. Claude's own copies of selected `@tjentic` plugins are turned off ([R4](#3-decisions)). | TJ's own copies ([plugins at their pins](#24-plugins-at-their-pins)), enabled with inline-table `-c` settings, as Python does, because Codex splits a `-c` key on every dot. Every other copy of each is disabled. In a folder Codex doesn't trust, TJ asks the trust question first. A yes is recorded in `trusted_folders`; on a no, Codex starts with no project selection, as for an untrusted folder today, and TJ asks again next time ([R14](#3-decisions)). TJ trusts the hooks of the plugins it loaded at their pins, so Codex never asks about them. Hooks from anywhere else stay Codex's choice. |
 | TJ's tools | `--mcp-config` naming `tj mcp` | `-c mcp_servers.tj.…` as dotted keys, as Python passes them, so the user's own servers stay. `tj mcp` gets the environment it needs to find the same folders, profiles and tokens as the session: Python's list, plus `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and the state and cache folders' variables. It keeps Python's 300-second tool timeout. |
 | Notices | TJ's monitor plugin, which runs `tj watch`, written per build of TJ, so an update never leaves it stale | 2.6 |
@@ -110,7 +110,7 @@ This section states the routes decided and what each part guarantees. Each stage
 - **#461, Codex ignoring an unreadable personal layer.** Not carried over: a Rust Codex session loads the personal layer's `tjentic` plugins at their pins, so a layer it can't read stops it, as it stops Claude. *Awaiting Tommy.*
 - **Whether Claude enables a personal plugin** isn't checked, as the Python `tj` did through `claude plugin list`: only Claude knows which settings apply across worktrees. A disabled install still gives its conventions. *Awaiting Tommy.*
 
-None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, checked in Claude's plugin cache, so TJ's instructions are the conventions' only route, and each reaches a session once. Stage 5a updates `docs/project-standards/README.md`, which still describes publishers' hooks.
+None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, checked in Claude's plugin cache, so TJ's instructions are the conventions' only route, and each reaches a session once. *Since skills first ([#503](https://github.com/tjentic/tjentic/issues/503)), TJ's instructions carry only the always-on skills, and every other skill reaches each agent in its client's skill list; "the conventions" in this section's build notes below mean the always-on skills' text now.* Stage 5a updates `docs/project-standards/README.md`, which still describes publishers' hooks.
 
 **Permissions:** each client's own permission settings, such as your bypass mode, carry over unchanged, because `--settings` adds a layer and `-c` overrides only the keys it names.
 
@@ -595,16 +595,17 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | 9 | Each command runs with Claude's real markers and with Codex's, plus each nested case, and gives that client's documented result | Integration, per command |
 | 10 | Pull requests changing a design, critical code, other code, documents, and a mix get L1, L2, L4, L4 and the mix's most capable lane. The old keys are refused. | Unit, integration |
 
-Core step 8's "Standards discovery" case applies: the first request's instructions hold each selected publisher's conventions ([starting a session](#23-starting-a-session)). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
+Core step 8's "Standards discovery" case applies, as skills first meets it ([#503](https://github.com/tjentic/tjentic/issues/503)): the first request lists each selected publisher's skills with their descriptions, and holds the text of its always-on skills ([how standards reach agents](../../docs/project-standards/README.md#how-standards-reach-agents)). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
 
-Stages 5a and 6a also take these cases from [#435](https://github.com/tjentic/tjentic/issues/435):
+Stages 5a and 6a also take these cases from [#435](https://github.com/tjentic/tjentic/issues/435), as skills first changed them:
 
 | Done when | Case | Stage |
 | --- | --- | --- |
-| 1 | A `tj claude` session in a repository that selects `python` has every `python` convention, `domain-design` included, in its first request's system prompt, with no skill invocation. So does a `tj handoff` session. | 5a, and 6a for a handoff |
+| 1 | A `tj claude` session in a repository that selects `python` lists every `python` skill, `domain-design` included, with its description in its first request, and holds the text of each always-on one, with no skill invocation. So does a `tj handoff` session. | 5a, and 6a for a handoff |
 | 2 | A handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it. | 6a, once [question 6](#9-open-questions) is settled |
-| 1 | Only if [question 7](#9-open-questions) is yes: a native Claude subagent's first request holds the conventions too. | 5a |
-| [#456](https://github.com/tjentic/tjentic/issues/456) | In a clone whose personal layer names a plugin from another marketplace that Claude has installed, a `tj claude` session's first request holds that plugin's conventions beside the project's, and `tj review`'s comment never names it. A clone with no personal layer is unchanged. | 5a |
+| 1 | A native Claude subagent of each task kind, `general-purpose`, `Explore` and `Plan`, and a Codex child thread, list the selected skills and start with the always-on skills' text. | 5a |
+| [#503](https://github.com/tjentic/tjentic/issues/503) | A session on a model whose window holds 200,000 tokens lists every selected skill with its description. | 5a |
+| [#456](https://github.com/tjentic/tjentic/issues/456) | In a clone whose personal layer names a plugin from another marketplace that the client has installed, a `tj claude` or `tj codex` session's first request holds that plugin's always-on skills beside the project's, and `tj review`'s comment never names it. A clone with no personal layer is unchanged. | 5a |
 
 ---
 
@@ -763,6 +764,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 <details>
 <summary>Change log</summary>
 
+- 12 Dec 2026: skills first, continued. TJ sizes Claude's skill list with `skillListingBudgetFraction` in its `--settings`, so a 200,000-token model keeps every description, and a Codex session reads a personal plugin's always-on skills from Codex's install. §5's cases follow.
 - 12 Dec 2026: skills first, Tommy's decision ([#503](https://github.com/tjentic/tjentic/issues/503)). TJ's instructions hold only the text of always-on skills, which a skill marks with `metadata.always-on`, and every other skill reaches each agent through its client's skill list; a Claude subagent gets the always-on text through `--append-subagent-system-prompt-file`, which answers question 7 (§2.3). `tj review` still quotes the conventions.
 - 12 Dec 2026: TJ loads no plugin of its own, Tommy's decision that TJ and the standards are separate (§2.4). The `design` and `personal` plugins load only where the repository or the clone's personal layer selects them, a session outside a repository loads none, and `tj review` applies only the selection. A design under review is a path the base branch's `design-paths` patterns match, none by default, not the `designs/` folder (§2.9).
 - 10 Dec 2026: the marketplace read stops when the launch is asked to end, [#479](https://github.com/tjentic/tjentic/issues/479): its request gives up at once, not at its 20-second timeout, and a stopped read is an error of its own that uses no last read and records no `Report` (§2.4).

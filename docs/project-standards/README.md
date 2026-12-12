@@ -49,33 +49,51 @@ A publisher's `SessionStart` hooks still run in both clients.
 
 ## How standards reach agents
 
-Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself, each Claude subagent of every kind, and each Codex child thread.
+Every agent a session starts works with the plugins TJ loaded, at their pins: the session itself, each Claude subagent, and each Codex child thread.
 
 | What | How it reaches agents | Cost |
 | --- | --- | --- |
-| Every skill of a selected plugin | The client's own skill list: each skill's name and description, from the session's first request. An agent reads a skill's text when it uses the skill. | About 4,500 tokens for this repository's selection |
+| Every skill of a selected plugin | The client's own skill list: each skill's name and description, from the session's first request. An agent reads a skill's text when it uses the skill. | About 5,800 tokens for this repository's selection |
 | An always-on skill's text | TJ's instructions, from the first request: Claude's system prompt and each subagent's, and Codex's developer instructions, which its child threads inherit | Its text, which TJ adds once |
+
+### Room for every description
+
+Claude gives its skill list 1% of a model's context window by default. Past that, it drops descriptions, least-used first, and keeps only the names.
+
+A 200,000-token model has room for about 8,000 characters, and this repository's selection takes about 20,000.
+
+So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes. The share fits every selected skill's name and frontmatter, and 8,000 characters for Claude's own skills, in a 200,000-token window. A larger window keeps the room it doesn't use.
+
+### Always-on skills
 
 A skill is always on when its `SKILL.md` frontmatter sets `always-on` under `metadata`, the map both clients leave to a skill's authors:
 
 ```yaml
 ---
-name: communication
+name: voice
 description: Use when writing any reply to the user.
 metadata:
   always-on: true
 ---
 ```
 
-- **TJ reads the field from whatever is selected.** It names no standard. It looks at every folder under a plugin's `skills/`, at any depth, that holds a `SKILL.md`, and it doesn't look inside a skill's own folder.
+- **TJ reads the field from whatever is selected.** It names no standard. It looks at every folder under a plugin's `skills/`, at any depth and through links, that holds a `SKILL.md`, and not inside a skill's own folder.
 - **Each always-on text goes in a tag** naming the skill as both clients do: `<convention name="<plugin>:<name>">`.
 - **What the field takes.** `true` or `false`, written plain or as a string; leaving it out means false.
-- **What stops the start.** Any other value stops it, naming the file. So does frontmatter that mentions `always-on` but isn't YAML, and a skill whose folder name holds a space, a quote, `<`, `>` or `:`.
-- **What doesn't stop it.** Frontmatter that isn't YAML and doesn't mention `always-on`, such as a description with an unquoted `: `, marks nothing, and the clients read the skill as usual.
+- **What stops the start, naming the file:**
+  - Any other value, an empty one, or `always-on` outside `metadata`.
+  - Frontmatter that mentions `always-on` but isn't YAML.
+  - An always-on skill that isn't UTF-8, or whose folder name holds a space, a quote, `<`, `>` or `:`.
+  - Two always-on skills of one plugin in folders of one name.
+- **What doesn't stop it.** A skill that doesn't mention `always-on` marks nothing, whatever its frontmatter or encoding, and the clients read it as usual.
 
-Claude takes TJ's instructions through a file in the launch's own folder, with `--append-system-prompt-file`, and a subagent's through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list. A subagent gets the always-on texts alone, without TJ's handoff hint. Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
+Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 
-A running session keeps the pins it started with: TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. A reopened Codex thread keeps its first always-on text until its next compaction.
+Codex takes them in `developer_instructions`, after your own developer instructions and the launch's label.
+
+### Running sessions
+
+A running session keeps the pins it started with. TJ reads the marketplace only as a session starts, so a pin that moves reaches the next session, or this one when `tj recover` reopens it. A reopened Codex thread keeps its first always-on text until its next compaction.
 
 ## Replaced marketplaces
 
@@ -85,6 +103,15 @@ A session turns off the plugins of the marketplaces the central marketplace repl
 
 A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. An individual can also enable a plugin in their own native profile. That is an account-level choice and may affect other projects using the same profile.
 
-One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. Claude lists its skills, and a Claude session also gets its always-on skills' text, read from where Claude installed it: at user scope, or at local or project scope anywhere in this repository. Install it with `claude plugin install <name>@<marketplace> --scope local`, from a marketplace Claude already knows; until then a Claude session refuses to start and says so. Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, and the start is refused. A Codex session gets none of its always-on skills' text. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
+One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
+
+Each client lists such a plugin's skills, and the session also gets its always-on skills' text, which TJ reads from where that client installed it. Until it is installed, a session refuses to start and says how:
+
+| Client | Where TJ reads it | Install it with |
+| --- | --- | --- |
+| Claude | Its install at user scope, or at local or project scope anywhere in this repository | `claude plugin install <name>@<marketplace> --scope local`, from a marketplace Claude already knows |
+| Codex | `plugins/cache/<marketplace>/<name>/` in Codex's profile, its newest version | `codex plugin add <name>@<marketplace>`, from a marketplace Codex already knows |
+
+Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, and the start is refused.
 
 Projects using the older Markdown updater should remove its delimited section from their instruction files when adopting these plugins. Keep handwritten instructions around that section. The old `.tjentic/standards.toml` selected individual documents. The selected plugin delivers the instructions maintained by its publisher.

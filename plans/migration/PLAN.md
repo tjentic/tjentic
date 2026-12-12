@@ -452,7 +452,9 @@ A handoff on 5 December 2026 got no selected conventions and started outside the
 
 **Skills first** (Tommy, 12 Dec 2026, [#503](https://github.com/tjentic/tjentic/issues/503)). TJ no longer pastes every convention, about 51,600 tokens, into the main session. Every agent gets the selected skills at their pins through its client's own skill list, which reaches each Claude subagent and Codex child thread. Only a skill marked always-on in its frontmatter has its text in TJ's instructions, Claude subagents' included ([how standards reach agents](../../docs/project-standards/README.md#how-standards-reach-agents)). `tj review` still quotes the conventions it checks against.
 
-- **Case:** a Claude subagent of each built-in kind and a Codex child thread list a selected skill and start with an always-on skill's text (`native::delivery::launch`).
+- **Case:** a Claude subagent of each task kind, `general-purpose`, `Explore` and `Plan`, and a Codex child thread list a selected skill and start with an always-on skill's text (`native::delivery::launch`).
+- **Case:** a session on a 200,000-token model lists every selected skill with its description, since TJ sizes Claude's skill list to the selection; at Claude's default of 1% it kept only the names of 85 of this repository's 97 skills (`native::delivery::launch`).
+- **Case:** a Codex session holds the always-on skills of a personal plugin Codex installed, and refuses to start until it is installed (`tests/it/launch.rs`).
 - **Gap: a moved pin doesn't reach a running session.** TJ reads the marketplace only as a session starts, and nothing watches it yet ([core design](../../designs/core.md#34-live-updates-and-pins)). Claude's screen offers no reload TJ can call, which waits for [step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation). A running Codex thread would list a newer copy by itself, but TJ names each copy's marketplace by its generation, so the thread's settings don't enable a newer one. A reopened Codex thread keeps its first always-on text until its next compaction.
 
 ### Requirements and design before code

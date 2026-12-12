@@ -125,7 +125,7 @@ jobs:
           version: "0.13.13"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@92acbed14b06a243164c326646edc3aff47cfbf0#subdirectory=packages/check-docs" check-docs --root .
 
   workflows:
     name: Workflows

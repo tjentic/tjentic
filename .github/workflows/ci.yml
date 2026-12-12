@@ -97,6 +97,13 @@ jobs:
           git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
+      # TJ and the standards are separate, so TJ's code and docs name none of them.
+      - name: Check TJ names no particular standards plugin or skill
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          .github/tests/standards-names/run.sh
+          .github/scripts/check-standards-names.sh
       - name: Check the Rust crate
         run: |
           set -euo pipefail

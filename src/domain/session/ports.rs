@@ -43,7 +43,7 @@ pub trait Driver {
     fn place(&self) -> Place;
 
     /// Whether the repository's own plugin selection may load in `folder`. When not, the
-    /// session loads only the plugins TJ requires. Codex asks the trust question here, on the
+    /// session loads no plugins. Codex asks the trust question here, on the
     /// terminal, when neither Codex nor TJ's record answers it (R14).
     async fn admits(&mut self, folder: &Path) -> Result<bool, Self::AdmitError>;
 

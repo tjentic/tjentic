@@ -10,7 +10,8 @@ use crate::domain::lane::Lane;
 /// on the most capable lane of its subjects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display)]
 pub enum Subject {
-    /// A requirements or design page, under `designs/`.
+    /// A path one of the repository's `design-paths` patterns matches, such as its requirements
+    /// and designs.
     #[strum(to_string = "design")]
     Design,
     /// A path one of the repository's `critical-paths` patterns matches.
@@ -19,17 +20,14 @@ pub enum Subject {
     /// Any other path.
     #[strum(to_string = "code")]
     Code,
-    /// A Markdown file outside `designs/`.
+    /// Any other Markdown file.
     #[strum(to_string = "documents")]
     Documents,
 }
 
 impl Subject {
-    /// The folder, at the repository's root, that holds designs.
-    pub const DESIGNS: &str = "designs/";
-
-    /// The lane a review of this subject gets, as `agent:lanes` rates it: an independent
-    /// evaluation of a consequential design, a high-stakes review, or an ordinary one.
+    /// The lane a review of this subject gets: an independent evaluation of a consequential
+    /// design, a high-stakes review, or an ordinary one.
     pub fn lane(self) -> Lane {
         match self {
             Self::Design => Lane::L1,
@@ -38,13 +36,13 @@ impl Subject {
         }
     }
 
-    /// The subject of `path`, `/`-separated from the repository's root: a design under
-    /// `designs/`, critical code where a pattern of `critical` matches, documents for a
+    /// The subject of `path`, `/`-separated from the repository's root: a design where a design
+    /// pattern of `paths` matches, critical code where a critical one does, documents for a
     /// Markdown file, and code otherwise.
-    pub fn of(path: &str, critical: &CriticalPaths) -> Self {
-        if path.starts_with(Self::DESIGNS) {
+    pub fn of(path: &str, paths: &Paths) -> Self {
+        if paths.design.matches(path) {
             Self::Design
-        } else if critical.matches(path) {
+        } else if paths.critical.matches(path) {
             Self::CriticalCode
         } else if path.names_markdown() {
             Self::Documents
@@ -67,12 +65,22 @@ impl str {
     }
 }
 
-/// The patterns whose paths are critical code. Each matches case-sensitively against the whole
-/// `/`-separated path: `*` within one folder, `**` across any number.
+/// The patterns a repository gives each subject it names by path. Without a pattern, no path is
+/// a design or critical code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct CriticalPaths(Vec<glob::Pattern>);
+pub struct Paths {
+    /// The paths that are designs, such as requirements and design pages.
+    pub design: PathPatterns,
+    /// The paths that are critical code.
+    pub critical: PathPatterns,
+}
 
-/// A `critical-paths` entry isn't a pattern TJ can match.
+/// Path patterns, each matching case-sensitively against the whole `/`-separated path: `*`
+/// within one folder, `**` across any number.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PathPatterns(Vec<glob::Pattern>);
+
+/// A path pattern isn't one TJ can match.
 #[derive(Debug, Error)]
 #[error("{pattern:?} is not a path pattern")]
 pub struct PatternError {
@@ -81,7 +89,7 @@ pub struct PatternError {
     source: glob::PatternError,
 }
 
-impl CriticalPaths {
+impl PathPatterns {
     /// How a pattern matches: case-sensitively, `*` never across a `/`, and a leading `.`
     /// like any other character.
     const OPTIONS: glob::MatchOptions = glob::MatchOptions {
@@ -117,12 +125,12 @@ impl CriticalPaths {
 pub struct Subjects(BTreeMap<Subject, Vec<String>>);
 
 impl Subjects {
-    /// The subjects of `paths`, given the repository's `critical` patterns.
-    pub fn of<'a>(paths: impl IntoIterator<Item = &'a str>, critical: &CriticalPaths) -> Self {
+    /// The subjects of `changed`, given the repository's patterns for each subject, `paths`.
+    pub fn of<'a>(changed: impl IntoIterator<Item = &'a str>, paths: &Paths) -> Self {
         let mut subjects: BTreeMap<Subject, Vec<String>> = BTreeMap::new();
-        for path in paths {
+        for path in changed {
             subjects
-                .entry(Subject::of(path, critical))
+                .entry(Subject::of(path, paths))
                 .or_default()
                 .push(path.to_owned());
         }
@@ -147,13 +155,20 @@ impl Subjects {
 mod tests {
     use super::*;
 
-    fn critical(patterns: &[&str]) -> CriticalPaths {
-        CriticalPaths::parse(patterns.iter().copied()).unwrap()
+    fn patterns(patterns: &[&str]) -> PathPatterns {
+        PathPatterns::parse(patterns.iter().copied()).unwrap()
     }
 
-    fn lead(paths: &[&str]) -> Option<(Subject, Lane)> {
-        let rules = critical(&["src/**", "migrations/**"]);
-        Subjects::of(paths.iter().copied(), &rules)
+    fn paths(design: &[&str], critical: &[&str]) -> Paths {
+        Paths {
+            design: patterns(design),
+            critical: patterns(critical),
+        }
+    }
+
+    fn lead(changed: &[&str]) -> Option<(Subject, Lane)> {
+        let rules = paths(&["designs/**"], &["src/**", "migrations/**"]);
+        Subjects::of(changed.iter().copied(), &rules)
             .lead()
             .map(|subject| (subject, subject.lane()))
     }
@@ -189,20 +204,32 @@ mod tests {
 
     #[test]
     fn each_path_gets_the_first_rule_that_holds() {
-        let rules = critical(&["src/**"]);
+        let rules = paths(&["designs/**"], &["src/**", "designs/**"]);
 
         // A design outranks a critical pattern, and a critical pattern outranks Markdown.
         assert_eq!(Subject::of("designs/src/x.rs", &rules), Subject::Design);
         assert_eq!(Subject::of("src/notes.md", &rules), Subject::CriticalCode);
         assert_eq!(Subject::of("docs/A.MD", &rules), Subject::Documents);
-        // Only the root's `designs/` holds designs.
+        // A pattern matches the whole path, so only the root's `designs/` holds designs.
         assert_eq!(Subject::of("docs/designs/x.md", &rules), Subject::Documents);
         assert_eq!(Subject::of("md", &rules), Subject::Code);
     }
 
     #[test]
+    fn without_patterns_no_path_is_a_design_or_critical() {
+        let none = Paths::default();
+
+        assert_eq!(Subject::of("designs/x.md", &none), Subject::Documents);
+        assert_eq!(Subject::of("src/main.rs", &none), Subject::Code);
+        // Any folder can hold a repository's designs.
+        let elsewhere = paths(&["docs/rfcs/**"], &[]);
+        assert_eq!(Subject::of("docs/rfcs/1.md", &elsewhere), Subject::Design);
+        assert_eq!(Subject::of("designs/x.md", &elsewhere), Subject::Documents);
+    }
+
+    #[test]
     fn a_pattern_matches_the_whole_path_case_sensitively_and_star_stays_in_one_folder() {
-        let rules = critical(&["src/**", "tj/*.rs", "**/schema.rs"]);
+        let rules = patterns(&["src/**", "tj/*.rs", "**/schema.rs"]);
 
         assert!(rules.matches("src/a.rs"));
         assert!(rules.matches("src/domain/review/subject.rs"));
@@ -213,19 +240,19 @@ mod tests {
         assert!(!rules.matches("SRC/a.rs"));
         assert!(!rules.matches("tests/src/a.rs"));
         assert!(!rules.matches("source/a.rs"));
-        assert!(!CriticalPaths::default().matches("src/a.rs"));
+        assert!(!PathPatterns::default().matches("src/a.rs"));
     }
 
     #[test]
     fn a_pattern_glob_cannot_read_is_refused_by_name() {
-        let error = CriticalPaths::parse(["src/**", "a**"]).unwrap_err();
+        let error = PathPatterns::parse(["src/**", "a**"]).unwrap_err();
 
         assert_eq!(error.to_string(), "\"a**\" is not a path pattern");
     }
 
     #[test]
     fn subjects_keep_their_paths_in_order() {
-        let subjects = Subjects::of(["a.md", "src/x.rs", "b.md"], &critical(&["src/**"]));
+        let subjects = Subjects::of(["a.md", "src/x.rs", "b.md"], &paths(&[], &["src/**"]));
 
         assert_eq!(
             subjects.iter().collect::<Vec<_>>(),

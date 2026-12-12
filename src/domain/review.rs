@@ -12,7 +12,7 @@ use std::fmt;
 
 use self::{
     ports::FileError,
-    subject::{CriticalPaths, Subject, Subjects},
+    subject::{Paths, Subject, Subjects},
 };
 
 use strum::Display;
@@ -537,7 +537,7 @@ pub struct Skill {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SkillError {
     /// It isn't `<plugin>:<skill>`, with a skill of lowercase letters, digits and `-`.
-    #[error("{text:?} names no skill: write it as <plugin>:<skill>, such as dev:review")]
+    #[error("{text:?} names no skill: write it as <plugin>:<skill>")]
     Form {
         /// The refused text.
         text: String,
@@ -554,7 +554,7 @@ pub enum SkillError {
 }
 
 impl Skill {
-    /// Accept `<plugin>:<skill>`, such as `dev:review`.
+    /// Accept `<plugin>:<skill>`: a plugin's name and one of its skills.
     pub fn parse(text: &str) -> Result<Self, SkillError> {
         let form = || SkillError::Form {
             text: text.to_owned(),
@@ -722,9 +722,9 @@ impl Change {
         self.paths.is_empty()
     }
 
-    /// The subjects of the paths it touches, given the repository's `critical` patterns.
-    pub fn subjects(&self, critical: &CriticalPaths) -> Subjects {
-        Subjects::of(self.paths.iter().map(String::as_str), critical)
+    /// The subjects of the paths it touches, given the repository's patterns for each subject.
+    pub fn subjects(&self, paths: &Paths) -> Subjects {
+        Subjects::of(self.paths.iter().map(String::as_str), paths)
     }
 }
 

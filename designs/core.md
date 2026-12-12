@@ -24,6 +24,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 4 Dec 2026 | The cutover, step 8, moves ahead of steps 3 to 7 and is built as the [Rust-only design](rust-only/design.md): `tj` gets its own store and never shares Python's, the native rig is rewritten in Rust, and step 2h is built without `reqwest`. Steps 3 and 9 now depend on it (Tommy, 4 Dec 2026). |
 | 5 Dec 2026 | The step 3 gate refuses code, build delegations and merges before each stage the change's level needs is accepted, so a level-none change has no stage to wait for, as [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) says |
 | 6 Dec 2026 | **Decided by Tommy, 6 Dec 2026** ([#456](https://github.com/tjentic/tjentic/issues/456)): the personal layer takes a plugin from any marketplace but a replaced one, such as a private one, and the `tjentic`-only rule keeps applying to committed selections. TJ neither pins such a plugin nor reviews against it; the client loads it, and a Claude session gets its conventions. A marketplace only personal plugins use comes from the client's own registration, so no branch redirects it; one the project also uses follows the project's declaration. |
+| 12 Dec 2026 | **Decided by Tommy, 12 Dec 2026:** TJ and the standards are separate. TJ requires no plugin and holds no design level or stage, so step 3's gate no longer waits for [#164](https://github.com/tjentic/tjentic/issues/164)'s design, the 5 Dec 2026 row above no longer applies, and step 3's "Personal projects" case is withdrawn. |
 
 </details>
 
@@ -171,7 +172,7 @@ The merge tool and `tj approve` had no build step. Yet step 1 replaces the merge
 <details>
 <summary>D2. Who assesses a delegation's lane?</summary>
 
-**Decided (Tommy, 30 November 2026): the delegating agent states each delegation's lane and its reason.** TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md` and the vision now say "TJ requires the lane and chooses the model and effort", not "TJ chooses the lane". Until TJ's Claude driver does this, `AGENTS.md` still tells agents to run `agent:lanes` before every delegation. The options as they were weighed:
+**Decided (Tommy, 30 November 2026): the delegating agent states each delegation's lane and its reason.** TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md` and the vision now say "TJ requires the lane and chooses the model and effort", not "TJ chooses the lane". Until TJ's Claude driver does this, `AGENTS.md` tells agents to give a native subagent the model and effort `tj lanes` prints for its lane; until 12 Dec 2026 it named a standards skill instead. The options as they were weighed:
 
 | Option | What it means |
 | --- | --- |
@@ -1490,7 +1491,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before each stage its level needs is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](../VISION.md#5-how-work-happens)).
 
 `tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 
@@ -1507,7 +1508,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | --- | --- | --- |
 | Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing | CI |
 | Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none | Native |
-| Personal projects | A repository you own that doesn't select `personal@tjentic` in both clients' settings is refused at launch, naming the missing selection; one that selects it gets the personal conventions in the first request. TJentic never selected it until 1 Dec 2026, so step 2c was built without its proportionate-implementation rule ([#145](https://github.com/tjentic/tjentic/issues/145)). | Native |
+| Personal projects | *Withdrawn on 12 Dec 2026: TJ requires no plugin, so it refuses no launch for a missing selection.* It was: a repository you own that doesn't select `personal@tjentic` in both clients' settings is refused at launch, naming the missing selection ([#145](https://github.com/tjentic/tjentic/issues/145)). | Native |
 | Newest release | Each Codex family resolves to the newest release Codex's model list offers, so a newly released model is used with no change to TJ or the settings file, as the Python `tj` did ([`codex.py`](https://github.com/tjentic/tjentic/blob/54816578e83d325d9bfeb7b64eb2b463b4e4fc8e/src/tjentic/sessions/codex.py)). Source: Tommy, 2026-11-30. | Unit for the choice, and native |
 | Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
 | Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls | Native |

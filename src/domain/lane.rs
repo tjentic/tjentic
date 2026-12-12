@@ -48,6 +48,31 @@ pub struct ParseError {
 }
 
 impl Lane {
+    /// The work the lane is for, to choose a delegation's lane by.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::L1 => "critical design",
+            Self::L2 => "high-stakes judgment",
+            Self::L3 => "investigation",
+            Self::L4 => "specified implementation",
+            Self::L5 => "mechanical work",
+            Self::L6 => "clerical work",
+        }
+    }
+
+    /// Every lane with its purpose, in one sentence's clause: "L1 for critical design, …
+    /// and L6 for clerical work".
+    pub fn purposes() -> String {
+        let each: Vec<String> = Self::VARIANTS
+            .iter()
+            .map(|lane| format!("{lane} for {}", lane.purpose()))
+            .collect();
+        match each.split_last() {
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
@@ -198,6 +223,15 @@ impl Override {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_purposes_name_every_lane_in_order() {
+        assert_eq!(
+            Lane::purposes(),
+            "L1 for critical design, L2 for high-stakes judgment, L3 for investigation, \
+             L4 for specified implementation, L5 for mechanical work and L6 for clerical work"
+        );
+    }
 
     fn change(client: Client, lane: Lane, model: Option<&str>, effort: Option<&str>) -> Override {
         Override::parse(client, lane, model, effort.map(str::to_owned)).unwrap()

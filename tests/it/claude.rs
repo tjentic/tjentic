@@ -20,9 +20,9 @@ use uuid::Uuid;
 use super::{Reaper, local_github::GitHub, scratch, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-pub(super) const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// What the stand-in exits with, so the case sees `tj claude` pass it on.
 pub(super) const EXIT: i32 = 7;
@@ -61,8 +61,8 @@ fi
 exit 7
 "#;
 
-/// A scratch user with the stand-in first on `PATH`, a local GitHub and a project that selects
-/// `rust`.
+/// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
+/// `design`, `personal` and `rust`, and a project that selects only `rust`.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -253,13 +253,18 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .map(|(_, folder)| folder)
         .collect();
     let revisions = state(rig.root.path()).join("revisions");
-    for plugin in ["design", "personal", "rust"] {
-        assert!(
-            folders
-                .iter()
-                .any(|folder| Path::new(folder).starts_with(revisions.join(plugin))),
-            "{plugin} isn't loaded from TJ's copy: {folders:#?}"
-        );
+    let loads = |plugin: &str| {
+        folders
+            .iter()
+            .any(|folder| Path::new(folder).starts_with(revisions.join(plugin)))
+    };
+    assert!(
+        loads("rust"),
+        "rust isn't loaded from TJ's copy: {folders:#?}"
+    );
+    // TJ loads exactly what the project selects, and adds no plugin of its own.
+    for plugin in ["design", "personal"] {
+        assert!(!loads(plugin), "{plugin} is loaded: {folders:#?}");
     }
     // The monitor plugin, which runs this build's `tj watch`.
     let monitor = folders.last().unwrap();
@@ -267,12 +272,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in [
-        "design@tjentic",
-        "personal@tjentic",
-        "rust@tjentic",
-        "old@tjentic-rust",
-    ] {
+    for identity in ["rust@tjentic", "old@tjentic-rust"] {
         assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
     }
     assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
@@ -282,16 +282,26 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         serde_json::json!(["mcp"])
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
-        assert_eq!(
-            instructions
-                .matches(&format!("{plugin}'s rule at {pin}."))
-                .count(),
-            1,
-            "{instructions}"
-        );
-    }
+    assert_eq!(
+        instructions
+            .matches(&format!("rust's rule at {RUST}."))
+            .count(),
+        1,
+        "{instructions}"
+    );
+    assert!(!instructions.contains("design's rule"), "{instructions}");
+    assert!(!instructions.contains("personal's rule"), "{instructions}");
     assert!(instructions.contains("tj handoff"));
+    // The lane sentence, whole, as the hint and `Lane::purposes` compose it.
+    assert!(
+        instructions.contains(
+            "LANE is the capability the work needs, from L1, the most capable, to L6; TJ sets the \
+             model and effort. The lanes: L1 for critical design, L2 for high-stakes judgment, L3 \
+             for investigation, L4 for specified implementation, L5 for mechanical work and L6 \
+             for clerical work.\n"
+        ),
+        "{instructions}"
+    );
     // The launch was recorded and ended, with the session it started.
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let recorded = store

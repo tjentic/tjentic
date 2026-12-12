@@ -17,15 +17,15 @@ const LISTED: usize = 300;
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
     - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
-    - TJ gives each changed path a subject by fixed rules: a design under designs/, critical \
-    code where the repository's critical-paths match, documents for Markdown, and code \
-    otherwise. The review runs on the most capable lane of its subjects, so the agent being \
+    - TJ gives each changed path a subject by fixed rules: a design where the repository's \
+    design-paths match, none by default, critical code where its critical-paths match, \
+    documents for Markdown, and code otherwise. The review runs on the most capable lane of its subjects, so the agent being \
     reviewed can't choose its reviewer's model.\n\
     - Each subject follows the procedure the repository's committed [review] table names for \
     it; critical code without one follows code's, and any other subject without one follows \
     TJ's own instructions, never another subject's procedure.\n\
-    - The base is the base branch's tip when the review starts, and the procedures and \
-    critical paths are read there, so a pull request can't choose its own review.\n\
+    - The base is the base branch's tip when the review starts, and the procedures, design \
+    paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
     - The conventions are those of the tjentic marketplace's plugins the base branch selects, \

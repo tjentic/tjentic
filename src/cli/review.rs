@@ -142,7 +142,7 @@ impl Review {
         );
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-        let subjects = change.subjects(&settings.critical);
+        let subjects = change.subjects(&settings.paths);
         let lead = subjects
             .lead()
             .context("the pull request's change has no paths to review")?;
@@ -330,10 +330,10 @@ struct Plugins {
 }
 
 impl Plugins {
-    /// `selection`, with the plugins TJ requires and everything each needs, held at its pin
-    /// in TJ's copies under `state`, through `upstream`, until the review ends. Refused, before
-    /// any status, when the marketplace can't be read, doesn't list a plugin, or a copy can't
-    /// be made to hold exactly its pin's files: the review would miss their conventions.
+    /// `selection` and everything each plugin needs, held at its pin in TJ's copies under
+    /// `state`, through `upstream`, until the review ends. Refused, before any status, when the
+    /// marketplace can't be read, doesn't list a plugin, or a copy can't be made to hold exactly
+    /// its pin's files: the review would miss their conventions.
     fn hold(
         selection: Selection,
         state: &Path,
@@ -353,8 +353,9 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {stale}",
-                    prepared.commit.as_str()
+                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    stale.commit.as_str(),
+                    stale.reason
                 )
                 .for_terminal()
             );

@@ -92,6 +92,12 @@ pub enum PatternError {
         #[source]
         source: glob::PatternError,
     },
+    /// The pattern names no file: it is empty or the current folder.
+    #[error("{pattern:?} names no file: write a path such as \"src/**\"")]
+    Empty {
+        /// The pattern.
+        pattern: String,
+    },
     /// The pattern starts at the repository root, which a path never does.
     #[error(
         "{pattern:?} starts with {prefix:?}, and a pattern matches paths from the repository \
@@ -130,6 +136,11 @@ impl PathPatterns {
         patterns
             .into_iter()
             .map(|pattern| {
+                if pattern.is_empty() || pattern == "." {
+                    return Err(PatternError::Empty {
+                        pattern: pattern.to_owned(),
+                    });
+                }
                 if let Some(prefix) = ["/", "./"]
                     .into_iter()
                     .find(|prefix| pattern.starts_with(prefix))
@@ -318,6 +329,15 @@ mod tests {
                     .starts_with(&format!("{pattern:?} starts with")),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_pattern_and_the_current_folder_are_refused() {
+        for pattern in ["", "."] {
+            let error = PathPatterns::parse([pattern]).unwrap_err();
+
+            assert!(error.to_string().contains("names no file"), "{error}");
         }
     }
 

@@ -158,6 +158,13 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment, `tj review` prints it in the terminal, so its findings aren't lost.
 
+While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
+
+- It is a systemd-logind `idle` lock on Linux, a power assertion on macOS and an execution state on Windows.
+- Sleep you ask for, such as the power menu or closing the lid, still happens.
+- When TJ can't take the block, or the computer takes longer than 15 seconds to answer, it prints one line saying why and the review goes on. Ctrl-C stops the wait.
+- A desktop that decides automatic suspend from its own session inhibitors rather than logind's, as GNOME may, can still suspend during a review, with no line printed.
+
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 
 The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.

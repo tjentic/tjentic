@@ -1,6 +1,8 @@
 //! `tj`, `TJentic`'s command: its store of sessions, items, handoffs, linked-PR waits and messages,
 //! recovery of saved Claude and Codex conversations, trackers and reviews.
 
+/// Keeping the computer from idle-sleeping while a review runs.
+pub mod awake;
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
 /// Claude Code's own screen, as TJ starts it.

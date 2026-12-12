@@ -44,8 +44,10 @@ fn main() {
         },
         PathBuf::from,
     );
-    // A launch's own screen is no app-server, and answers nothing.
+    // A launch's own screen is no app-server, and answers nothing; its arguments are kept for the
+    // tests, one a line.
     if !args.iter().any(|arg| arg == "app-server") {
+        fs::write(directory.join("codex-args"), args.join("\n")).expect("keep the arguments");
         return;
     }
     // The names of what each app-server was started with, for the tests that say what it must

@@ -28,12 +28,17 @@ const PROMPT: &str = "Check what the first request of this launch carries.";
 /// `tj claude` in `folder` for `profile`, with plugins from `github`, through a wrapper that
 /// starts the real `claude` in print mode with TJ's arguments, and the init event it printed.
 fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
+    launch_with(profile, github, folder, "")
+}
+
+/// As [`launch`], with `more` arguments for Claude after TJ's.
+fn launch_with(profile: &Profile, github: &GitHub, folder: &Path, more: &str) -> Value {
     let real = which::which("claude").expect("the pinned Claude Code on PATH");
     let wrapper = profile.bin().join("claude");
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nexec '{}' \"$@\" -p '{PROMPT}' --output-format stream-json --verbose --allowedTools Bash\n",
+            "#!/bin/sh\nexec '{}' \"$@\" -p '{PROMPT}' --output-format stream-json --verbose --allowedTools Bash {more}\n",
             real.display()
         ),
     )
@@ -223,8 +228,9 @@ fn notes_project(profile: &Profile) -> std::path::PathBuf {
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_claude_subagent_lists_the_selected_skills_and_starts_with_the_always_on_text() {
-    // A subagent of each built-in kind: the general one, and Explore, which starts with less.
-    for kind in ["general-purpose", "Explore"] {
+    // A subagent of each built-in kind that works on a task: the general one, and Explore and
+    // Plan, which start with less.
+    for kind in ["general-purpose", "Explore", "Plan"] {
         let model = Model::start();
         let profile = Profile::new(&model);
         let github = skills_github();
@@ -253,6 +259,10 @@ fn a_claude_subagent_lists_the_selected_skills_and_starts_with_the_always_on_tex
             assert!(
                 occurrences(request, &format!("notes: {LISTED}")) >= 1,
                 "{who} doesn't list notes:pace: {request:#}"
+            );
+            assert!(
+                occurrences(request, "notes's voice") >= 1,
+                "{who} doesn't list notes:voice: {request:#}"
             );
             assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
             assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
@@ -333,12 +343,78 @@ fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_
             occurrences(request, &format!("notes: {LISTED}")) >= 1,
             "{who} doesn't list notes:pace: {request:#}"
         );
+        assert!(
+            occurrences(request, "notes's voice") >= 1,
+            "{who} doesn't list notes:voice: {request:#}"
+        );
         assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
         assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
         assert_eq!(
             occurrences(request, &format!("notes: {ALWAYS}")),
             1,
             "{who}'s always-on text: {request:#}"
+        );
+    }
+}
+
+/// How many skills the 200,000-token case selects, each with a long description: more than
+/// Claude's default 1% of that window holds.
+const MANY: usize = 40;
+
+/// The description of the case's skill `number`, about 240 characters.
+fn described(number: usize) -> String {
+    format!(
+        "Marker {number:02}: use when the work needs skill {number:02}. {}",
+        "Every word of this description has to reach the model for it to choose well. "
+            .repeat(3)
+            .trim_end()
+    )
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_200k_window_session_lists_every_selected_skill_with_its_description() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = GitHub::start();
+    github.marketplace(MARKETPLACE, &[("notes", NOTES)]);
+    let skills: Vec<(String, String)> = (0..MANY)
+        .map(|number| {
+            (
+                format!("skills/skill-{number:02}/SKILL.md"),
+                format!(
+                    "---\nname: skill-{number:02}\ndescription: {}\n---\n{UNUSED}\n",
+                    described(number)
+                ),
+            )
+        })
+        .collect();
+    let mut files = vec![(
+        ".claude-plugin/plugin.json".to_owned(),
+        r#"{"name": "notes"}"#.to_owned(),
+    )];
+    files.extend(skills);
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    github.publish("notes", NOTES, &files, &[]);
+    let project = notes_project(&profile);
+
+    // A model whose window holds 200,000 tokens, where Claude's own budget is 8,000 characters.
+    launch_with(&profile, &github, &project, "--model claude-sonnet-4-6");
+
+    let main = model.request_with(PROMPT).unwrap_or_else(|| {
+        panic!(
+            "Claude sent no request with the prompt: {:#?}",
+            model.requests()
+        )
+    });
+    for number in 0..MANY {
+        assert_eq!(
+            occurrences(&main, &described(number)),
+            1,
+            "skill {number:02} lost its description: {main:#}"
         );
     }
 }

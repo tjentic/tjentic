@@ -25,11 +25,9 @@ pub struct Convention {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TagName(String);
 
-/// The text can't go in a convention's tag.
+/// The text can't go in a skill's tag.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "{0:?} can't name a convention: a name is not empty and has no space, quote, `<`, `>` or `:`"
-)]
+#[error("{0:?} can't name a skill: a name is not empty and has no space, quote, `<`, `>` or `:`")]
 pub struct ConventionNameError(String);
 
 impl TagName {
@@ -76,15 +74,13 @@ impl Convention {
     }
 }
 
-/// Two plugins of one name, from different marketplaces, both have a convention of one name.
+/// Two plugins of one name, from different marketplaces, both have a skill of one name.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "two selected plugins named {plugin} both have the convention {name}: select only one of them"
-)]
+#[error("two selected plugins named {plugin} both have the skill {name}: select only one of them")]
 pub struct TwiceError {
     /// The plugins' name.
     plugin: TagName,
-    /// The convention's name.
+    /// The skill's name.
     name: String,
 }
 
@@ -101,7 +97,7 @@ pub struct Conventions {
 
 impl Conventions {
     /// Collects the conventions of the revisions of one selection, which name each of them
-    /// once: a plugin's name and a convention's folder are each unique.
+    /// once: a plugin's name is unique, and its reader refuses two skills of one name in it.
     pub fn new(conventions: impl IntoIterator<Item = Convention>) -> Self {
         let texts = conventions
             .into_iter()

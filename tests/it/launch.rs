@@ -159,17 +159,7 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
         &[("skills/conventions/rules/SKILL.md", &long)],
         &[],
     );
-    // Codex loads the project's plugins only in a folder it trusts.
-    let codex = rig.path("codex");
-    fs::create_dir_all(&codex).unwrap();
-    fs::write(
-        codex.join("config.toml"),
-        format!(
-            "[projects.'{}']\ntrust_level = \"trusted\"\n",
-            fs::canonicalize(&rig.project).unwrap().display()
-        ),
-    )
-    .unwrap();
+    trust_codex(&rig);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
@@ -181,6 +171,69 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     assert!(
         reported.contains("mark fewer skills always-on"),
         "{reported}"
+    );
+}
+
+/// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
+fn trust_codex(rig: &Rig) {
+    let codex = rig.path("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            fs::canonicalize(&rig.project).unwrap().display()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_installed() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    rig.personal("notes@journal", &[]);
+    // Where `codex plugin add notes@journal` puts version 1.0.0.
+    let install = rig.path("codex/plugins/cache/journal/notes/1.0.0/skills");
+    for (skill, text) in [
+        (
+            "conventions/pace",
+            "---\nname: pace\nmetadata:\n  always-on: true\n---\nnotes' rule.\n",
+        ),
+        ("tasks/quiz", "---\nname: quiz\n---\nnotes' quiz.\n"),
+    ] {
+        fs::create_dir_all(install.join(skill)).unwrap();
+        fs::write(install.join(skill).join("SKILL.md"), text).unwrap();
+    }
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let arguments = rig.codex_arguments().join("\n");
+    assert!(
+        arguments.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        "{arguments}"
+    );
+    assert!(!arguments.contains("notes' quiz"), "{arguments}");
+}
+
+#[test]
+fn a_personal_plugin_codex_has_not_installed_stops_the_start() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    rig.personal("notes@journal", &[]);
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(
+        said.contains("notes@journal") && said.contains("codex plugin add notes@journal"),
+        "{said}"
     );
 }
 

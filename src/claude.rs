@@ -102,14 +102,14 @@ pub enum StartError {
         #[source]
         source: ConventionNameError,
     },
-    /// A personal plugin's always-on skills couldn't be read from Claude's install.
+    /// A personal plugin's skills couldn't be read from Claude's install.
     #[error("cannot read the skills of {plugin} where Claude installed it")]
-    AlwaysOn {
+    Skills {
         /// The plugin.
         plugin: Identity,
         /// Why, boxed because a Windows path makes it large.
         #[source]
-        source: Box<revisions::ReadError>,
+        source: Box<revisions::SkillsError>,
     },
     /// A personal plugin has an always-on skill a selected plugin of the same name has.
     #[error(transparent)]
@@ -151,7 +151,9 @@ impl Driver {
     /// every other plugin of the tjentic marketplace, or of one it replaced, that the profile's
     /// settings or a project's settings enable, in the folder or above it up to its
     /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
-    fn settings(&self, start: &Start) -> Result<Value, StartError> {
+    /// It also sizes Claude's skill list to hold `listing` characters with every description,
+    /// as [`listing_fraction`] says.
+    fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
             .folder
@@ -180,14 +182,19 @@ impl Driver {
                 }
             }
         }
-        Ok(json!({ "enabledPlugins": off }))
+        Ok(json!({
+            "enabledPlugins": off,
+            "skillListingBudgetFraction": listing_fraction(listing),
+        }))
     }
 
-    /// The selected always-on skills, with those of each personal plugin from another
-    /// marketplace read from Claude's own install of it. Every other skill reaches the session,
-    /// and its subagents, in Claude's skill list.
-    fn always_on(&self, start: &Start) -> Result<String, StartError> {
+    /// The selected always-on skills' text, with those of each personal plugin from another
+    /// marketplace read from Claude's own install of it, and how many characters Claude's skill
+    /// list spends on every skill, theirs included. Every other skill reaches the session, and
+    /// its subagents, in that list.
+    fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
         let mut always_on = start.always_on.clone();
+        let mut listing = start.listing;
         if !start.personal.is_empty() {
             let installs = Installs::read(&self.profile)?;
             for plugin in &start.personal {
@@ -201,16 +208,18 @@ impl Driver {
                         plugin: plugin.clone(),
                         source,
                     })?;
-                let found = Install::new(name, path).always_on().map_err(|source| {
-                    StartError::AlwaysOn {
-                        plugin: plugin.clone(),
-                        source: Box::new(source),
-                    }
-                })?;
-                always_on.add(found)?;
+                let found =
+                    Install::new(name, path)
+                        .skills()
+                        .map_err(|source| StartError::Skills {
+                            plugin: plugin.clone(),
+                            source: Box::new(source),
+                        })?;
+                listing += found.listing;
+                always_on.add(found.always_on)?;
             }
         }
-        Ok(always_on.to_string())
+        Ok((always_on.to_string(), listing))
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
@@ -288,7 +297,7 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let always_on = self.always_on(start)?;
+        let (always_on, listing) = self.skills(start)?;
         let hint = format!("{HANDOFF_HINT} {}.\n", Lane::purposes());
         let instructions = if always_on.is_empty() {
             hint
@@ -310,7 +319,7 @@ impl Driver {
         arguments.push("--plugin-dir".into());
         arguments.push(monitor.into_os_string());
         arguments.push("--settings".into());
-        arguments.push(self.settings(start)?.to_string().into());
+        arguments.push(self.settings(start, listing)?.to_string().into());
         arguments.push("--mcp-config".into());
         arguments.push(self.tools().to_string().into());
         if let Some(setting) = &start.setting {
@@ -331,6 +340,27 @@ impl Driver {
             conversation: Some(conversation),
         })
     }
+}
+
+/// The fewest tokens a context window of Claude's models holds.
+const SMALLEST_WINDOW: u32 = 200_000;
+
+/// The characters per token Claude counts its skill list's budget in.
+const CHARACTERS_PER_TOKEN: u32 = 4;
+
+/// Room, in characters, for skills TJ doesn't read: Claude's own, and its monitor plugin's.
+const UNREAD_SKILLS: u32 = 8_000;
+
+/// The share of the context window, Claude's `skillListingBudgetFraction`, that its skill list
+/// may take: room for `listing` characters and the skills TJ doesn't read, in the smallest
+/// window, so that no model drops a description. A larger window has room to spare, which only
+/// a longer list would use. It is never below Claude's own default of 1%, nor above the whole
+/// window.
+fn listing_fraction(listing: usize) -> f64 {
+    let wanted = u32::try_from(listing)
+        .unwrap_or(u32::MAX)
+        .saturating_add(UNREAD_SKILLS);
+    (f64::from(wanted) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)).clamp(0.01, 1.0)
 }
 
 /// A Claude settings file, which may enable plugins.
@@ -421,6 +451,7 @@ mod tests {
                     None,
                 )],
                 always_on: Conventions::new([]),
+                listing: 12_000,
                 personal: Vec::new(),
                 setting: None,
                 title: None,
@@ -485,7 +516,12 @@ mod tests {
         let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
         assert_eq!(
             settings,
-            json!({"enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false}})
+            json!({
+                "enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false},
+                // Room for the 12,000 characters the start's skills take and 8,000 of
+                // Claude's own, in a 200,000-token window.
+                "skillListingBudgetFraction": 0.025,
+            })
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
         assert_eq!(
@@ -538,5 +574,11 @@ mod tests {
                 .environment
                 .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
         );
+    }
+
+    #[test]
+    fn the_skill_list_s_share_is_claude_s_default_at_least_and_the_whole_window_at_most() {
+        assert!((listing_fraction(0) - 0.01).abs() < f64::EPSILON);
+        assert!((listing_fraction(usize::MAX) - 1.0).abs() < f64::EPSILON);
     }
 }

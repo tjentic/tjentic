@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::{
     Program,
     binding::{self, Found, SearchError},
+    installs,
     instructions::{self, TooLongError},
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
@@ -25,11 +26,13 @@ use super::{
 use crate::{
     domain::{
         client::{Client, Family},
-        plugin::replica::Place,
+        plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
+        standards::{ConventionNameError, Conventions, TagName, TwiceError},
     },
     folders::{NotUnicodeError, PathExt as _},
+    revisions::{Install, SkillsError},
     sqlite::worker::Worker,
     worktree::{GitError, Worktree},
 };
@@ -92,6 +95,38 @@ pub enum StartError {
     /// The lane's model couldn't be chosen.
     #[error(transparent)]
     Model(#[from] ModelError),
+    /// Codex's installs of a personal plugin couldn't be read.
+    #[error(transparent)]
+    Installs(#[from] installs::ReadError),
+    /// Codex has no install of a personal plugin, so it won't load it.
+    #[error(
+        "{plugin}, which this clone's personal layer selects, isn't installed in Codex: run `codex plugin add {plugin}`, or remove it from the personal layer"
+    )]
+    NotInstalled {
+        /// The plugin.
+        plugin: Identity,
+    },
+    /// A personal plugin's name can't name its skills in their tags.
+    #[error("{plugin} has no plugin name TJ can name its skills by")]
+    PluginName {
+        /// The plugin.
+        plugin: Identity,
+        /// Why.
+        #[source]
+        source: ConventionNameError,
+    },
+    /// A personal plugin's skills couldn't be read from Codex's install.
+    #[error("cannot read the skills of {plugin} where Codex installed it")]
+    Skills {
+        /// The plugin.
+        plugin: Identity,
+        /// Why, boxed because a Windows path makes it large.
+        #[source]
+        source: Box<SkillsError>,
+    },
+    /// A personal plugin has an always-on skill a selected plugin of the same name has.
+    #[error(transparent)]
+    Twice(#[from] TwiceError),
 }
 
 /// The newest model of a lane's family couldn't be chosen.
@@ -315,6 +350,33 @@ impl Port for Driver {
 }
 
 impl Driver {
+    /// The selected always-on skills, with those of each personal plugin from another
+    /// marketplace read from Codex's own install of it. Every other skill reaches the thread,
+    /// and its child threads, in Codex's skill list.
+    fn always_on(&self, start: &Start) -> Result<Conventions, StartError> {
+        let mut always_on = start.always_on.clone();
+        for plugin in &start.personal {
+            let path =
+                installs::find(&self.home, plugin)?.ok_or_else(|| StartError::NotInstalled {
+                    plugin: plugin.clone(),
+                })?;
+            let name =
+                TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                    plugin: plugin.clone(),
+                    source,
+                })?;
+            let found =
+                Install::new(name, &path)
+                    .skills()
+                    .map_err(|source| StartError::Skills {
+                        plugin: plugin.clone(),
+                        source: Box::new(source),
+                    })?;
+            always_on.add(found.always_on)?;
+        }
+        Ok(always_on)
+    }
+
     /// Codex's screen for `start`, as [`Port::start`] gives it.
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
@@ -342,7 +404,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
-            &start.always_on,
+            &self.always_on(start)?,
         );
         let screen = Settings {
             tj: self.tj.clone(),

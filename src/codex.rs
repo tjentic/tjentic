@@ -5,6 +5,8 @@
 pub mod binding;
 /// Codex, driven by TJ through the session port.
 pub mod driver;
+/// Codex's own installs of the personal layer's plugins.
+pub mod installs;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
 /// A `codex app-server` TJ talks to.

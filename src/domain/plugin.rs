@@ -129,6 +129,11 @@ impl Identity {
         &self.plugin
     }
 
+    /// The marketplace's name.
+    pub fn marketplace(&self) -> &str {
+        &self.marketplace
+    }
+
     /// Whether it names the plugin TJ knows as `name`.
     pub fn is(&self, name: &Name) -> bool {
         self.plugin == name.as_str()

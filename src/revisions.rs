@@ -1,17 +1,19 @@
 //! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder or wherever a
 //! client installed it, and the skills read from it: its conventions and task skills, which a
-//! review applies, and its always-on skills, whose text every session starts with.
+//! review applies, and its always-on skills, whose text every session starts with, and how much of
+//! Claude's skill list they take.
 
 /// The copies of pinned revisions the runtime writes, and what each holds.
 pub mod copies;
 
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use easy_ext::ext;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 use walkdir::WalkDir;
 
@@ -24,7 +26,7 @@ use crate::domain::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folder(PathBuf);
 
-/// Why a revision's conventions cannot be read.
+/// Why a plugin's tree, or a skill in it, cannot be read.
 #[derive(Debug, Error)]
 pub enum ReadError {
     /// No tree of the revision is on disk.
@@ -51,33 +53,13 @@ pub enum ReadError {
         path: PathBuf,
     },
     /// A skill's folder has a name its tag can't hold.
-    #[error("cannot name a convention after {}", .path.display())]
+    #[error("cannot name a skill after {}", .path.display())]
     Name {
         /// The folder.
         path: PathBuf,
         /// Why.
         #[source]
         source: ConventionNameError,
-    },
-    /// A skill's frontmatter is not YAML a mapping can be read from.
-    #[error("cannot read the frontmatter of {}", .path.display())]
-    Frontmatter {
-        /// The skill's file.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: Box<serde_saphyr::Error>,
-    },
-    /// A skill's `metadata.always-on` is neither true nor false.
-    #[error(
-        "{}: metadata.always-on is {value}, and it takes true or false",
-        .path.display()
-    )]
-    AlwaysOn {
-        /// The skill's file.
-        path: PathBuf,
-        /// The value it holds.
-        value: String,
     },
     /// A client's install of a plugin is gone from where the client recorded it.
     #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
@@ -88,6 +70,59 @@ pub enum ReadError {
         path: PathBuf,
     },
 }
+
+/// Why a plugin's skills can't be read for a session.
+#[derive(Debug, Error)]
+pub enum SkillsError {
+    /// The tree, or a skill in it, can't be read.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// A skill's frontmatter mentions `always-on` and is not YAML a mapping can be read from.
+    #[error("cannot read the frontmatter of {}", .path.display())]
+    Frontmatter {
+        /// The skill's file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: Box<serde_saphyr::Error>,
+    },
+    /// A skill's frontmatter sets `always-on` to something other than true or false, or
+    /// outside `metadata`.
+    #[error("{}: always-on takes true or false, under metadata", .path.display())]
+    AlwaysOn {
+        /// The skill's file.
+        path: PathBuf,
+    },
+    /// Two always-on skills of one plugin are in folders of one name, which would name both
+    /// alike.
+    #[error(
+        "{} and {} are both always-on skills named {name}: rename one",
+        .first.display(),
+        .second.display()
+    )]
+    SameName {
+        /// The folders' name.
+        name: String,
+        /// One of the folders.
+        first: PathBuf,
+        /// The other.
+        second: PathBuf,
+    },
+}
+
+/// A plugin's skills as a session takes them: the text of the always-on ones, and how much of
+/// Claude's skill list all of them take.
+#[derive(Debug, Default)]
+pub struct Skills {
+    /// The always-on skills, each named by its folder, in no order.
+    pub always_on: Vec<Convention>,
+    /// At most how many characters Claude's skill list spends on the skills: an entry each, of
+    /// the skill's name and its frontmatter, the most of a description Claude lists.
+    pub listing: usize,
+}
+
+/// The most of a skill's description Claude lists, by default.
+const DESCRIPTION_LIMIT: usize = 1536;
 
 #[ext(ErrorExt)]
 impl io::Error {
@@ -120,12 +155,13 @@ struct Metadata {
 }
 
 /// A yes or no as YAML may write it: a boolean, or the string the Agent Skills specification
-/// keeps metadata values as.
+/// keeps metadata values as. Anything else is `Other`, which TJ refuses.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Flag {
     Boolean(bool),
     Text(String),
+    Other(IgnoredAny),
 }
 
 impl Skill {
@@ -153,28 +189,47 @@ impl Skill {
     /// Whether its frontmatter sets `metadata.always-on` to true. `file` names it in an error.
     /// Frontmatter that isn't YAML, as a description with an unquoted `: ` makes, which the
     /// clients read anyway, is refused only when it mentions `always-on`: otherwise it can't
-    /// mark the skill.
-    fn always_on(&self, file: &Path) -> Result<bool, ReadError> {
+    /// mark the skill. A line that sets `always-on` but leaves it out of `metadata`'s value, being
+    /// empty or outside `metadata`, is refused too, since its author meant a mark.
+    fn always_on(&self, file: &Path) -> Result<bool, SkillsError> {
         let Some(frontmatter) = self.parts().0.filter(|yaml| yaml.contains(ALWAYS_ON)) else {
             return Ok(false);
         };
+        let refused = || SkillsError::AlwaysOn {
+            path: file.to_owned(),
+        };
         let read: Frontmatter =
-            serde_saphyr::from_str(frontmatter).map_err(|source| ReadError::Frontmatter {
+            serde_saphyr::from_str(frontmatter).map_err(|source| SkillsError::Frontmatter {
                 path: file.to_owned(),
                 source: Box::new(source),
             })?;
         match read.metadata.and_then(|metadata| metadata.always_on) {
+            None if frontmatter.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix(ALWAYS_ON)
+                    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+            }) =>
+            {
+                Err(refused())
+            }
             None | Some(Flag::Boolean(false)) => Ok(false),
             Some(Flag::Boolean(true)) => Ok(true),
             Some(Flag::Text(text)) => match text.as_str() {
                 "true" => Ok(true),
                 "false" => Ok(false),
-                _ => Err(ReadError::AlwaysOn {
-                    path: file.to_owned(),
-                    value: format!("{text:?}"),
-                }),
+                _ => Err(refused()),
             },
+            Some(Flag::Other(_)) => Err(refused()),
         }
+    }
+
+    /// At most how many characters Claude's skill list spends on this skill of `plugin`, in the
+    /// folder `name`.
+    fn listed(&self, plugin: &TagName, name: &str) -> usize {
+        let (frontmatter, text) = self.parts();
+        let about = frontmatter.unwrap_or(text).len().min(DESCRIPTION_LIMIT);
+        // `- <plugin>:<name>: <about>` and its line's end.
+        plugin.to_string().len() + name.len() + about + 6
     }
 }
 
@@ -263,10 +318,10 @@ impl Tree {
             .conventions_of(&TagName::from(self.revision.plugin().clone()))
     }
 
-    /// The always-on skills, as [`PathExt::always_on_of`] reads them.
-    pub fn always_on(&self) -> Result<Vec<Convention>, ReadError> {
+    /// The skills, as [`PathExt::skills_of`] reads them.
+    pub fn skills(&self) -> Result<Skills, SkillsError> {
         self.folder()?
-            .always_on_of(&TagName::from(self.revision.plugin().clone()))
+            .skills_of(&TagName::from(self.revision.plugin().clone()))
     }
 
     /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
@@ -335,15 +390,16 @@ impl Install {
         }
     }
 
-    /// The always-on skills, as [`PathExt::always_on_of`] reads them.
-    pub fn always_on(&self) -> Result<Vec<Convention>, ReadError> {
+    /// The skills, as [`PathExt::skills_of`] reads them.
+    pub fn skills(&self) -> Result<Skills, SkillsError> {
         if !self.path.is_dir() {
             return Err(ReadError::Uninstalled {
                 plugin: self.plugin.clone(),
                 path: self.path.clone(),
-            });
+            }
+            .into());
         }
-        self.path.always_on_of(&self.plugin)
+        self.path.skills_of(&self.plugin)
     }
 }
 
@@ -388,17 +444,23 @@ impl Path {
         Ok(conventions)
     }
 
-    /// The skills of `plugin`'s tree here whose frontmatter sets `metadata.always-on`, each
-    /// named by its folder, in no order. A skill is a folder under `skills/`, at any depth, that
-    /// holds a `SKILL.md`; the folders inside a skill are its own files, not skills. A tree
-    /// without `skills/` has none.
-    fn always_on_of(&self, plugin: &TagName) -> Result<Vec<Convention>, ReadError> {
+    /// The skills of `plugin`'s tree here: the text of those whose frontmatter sets
+    /// `metadata.always-on`, each named by its folder, and the most Claude's skill list spends on
+    /// them all. A skill is a folder under `skills/`, at any depth and through links, that holds a
+    /// `SKILL.md`; the folders inside a skill are its own files, not skills. A tree without
+    /// `skills/` has none. A skill that doesn't mention `always-on` is read only for its size, so
+    /// its file needn't be UTF-8.
+    fn skills_of(&self, plugin: &TagName) -> Result<Skills, SkillsError> {
         let root = self.join("skills");
+        let mut skills = Skills::default();
         if !root.is_dir() {
-            return Ok(Vec::new());
+            return Ok(skills);
         }
-        let mut found = Vec::new();
-        let mut walk = WalkDir::new(&root).min_depth(1).into_iter();
+        let mut folders = HashMap::new();
+        let mut walk = WalkDir::new(&root)
+            .follow_links(true)
+            .min_depth(1)
+            .into_iter();
         while let Some(entry) = walk.next() {
             let entry = entry.map_err(|error| ReadError::Read {
                 path: error.path().unwrap_or(&root).to_owned(),
@@ -408,28 +470,39 @@ impl Path {
                 continue;
             }
             let file = entry.path().join("SKILL.md");
-            let Some(skill) = Skill::read(&file)? else {
+            let Some(skill) = Skill::read_lossy(&file)? else {
                 continue;
             };
             walk.skip_current_dir();
-            if !skill.always_on(&file)? {
-                continue;
-            }
             let name = entry
                 .file_name()
                 .to_str()
                 .ok_or_else(|| ReadError::NotUtf8 {
                     path: entry.path().to_owned(),
-                })?
-                .to_owned();
-            let convention = Convention::new(plugin.clone(), name, skill.text().to_owned())
-                .map_err(|source| ReadError::Name {
-                    path: entry.path().to_owned(),
-                    source,
                 })?;
-            found.push(convention);
+            skills.listing += skill.listed(plugin, name);
+            if !skill.always_on(&file)? {
+                continue;
+            }
+            if let Some(first) = folders.insert(name.to_owned(), entry.path().to_owned()) {
+                return Err(SkillsError::SameName {
+                    name: name.to_owned(),
+                    first,
+                    second: entry.path().to_owned(),
+                });
+            }
+            // A file that marks itself must be read as published.
+            let skill = Skill::read(&file)?.unwrap_or(skill);
+            let convention =
+                Convention::new(plugin.clone(), name.to_owned(), skill.text().to_owned()).map_err(
+                    |source| ReadError::Name {
+                        path: entry.path().to_owned(),
+                        source,
+                    },
+                )?;
+            skills.always_on.push(convention);
         }
-        Ok(found)
+        Ok(skills)
     }
 }
 
@@ -452,6 +525,21 @@ impl Skill {
         // A checkout may add carriage returns the published file lacks, as one Git makes on
         // Windows does.
         Ok(Some(Self(text.replace("\r\n", "\n"))))
+    }
+
+    /// The `SKILL.md` at `file`, as [`Self::read`] gives it, with any bytes that aren't UTF-8
+    /// replaced.
+    fn read_lossy(file: &Path) -> Result<Option<Self>, ReadError> {
+        match fs::read(file) {
+            Ok(bytes) => Ok(Some(Self(
+                String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
+            ))),
+            Err(error) if error.is_absent() => Ok(None),
+            Err(source) => Err(ReadError::Read {
+                path: file.to_owned(),
+                source,
+            }),
+        }
     }
 }
 
@@ -514,8 +602,14 @@ mod tests {
         .unwrap()
     }
 
-    /// A skill file that `metadata.always-on` marks, with `text` after its frontmatter.
+    /// A skill file that `metadata.always-on` marks, with `P` after its frontmatter.
     const ON: &[u8] = b"---\nname: pace\nmetadata:\n  always-on: true\n---\nP";
+
+    fn always_on(install: &Install) -> Vec<Convention> {
+        let mut found = install.skills().unwrap().always_on;
+        found.sort_by_key(|convention| format!("{convention:?}"));
+        found
+    }
 
     #[test]
     fn an_install_s_always_on_skills_are_those_its_frontmatter_marks_at_any_depth() {
@@ -536,15 +630,46 @@ mod tests {
                 "tasks/colon/SKILL.md",
                 b"---\ndescription: Use when: pacing\n---\nC",
             ),
+            // Not UTF-8, which only a skill that marks itself must be.
+            ("tasks/latin/SKILL.md", b"---\ndescription: caf\xe9\n---\nL"),
             // A skill's own files hold no skill.
             ("pace/examples/inner/SKILL.md", ON),
             ("conventions/README.md", b"a file, not a folder"),
         ]);
 
-        let mut found = install.always_on().unwrap();
-        found.sort_by_key(|convention| format!("{convention:?}"));
+        assert_eq!(
+            always_on(&install),
+            [convention("pace", "P"), convention("voice", "V")]
+        );
+    }
 
-        assert_eq!(found, [convention("pace", "P"), convention("voice", "V")]);
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_reached_through_a_link_is_read() {
+        let (folder, install) = installed(&[]);
+        let shared = folder.path().join("shared");
+        fs::create_dir_all(shared.join("voice")).unwrap();
+        fs::write(shared.join("voice/SKILL.md"), ON).unwrap();
+        fs::create_dir_all(folder.path().join("skills")).unwrap();
+        std::os::unix::fs::symlink(&shared, folder.path().join("skills/group")).unwrap();
+
+        assert_eq!(always_on(&install), [convention("voice", "P")]);
+    }
+
+    #[test]
+    fn the_listing_counts_every_skill_s_name_and_frontmatter_up_to_claude_s_limit() {
+        let long = format!("---\ndescription: {}\n---\nL", "x".repeat(5000));
+        let (_folder, install) = installed(&[
+            ("tasks/quiz/SKILL.md", b"---\nname: quiz\n---\nQ"),
+            ("tasks/plain/SKILL.md", b"Plain."),
+            ("tasks/long/SKILL.md", long.as_bytes()),
+        ]);
+
+        // `- notes:<name>: <frontmatter or text>` and a line's end, each.
+        let quiz = "notes".len() + "quiz".len() + "name: quiz\n".len() + 6;
+        let plain = "notes".len() + "plain".len() + "Plain.".len() + 6;
+        let long = "notes".len() + "long".len() + DESCRIPTION_LIMIT + 6;
+        assert_eq!(install.skills().unwrap().listing, quiz + plain + long);
     }
 
     #[test]
@@ -554,33 +679,48 @@ mod tests {
             b"---\r\nmetadata:\r\n  always-on: true\r\n---\r\nOne\r\nTwo\r\n",
         )]);
 
-        assert_eq!(
-            install.always_on().unwrap(),
-            [convention("pace", "One\nTwo\n")]
-        );
+        assert_eq!(always_on(&install), [convention("pace", "One\nTwo\n")]);
     }
 
     #[test]
-    fn an_install_without_skills_has_none_always_on() {
+    fn an_install_without_skills_has_none() {
         let (folder, install) = installed(&[]);
         fs::write(folder.path().join("README.md"), "no skills").unwrap();
 
-        assert_eq!(install.always_on().unwrap(), []);
+        let skills = install.skills().unwrap();
+        assert_eq!((skills.always_on, skills.listing), (vec![], 0));
     }
 
     #[test]
-    fn a_skill_that_can_t_be_read_or_named_is_refused() {
-        let (_folder, install) = installed(&[("pace/SKILL.md", b"\xff")]);
+    fn an_always_on_skill_that_can_t_be_read_or_named_is_refused() {
+        let (_folder, install) = installed(&[(
+            "pace/SKILL.md",
+            b"---\nmetadata:\n  always-on: true\n---\n\xff",
+        )]);
         assert!(matches!(
-            install.always_on(),
-            Err(ReadError::NotUtf8 { path }) if path.ends_with("pace/SKILL.md")
+            install.skills(),
+            Err(SkillsError::Read(ReadError::NotUtf8 { path })) if path.ends_with("pace/SKILL.md")
         ));
 
         let (_folder, install) = installed(&[("bad name/SKILL.md", ON)]);
         assert!(matches!(
-            install.always_on(),
-            Err(ReadError::Name { path, .. }) if path.ends_with("bad name")
+            install.skills(),
+            Err(SkillsError::Read(ReadError::Name { path, .. })) if path.ends_with("bad name")
         ));
+    }
+
+    #[test]
+    fn two_always_on_skills_in_folders_of_one_name_are_refused() {
+        let (_folder, install) = installed(&[
+            ("conventions/review/SKILL.md", ON),
+            ("tasks/review/SKILL.md", ON),
+        ]);
+
+        let refused = install.skills().unwrap_err();
+        assert!(
+            matches!(&refused, SkillsError::SameName { name, .. } if name == "review"),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -591,20 +731,36 @@ mod tests {
             b"---\nname: [pace\nmetadata:\n  always-on: true\n---\nP",
         )]);
         assert!(matches!(
-            install.always_on(),
-            Err(ReadError::Frontmatter { path, .. }) if path.ends_with("pace/SKILL.md")
+            install.skills(),
+            Err(SkillsError::Frontmatter { path, .. }) if path.ends_with("pace/SKILL.md")
         ));
 
-        let (_folder, install) = installed(&[(
-            "pace/SKILL.md",
-            b"---\nmetadata:\n  always-on: yes please\n---\nP",
-        )]);
-        let refused = install.always_on().unwrap_err();
-        assert!(
-            matches!(&refused, ReadError::AlwaysOn { path, .. } if path.ends_with("pace/SKILL.md")),
-            "{refused:?}"
-        );
-        assert!(refused.to_string().contains("\"yes please\""), "{refused}");
+        for frontmatter in [
+            "metadata:\n  always-on: yes please",
+            "metadata:\n  always-on: 1",
+            "metadata:\n  always-on: [true]",
+            "metadata:\n  always-on:",
+            "metadata:\n  always-on: ~",
+            "always-on: true",
+        ] {
+            let file = format!("---\n{frontmatter}\n---\nP");
+            let (_folder, install) = installed(&[("pace/SKILL.md", file.as_bytes())]);
+            let refused = install.skills().unwrap_err();
+            assert!(
+                matches!(&refused, SkillsError::AlwaysOn { path } if path.ends_with("pace/SKILL.md")),
+                "{frontmatter:?}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_convention_a_tag_can_t_name_is_refused_for_a_review() {
+        let (folder, _install) = installed(&[("conventions/bad name/SKILL.md", b"B")]);
+
+        assert!(matches!(
+            folder.path().conventions_of(&TagName::parse("notes").unwrap()),
+            Err(ReadError::Name { path, .. }) if path.ends_with("bad name")
+        ));
     }
 
     #[test]
@@ -613,8 +769,8 @@ mod tests {
         drop(folder);
 
         assert!(matches!(
-            install.always_on(),
-            Err(ReadError::Uninstalled { .. })
+            install.skills(),
+            Err(SkillsError::Read(ReadError::Uninstalled { .. }))
         ));
     }
 }

@@ -178,6 +178,15 @@ impl Rig {
         fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
     }
 
+    /// The arguments Codex's stand-in last started its screen with.
+    pub(super) fn codex_arguments(&self) -> Vec<String> {
+        fs::read_to_string(self.path("codex-args"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(super) fn arguments(&self) -> Vec<String> {
         fs::read_to_string(self.path("args"))
             .unwrap()
@@ -196,7 +205,7 @@ impl Rig {
     }
 
     /// As [`Self::personal_notes`], for the plugin `identity`.
-    fn personal(&self, identity: &str, records: &[Value]) {
+    pub(super) fn personal(&self, identity: &str, records: &[Value]) {
         let layer = self.project.join(".git").join("tjentic");
         fs::create_dir_all(&layer).unwrap();
         fs::write(

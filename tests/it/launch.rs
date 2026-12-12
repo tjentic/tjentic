@@ -4,7 +4,9 @@
 
 use std::{
     fs::{self, File, TryLockError},
+    io::ErrorKind,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
@@ -250,6 +252,22 @@ fn a_task_or_next_action_that_is_blank_is_refused_before_anything_is_offered() {
     }
 }
 
+/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
 /// A runtime of an older build, which holds the store, and a store of a baseline this build
 /// replaces: the runtime was started from a copy of `tj` that an update has since replaced.
 fn an_older_build_holds_the_store(rig: &Rig) {
@@ -259,11 +277,8 @@ fn an_older_build_holds_the_store(rig: &Rig) {
     fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
     let mut ensure = Command::new(&program);
     scratch(&mut ensure, rig.root.path());
-    let started = ensure
-        .arg("ensure")
-        .env("HOME", rig.path("home"))
-        .output()
-        .unwrap();
+    ensure.arg("ensure").env("HOME", rig.path("home"));
+    let started = output_of_a_copy(&mut ensure);
     assert!(started.status.success(), "{}", stderr(&started));
     // The runtime listens before it opens the store, which it then holds shared for as long as
     // it runs.

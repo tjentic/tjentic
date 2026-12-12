@@ -76,7 +76,9 @@ fn main() {
         let method = text(&line, "method").unwrap_or_default();
         let result = match method {
             "initialize" => "{}".to_owned(),
-            "config/read" => r#"{"config":{}}"#.to_owned(),
+            // The settings a test gives Codex, or none.
+            "config/read" => fs::read_to_string(directory.join("config.json"))
+                .unwrap_or_else(|_| r#"{"config":{}}"#.to_owned()),
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
             "thread/search" => fs::read_to_string(directory.join("search.json"))
                 .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned()),

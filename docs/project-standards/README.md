@@ -67,7 +67,7 @@ Claude gives its skill list 1% of a model's context window by default. Past that
 
 A 200,000-token model has room for about 8,000 characters, and this repository's selection takes about 20,000.
 
-So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes. The share fits every selected skill's name and frontmatter, and 8,000 characters for Claude's own skills, in a 200,000-token window. A larger window keeps the room it doesn't use.
+So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes. The share fits every selected skill's name and frontmatter, and 8,000 characters for Claude's own skills, in a 200,000-token window. A larger window keeps the room it doesn't use, and a larger share your own or the project's Claude settings set is kept.
 
 ### Always-on skills
 
@@ -110,12 +110,12 @@ A repository can adopt a personal standards plugin by selecting it the same way.
 
 One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
 
-Each client lists such a plugin's skills, and the session also gets its always-on skills' text, which TJ reads from where that client installed it. Until it is installed, a session refuses to start and says how:
+Each client that loads such a plugin lists its skills, and the session also gets its always-on skills' text, which TJ reads from where that client installed it:
 
-| Client | Where TJ reads it | Install it with |
+| Client | Where TJ reads it | Until it is installed |
 | --- | --- | --- |
-| Claude | Its install at user scope, or at local or project scope anywhere in this repository | `claude plugin install <name>@<marketplace> --scope local`, from a marketplace Claude already knows |
-| Codex | `plugins/cache/<marketplace>/<name>/` in Codex's profile, its newest version | `codex plugin add <name>@<marketplace>`, from a marketplace Codex already knows |
+| Claude | Its install at user scope, or at local or project scope anywhere in this repository | A session refuses to start, and says to run `claude plugin install <name>@<marketplace> --scope local` |
+| Codex | The folder Codex loads under `plugins/cache/<marketplace>/<name>/` in its profile: `local`, or else the last by version, when Codex's settings turn the plugin on | A session gets none of its text, as Codex lists none of its skills; `codex plugin add <name>@<marketplace>` installs it |
 
 Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, and the start is refused.
 

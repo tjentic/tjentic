@@ -3,9 +3,9 @@
 //! where Codex keeps them, `plugins/cache/<marketplace>/<plugin>/<version>/` in its profile.
 
 use std::{
+    cmp::Ordering,
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use thiserror::Error;
@@ -23,8 +23,10 @@ pub struct ReadError {
     source: io::Error,
 }
 
-/// The folder Codex installed `plugin` in, in the profile at `home`: the one version Codex
-/// keeps, or the newest of several. `None` when Codex hasn't installed it.
+/// The folder Codex loads `plugin` from, in the profile at `home`, as Codex 0.172.0 chooses
+/// among the folders under `plugins/cache/<marketplace>/<plugin>/`: one named `local`, or else
+/// the name that sorts last, comparing runs of digits as numbers (`1.10.0` after `1.2.0`).
+/// `None` when Codex hasn't installed it.
 pub fn find(home: &Path, plugin: &Identity) -> Result<Option<PathBuf>, ReadError> {
     let folder = home
         .join("plugins")
@@ -40,31 +42,76 @@ pub fn find(home: &Path, plugin: &Identity) -> Result<Option<PathBuf>, ReadError
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(unread(source)),
     };
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(unread)?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let modified = fs::metadata(&path)
-            .and_then(|metadata| metadata.modified())
-            .map_err(unread)?;
-        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-            newest = Some((modified, path));
+        if entry.path().is_dir() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
-    Ok(newest.map(|(_, path)| path))
+    let chosen = names
+        .iter()
+        .find(|name| *name == LOCAL)
+        .or_else(|| names.iter().max_by(|one, other| by_version(one, other)));
+    Ok(chosen.map(|name| folder.join(name)))
+}
+
+/// The folder Codex loads ahead of every version.
+const LOCAL: &str = "local";
+
+/// `one` against `other` as Codex orders plugin folders: run by run, digits as numbers and
+/// anything else as text.
+fn by_version(one: &str, other: &str) -> Ordering {
+    let runs = |name: &str| {
+        let mut runs: Vec<(bool, String)> = Vec::new();
+        for character in name.chars() {
+            let digit = character.is_ascii_digit();
+            match runs.last_mut() {
+                Some((kind, run)) if *kind == digit => run.push(character),
+                _ => runs.push((digit, character.to_string())),
+            }
+        }
+        runs
+    };
+    let (one, other) = (runs(one), runs(other));
+    for ((one_digit, one_run), (other_digit, other_run)) in one.iter().zip(&other) {
+        let order = if *one_digit && *other_digit {
+            let (one_run, other_run) = (
+                one_run.trim_start_matches('0'),
+                other_run.trim_start_matches('0'),
+            );
+            one_run
+                .len()
+                .cmp(&other_run.len())
+                .then_with(|| one_run.cmp(other_run))
+        } else {
+            one_run.cmp(other_run)
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    one.len().cmp(&other.len())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
     use super::*;
 
     fn notes() -> Identity {
         Identity::parse("notes@journal").unwrap()
+    }
+
+    /// A profile whose Codex cached `notes` in `folders`.
+    fn cached(folders: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let plugin = home.path().join("plugins/cache/journal/notes");
+        for folder in folders {
+            fs::create_dir_all(plugin.join(folder)).unwrap();
+        }
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("stray"), "a file, not a version").unwrap();
+        (home, plugin)
     }
 
     #[test]
@@ -73,23 +120,24 @@ mod tests {
         assert_eq!(find(home.path(), &notes()).unwrap(), None);
     }
 
-    // Windows opens no folder as a file, to date it.
-    #[cfg(unix)]
     #[test]
-    fn of_several_versions_the_newest_is_the_install() {
-        let home = tempfile::tempdir().unwrap();
-        let plugin = home.path().join("plugins/cache/journal/notes");
-        fs::create_dir_all(plugin.join("1.0.0")).unwrap();
-        fs::create_dir_all(plugin.join("1.2.0")).unwrap();
-        File::create(plugin.join("stray")).unwrap();
-        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        File::open(plugin.join("1.0.0"))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        assert_eq!(
-            find(home.path(), &notes()).unwrap(),
-            Some(plugin.join("1.2.0"))
-        );
+    fn codex_s_choice_of_several_folders_is_the_install() {
+        // Each as checked against Codex 0.172.0 on 30 Nov 2026.
+        for (folders, chosen) in [
+            (&["aaa", "zzz"][..], "zzz"),
+            (&["1.10.0", "1.2.0"], "1.10.0"),
+            (
+                &["0000000009-ffffff", "0000000010-000000"],
+                "0000000010-000000",
+            ),
+            (&["10.0.0", "local", "zz-10"], "local"),
+        ] {
+            let (home, plugin) = cached(folders);
+            assert_eq!(
+                find(home.path(), &notes()).unwrap(),
+                Some(plugin.join(chosen)),
+                "{folders:?}"
+            );
+        }
     }
 }

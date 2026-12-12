@@ -229,25 +229,45 @@ fn trust_codex(rig: &Rig) {
     .unwrap();
 }
 
+/// Have the clone's personal layer select `notes@journal`, Codex's settings turn it on or off
+/// by `enabled`, and, when `installed`, Codex's cache hold it, with an always-on skill `pace`
+/// beside an ordinary `quiz`, in a version folder beside the `local` one Codex loads.
+fn codex_notes(rig: &Rig, enabled: bool, installed: bool) {
+    rig.personal("notes@journal", &[]);
+    fs::write(
+        rig.path("config.json"),
+        json!({"config": {"plugins": {"notes@journal": {"enabled": enabled}}}}).to_string(),
+    )
+    .unwrap();
+    if !installed {
+        return;
+    }
+    let cache = rig.path("codex/plugins/cache/journal/notes");
+    for (version, rule) in [("local", "notes' rule."), ("9.0.0", "an older rule.")] {
+        for (skill, text) in [
+            (
+                "conventions/pace",
+                format!("---\nname: pace\nmetadata:\n  always-on: true\n---\n{rule}\n"),
+            ),
+            (
+                "tasks/quiz",
+                "---\nname: quiz\n---\nnotes' quiz.\n".to_owned(),
+            ),
+        ] {
+            let folder = cache.join(version).join("skills").join(skill);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("SKILL.md"), text).unwrap();
+        }
+    }
+}
+
 #[test]
-fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_installed() {
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_loads() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     trust_codex(&rig);
-    rig.personal("notes@journal", &[]);
-    // Where `codex plugin add notes@journal` puts version 1.0.0.
-    let install = rig.path("codex/plugins/cache/journal/notes/1.0.0/skills");
-    for (skill, text) in [
-        (
-            "conventions/pace",
-            "---\nname: pace\nmetadata:\n  always-on: true\n---\nnotes' rule.\n",
-        ),
-        ("tasks/quiz", "---\nname: quiz\n---\nnotes' quiz.\n"),
-    ] {
-        fs::create_dir_all(install.join(skill)).unwrap();
-        fs::write(install.join(skill).join("SKILL.md"), text).unwrap();
-    }
+    codex_notes(&rig, true, true);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
@@ -257,25 +277,28 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_in
         arguments.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
         "{arguments}"
     );
+    assert!(!arguments.contains("an older rule"), "{arguments}");
     assert!(!arguments.contains("notes' quiz"), "{arguments}");
 }
 
 #[test]
-fn a_personal_plugin_codex_has_not_installed_stops_the_start() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    rig.with_codex();
-    trust_codex(&rig);
-    rig.personal("notes@journal", &[]);
+fn a_personal_plugin_codex_does_not_load_adds_nothing() {
+    for (enabled, installed) in [(true, false), (false, true)] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        rig.with_codex();
+        trust_codex(&rig);
+        codex_notes(&rig, enabled, installed);
 
-    let output = rig.codex_command(&rig.project).output().unwrap();
+        let output = rig.codex_command(&rig.project).output().unwrap();
 
-    assert!(!output.status.success());
-    let said = stderr(&output);
-    assert!(
-        said.contains("notes@journal") && said.contains("codex plugin add notes@journal"),
-        "{said}"
-    );
+        assert!(output.status.success(), "{}", stderr(&output));
+        let arguments = rig.codex_arguments().join("\n");
+        assert!(
+            !arguments.contains("notes"),
+            "{enabled} {installed}: {arguments}"
+        );
+    }
 }
 
 #[test]

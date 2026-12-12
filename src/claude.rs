@@ -152,7 +152,7 @@ impl Driver {
     /// settings or a project's settings enable, in the folder or above it up to its
     /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     /// It also sizes Claude's skill list to hold `listing` characters with every description,
-    /// as [`listing_fraction`] says.
+    /// as [`listing_fraction`] says, or keeps a larger share one of those settings files sets.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
@@ -175,17 +175,21 @@ impl Driver {
                 false,
             );
         }
+        let mut share = listing_fraction(listing);
         for file in files {
-            for identity in file.plugins()? {
-                if Marketplace::covers(&identity) {
-                    off.insert(identity, false);
+            let settings = file.read()?;
+            let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
+            for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
+                if Marketplace::covers(identity) {
+                    off.insert(identity.clone(), false);
                 }
             }
+            // `--settings` outranks the files, so a larger share one of them sets is kept.
+            if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
+                share = share.max(theirs.min(1.0));
+            }
         }
-        Ok(json!({
-            "enabledPlugins": off,
-            "skillListingBudgetFraction": listing_fraction(listing),
-        }))
+        Ok(json!({ "enabledPlugins": off, LISTING_SHARE: share }))
     }
 
     /// The selected always-on skills' text, with those of each personal plugin from another
@@ -342,6 +346,9 @@ impl Driver {
     }
 }
 
+/// Claude's setting for the share of a context window its skill list may take.
+const LISTING_SHARE: &str = "skillListingBudgetFraction";
+
 /// The fewest tokens a context window of Claude's models holds.
 const SMALLEST_WINDOW: u32 = 200_000;
 
@@ -367,9 +374,8 @@ fn listing_fraction(listing: usize) -> f64 {
 struct SettingsFile(PathBuf);
 
 impl SettingsFile {
-    /// The plugin identities, `plugin@marketplace`, it mentions under `enabledPlugins`, on or
-    /// off; none when there is no such file, or it isn't settings Claude would read.
-    fn plugins(&self) -> Result<Vec<String>, StartError> {
+    /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
+    fn read(&self) -> Result<Value, StartError> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
             Err(error)
@@ -378,7 +384,7 @@ impl SettingsFile {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok(Vec::new());
+                return Ok(Value::Null);
             }
             Err(source) => {
                 return Err(StartError::Settings {
@@ -388,12 +394,7 @@ impl SettingsFile {
             }
         };
         // Claude refuses settings it can't read, and so starts without what they enable.
-        let settings: Value =
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
-        Ok(settings
-            .get("enabledPlugins")
-            .and_then(Value::as_object)
-            .map_or_default(|plugins| plugins.keys().cloned().collect()))
+        Ok(serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null))
     }
 }
 
@@ -574,6 +575,32 @@ mod tests {
                 .environment
                 .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
         );
+    }
+
+    #[test]
+    fn a_larger_share_the_user_set_is_kept_and_a_smaller_one_is_raised() {
+        for (theirs, kept) in [(0.5, 0.5), (0.02, 0.025)] {
+            let rig = Rig::new("");
+            fs::create_dir_all(rig.path("profile")).unwrap();
+            fs::write(
+                rig.path("profile/settings.json"),
+                json!({ "skillListingBudgetFraction": theirs }).to_string(),
+            )
+            .unwrap();
+
+            let arguments = rig.screen(&rig.start(Conversation::New)).arguments;
+
+            let arguments: Vec<String> = arguments
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+            assert_eq!(
+                settings["skillListingBudgetFraction"],
+                json!(kept),
+                "{theirs}"
+            );
+        }
     }
 
     #[test]

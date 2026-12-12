@@ -454,7 +454,7 @@ A handoff on 5 December 2026 got no selected conventions and started outside the
 
 - **Case:** a Claude subagent of each task kind, `general-purpose`, `Explore` and `Plan`, and a Codex child thread list a selected skill and start with an always-on skill's text (`native::delivery::launch`).
 - **Case:** a session on a 200,000-token model lists every selected skill with its description, since TJ sizes Claude's skill list to the selection; at Claude's default of 1% it kept only the names of 85 of this repository's 97 skills (`native::delivery::launch`).
-- **Case:** a Codex session holds the always-on skills of a personal plugin Codex installed, and refuses to start until it is installed (`tests/it/launch.rs`).
+- **Case:** a Codex session holds the always-on skills of a personal plugin Codex loads, from the folder Codex loads it from, and none of one Codex hasn't installed or turned off (`tests/it/launch.rs`).
 - **Gap: a moved pin doesn't reach a running session.** TJ reads the marketplace only as a session starts, and nothing watches it yet ([core design](../../designs/core.md#34-live-updates-and-pins)). Claude's screen offers no reload TJ can call, which waits for [step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation). A running Codex thread would list a newer copy by itself, but TJ names each copy's marketplace by its generation, so the thread's settings don't enable a newer one. A reopened Codex thread keeps its first always-on text until its next compaction.
 
 ### Requirements and design before code

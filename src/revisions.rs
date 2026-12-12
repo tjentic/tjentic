@@ -77,7 +77,7 @@ pub enum ReadError {
 pub enum SkillsError {
     /// The tree, or a skill in it, can't be read.
     #[error(transparent)]
-    Read(#[from] ReadError),
+    Read(ReadError),
     /// A skill's frontmatter mentions `always-on` and is not YAML a mapping can be read from.
     #[error("cannot read the frontmatter of {}", .path.display())]
     Frontmatter {
@@ -87,8 +87,8 @@ pub enum SkillsError {
         #[source]
         source: Box<serde_saphyr::Error>,
     },
-    /// A skill's frontmatter sets `always-on` to something other than true or false, or
-    /// outside `metadata`.
+    /// A skill's frontmatter sets `always-on` to something other than true or false, or at its
+    /// top level instead of under `metadata`.
     #[error("{}: always-on takes true or false, under metadata", .path.display())]
     AlwaysOn {
         /// The skill's file.
@@ -145,7 +145,8 @@ struct Frontmatter {
     /// Whether it has a description, which Claude lists.
     description: Option<IgnoredAny>,
     metadata: Option<Metadata>,
-    /// An `always-on` outside `metadata`, which TJ refuses, since its author meant a mark.
+    /// An `always-on` at the top level instead of under `metadata`, which TJ refuses, since its
+    /// author meant a mark.
     #[serde(rename = "always-on", default, deserialize_with = "present")]
     misplaced: Option<IgnoredAny>,
 }
@@ -345,7 +346,8 @@ impl Tree {
 
     /// The skills, as [`PathExt::skills_of`] reads them.
     pub fn skills(&self) -> Result<Skills, SkillsError> {
-        self.folder()?
+        self.folder()
+            .map_err(SkillsError::Read)?
             .skills_of(&TagName::from(self.revision.plugin().clone()))
     }
 
@@ -418,11 +420,10 @@ impl Install {
     /// The skills, as [`PathExt::skills_of`] reads them.
     pub fn skills(&self) -> Result<Skills, SkillsError> {
         if !self.path.is_dir() {
-            return Err(ReadError::Uninstalled {
+            return Err(SkillsError::Read(ReadError::Uninstalled {
                 plugin: self.plugin.clone(),
                 path: self.path.clone(),
-            }
-            .into());
+            }));
         }
         self.path.skills_of(&self.plugin)
     }
@@ -530,10 +531,10 @@ impl Skills {
                 continue;
             }
             if std::str::from_utf8(&bytes).is_err() {
-                return Err(ReadError::NotUtf8 { path: file }.into());
+                return Err(SkillsError::Read(ReadError::NotUtf8 { path: file }));
             }
             let Some(name) = folder.file_name().and_then(OsStr::to_str) else {
-                return Err(ReadError::NotUtf8 { path: folder }.into());
+                return Err(SkillsError::Read(ReadError::NotUtf8 { path: folder }));
             };
             if let Some(first) = named.insert(name.to_owned(), folder.clone()) {
                 return Err(SkillsError::SameName {
@@ -544,9 +545,11 @@ impl Skills {
             }
             let convention =
                 Convention::new(plugin.clone(), name.to_owned(), skill.text().to_owned()).map_err(
-                    |source| ReadError::Name {
-                        path: folder.clone(),
-                        source,
+                    |source| {
+                        SkillsError::Read(ReadError::Name {
+                            path: folder.clone(),
+                            source,
+                        })
                     },
                 )?;
             skills.always_on.push(convention);

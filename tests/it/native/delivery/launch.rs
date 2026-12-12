@@ -357,6 +357,60 @@ fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_
     }
 }
 
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_codex_session_takes_a_personal_plugin_s_always_on_text_from_where_codex_loads_it() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = skills_github();
+    let project = notes_project(&profile);
+    // The clone's personal layer selects a plugin of another marketplace, which Codex keeps in
+    // its own cache and turns on, as `codex plugin add` leaves it.
+    let layer = project.join(".git").join("tjentic");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(layer.join("config.toml"), "plugins = [\"diary@journal\"]\n").unwrap();
+    let codex = profile.folder("codex");
+    let diary = codex.join("plugins/cache/journal/diary/1.0.0");
+    for (path, text) in [
+        (
+            ".codex-plugin/plugin.json",
+            r#"{"name": "diary", "version": "1.0.0"}"#,
+        ),
+        (
+            "skills/entry/SKILL.md",
+            "---\nname: entry\ndescription: diary's entry\nmetadata:\n  always-on: true\n---\nDIARY_RULE\n",
+        ),
+    ] {
+        let file = diary.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let config = codex.join("config.toml");
+    let settings = format!(
+        "{}[plugins.\"diary@journal\"]\nenabled = true\n",
+        fs::read_to_string(&config).unwrap()
+    );
+    fs::write(&config, settings).unwrap();
+
+    launch_codex(&profile, &github, &project);
+
+    let main = model.request_with(PROMPT).unwrap_or_else(|| {
+        panic!(
+            "Codex sent no request with the prompt: {:#?}",
+            model.requests()
+        )
+    });
+    assert!(
+        occurrences(&main, "diary's entry") >= 1,
+        "Codex doesn't list diary:entry: {main:#}"
+    );
+    assert_eq!(
+        occurrences(&main, "DIARY_RULE"),
+        1,
+        "the personal plugin's always-on text: {main:#}"
+    );
+}
+
 /// How many skills the 200,000-token case selects, each with a long description: more than
 /// Claude's default 1% of that window holds.
 const MANY: usize = 40;

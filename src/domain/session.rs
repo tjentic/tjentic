@@ -1058,7 +1058,7 @@ pub struct Start {
     /// skill list.
     pub always_on: Conventions,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
-    /// as [`crate::revisions::Skills`] counts them.
+    /// each skill's name and the most of its description Claude may list.
     pub listing: usize,
     /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
     /// neither pins nor loads: each client adds their always-on skills to TJ's instructions

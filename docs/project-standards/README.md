@@ -89,7 +89,7 @@ metadata:
 - **Each always-on text goes in a tag** naming the skill as both clients do: `<convention name="<plugin>:<name>">`.
 - **What the field takes.** `true` or `false`, written plain or as a string; leaving it out means false.
 - **What stops the start, naming the file:**
-  - Any other value, an empty one, or `always-on` outside `metadata`.
+  - Any other value, an empty one, or `always-on` at the frontmatter's top level instead of under `metadata`. One nested under another key, such as a misspelled `meta:`, isn't read and marks nothing.
   - Frontmatter that mentions `always-on` but isn't YAML.
   - An always-on skill that isn't UTF-8, or whose folder name holds a space, a quote, `<`, `>` or `:`.
   - Two always-on skills of one plugin in folders of one name.

@@ -474,7 +474,7 @@ mod tests {
     ) -> (Result<Prepared, PrepareError>, Vec<String>, Vec<Failure>) {
         let pins = Marketplaced(
             stale.map(str::to_owned),
-            ["design", "personal", "rust", "dev"].map(plugin).to_vec(),
+            ["example", "rust", "sample"].map(plugin).to_vec(),
         );
         let revisions = Runtime {
             asked: RefCell::new(Vec::new()),
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn a_plugin_the_marketplace_does_not_list_is_refused_and_recorded() {
         // The marketplace doesn't list `rust`, which the repository selects.
-        let pins = Marketplaced(None, ["dev"].map(plugin).to_vec());
+        let pins = Marketplaced(None, ["sample"].map(plugin).to_vec());
 
         let (outcome, reports) = refused(&pins);
 

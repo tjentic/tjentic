@@ -92,6 +92,17 @@ pub enum PatternError {
         #[source]
         source: glob::PatternError,
     },
+    /// The pattern starts at the repository root, which a path never does.
+    #[error(
+        "{pattern:?} starts with {prefix:?}, and a pattern matches paths from the repository \
+         root: write it without"
+    )]
+    Rooted {
+        /// The pattern.
+        pattern: String,
+        /// What it starts with.
+        prefix: &'static str,
+    },
     /// The pattern names a folder. A pattern matches a file's whole path, so it would match
     /// nothing.
     #[error(
@@ -118,6 +129,15 @@ impl PathPatterns {
         patterns
             .into_iter()
             .map(|pattern| {
+                if let Some(prefix) = ["/", "./"]
+                    .into_iter()
+                    .find(|prefix| pattern.starts_with(prefix))
+                {
+                    return Err(PatternError::Rooted {
+                        pattern: pattern.to_owned(),
+                        prefix,
+                    });
+                }
                 if pattern.ends_with('/') {
                     return Err(PatternError::Folder {
                         pattern: pattern.to_owned(),
@@ -279,6 +299,20 @@ mod tests {
             "\"designs/\" names a folder, and a pattern matches only whole file paths: write \
              \"designs/**\" to match every file under it"
         );
+    }
+
+    #[test]
+    fn a_pattern_that_starts_at_the_root_is_refused_since_no_path_does() {
+        for pattern in ["/designs/**", "./src/**"] {
+            let error = PathPatterns::parse([pattern]).unwrap_err();
+
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("{pattern:?} starts with")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

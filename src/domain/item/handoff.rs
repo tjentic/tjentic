@@ -19,9 +19,11 @@ pub fn hint() -> String {
         "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
          --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM \
          --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work \
-         is in at most 6 words and 32 characters, and is more than a number. LANE is the \
+         is in at most {} words and {} characters, and is more than a number. LANE is the \
          capability the work needs, from L1, the most capable, to L6; TJ sets the model and \
          effort. The lanes: {}.",
+        TabTitle::WORDS,
+        TabTitle::CHARACTERS,
         Lane::purposes()
     )
 }

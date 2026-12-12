@@ -1,6 +1,6 @@
 //! A loopback model: an HTTP server speaking Claude's Messages and Codex's Responses streams,
 //! which records every request a client sends and answers each with the turn a case scripted: a
-//! call to one of TJ's tools, or text.
+//! call to one of TJ's tools or of the client's own, or text.
 
 use std::{
     fmt::Write as _,
@@ -27,33 +27,33 @@ struct State {
     call: Option<Call>,
 }
 
-/// A call to one of TJ's tools that the next turn asks the client to make, once.
+/// A call that the next turn asks the client to make, once.
 #[derive(Clone)]
 struct Call {
     id: String,
-    /// The tool's name, which each client prefixes with the `tj` server's.
-    name: String,
+    /// The tool's name in Claude's Messages.
+    claude: String,
+    /// The tool's name in Codex's Responses, and the namespace Codex gives it, if any.
+    codex: (String, Option<String>),
     arguments: Value,
     sent: bool,
 }
 
 impl Call {
-    /// The call as a Responses `function_call` item, in the namespace Codex gives the `tj`
-    /// server's tools.
+    /// The call as a Responses `function_call` item, in its namespace if it has one.
     fn codex(&self, id: &str) -> Value {
-        json!({
+        let (name, namespace) = &self.codex;
+        let mut item = json!({
             "type": "function_call",
             "id": id,
             "call_id": self.id,
-            "namespace": "mcp__tj",
-            "name": self.name,
+            "name": name,
             "arguments": self.arguments.to_string(),
-        })
-    }
-
-    /// The tool's name as Claude's Messages give it.
-    fn claude(&self) -> String {
-        format!("mcp__tj__{}", self.name)
+        });
+        if let Some(namespace) = namespace {
+            item["namespace"] = json!(namespace);
+        }
+        item
     }
 }
 
@@ -103,10 +103,35 @@ impl Model {
     /// Makes the next turn call TJ's tool `name` once with `arguments`, then end. Returns the
     /// call's ID, which the client's result names.
     pub(super) fn call_tj(&self, name: &str, arguments: Value) -> String {
+        self.script(
+            format!("mcp__tj__{name}"),
+            (name.to_owned(), Some("mcp__tj".to_owned())),
+            arguments,
+        )
+    }
+
+    /// Makes the next turn call Claude's own tool `name` once with `arguments`, as
+    /// [`Self::call_tj`] does for TJ's.
+    pub(super) fn call_claude(&self, name: &str, arguments: Value) -> String {
+        self.script(name.to_owned(), (String::new(), None), arguments)
+    }
+
+    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace`, once
+    /// with `arguments`, as [`Self::call_tj`] does for TJ's.
+    pub(super) fn call_codex(&self, namespace: &str, name: &str, arguments: Value) -> String {
+        self.script(
+            String::new(),
+            (name.to_owned(), Some(namespace.to_owned())),
+            arguments,
+        )
+    }
+
+    fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
         let call = format!("call_{}", serial());
         self.state().call = Some(Call {
             id: call.clone(),
-            name: name.to_owned(),
+            claude,
+            codex,
             arguments,
             sent: false,
         });
@@ -212,7 +237,7 @@ fn events(events: &[Value]) -> String {
 fn message(reply: &Reply) -> Value {
     let (content, stop) = match reply {
         Reply::Call(call) => (
-            json!([{"type": "tool_use", "id": call.id, "name": call.claude(), "input": call.arguments}]),
+            json!([{"type": "tool_use", "id": call.id, "name": call.claude, "input": call.arguments}]),
             "tool_use",
         ),
         Reply::Done => (json!([{"type": "text", "text": "Done."}]), "end_turn"),
@@ -232,7 +257,7 @@ fn message(reply: &Reply) -> Value {
 fn messages(reply: &Reply) -> Vec<Value> {
     let (block, delta, stop) = match reply {
         Reply::Call(call) => (
-            json!({"type": "tool_use", "id": call.id, "name": call.claude(), "input": {}}),
+            json!({"type": "tool_use", "id": call.id, "name": call.claude, "input": {}}),
             json!({"type": "input_json_delta", "partial_json": call.arguments.to_string()}),
             "tool_use",
         ),

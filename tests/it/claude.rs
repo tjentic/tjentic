@@ -29,7 +29,8 @@ pub(super) const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
 /// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
-/// and TJ's instructions to `instructions`, all in the folder named by its own location's
+/// TJ's instructions to `instructions` and its subagents' to `subagents`, all in the folder named
+/// by its own location's
 /// parent. A new conversation it records in Claude's history, as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
@@ -44,9 +45,11 @@ session=
 for argument in "$@"; do
     printf '%s\n' "$argument" >> "$out/args"
     if [ "$next" = instructions ]; then cp "$argument" "$out/instructions"; fi
+    if [ "$next" = subagents ]; then cp "$argument" "$out/subagents"; fi
     if [ "$next" = session ]; then session="$argument"; fi
     next=
     if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+    if [ "$argument" = --append-subagent-system-prompt-file ]; then next=subagents; fi
     if [ "$argument" = --session-id ]; then next=session; fi
 done
 if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
@@ -62,7 +65,8 @@ exit 7
 "#;
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
-/// `design`, `personal` and `rust`, and a project that selects only `rust`.
+/// `design`, `personal` and `rust`, each with an always-on skill and an ordinary one, and a
+/// project that selects only `rust`.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -90,10 +94,18 @@ impl Rig {
             github.publish(
                 plugin,
                 pin,
-                &[(
-                    "skills/conventions/rules/SKILL.md",
-                    &format!("---\nname: rules\n---\n{plugin}'s rule at {pin}.\n"),
-                )],
+                &[
+                    (
+                        "skills/conventions/rules/SKILL.md",
+                        &format!(
+                            "---\nname: rules\nmetadata:\n  always-on: true\n---\n{plugin}'s rule at {pin}.\n"
+                        ),
+                    ),
+                    (
+                        "skills/tasks/guide/SKILL.md",
+                        &format!("---\nname: guide\n---\n{plugin}'s guide at {pin}.\n"),
+                    ),
+                ],
                 &[],
             );
         }
@@ -177,7 +189,8 @@ impl Rig {
 
 impl Rig {
     /// Have the clone's personal layer select `notes@journal`, and Claude's record hold the
-    /// installs `records` of it, written beside a tree whose one convention is `pace`.
+    /// installs `records` of it, written beside a tree whose one always-on skill is `pace`, beside
+    /// an ordinary skill `quiz`.
     fn personal_notes(&self, records: &[Value]) {
         self.personal("notes@journal", records);
     }
@@ -194,7 +207,14 @@ impl Rig {
         let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         // As a checkout on Windows may hold it.
-        fs::write(&skill, "---\r\nname: pace\r\n---\r\nnotes' rule.\r\n").unwrap();
+        fs::write(
+            &skill,
+            "---\r\nname: pace\r\nmetadata:\r\n  always-on: true\r\n---\r\nnotes' rule.\r\n",
+        )
+        .unwrap();
+        let quiz = self.path("installs/notes/skills/tasks/quiz/SKILL.md");
+        fs::create_dir_all(quiz.parent().unwrap()).unwrap();
+        fs::write(&quiz, "---\nname: quiz\n---\nnotes' quiz.\n").unwrap();
         let record = self.path("claude/plugins/installed_plugins.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
         let installs = serde_json::json!({"version": 2, "plugins": {identity: records}});
@@ -289,9 +309,16 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         1,
         "{instructions}"
     );
+    // Only an always-on skill's text: the client lists the others by name.
+    assert!(!instructions.contains("rust's guide"), "{instructions}");
     assert!(!instructions.contains("design's rule"), "{instructions}");
     assert!(!instructions.contains("personal's rule"), "{instructions}");
     assert!(instructions.contains("tj handoff"));
+    // A subagent gets the always-on skills and nothing else.
+    assert_eq!(
+        fs::read_to_string(rig.path("subagents")).unwrap(),
+        format!("<convention name=\"rust:rules\">\nrust's rule at {RUST}.\n</convention>\n")
+    );
     // The lane sentence, whole, as the hint and `Lane::purposes` compose it.
     assert!(
         instructions.contains(
@@ -809,7 +836,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it()
 }
 
 #[test]
-fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_installed() {
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_claude_installed() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let worktree = rig.path("linked");
@@ -844,6 +871,7 @@ fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_instal
         instructions.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
         "{instructions}"
     );
+    assert!(!instructions.contains("notes' quiz"), "{instructions}");
     assert!(instructions.contains(&format!("rust's rule at {RUST}.")));
     // TJ neither pins it nor turns Claude's own copy off.
     let arguments = rig.arguments();
@@ -880,7 +908,7 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
 }
 
 #[test]
-fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_conventions() {
+fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     // An underscore and a capital, which tjentic's names don't allow.

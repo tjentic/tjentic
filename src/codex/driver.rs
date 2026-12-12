@@ -282,7 +282,7 @@ impl Port for Driver {
 
     /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
     /// TJ's tools, and the user's developer instructions joined with the launch's label and the
-    /// conventions, read from an app-server loading the same plugins. A resume is refused while
+    /// always-on skills, read from an app-server loading the same plugins. A resume is refused while
     /// another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
         let screen = self.screen(start);
@@ -342,7 +342,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
-            &start.conventions,
+            &start.always_on,
         );
         let screen = Settings {
             tj: self.tj.clone(),

@@ -31,7 +31,7 @@ use crate::{
 use installs::Installs;
 use monitor::Monitor;
 
-/// TJ's own instructions, ahead of the conventions: how to hand work to a new tab.
+/// TJ's own instructions, ahead of the always-on skills: how to hand work to a new tab.
 const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
 --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
 --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
@@ -93,8 +93,8 @@ pub enum StartError {
         /// The plugin.
         plugin: Identity,
     },
-    /// A personal plugin's name can't name its conventions in their tags.
-    #[error("{plugin} has no plugin name TJ can name its conventions by")]
+    /// A personal plugin's name can't name its skills in their tags.
+    #[error("{plugin} has no plugin name TJ can name its skills by")]
     PluginName {
         /// The plugin.
         plugin: Identity,
@@ -102,21 +102,21 @@ pub enum StartError {
         #[source]
         source: ConventionNameError,
     },
-    /// A personal plugin's conventions couldn't be read from Claude's install.
-    #[error("cannot read the conventions of {plugin} where Claude installed it")]
-    Conventions {
+    /// A personal plugin's always-on skills couldn't be read from Claude's install.
+    #[error("cannot read the skills of {plugin} where Claude installed it")]
+    AlwaysOn {
         /// The plugin.
         plugin: Identity,
         /// Why, boxed because a Windows path makes it large.
         #[source]
         source: Box<revisions::ReadError>,
     },
-    /// A personal plugin has a convention a selected plugin of the same name has.
+    /// A personal plugin has an always-on skill a selected plugin of the same name has.
     #[error(transparent)]
     Twice(#[from] TwiceError),
 }
 
-/// Starts Claude Code's own screen with TJ's plugins at their pins, conventions and tools.
+/// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Driver {
     /// Claude Code's program.
@@ -183,10 +183,11 @@ impl Driver {
         Ok(json!({ "enabledPlugins": off }))
     }
 
-    /// TJ's instructions for the session: its own, then the selected conventions, with those of
-    /// each personal plugin from another marketplace read from Claude's own install of it.
-    fn instructions(&self, start: &Start) -> Result<String, StartError> {
-        let mut conventions = start.conventions.clone();
+    /// The selected always-on skills, with those of each personal plugin from another
+    /// marketplace read from Claude's own install of it. Every other skill reaches the session,
+    /// and its subagents, in Claude's skill list.
+    fn always_on(&self, start: &Start) -> Result<String, StartError> {
+        let mut always_on = start.always_on.clone();
         if !start.personal.is_empty() {
             let installs = Installs::read(&self.profile)?;
             for plugin in &start.personal {
@@ -200,22 +201,16 @@ impl Driver {
                         plugin: plugin.clone(),
                         source,
                     })?;
-                let found = Install::new(name, path).conventions().map_err(|source| {
-                    StartError::Conventions {
+                let found = Install::new(name, path).always_on().map_err(|source| {
+                    StartError::AlwaysOn {
                         plugin: plugin.clone(),
                         source: Box::new(source),
                     }
                 })?;
-                conventions.add(found)?;
+                always_on.add(found)?;
             }
         }
-        let conventions = conventions.to_string();
-        let hint = format!("{HANDOFF_HINT} {}.", Lane::purposes());
-        Ok(if conventions.is_empty() {
-            format!("{hint}\n")
-        } else {
-            format!("{hint}\n\n{conventions}")
-        })
+        Ok(always_on.to_string())
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
@@ -270,7 +265,7 @@ impl Driver {
             flag.into(),
             conversation.native_id().to_string().into(),
             // Rebuild the system prompt on every launch, so a resume gets this launch's
-            // conventions.
+            // always-on skills.
             "--system-prompt-snapshot".into(),
             "off".into(),
         ];
@@ -283,15 +278,30 @@ impl Driver {
             // The tab keeps the title TJ gave it.
             environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
         }
-        let instructions = start.scratch.join("instructions.md");
-        fs::write(&instructions, self.instructions(start)?).map_err(|source| {
-            StartError::Instructions {
-                path: instructions.clone(),
+        // The session's instructions are TJ's own, then the always-on skills; a subagent's are
+        // the always-on skills alone. Each goes in a file of the launch's, as an argument.
+        let write = |name: &str, text: &str| {
+            let file = start.scratch.join(name);
+            fs::write(&file, text).map_err(|source| StartError::Instructions {
+                path: file.clone(),
                 source,
-            }
-        })?;
+            })?;
+            Ok::<_, StartError>(file.into_os_string())
+        };
+        let always_on = self.always_on(start)?;
+        let hint = format!("{HANDOFF_HINT} {}.\n", Lane::purposes());
+        let instructions = if always_on.is_empty() {
+            hint
+        } else {
+            format!("{hint}\n{always_on}")
+        };
         arguments.push("--append-system-prompt-file".into());
-        arguments.push(instructions.into_os_string());
+        arguments.push(write("instructions.md", &instructions)?);
+        if !always_on.is_empty() {
+            // Hidden from `claude --help` in 2.1.332, which the native cases check.
+            arguments.push("--append-subagent-system-prompt-file".into());
+            arguments.push(write("subagents.md", &always_on)?);
+        }
         for plugin in &start.plugins {
             arguments.push("--plugin-dir".into());
             arguments.push(plugin.folder().into());
@@ -410,7 +420,7 @@ mod tests {
                     self.path("revisions/rust/0000000003-aaaaaaa"),
                     None,
                 )],
-                conventions: Conventions::new([]),
+                always_on: Conventions::new([]),
                 personal: Vec::new(),
                 setting: None,
                 title: None,

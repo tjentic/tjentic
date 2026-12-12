@@ -1,5 +1,6 @@
 //! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder or wherever a
-//! client installed it, and the conventions and task skills read from it.
+//! client installed it, and the skills read from it: its conventions and task skills, which a
+//! review applies, and its always-on skills, whose text every session starts with.
 
 /// The copies of pinned revisions the runtime writes, and what each holds.
 pub mod copies;
@@ -10,7 +11,9 @@ use std::{
 };
 
 use easy_ext::ext;
+use serde::Deserialize;
 use thiserror::Error;
+use walkdir::WalkDir;
 
 use crate::domain::{
     plugin::Revision,
@@ -41,13 +44,13 @@ pub enum ReadError {
         #[source]
         source: io::Error,
     },
-    /// A convention's file, or its folder's name, is not UTF-8.
+    /// A skill's file, or its folder's name, is not UTF-8.
     #[error("{} is not UTF-8", .path.display())]
     NotUtf8 {
         /// The file or folder.
         path: PathBuf,
     },
-    /// A convention's folder has a name its tag can't hold.
+    /// A skill's folder has a name its tag can't hold.
     #[error("cannot name a convention after {}", .path.display())]
     Name {
         /// The folder.
@@ -55,6 +58,26 @@ pub enum ReadError {
         /// Why.
         #[source]
         source: ConventionNameError,
+    },
+    /// A skill's frontmatter is not YAML a mapping can be read from.
+    #[error("cannot read the frontmatter of {}", .path.display())]
+    Frontmatter {
+        /// The skill's file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: Box<serde_saphyr::Error>,
+    },
+    /// A skill's `metadata.always-on` is neither true nor false.
+    #[error(
+        "{}: metadata.always-on is {value}, and it takes true or false",
+        .path.display()
+    )]
+    AlwaysOn {
+        /// The skill's file.
+        path: PathBuf,
+        /// The value it holds.
+        value: String,
     },
     /// A client's install of a plugin is gone from where the client recorded it.
     #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
@@ -77,24 +100,81 @@ impl io::Error {
     }
 }
 
-/// A convention's `SKILL.md`: frontmatter for the clients, then the text a session sees.
+/// A skill's `SKILL.md`: frontmatter for the clients, then the text a session sees.
 struct Skill(String);
 
+/// A skill's frontmatter, as far as TJ reads it.
+#[derive(Deserialize)]
+struct Frontmatter {
+    metadata: Option<Metadata>,
+}
+
+/// The key, under a skill's `metadata`, that makes every session start with its text.
+const ALWAYS_ON: &str = "always-on";
+
+/// The frontmatter's `metadata` map, which both clients leave to its authors.
+#[derive(Deserialize)]
+struct Metadata {
+    #[serde(rename = "always-on")]
+    always_on: Option<Flag>,
+}
+
+/// A yes or no as YAML may write it: a boolean, or the string the Agent Skills specification
+/// keeps metadata values as.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Flag {
+    Boolean(bool),
+    Text(String),
+}
+
 impl Skill {
-    /// The text after the frontmatter, which neither client shows the model. Frontmatter opens
-    /// with a first line of `---` and closes at the next such line; a file without a closing
-    /// line has none.
-    fn text(&self) -> &str {
+    /// The frontmatter and the text after it, which neither client shows the model. Frontmatter
+    /// opens with a first line of `---` and closes at the next such line; a file without a
+    /// closing line has none.
+    fn parts(&self) -> (Option<&str>, &str) {
         if let Some(rest) = self.0.strip_prefix("---\n") {
             let mut end = 0;
             for line in rest.split_inclusive('\n') {
-                end += line.len();
                 if line.strip_suffix('\n').unwrap_or(line) == "---" {
-                    return &rest[end..];
+                    return (Some(&rest[..end]), &rest[end + line.len()..]);
                 }
+                end += line.len();
             }
         }
-        &self.0
+        (None, &self.0)
+    }
+
+    /// The text after the frontmatter.
+    fn text(&self) -> &str {
+        self.parts().1
+    }
+
+    /// Whether its frontmatter sets `metadata.always-on` to true. `file` names it in an error.
+    /// Frontmatter that isn't YAML, as a description with an unquoted `: ` makes, which the
+    /// clients read anyway, is refused only when it mentions `always-on`: otherwise it can't
+    /// mark the skill.
+    fn always_on(&self, file: &Path) -> Result<bool, ReadError> {
+        let Some(frontmatter) = self.parts().0.filter(|yaml| yaml.contains(ALWAYS_ON)) else {
+            return Ok(false);
+        };
+        let read: Frontmatter =
+            serde_saphyr::from_str(frontmatter).map_err(|source| ReadError::Frontmatter {
+                path: file.to_owned(),
+                source: Box::new(source),
+            })?;
+        match read.metadata.and_then(|metadata| metadata.always_on) {
+            None | Some(Flag::Boolean(false)) => Ok(false),
+            Some(Flag::Boolean(true)) => Ok(true),
+            Some(Flag::Text(text)) => match text.as_str() {
+                "true" => Ok(true),
+                "false" => Ok(false),
+                _ => Err(ReadError::AlwaysOn {
+                    path: file.to_owned(),
+                    value: format!("{text:?}"),
+                }),
+            },
+        }
     }
 }
 
@@ -183,6 +263,12 @@ impl Tree {
             .conventions_of(&TagName::from(self.revision.plugin().clone()))
     }
 
+    /// The always-on skills, as [`PathExt::always_on_of`] reads them.
+    pub fn always_on(&self) -> Result<Vec<Convention>, ReadError> {
+        self.folder()?
+            .always_on_of(&TagName::from(self.revision.plugin().clone()))
+    }
+
     /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
     /// one group, such as `skills/tasks/review/`.
     pub fn task(&self, name: &str) -> Result<String, TaskError> {
@@ -249,15 +335,15 @@ impl Install {
         }
     }
 
-    /// The conventions, as [`PathExt::conventions_of`] reads them.
-    pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
+    /// The always-on skills, as [`PathExt::always_on_of`] reads them.
+    pub fn always_on(&self) -> Result<Vec<Convention>, ReadError> {
         if !self.path.is_dir() {
             return Err(ReadError::Uninstalled {
                 plugin: self.plugin.clone(),
                 path: self.path.clone(),
             });
         }
-        self.path.conventions_of(&self.plugin)
+        self.path.always_on_of(&self.plugin)
     }
 }
 
@@ -300,6 +386,50 @@ impl Path {
             conventions.push(convention);
         }
         Ok(conventions)
+    }
+
+    /// The skills of `plugin`'s tree here whose frontmatter sets `metadata.always-on`, each
+    /// named by its folder, in no order. A skill is a folder under `skills/`, at any depth, that
+    /// holds a `SKILL.md`; the folders inside a skill are its own files, not skills. A tree
+    /// without `skills/` has none.
+    fn always_on_of(&self, plugin: &TagName) -> Result<Vec<Convention>, ReadError> {
+        let root = self.join("skills");
+        if !root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        let mut walk = WalkDir::new(&root).min_depth(1).into_iter();
+        while let Some(entry) = walk.next() {
+            let entry = entry.map_err(|error| ReadError::Read {
+                path: error.path().unwrap_or(&root).to_owned(),
+                source: error.into(),
+            })?;
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let file = entry.path().join("SKILL.md");
+            let Some(skill) = Skill::read(&file)? else {
+                continue;
+            };
+            walk.skip_current_dir();
+            if !skill.always_on(&file)? {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .to_str()
+                .ok_or_else(|| ReadError::NotUtf8 {
+                    path: entry.path().to_owned(),
+                })?
+                .to_owned();
+            let convention = Convention::new(plugin.clone(), name, skill.text().to_owned())
+                .map_err(|source| ReadError::Name {
+                    path: entry.path().to_owned(),
+                    source,
+                })?;
+            found.push(convention);
+        }
+        Ok(found)
     }
 }
 
@@ -384,52 +514,97 @@ mod tests {
         .unwrap()
     }
 
+    /// A skill file that `metadata.always-on` marks, with `text` after its frontmatter.
+    const ON: &[u8] = b"---\nname: pace\nmetadata:\n  always-on: true\n---\nP";
+
     #[test]
-    fn an_install_s_conventions_are_its_convention_skills_without_frontmatter() {
+    fn an_install_s_always_on_skills_are_those_its_frontmatter_marks_at_any_depth() {
         let (_folder, install) = installed(&[
-            ("conventions/pace/SKILL.md", b"---\nname: pace\n---\nP"),
-            ("conventions/pace/reference.md", b"not a convention"),
-            ("conventions/empty/notes.md", b"no SKILL.md"),
+            ("pace/SKILL.md", ON),
+            (
+                "conventions/voice/SKILL.md",
+                b"---\nmetadata:\n  always-on: \"true\"\n---\nV",
+            ),
+            ("conventions/naming/SKILL.md", b"---\nname: naming\n---\nN"),
+            (
+                "tasks/quiz/SKILL.md",
+                b"---\nmetadata:\n  always-on: false\n---\nQ",
+            ),
+            ("tasks/review/SKILL.md", b"No frontmatter.\n"),
+            // Not YAML, which the clients read anyway, and it marks nothing.
+            (
+                "tasks/colon/SKILL.md",
+                b"---\ndescription: Use when: pacing\n---\nC",
+            ),
+            // A skill's own files hold no skill.
+            ("pace/examples/inner/SKILL.md", ON),
             ("conventions/README.md", b"a file, not a folder"),
-            ("tasks/review/SKILL.md", b"a task"),
         ]);
 
-        assert_eq!(install.conventions().unwrap(), [convention("pace", "P")]);
+        let mut found = install.always_on().unwrap();
+        found.sort_by_key(|convention| format!("{convention:?}"));
+
+        assert_eq!(found, [convention("pace", "P"), convention("voice", "V")]);
     }
 
     #[test]
-    fn a_crlf_checkout_of_a_convention_reads_as_published() {
+    fn a_crlf_checkout_of_a_skill_reads_as_published() {
         let (_folder, install) = installed(&[(
-            "conventions/pace/SKILL.md",
-            b"---\r\nname: pace\r\n---\r\nOne\r\nTwo\r\n",
+            "pace/SKILL.md",
+            b"---\r\nmetadata:\r\n  always-on: true\r\n---\r\nOne\r\nTwo\r\n",
         )]);
 
         assert_eq!(
-            install.conventions().unwrap(),
+            install.always_on().unwrap(),
             [convention("pace", "One\nTwo\n")]
         );
     }
 
     #[test]
-    fn an_install_without_conventions_has_none() {
-        let (_folder, install) = installed(&[("tasks/quiz/SKILL.md", b"Q")]);
+    fn an_install_without_skills_has_none_always_on() {
+        let (folder, install) = installed(&[]);
+        fs::write(folder.path().join("README.md"), "no skills").unwrap();
 
-        assert_eq!(install.conventions().unwrap(), []);
+        assert_eq!(install.always_on().unwrap(), []);
     }
 
     #[test]
-    fn a_convention_that_is_not_utf8_or_can_t_be_named_is_refused() {
-        let (_folder, install) = installed(&[("conventions/pace/SKILL.md", b"\xff")]);
+    fn a_skill_that_can_t_be_read_or_named_is_refused() {
+        let (_folder, install) = installed(&[("pace/SKILL.md", b"\xff")]);
         assert!(matches!(
-            install.conventions(),
+            install.always_on(),
             Err(ReadError::NotUtf8 { path }) if path.ends_with("pace/SKILL.md")
         ));
 
-        let (_folder, install) = installed(&[("conventions/bad name/SKILL.md", b"text")]);
+        let (_folder, install) = installed(&[("bad name/SKILL.md", ON)]);
         assert!(matches!(
-            install.conventions(),
+            install.always_on(),
             Err(ReadError::Name { path, .. }) if path.ends_with("bad name")
         ));
+    }
+
+    #[test]
+    fn unreadable_frontmatter_that_mentions_always_on_or_an_always_on_that_isn_t_a_yes_or_no_is_refused()
+     {
+        let (_folder, install) = installed(&[(
+            "pace/SKILL.md",
+            b"---\nname: [pace\nmetadata:\n  always-on: true\n---\nP",
+        )]);
+        assert!(matches!(
+            install.always_on(),
+            Err(ReadError::Frontmatter { path, .. }) if path.ends_with("pace/SKILL.md")
+        ));
+
+        let (_folder, install) = installed(&[(
+            "pace/SKILL.md",
+            b"---\nmetadata:\n  always-on: yes please\n---\nP",
+        )]);
+        let refused = install.always_on().unwrap_err();
+        assert!(
+            matches!(&refused, ReadError::AlwaysOn { path, .. } if path.ends_with("pace/SKILL.md")),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("\"yes please\""), "{refused}");
     }
 
     #[test]
@@ -438,7 +613,7 @@ mod tests {
         drop(folder);
 
         assert!(matches!(
-            install.conventions(),
+            install.always_on(),
             Err(ReadError::Uninstalled { .. })
         ));
     }

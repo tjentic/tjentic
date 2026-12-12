@@ -11,11 +11,11 @@ use crate::domain::{session::Launch, standards::Conventions};
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, then the selected conventions, each part apart by a blank line.
-pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, conventions: &Conventions) -> String {
+/// then the launch's label, then the selected always-on skills, each part apart by a blank line.
+pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Conventions) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
-    let conventions = conventions.to_string();
-    [own.unwrap_or_default(), &label, conventions.trim_end()]
+    let always_on = always_on.to_string();
+    [own.unwrap_or_default(), &label, always_on.trim_end()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -27,7 +27,7 @@ pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, conventions: &Conve
 pub enum TooLongError {
     /// One argument is longer than Linux takes.
     #[error(
-        "an argument to Codex is {length} bytes, and the system takes at most {limit}: select fewer conventions"
+        "an argument to Codex is {length} bytes, and the system takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
     )]
     Argument {
         /// Its length.
@@ -37,7 +37,7 @@ pub enum TooLongError {
     },
     /// The whole command line is longer than Windows takes.
     #[error(
-        "Codex's command line is {length} characters, and Windows takes at most {limit}: select fewer conventions"
+        "Codex's command line is {length} characters, and Windows takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
     )]
     Line {
         /// Its length.
@@ -98,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_then_the_conventions() {
+    fn the_user_s_own_text_comes_first_then_the_label_then_the_always_on_skills() {
         let conventions = Conventions::new([Convention::new(
             Name::parse("rust").unwrap(),
             "naming".to_owned(),

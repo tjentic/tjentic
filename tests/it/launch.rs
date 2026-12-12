@@ -148,8 +148,11 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    // One convention longer than Linux's limit on one argument.
-    let long = format!("---\nname: rules\n---\n{}\n", "x".repeat(200_000));
+    // One always-on skill longer than Linux's limit on one argument.
+    let long = format!(
+        "---\nname: rules\nmetadata:\n  always-on: true\n---\n{}\n",
+        "x".repeat(200_000)
+    );
     rig.github.publish(
         "rust",
         RUST,
@@ -172,10 +175,13 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
 
     assert!(!output.status.success());
     let said = stderr(&output);
-    assert!(said.contains("select fewer conventions"), "{said}");
+    assert!(said.contains("mark fewer skills always-on"), "{said}");
     let reported = String::from_utf8(tj(&rig, &["report"]).stdout).unwrap();
     assert!(reported.contains("command   tj codex"), "{reported}");
-    assert!(reported.contains("select fewer conventions"), "{reported}");
+    assert!(
+        reported.contains("mark fewer skills always-on"),
+        "{reported}"
+    );
 }
 
 #[test]

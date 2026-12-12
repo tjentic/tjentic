@@ -1,7 +1,8 @@
-//! `tj claude` through its launcher and Driver, with the real Claude Code in print mode: the
-//! design's tests case 1 and case 5, and core step 8's standards discovery. A wrapper first on
-//! `PATH` runs the pinned client with TJ's arguments plus print mode's, so everything else is
-//! what an interactive launch passes. Plugins come from a local GitHub at their pins.
+//! `tj claude` and `tj codex` through their launchers and Drivers, with the real clients in print
+//! mode: the design's tests case 1 and case 5, core step 8's standards discovery, and the skills
+//! a subagent or child thread sees. A wrapper first on `PATH` runs the pinned client with TJ's
+//! arguments plus print mode's, so everything else is what an interactive launch passes. Plugins
+//! come from a local GitHub at their pins.
 
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
@@ -52,7 +53,7 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
 }
 
 /// A local GitHub whose marketplace pins `design`, `personal` and `rust`, each with one
-/// convention naming its pin. A project here selects only `rust`.
+/// always-on skill naming its pin. A project here selects only `rust`.
 fn github() -> GitHub {
     let github = GitHub::start();
     let pins = [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)];
@@ -68,7 +69,7 @@ fn github() -> GitHub {
                 ),
                 (
                     "skills/conventions/rules/SKILL.md",
-                    &format!("---\nname: rules\ndescription: {plugin}'s rules\n---\n{plugin}'s rule at {pin}.\n"),
+                    &format!("---\nname: rules\ndescription: {plugin}'s rules\nmetadata:\n  always-on: true\n---\n{plugin}'s rule at {pin}.\n"),
                 ),
             ],
             &[],
@@ -79,7 +80,7 @@ fn github() -> GitHub {
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
-fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_once() {
+fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skills_once() {
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = github();
@@ -154,7 +155,187 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         assert_eq!(
             occurrences(&request, &format!("{plugin}'s rule at {pin}.")),
             expected,
-            "{plugin}'s convention: {request:#}"
+            "{plugin}'s always-on skill: {request:#}"
+        );
+    }
+}
+
+/// The pin of `notes`, the plugin the skills cases select, and of `unpicked`, which they don't.
+const NOTES: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const UNPICKED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// The text of `notes`' always-on skill.
+const ALWAYS: &str = "Marker one: answer in plain words.";
+/// The description of `notes`' ordinary skill, which only the client's skill list carries.
+const LISTED: &str = "Marker two: use when pacing work.";
+/// The text of `notes`' ordinary skill, which no request carries until the skill is used.
+const UNUSED: &str = "Marker three: the pace skill's own text.";
+/// What the main conversation asks a subagent.
+const ASSIGNMENT: &str = "Marker four: list the skills you can use.";
+
+/// A local GitHub whose marketplace pins `notes`, with the always-on skill `voice` and the
+/// ordinary skill `pace`, and `unpicked`, with an always-on skill of its own.
+fn skills_github() -> GitHub {
+    let github = GitHub::start();
+    github.marketplace(MARKETPLACE, &[("notes", NOTES), ("unpicked", UNPICKED)]);
+    for (plugin, pin) in [("notes", NOTES), ("unpicked", UNPICKED)] {
+        let voice = format!(
+            "---\nname: voice\ndescription: {plugin}'s voice\nmetadata:\n  always-on: true\n---\n{plugin}: {ALWAYS}\n"
+        );
+        let pace = format!("---\nname: pace\ndescription: {plugin}: {LISTED}\n---\n{UNUSED}\n");
+        github.publish(
+            plugin,
+            pin,
+            &[
+                (
+                    ".claude-plugin/plugin.json",
+                    &format!(r#"{{"name": "{plugin}"}}"#),
+                ),
+                (
+                    ".codex-plugin/plugin.json",
+                    &format!(r#"{{"name": "{plugin}"}}"#),
+                ),
+                ("skills/voice/SKILL.md", &voice),
+                ("skills/pace/SKILL.md", &pace),
+            ],
+            &[],
+        );
+    }
+    github
+}
+
+/// A project of `profile`'s that selects `notes` in both clients.
+fn notes_project(profile: &Profile) -> std::path::PathBuf {
+    profile.project(
+        "project",
+        &[
+            (
+                ".claude/settings.json",
+                r#"{"enabledPlugins": {"notes@tjentic": true}}"#,
+            ),
+            (
+                ".codex/config.toml",
+                "[plugins.\"notes@tjentic\"]\nenabled = true\n",
+            ),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_claude_subagent_lists_the_selected_skills_and_starts_with_the_always_on_text() {
+    // A subagent of each built-in kind: the general one, and Explore, which starts with less.
+    for kind in ["general-purpose", "Explore"] {
+        let model = Model::start();
+        let profile = Profile::new(&model);
+        let github = skills_github();
+        let project = notes_project(&profile);
+        model.call_claude(
+            "Agent",
+            serde_json::json!({
+                "description": "List skills",
+                "prompt": ASSIGNMENT,
+                "subagent_type": kind,
+            }),
+        );
+
+        launch(&profile, &github, &project);
+
+        let main = model.request_with(PROMPT).unwrap_or_else(|| {
+            panic!(
+                "Claude sent no request with the prompt: {:#?}",
+                model.requests()
+            )
+        });
+        let subagent = model.request_with(ASSIGNMENT).unwrap_or_else(|| {
+            panic!("Claude started no {kind} subagent: {:#?}", model.requests())
+        });
+        for (who, request) in [("main", &main), (kind, &subagent)] {
+            assert!(
+                occurrences(request, &format!("notes: {LISTED}")) >= 1,
+                "{who} doesn't list notes:pace: {request:#}"
+            );
+            assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
+            assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
+            assert_eq!(
+                occurrences(request, &format!("notes: {ALWAYS}")),
+                1,
+                "{who}'s always-on text: {request:#}"
+            );
+        }
+        // TJ's own instructions are the main conversation's alone.
+        assert_eq!(
+            occurrences(&subagent, "tj handoff"),
+            0,
+            "{kind}: {subagent:#}"
+        );
+    }
+}
+
+/// `tj codex` in `folder` for `profile`, with plugins from `github`, through a wrapper that runs
+/// the real `codex` in print mode with TJ's arguments, and passes TJ's own app-servers through.
+fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
+    let real = which::which("codex").expect("the pinned Codex on PATH");
+    let wrapper = profile.bin().join("codex");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --no-daemon ]; then\n    shift\n    exec '{real}' exec --json --dangerously-bypass-approvals-and-sandbox \"$@\" '{PROMPT}'\nfi\nexec '{real}' \"$@\"\n",
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    // Codex loads a project's plugins only in a folder it trusts.
+    let config = profile.folder("codex").join("config.toml");
+    let settings = format!(
+        "{}[projects.'{}']\ntrust_level = \"trusted\"\n",
+        fs::read_to_string(&config).unwrap(),
+        fs::canonicalize(folder).unwrap().display()
+    );
+    fs::write(&config, settings).unwrap();
+    let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
+    command
+        .args(["codex", "--github-api", github.api().as_str()])
+        .current_dir(folder);
+    let output = profile::run(command);
+    profile::succeeded(&output, "tj codex in print mode");
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_text() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = skills_github();
+    let project = notes_project(&profile);
+    model.call_codex(
+        "multi_agent_v1",
+        "spawn_agent",
+        serde_json::json!({"message": ASSIGNMENT}),
+    );
+
+    launch_codex(&profile, &github, &project);
+
+    let main = model.request_with(PROMPT).unwrap_or_else(|| {
+        panic!(
+            "Codex sent no request with the prompt: {:#?}",
+            model.requests()
+        )
+    });
+    let child = model
+        .request_with(ASSIGNMENT)
+        .unwrap_or_else(|| panic!("Codex started no child thread: {:#?}", model.requests()));
+    for (who, request) in [("main", &main), ("child", &child)] {
+        assert!(
+            occurrences(request, &format!("notes: {LISTED}")) >= 1,
+            "{who} doesn't list notes:pace: {request:#}"
+        );
+        assert_eq!(occurrences(request, UNUSED), 0, "{who}: {request:#}");
+        assert_eq!(occurrences(request, "unpicked"), 0, "{who}: {request:#}");
+        assert_eq!(
+            occurrences(request, &format!("notes: {ALWAYS}")),
+            1,
+            "{who}'s always-on text: {request:#}"
         );
     }
 }

@@ -1053,11 +1053,13 @@ pub struct Start {
     pub folder: PathBuf,
     /// Each plugin it loads, held at its pin where this client loads it.
     pub plugins: Vec<Replica>,
-    /// The selected plugins' conventions, which go into TJ's instructions.
-    pub conventions: Conventions,
+    /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
+    /// Every other skill reaches the session, and its subagents, through the client's own
+    /// skill list.
+    pub always_on: Conventions,
     /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
     /// neither pins nor loads: a client that keeps its own install of them adds their
-    /// conventions to TJ's instructions, as Claude does.
+    /// always-on skills to TJ's instructions, as Claude does.
     pub personal: Vec<Identity>,
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.

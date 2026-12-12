@@ -324,11 +324,11 @@ pub(super) fn open<D: Driver>(
             stale.reason
         )?;
     }
-    let conventions = Conventions::new(
+    let always_on = Conventions::new(
         prepared
             .replicas
             .iter()
-            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).conventions())
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).always_on())
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten(),
@@ -366,7 +366,7 @@ pub(super) fn open<D: Driver>(
             conversation: opening.conversation,
             folder: opening.folder,
             plugins: prepared.replicas,
-            conventions,
+            always_on,
             personal,
             setting: opening.setting,
             title: opening.title,

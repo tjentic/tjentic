@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -25,6 +26,9 @@ pub(super) struct Model {
 struct State {
     requests: Vec<Value>,
     call: Option<Call>,
+    /// A prompt the reply to the scripted call's result waits for, as [`Model::hold_until_asked`]
+    /// says.
+    awaited: Option<String>,
 }
 
 /// A call that the next turn asks the client to make, once.
@@ -128,6 +132,14 @@ impl Model {
         )
     }
 
+    /// Holds the reply to the request carrying the scripted call's result until some request
+    /// asks `prompt`, for at most 30 seconds, so that a client which would end its turn first
+    /// still sends the request the call started, such as a child thread's.
+    #[cfg(unix)]
+    pub(super) fn hold_until_asked(&self, prompt: &str) {
+        self.state().awaited = Some(prompt.to_owned());
+    }
+
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
         let call = format!("call_{}", serial());
         self.state().call = Some(Call {
@@ -214,7 +226,23 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
 /// Records `request` and decides its reply: the scripted call, once, if `scripted` allows it,
 /// and otherwise text.
 fn reply(state: &Mutex<State>, request: Value, scripted: bool) -> Reply {
-    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let lock = || state.lock().unwrap_or_else(PoisonError::into_inner);
+    let awaited = {
+        let state = lock();
+        state.awaited.clone().filter(|_| {
+            state
+                .call
+                .as_ref()
+                .is_some_and(|call| result(&request, &call.id).is_some())
+        })
+    };
+    if let Some(prompt) = awaited {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && !lock().requests.iter().any(|seen| asks(seen, &prompt)) {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let mut state = lock();
     state.requests.push(request);
     match &mut state.call {
         Some(call) if scripted && !call.sent => {

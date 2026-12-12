@@ -313,6 +313,9 @@ fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_
         "spawn_agent",
         serde_json::json!({"message": ASSIGNMENT}),
     );
+    // `codex exec` ends with the main thread's turn, which could otherwise end before the child
+    // thread's first request.
+    model.hold_until_asked(ASSIGNMENT);
 
     launch_codex(&profile, &github, &project);
 

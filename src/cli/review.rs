@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
 use tj::{
+    awake::{self, Awake},
     azure::{self, servers::Approvals},
     config,
     domain::{
@@ -201,9 +202,12 @@ impl Review {
             setting.effort().clone(),
             lane,
         )?;
+        // Held until the review's verdict is set, so the computer can't idle-sleep under it.
+        let passes = Awake::hold(passes, &awake::System, &mut std::io::stderr());
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         );
+        drop(passes);
         // Even when posting failed, since only the terminal says why filing stopped.
         if let Some(detail) = backlog.detail() {
             let _ = writeln!(

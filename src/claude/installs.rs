@@ -1,6 +1,6 @@
 //! Claude's own record of the plugins it installed, which holds the plugins of other
 //! marketplaces that the clone's personal layer selects: TJ doesn't pin those, so a session's
-//! instructions take their conventions from where Claude keeps them.
+//! instructions take their always-on skills from where Claude keeps them.
 
 use std::{
     collections::BTreeMap,

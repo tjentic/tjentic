@@ -1,5 +1,5 @@
-//! The conventions put in front of the model: the rules in each selected plugin's
-//! `skills/conventions/`, and never its tasks.
+//! Skills' texts put in front of the model, each tagged with its name: a review's conventions,
+//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills.
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -10,7 +10,8 @@ use thiserror::Error;
 
 use super::plugin::Name;
 
-/// One convention of a plugin revision: the text of its `SKILL.md` after the frontmatter.
+/// One skill of a plugin revision, such as a convention: the text of its `SKILL.md` after the
+/// frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Convention {
     plugin: TagName,
@@ -87,7 +88,8 @@ pub struct TwiceError {
     name: String,
 }
 
-/// The conventions of every selected plugin, ordered by plugin and then name.
+/// The conventions or always-on skills of every selected plugin, ordered by plugin and then
+/// name.
 ///
 /// Its `Display` is the text put in front of the model: each convention's text, without the
 /// blank lines and spaces around it, inside a `<convention>` tag naming it as both clients name

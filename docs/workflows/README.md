@@ -124,7 +124,6 @@ TJ finds the plugins itself. Claude reviews from a Claude or a Codex session wit
 
 The lane comes from what the pull request changes. Each changed path gets a subject: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. The review runs on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents. The comment names each subject with its paths' count, lane and procedure, and the lane the review ran on. TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 
-<!-- example: a repository's settings -->
 ```toml
 [review]
 code = "dev:review"

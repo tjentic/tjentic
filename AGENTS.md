@@ -43,8 +43,6 @@ cargo test --locked --all-features
 check-rust-standards --root .
 ```
 
-On Linux, CI also runs `.github/scripts/check-standards-names.sh`, which fails when TJ's code or docs name a particular standards plugin or skill, and its cases, `.github/tests/standards-names/run.sh`. Both need bash, Git, `jq` and a grep with `-P`, such as GNU grep, so run them on Linux after changing code, docs or the check. The script's header says what it reads and how to mark an example of a repository's settings.
-
 On Unix, the process cases in `tests/it/processes.rs` drive a terminal through `tmux` and an interactive `bash`, which GitHub's Ubuntu runners have; install both first, from your system's packages.
 
 The native cases in `tests/it/native` need Claude Code and Codex at the versions `clients.toml` pins, so `cargo test` skips them and CI's native jobs run them. To run them locally, do what `.github/actions/native-cases` does:

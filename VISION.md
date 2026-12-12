@@ -118,7 +118,7 @@ From 2 to 12 Dec 2026 this section set a design floor: each change had a level, 
 | --- | --- |
 | Hooks into a client, injects `TJ_*` variables or types into a client's composer | That is how TJ Agents worked, and it broke whenever a client changed |
 | Selects a plugin from a user-level or global setting, or adds a standards plugin of its own | A repository chooses its plugins, so a Rust project loads only Rust standards, and a repository that selects none loads none (Tommy, 12 Dec 2026) |
-| Names or relies on a particular standards plugin or skill, in its code, messages or docs | TJ and the standards are separate: TJ loads standards generically, and other people load their own. CI fails when TJ's code or docs name one, apart from marked examples of a repository's settings (Tommy, 26 Nov, 5 Dec and 12 Dec 2026). |
+| Names or relies on a particular standards plugin or skill, in its code, messages or docs | TJ and the standards are separate: TJ loads standards generically, and other people load their own (Tommy, 26 Nov, 5 Dec and 12 Dec 2026). |
 | Holds a pin in a project, or lets anyone move a pin by hand | One marketplace pins every plugin; a pin moved by hand is a defect |
 | Gives agents a bot identity, or wraps `gh` or `git` | Agents use your own `gh` and never hold the key of TJ's own GitHub App. Only TJ's code uses that App, to post checks TJ has verified, such as a finished review, and the approvals you give with `tj approve`. Approving stays yours: TJ never approves on your behalf (Tommy, 2 Dec 2026) |
 | Reads or proposes TJ Agents' configuration, such as `.agents/repository.json` | TJ's settings live in `.tjentic/`. A stale note made an agent propose the old file on 29 Nov 2026. |

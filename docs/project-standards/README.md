@@ -8,7 +8,6 @@ A project names the plugins it uses and never holds a commit. It declares a mark
 
 Every plugin the tjentic organization publishes comes from one marketplace, [tjentic/marketplace](https://github.com/tjentic/marketplace). Its plugins are named `<plugin>@tjentic`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
 
-<!-- example: a repository's settings -->
 ```json
 {
   "extraKnownMarketplaces": {
@@ -18,7 +17,6 @@ Every plugin the tjentic organization publishes comes from one marketplace, [tje
 }
 ```
 
-<!-- example: a repository's settings -->
 ```toml
 [marketplaces.tjentic]
 source_type = "git"

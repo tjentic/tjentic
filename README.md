@@ -39,7 +39,7 @@ flowchart TB
 | 4 | `store.sqlite3`, one SQLite database in your state folder |
 | 5 | Through your own `gh` sign-in, and Azure Boards' REST API |
 | 6 | A notice reaches the session when a watched pull request needs attention |
-| 7 | As each session starts, TJ reads the marketplace's pins and loads a copy of each plugin the repository selects, at its pin |
+| 7 | As each session starts, TJ loads a copy of each plugin the repository selects, at the marketplace's pin; with none selected, it reads no pins |
 
 [How TJentic is built](docs/architecture/README.md) has the detail.
 

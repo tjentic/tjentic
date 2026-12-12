@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
 use tj::{
+    awake::{self, Awake},
     azure::{self, servers::Approvals},
     config,
     domain::{
@@ -63,6 +64,9 @@ pub(super) struct Review {
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
+    /// How many seconds TJ waits for the computer to hold off sleep
+    #[arg(long, hide = true, default_value_t = 15)]
+    hold_seconds: u64,
     #[command(flatten)]
     api: GitHubApi,
 }
@@ -103,6 +107,14 @@ impl Review {
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
+        // Held until the review ends, so the computer can't idle-sleep under the fetches, the
+        // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
+        let _awake = Awake::hold(
+            awake::System,
+            Duration::from_secs(self.hold_seconds),
+            &interrupted,
+            &mut std::io::stderr(),
+        );
         let directory = invocation.directory()?;
         let clone = Worktree::discover(directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;

@@ -563,6 +563,103 @@ fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review(
     }
 }
 
+/// A system bus that accepts every connection and never answers, and how many it has accepted.
+#[cfg(target_os = "linux")]
+fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        // Held open, so the other end waits.
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    accepted
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bus_that_never_answers_costs_the_review_a_wait_and_one_line() {
+    let forge = Forge::new();
+    let socket = forge.path().join("silent-bus");
+    let accepted = silent_bus(&socket);
+
+    let output = forge
+        .command(&["7", "--host", "claude", "--hold-seconds", "2"])
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    let said = stderr(&output);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("could not keep the computer awake"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{said}");
+    assert!(
+        lines[0].ends_with("the computer didn't answer within 2s"),
+        "{said}"
+    );
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_while_a_bus_never_answers_stops_the_review_before_anything_is_posted() {
+    let forge = Forge::new();
+    let socket = forge.path().join("silent-bus");
+    let accepted = silent_bus(&socket);
+    let mut review = forge
+        .command(&["7", "--host", "claude", "--hold-seconds", "300"])
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if accepted.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    Command::new("kill")
+        .args(["-INT", &review.id().to_string()])
+        .status()
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = review.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(30) {
+            review.kill().unwrap();
+            panic!("the review kept waiting for the bus after Ctrl-C");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(forge.states(), Vec::<String>::new());
+}
+
 #[test]
 fn the_range_starts_at_the_base_branch_s_tip_not_the_pull_request_s_stale_base() {
     let mut forge = Forge::new();

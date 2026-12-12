@@ -104,6 +104,8 @@ fn main() {
     let parent = parent_id().to_string();
     let blockers: Vec<String> = Command::new("systemd-inhibit")
         .arg("--list")
+        // The real bus, even where the test pointed `tj`'s at nothing.
+        .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
         .output()
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)

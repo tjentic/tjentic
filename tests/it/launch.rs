@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXIT, RUST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXIT, MANIFEST, RUST, Rig, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -197,7 +197,10 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     rig.github.publish(
         "rust",
         RUST,
-        &[("skills/conventions/rules/SKILL.md", &long)],
+        &[
+            (".claude-plugin/plugin.json", MANIFEST),
+            ("skills/conventions/rules/SKILL.md", &long),
+        ],
         &[],
     );
     trust_codex(&rig);
@@ -229,36 +232,60 @@ fn trust_codex(rig: &Rig) {
     .unwrap();
 }
 
-/// Have the clone's personal layer select `notes@journal`, Codex's settings turn it on or off
-/// by `enabled`, and, when `installed`, Codex's cache hold it, with an always-on skill `pace`
-/// beside an ordinary `quiz`, in a version folder beside the `local` one Codex loads.
-fn codex_notes(rig: &Rig, enabled: bool, installed: bool) {
+/// Have the clone's personal layer select `notes@journal`, Codex's settings name it with
+/// `enabled`, or not at all, and Codex's cache hold it in `1.0.0` and `1.0.0-rc1`, each with an
+/// always-on skill `pace` beside an ordinary `quiz`. Codex's skill list holds the skills of the
+/// folder `listed` names, as Codex loads them, or none of them.
+fn codex_notes(rig: &Rig, enabled: Option<bool>, listed: Option<&str>) {
     rig.personal("notes@journal", &[]);
+    let plugins = enabled.map_or_else(
+        || json!({}),
+        |enabled| json!({"notes@journal": {"enabled": enabled}}),
+    );
     fs::write(
         rig.path("config.json"),
-        json!({"config": {"plugins": {"notes@journal": {"enabled": enabled}}}}).to_string(),
+        json!({"config": {"plugins": plugins}}).to_string(),
     )
     .unwrap();
-    if !installed {
-        return;
-    }
     let cache = rig.path("codex/plugins/cache/journal/notes");
-    for (version, rule) in [("local", "notes' rule."), ("9.0.0", "an older rule.")] {
+    let mut skills = Vec::new();
+    for version in ["1.0.0", "1.0.0-rc1"] {
         for (skill, text) in [
             (
                 "conventions/pace",
-                format!("---\nname: pace\nmetadata:\n  always-on: true\n---\n{rule}\n"),
+                format!(
+                    "---\nname: pace\nmetadata:\n  always-on: true\n---\nthe rule of {version}.\n"
+                ),
             ),
             (
                 "tasks/quiz",
                 "---\nname: quiz\n---\nnotes' quiz.\n".to_owned(),
             ),
         ] {
-            let folder = cache.join(version).join("skills").join(skill);
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("SKILL.md"), text).unwrap();
+            let file = cache
+                .join(version)
+                .join("skills")
+                .join(skill)
+                .join("SKILL.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            if listed == Some(version) {
+                skills.push(json!({
+                    "name": format!("notes:{}", skill.rsplit('/').next().unwrap()),
+                    "description": "",
+                    "enabled": true,
+                    "path": file,
+                    "scope": "user",
+                    "pluginId": "notes@journal",
+                }));
+            }
         }
     }
+    fs::write(
+        rig.path("skills.json"),
+        json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -267,38 +294,52 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
     trust_codex(&rig);
-    codex_notes(&rig, true, true);
+    codex_notes(&rig, Some(true), Some("1.0.0"));
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
     let arguments = rig.codex_arguments().join("\n");
     assert!(
-        arguments.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        arguments.contains("<convention name=\"notes:pace\">\nthe rule of 1.0.0.\n</convention>"),
         "{arguments}"
     );
-    assert!(!arguments.contains("an older rule"), "{arguments}");
+    assert!(!arguments.contains("1.0.0-rc1"), "{arguments}");
     assert!(!arguments.contains("notes' quiz"), "{arguments}");
 }
 
 #[test]
 fn a_personal_plugin_codex_does_not_load_adds_nothing() {
-    for (enabled, installed) in [(true, false), (false, true)] {
+    for enabled in [Some(true), Some(false), None] {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
         rig.with_codex();
         trust_codex(&rig);
-        codex_notes(&rig, enabled, installed);
+        codex_notes(&rig, enabled, None);
 
         let output = rig.codex_command(&rig.project).output().unwrap();
 
         assert!(output.status.success(), "{}", stderr(&output));
         let arguments = rig.codex_arguments().join("\n");
-        assert!(
-            !arguments.contains("notes"),
-            "{enabled} {installed}: {arguments}"
-        );
+        assert!(!arguments.contains("notes"), "{enabled:?}: {arguments}");
     }
+}
+
+#[test]
+fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_holds() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, Some(false), None);
+    let cache = rig.path("codex/plugins/cache/journal/notes");
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "a file where the plugin's folder belongs").unwrap();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!rig.codex_arguments().join("\n").contains("notes"));
 }
 
 #[test]

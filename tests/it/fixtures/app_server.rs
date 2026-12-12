@@ -80,6 +80,9 @@ fn main() {
             "config/read" => fs::read_to_string(directory.join("config.json"))
                 .unwrap_or_else(|_| r#"{"config":{}}"#.to_owned()),
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // The skills a test says Codex loads, or none.
+            "skills/list" => fs::read_to_string(directory.join("skills.json"))
+                .unwrap_or_else(|_| r#"{"data":[{"cwd":"","errors":[],"skills":[]}]}"#.to_owned()),
             "thread/search" => fs::read_to_string(directory.join("search.json"))
                 .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned()),
             "thread/list" => match line.find("\"includedThreadIds\":[\"") {

@@ -16,12 +16,11 @@ use uuid::Uuid;
 use super::{
     Program,
     binding::{self, Found, SearchError},
-    installs,
     instructions::{self, TooLongError},
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{ConfigRead, HooksList, Model, ModelList, PluginSetting, ThreadResume},
+    wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
     domain::{
@@ -32,7 +31,7 @@ use crate::{
         standards::{ConventionNameError, Conventions, TagName, TwiceError},
     },
     folders::{NotUnicodeError, PathExt as _},
-    revisions::{Install, SkillsError},
+    revisions::{Skills, SkillsError},
     sqlite::worker::Worker,
     worktree::{GitError, Worktree},
 };
@@ -95,9 +94,6 @@ pub enum StartError {
     /// The lane's model couldn't be chosen.
     #[error(transparent)]
     Model(#[from] ModelError),
-    /// Codex's installs of a personal plugin couldn't be read.
-    #[error(transparent)]
-    Installs(#[from] installs::ReadError),
     /// A personal plugin's name can't name its skills in their tags.
     #[error("{plugin} has no plugin name TJ can name its skills by")]
     PluginName {
@@ -107,8 +103,8 @@ pub enum StartError {
         #[source]
         source: ConventionNameError,
     },
-    /// A personal plugin's skills couldn't be read from Codex's install.
-    #[error("cannot read the skills of {plugin} where Codex installed it")]
+    /// A personal plugin's skills couldn't be read where Codex loads them.
+    #[error("cannot read the skills of {plugin} where Codex loads them")]
     Skills {
         /// The plugin.
         plugin: Identity,
@@ -343,35 +339,30 @@ impl Port for Driver {
 
 impl Driver {
     /// The selected always-on skills, with those of each personal plugin from another
-    /// marketplace that Codex loads, by `plugins`, its settings, and from the folder it loads it
-    /// from. A plugin Codex hasn't installed, or turned off, gives none, as Codex lists none of
-    /// its skills. Every other skill reaches the thread, and its child threads, in Codex's skill
-    /// list.
-    fn always_on(
-        &self,
-        start: &Start,
-        plugins: &BTreeMap<String, PluginSetting>,
-    ) -> Result<Conventions, StartError> {
+    /// marketplace among the `listed` skills Codex loads, read from where Codex loads them. A
+    /// plugin Codex doesn't load gives none, as Codex lists none of its skills. Every other skill
+    /// reaches the thread, and its child threads, in Codex's skill list.
+    fn always_on(start: &Start, listed: &[ListedSkill]) -> Result<Conventions, StartError> {
         let mut always_on = start.always_on.clone();
         for plugin in &start.personal {
-            let on = plugins
-                .get(&plugin.to_string())
-                .is_some_and(|setting| setting.enabled != Some(false));
-            let Some(path) = installs::find(&self.home, plugin)?.filter(|_| on) else {
+            let identity = plugin.to_string();
+            let folders: Vec<PathBuf> = listed
+                .iter()
+                .filter(|skill| skill.enabled && skill.plugin_id.as_ref() == Some(&identity))
+                .filter_map(|skill| skill.path.parent().map(Path::to_path_buf))
+                .collect();
+            if folders.is_empty() {
                 continue;
-            };
+            }
             let name =
                 TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
                     plugin: plugin.clone(),
                     source,
                 })?;
-            let found =
-                Install::new(name, &path)
-                    .skills()
-                    .map_err(|source| StartError::Skills {
-                        plugin: plugin.clone(),
-                        source: Box::new(source),
-                    })?;
+            let found = Skills::read(&name, folders).map_err(|source| StartError::Skills {
+                plugin: plugin.clone(),
+                source: Box::new(source),
+            })?;
             always_on.add(found.always_on)?;
         }
         Ok(always_on)
@@ -391,6 +382,18 @@ impl Driver {
         let hooks = server.call(&HooksList {
             cwds: vec![start.folder.clone()],
         })?;
+        let listed = if start.personal.is_empty() {
+            Vec::new()
+        } else {
+            server
+                .call(&SkillsList {
+                    cwds: vec![start.folder.clone()],
+                })?
+                .data
+                .into_iter()
+                .flat_map(|entry| entry.skills)
+                .collect()
+        };
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,
@@ -404,7 +407,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
-            &self.always_on(start, &config.config.plugins)?,
+            &Self::always_on(start, &listed)?,
         );
         let screen = Settings {
             tj: self.tj.clone(),

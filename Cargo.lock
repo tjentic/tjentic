@@ -2662,7 +2662,6 @@ dependencies = [
  "url",
  "uuid",
  "wait-timeout",
- "walkdir",
  "which",
  "widestring",
 ]

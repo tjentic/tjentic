@@ -67,7 +67,10 @@ Claude gives its skill list 1% of a model's context window by default. Past that
 
 A 200,000-token model has room for about 8,000 characters, and this repository's selection takes about 20,000.
 
-So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes. The share fits every selected skill's name and frontmatter, and 8,000 characters for Claude's own skills, in a 200,000-token window. A larger window keeps the room it doesn't use, and a larger share your own or the project's Claude settings set is kept.
+So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes:
+
+- **The selected skills get room of their own.** TJ counts each one's name and frontmatter, or its whole file when the frontmatter has no description, and gives that room in a 200,000-token window. A larger window keeps the room it doesn't use.
+- **Every other skill keeps the share it has without TJ,** on top: the largest your own or the project's Claude settings set, or Claude's 1%. Those are Claude's own skills, your `~/.claude/skills`, a project's `.claude/skills` and other marketplaces' plugins, which TJ doesn't read. If they outgrow that share, Claude drops descriptions, the selected skills' included, as it would without TJ.
 
 ### Always-on skills
 
@@ -82,7 +85,7 @@ metadata:
 ---
 ```
 
-- **TJ reads the field from whatever is selected.** It names no standard. It looks at every folder under a plugin's `skills/`, at any depth and through links, that holds a `SKILL.md`, and not inside a skill's own folder.
+- **TJ reads the field from whatever is selected.** It names no standard. It reads the skills Claude lists: each folder holding a `SKILL.md`, directly in a plugin's `skills/` or in a folder its `.claude-plugin/plugin.json` names under `skills`, such as `skills/conventions/`, and nothing deeper.
 - **Each always-on text goes in a tag** naming the skill as both clients do: `<convention name="<plugin>:<name>">`.
 - **What the field takes.** `true` or `false`, written plain or as a string; leaving it out means false.
 - **What stops the start, naming the file:**
@@ -90,7 +93,7 @@ metadata:
   - Frontmatter that mentions `always-on` but isn't YAML.
   - An always-on skill that isn't UTF-8, or whose folder name holds a space, a quote, `<`, `>` or `:`.
   - Two always-on skills of one plugin in folders of one name.
-- **What doesn't stop it.** A skill that doesn't mention `always-on` marks nothing, whatever its frontmatter or encoding, and the clients read it as usual.
+- **What doesn't stop it.** A skill that doesn't mention `always-on` marks nothing, whatever its frontmatter or encoding, and the clients read it as usual. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
 Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 
@@ -115,7 +118,7 @@ Each client that loads such a plugin lists its skills, and the session also gets
 | Client | Where TJ reads it | Until it is installed |
 | --- | --- | --- |
 | Claude | Its install at user scope, or at local or project scope anywhere in this repository | A session refuses to start, and says to run `claude plugin install <name>@<marketplace> --scope local` |
-| Codex | The folder Codex loads under `plugins/cache/<marketplace>/<name>/` in its profile: `local`, or else the last by version, when Codex's settings turn the plugin on | A session gets none of its text, as Codex lists none of its skills; `codex plugin add <name>@<marketplace>` installs it |
+| Codex | The skills Codex says it loads, through its app-server's `skills/list` | A session gets none of its text, as Codex lists none of its skills; `codex plugin add <name>@<marketplace>` installs it |
 
 Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, and the start is refused.
 

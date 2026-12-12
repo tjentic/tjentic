@@ -95,6 +95,7 @@ impl Rig {
                 plugin,
                 pin,
                 &[
+                    (".claude-plugin/plugin.json", MANIFEST),
                     (
                         "skills/conventions/rules/SKILL.md",
                         &format!(
@@ -213,6 +214,9 @@ impl Rig {
             format!("plugins = [\"{identity}\"]\n"),
         )
         .unwrap();
+        let manifest = self.path("installs/notes/.claude-plugin/plugin.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(manifest, MANIFEST).unwrap();
         let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         // As a checkout on Windows may hold it.
@@ -230,6 +234,9 @@ impl Rig {
         fs::write(record, installs.to_string()).unwrap();
     }
 }
+
+/// A plugin's manifest for Claude, naming its skills' folders as the publishers' do.
+pub(super) const MANIFEST: &str = r#"{"skills": ["./skills/conventions/", "./skills/tasks/"]}"#;
 
 pub(super) fn git(folder: &Path, arguments: &[&str]) {
     fs::create_dir_all(folder).unwrap();

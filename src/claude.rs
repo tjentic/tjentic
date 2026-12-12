@@ -151,8 +151,9 @@ impl Driver {
     /// every other plugin of the tjentic marketplace, or of one it replaced, that the profile's
     /// settings or a project's settings enable, in the folder or above it up to its
     /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
-    /// It also sizes Claude's skill list to hold `listing` characters with every description,
-    /// as [`listing_fraction`] says, or keeps a larger share one of those settings files sets.
+    /// It also gives Claude's skill list room for `listing` characters with every description,
+    /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
+    /// default where none does, which the skills TJ doesn't read keep, as without TJ.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
@@ -175,7 +176,7 @@ impl Driver {
                 false,
             );
         }
-        let mut share = listing_fraction(listing);
+        let mut own: Option<f64> = None;
         for file in files {
             let settings = file.read()?;
             let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
@@ -184,11 +185,13 @@ impl Driver {
                     off.insert(identity.clone(), false);
                 }
             }
-            // `--settings` outranks the files, so a larger share one of them sets is kept.
+            // `--settings` outranks the files, so the largest share one of them sets is kept.
             if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
-                share = share.max(theirs.min(1.0));
+                own = Some(own.map_or(theirs, |own| own.max(theirs)));
             }
         }
+        let share =
+            (own.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0) + listing_fraction(listing)).min(1.0);
         Ok(json!({ "enabledPlugins": off, LISTING_SHARE: share }))
     }
 
@@ -349,25 +352,21 @@ impl Driver {
 /// Claude's setting for the share of a context window its skill list may take.
 const LISTING_SHARE: &str = "skillListingBudgetFraction";
 
+/// The share Claude gives its skill list when no settings file sets one.
+const DEFAULT_SHARE: f64 = 0.01;
+
 /// The fewest tokens a context window of Claude's models holds.
 const SMALLEST_WINDOW: u32 = 200_000;
 
 /// The characters per token Claude counts its skill list's budget in.
 const CHARACTERS_PER_TOKEN: u32 = 4;
 
-/// Room, in characters, for skills TJ doesn't read: Claude's own, and its monitor plugin's.
-const UNREAD_SKILLS: u32 = 8_000;
-
-/// The share of the context window, Claude's `skillListingBudgetFraction`, that its skill list
-/// may take: room for `listing` characters and the skills TJ doesn't read, in the smallest
-/// window, so that no model drops a description. A larger window has room to spare, which only
-/// a longer list would use. It is never below Claude's own default of 1%, nor above the whole
-/// window.
+/// The share of the context window, in Claude's `skillListingBudgetFraction`, that `listing`
+/// characters take in the smallest window, so that no model drops their descriptions for want of
+/// room. A larger window has room to spare, which only a longer list would use.
 fn listing_fraction(listing: usize) -> f64 {
-    let wanted = u32::try_from(listing)
-        .unwrap_or(u32::MAX)
-        .saturating_add(UNREAD_SKILLS);
-    (f64::from(wanted) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)).clamp(0.01, 1.0)
+    let listing = u32::try_from(listing).unwrap_or(u32::MAX);
+    f64::from(listing) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)
 }
 
 /// A Claude settings file, which may enable plugins.
@@ -519,8 +518,8 @@ mod tests {
             settings,
             json!({
                 "enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false},
-                // Room for the 12,000 characters the start's skills take and 8,000 of
-                // Claude's own, in a 200,000-token window.
+                // Claude's default 1%, and room for the 12,000 characters the start's skills
+                // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,
             })
         );
@@ -578,34 +577,36 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_share_the_user_set_is_kept_and_a_smaller_one_is_raised() {
-        for (theirs, kept) in [(0.5, 0.5), (0.02, 0.025)] {
+    fn the_selected_skills_get_room_above_the_share_claude_would_give_its_list() {
+        // The rig's start takes 12,000 characters, 0.015 of a 200,000-token window.
+        for (theirs, listing, share) in [
+            (None, 12_000, 0.025),
+            (Some(0.5), 12_000, 0.515),
+            (Some(0.02), 12_000, 0.035),
+            (Some(0.005), 12_000, 0.02),
+            (Some(0.02), usize::MAX, 1.0),
+        ] {
             let rig = Rig::new("");
             fs::create_dir_all(rig.path("profile")).unwrap();
-            fs::write(
-                rig.path("profile/settings.json"),
-                json!({ "skillListingBudgetFraction": theirs }).to_string(),
-            )
-            .unwrap();
+            if let Some(theirs) = theirs {
+                fs::write(
+                    rig.path("profile/settings.json"),
+                    json!({ "skillListingBudgetFraction": theirs }).to_string(),
+                )
+                .unwrap();
+            }
+            let mut start = rig.start(Conversation::New);
+            start.listing = listing;
 
-            let arguments = rig.screen(&rig.start(Conversation::New)).arguments;
+            let arguments = rig.screen(&start).arguments;
 
             let arguments: Vec<String> = arguments
                 .iter()
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
             let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-            assert_eq!(
-                settings["skillListingBudgetFraction"],
-                json!(kept),
-                "{theirs}"
-            );
+            let given = settings["skillListingBudgetFraction"].as_f64().unwrap();
+            assert!((given - share).abs() < 1e-9, "{theirs:?}: {given}");
         }
-    }
-
-    #[test]
-    fn the_skill_list_s_share_is_claude_s_default_at_least_and_the_whole_window_at_most() {
-        assert!((listing_fraction(0) - 0.01).abs() < f64::EPSILON);
-        assert!((listing_fraction(usize::MAX) - 1.0).abs() < f64::EPSILON);
     }
 }

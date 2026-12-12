@@ -70,7 +70,7 @@ fn github() -> GitHub {
             &[
                 (
                     ".claude-plugin/plugin.json",
-                    &format!(r#"{{"name": "{plugin}"}}"#),
+                    &format!(r#"{{"name": "{plugin}", "skills": ["./skills/conventions/"]}}"#),
                 ),
                 (
                     "skills/conventions/rules/SKILL.md",

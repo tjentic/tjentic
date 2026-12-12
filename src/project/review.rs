@@ -174,13 +174,40 @@ pub fn settings(worktree: &Worktree, commit: &Oid) -> Result<Settings, Procedure
         commit: at(),
         source,
     })?;
-    read(text.without_byte_order_mark()).map_err(|error| match error {
+    let settings = read(text.without_byte_order_mark()).map_err(|error| match error {
         Unread::Toml(source) => ProceduresError::Parse {
             commit: at(),
             source,
         },
         Unread::Settings(error) => error,
-    })
+    })?;
+    // A pattern matches whole file paths, so one that names a folder of the commit matches nothing.
+    for (key, patterns) in [
+        ("review.design-paths", &settings.paths.design),
+        ("review.critical-paths", &settings.paths.critical),
+    ] {
+        for pattern in patterns
+            .texts()
+            .filter(|pattern| !pattern.contains(['*', '?', '[']))
+        {
+            let folder =
+                worktree
+                    .holds_folder(commit, pattern)
+                    .map_err(|source| ProceduresError::Read {
+                        commit: at(),
+                        source,
+                    })?;
+            if folder {
+                return Err(ProceduresError::Pattern {
+                    key,
+                    source: PatternError::Folder {
+                        pattern: pattern.to_owned(),
+                    },
+                });
+            }
+        }
+    }
+    Ok(settings)
 }
 
 /// Why a file's text gives no settings: it isn't TOML, or its settings are refused.

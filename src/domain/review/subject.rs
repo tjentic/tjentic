@@ -107,7 +107,8 @@ pub enum PatternError {
     /// nothing.
     #[error(
         "{pattern:?} names a folder, and a pattern matches only whole file paths: write \
-         \"{pattern}**\" to match every file under it"
+         \"{}/**\" to match every file under it",
+        pattern.trim_end_matches('/')
     )]
     Folder {
         /// The pattern.
@@ -150,6 +151,11 @@ impl PathPatterns {
             })
             .collect::<Result<_, _>>()
             .map(Self)
+    }
+
+    /// The patterns' text, in the order they were given.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(glob::Pattern::as_str)
     }
 
     /// Whether a pattern matches `path`.

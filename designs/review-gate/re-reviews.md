@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026; revised 5, 10 and 11 Dec 2026 |
+| Status | Proposed, 4 Dec 2026; revised 5, 10, 11 and 12 Dec 2026 |
 | Level | Full: it changes the gate every agent's merge waits on (B5), and the vision sets full as the floor for TJ's gates |
 | Builds | Step 1 of the [review system's requirements](requirements.md#3-steps): requirements 2, 8, 10 and 11, and their part of 12 |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308) (cap and hand over), [#368](https://github.com/tjentic/tjentic/issues/368) (review only what changed) |
@@ -390,7 +390,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
-- `origin` is the ID of the comment holding this chain's first record, so a ticked finding's item marker is unique to this record.
+- `origin` is the ID of the comment holding this chain's first record, so a ticked finding's item marker is unique to this record. The marker also holds the finding's place and summary, so an ID that a round reuses for another finding, after TJ falls back to an earlier record of the chain, never links the first finding's item.
 - `base` is the base branch's name. A different one at the next run means a retarget, so the whole pull request is read.
 - `failing` counts failing rounds and never resets. `limit` starts at `cap`. "Allow another round" sets it to the failing count at the tick plus one, so exactly one more failing round runs.
 - `in_change` says the finding is about code the pull request changed. Only those are tracked.
@@ -489,7 +489,7 @@ stateDiagram-v2
 
 ## 13. Status
 
-Proposed, 4 Dec 2026; revised 5, 10 and 11 Dec 2026.
+Proposed, 4 Dec 2026; revised 5, 10, 11 and 12 Dec 2026.
 
 <details>
 <summary>Change log and what isn't verified</summary>
@@ -502,6 +502,7 @@ Proposed, 4 Dec 2026; revised 5, 10 and 11 Dec 2026.
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 | 10 Dec 2026 | Brought up to date with `main` after the Rust-only switch: every round takes its lane and procedures from the whole pull request's subjects, and the cap stays 3 until the `[review]` table gains a `cap` key ([#491](https://github.com/tjentic/tjentic/issues/491)), since the switch shipped the table without one. From the review of the merge: a run that waited never passes a pushed head, even when late ticks clear the last blocker; the brief tells the reviewer not to report a waived or filed finding again while its code is unchanged; and a last reviewed commit missing from the review's repository reads the whole pull request without a fetch, since the head's history would hold it |
 | 11 Dec 2026 | From the second review of the merge: a not-fixed verdict that recommends nothing keeps the earlier recommendation instead of ending the round in `error`; a run that waited never passes a retarget or a moved merge base either, as well as a pushed head; the record-size limit is waived, with its reason in 10.2; Windows' command-line limit on the verdict schema is filed as [#493](https://github.com/tjentic/tjentic/issues/493) |
+| 12 Dec 2026 | From the third review of the merge: a ticked finding's item marker holds its place and summary too, so a reused ID never links another finding's item ([#496](https://github.com/tjentic/tjentic/issues/496)) |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.
 - **Not verified:** the open questions above.

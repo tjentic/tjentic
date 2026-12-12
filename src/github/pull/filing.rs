@@ -500,15 +500,20 @@ impl<R: Requests> Filing<'_, R> {
     }
 
     /// The word TJ writes into the item for `tracked`: the pull request, `origin`, the comment
-    /// that holds its record's first round, and the finding's ID, whichever comment it was
-    /// ticked in, so a rerun after a failure, or a tick on a newer comment, links the item
-    /// instead of filing another, and IDs that restart after a lost record never match it.
+    /// that holds its record's first round, the finding's ID and its place and summary,
+    /// whichever comment it was ticked in. A rerun after a failure, or a tick on a newer
+    /// comment, links the item instead of filing another. IDs that restart after a lost record
+    /// never match it, and neither does an ID a round after a fallback to an earlier record of
+    /// the same chain gives another finding.
     fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
+        let wording = tracked.wording();
         let subject = format!(
-            "{}#{}\n{origin}\n{}",
+            "{}#{}\n{origin}\n{}\n{}\n{}",
             self.pull.repository(),
             self.pull.reference().number(),
             tracked.id(),
+            wording.location(),
+            wording.summary(),
         );
         format!(
             "{MARK}{}",
@@ -962,6 +967,51 @@ mod tests {
 
         assert_eq!(created.borrow().len(), 2);
         assert_ne!(lost.place(), restarted.place());
+    }
+
+    #[test]
+    fn an_id_reused_for_another_finding_after_a_fallback_never_links_the_older_item() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let tracked = |file: &str, summary: &str| {
+            Tracked::restore(
+                FindingId::parse("R2-1").unwrap(),
+                Wording::new(
+                    Location::new(file.to_owned(), Some(1)).unwrap(),
+                    "HIGH · defect".to_owned(),
+                    summary.to_owned(),
+                    "It breaks.".to_owned(),
+                )
+                .unwrap(),
+                Effect::new(true, false, true),
+                Standing::Open,
+                None,
+            )
+        };
+        let comment = Comment::new(9, "https://github.com/o/r/pull/7#issuecomment-9".to_owned());
+
+        // The same chain's origin: the round after the fallback gives R2-1 to another finding.
+        let old = filing
+            .follow_up(&tracked("a.rs", "Wrong."), &comment, 1)
+            .unwrap();
+        let reused = filing
+            .follow_up(&tracked("b.rs", "Leaks."), &comment, 1)
+            .unwrap();
+        let again = filing
+            .follow_up(&tracked("a.rs", "Wrong."), &comment, 1)
+            .unwrap();
+
+        assert_eq!(created.borrow().len(), 2);
+        assert_ne!(old.place(), reused.place());
+        assert_eq!(old.place(), again.place());
     }
 
     #[test]

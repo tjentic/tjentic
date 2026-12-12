@@ -76,9 +76,7 @@ fn main() {
         let method = text(&line, "method").unwrap_or_default();
         let result = match method {
             "initialize" => "{}".to_owned(),
-            // The settings a test gives Codex, or none.
-            "config/read" => fs::read_to_string(directory.join("config.json"))
-                .unwrap_or_else(|_| r#"{"config":{}}"#.to_owned()),
+            "config/read" => r#"{"config":{}}"#.to_owned(),
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
             // The skills a test says Codex loads, or none.
             "skills/list" => fs::read_to_string(directory.join("skills.json"))

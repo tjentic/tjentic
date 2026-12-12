@@ -183,9 +183,14 @@ impl Driver {
                 own = Some(own.map_or(theirs, |own| own.max(theirs)));
             }
         }
-        let share =
-            (own.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0) + listing_fraction(listing)).min(1.0);
-        Ok(json!({ "enabledPlugins": off, LISTING_SHARE: share }))
+        let mut settings = json!({ "enabledPlugins": off });
+        // With no skill to make room for, Claude's own share stands.
+        if listing > 0 {
+            let share =
+                (own.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0) + listing_fraction(listing)).min(1.0);
+            settings[LISTING_SHARE] = json!(share);
+        }
+        Ok(settings)
     }
 
     /// The selected always-on skills' text, with those of each personal plugin from another
@@ -573,11 +578,14 @@ mod tests {
     fn the_selected_skills_get_room_above_the_share_claude_would_give_its_list() {
         // The rig's start takes 12,000 characters, 0.015 of a 200,000-token window.
         for (theirs, listing, share) in [
-            (None, 12_000, 0.025),
-            (Some(0.5), 12_000, 0.515),
-            (Some(0.02), 12_000, 0.035),
-            (Some(0.005), 12_000, 0.02),
-            (Some(0.02), usize::MAX, 1.0),
+            (None, 12_000, Some(0.025)),
+            (Some(0.5), 12_000, Some(0.515)),
+            (Some(0.02), 12_000, Some(0.035)),
+            (Some(0.005), 12_000, Some(0.02)),
+            (Some(0.02), usize::MAX, Some(1.0)),
+            // Nothing to make room for: Claude's own share stands.
+            (None, 0, None),
+            (Some(0.005), 0, None),
         ] {
             let rig = Rig::new("");
             fs::create_dir_all(rig.path("profile")).unwrap();
@@ -598,8 +606,15 @@ mod tests {
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
             let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-            let given = settings["skillListingBudgetFraction"].as_f64().unwrap();
-            assert!((given - share).abs() < 1e-9, "{theirs:?}: {given}");
+            let given = settings
+                .get("skillListingBudgetFraction")
+                .map(Value::as_f64);
+            match (given, share) {
+                (Some(Some(given)), Some(share)) => {
+                    assert!((given - share).abs() < 1e-9, "{theirs:?}: {given}");
+                }
+                (given, share) => assert_eq!(given, share.map(Some), "{theirs:?} {listing}"),
+            }
         }
     }
 }

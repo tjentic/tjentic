@@ -70,7 +70,7 @@ A 200,000-token model has room for about 8,000 characters, and this repository's
 So TJ sets Claude's `skillListingBudgetFraction` in the `--settings` it passes:
 
 - **The selected skills get room of their own.** TJ counts each one's name and frontmatter, or its whole file when the frontmatter has no description, and gives that room in a 200,000-token window. A larger window keeps the room it doesn't use.
-- **Every other skill keeps the share it has without TJ,** on top: the largest your own or the project's Claude settings set, or Claude's 1%. Those are Claude's own skills, your `~/.claude/skills`, a project's `.claude/skills` and other marketplaces' plugins, which TJ doesn't read. If they outgrow that share, Claude drops descriptions, the selected skills' included, as it would without TJ.
+- **Every other skill keeps the share it has without TJ,** on top: the largest your own or the project's Claude settings set, or Claude's 1%. Those are Claude's own skills, your `~/.claude/skills`, a project's `.claude/skills` and other marketplaces' plugins that your personal layer doesn't select, which TJ doesn't read. If they outgrow that share, Claude drops descriptions, the selected skills' included, as it would without TJ.
 
 ### Always-on skills
 

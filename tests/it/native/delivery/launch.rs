@@ -58,7 +58,8 @@ fn launch_with(profile: &Profile, github: &GitHub, folder: &Path, more: &str) ->
 }
 
 /// A local GitHub whose marketplace pins `design`, `personal` and `rust`, each with one
-/// always-on skill naming its pin. A project here selects only `rust`.
+/// always-on skill naming its pin in the folder its manifest names, and another a level deeper,
+/// where Claude lists no skill. A project here selects only `rust`.
 fn github() -> GitHub {
     let github = GitHub::start();
     let pins = [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)];
@@ -75,6 +76,10 @@ fn github() -> GitHub {
                 (
                     "skills/conventions/rules/SKILL.md",
                     &format!("---\nname: rules\ndescription: {plugin}'s rules\nmetadata:\n  always-on: true\n---\n{plugin}'s rule at {pin}.\n"),
+                ),
+                (
+                    "skills/conventions/errors/deep/SKILL.md",
+                    &format!("---\nname: deep\ndescription: {plugin}'s deep skill\nmetadata:\n  always-on: true\n---\n{plugin}'s deep rule at {pin}.\n"),
                 ),
             ],
             &[],
@@ -163,6 +168,15 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
             "{plugin}'s always-on skill: {request:#}"
         );
     }
+    // Claude lists the skills in the folder the manifest names, and nothing deeper, as TJ reads
+    // them.
+    assert!(
+        occurrences(&request, "rust's rules") >= 1,
+        "Claude doesn't list rust:rules: {request:#}"
+    );
+    for deeper in ["rust's deep skill", "rust's deep rule"] {
+        assert_eq!(occurrences(&request, deeper), 0, "{deeper}: {request:#}");
+    }
 }
 
 /// The pin of `notes`, the plugin the skills cases select, and of `unpicked`, which they don't.
@@ -186,7 +200,7 @@ fn skills_github() -> GitHub {
         let voice = format!(
             "---\nname: voice\ndescription: {plugin}'s voice\nmetadata:\n  always-on: true\n---\n{plugin}: {ALWAYS}\n"
         );
-        let pace = format!("---\nname: pace\ndescription: {plugin}: {LISTED}\n---\n{UNUSED}\n");
+        let pace = format!("---\nname: pace\ndescription: \"{plugin}: {LISTED}\"\n---\n{UNUSED}\n");
         github.publish(
             plugin,
             pin,
@@ -437,7 +451,7 @@ fn a_200k_window_session_lists_every_selected_skill_with_its_description() {
             (
                 format!("skills/skill-{number:02}/SKILL.md"),
                 format!(
-                    "---\nname: skill-{number:02}\ndescription: {}\n---\n{UNUSED}\n",
+                    "---\nname: skill-{number:02}\ndescription: \"{}\"\n---\n{UNUSED}\n",
                     described(number)
                 ),
             )

@@ -112,12 +112,14 @@ impl Model {
 
     /// Makes the next turn call Claude's own tool `name` once with `arguments`, as
     /// [`Self::call_tj`] does for TJ's.
+    #[cfg(unix)]
     pub(super) fn call_claude(&self, name: &str, arguments: Value) -> String {
         self.script(name.to_owned(), (String::new(), None), arguments)
     }
 
     /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace`, once
     /// with `arguments`, as [`Self::call_tj`] does for TJ's.
+    #[cfg(unix)]
     pub(super) fn call_codex(&self, namespace: &str, name: &str, arguments: Value) -> String {
         self.script(
             String::new(),

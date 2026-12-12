@@ -93,8 +93,7 @@ pub(crate) struct Handoff {
     /// The recipient's next action, when TASK is an item's name.
     #[arg(long, value_name = "ACTION", conflicts_with_all = ["retry", "cancel"])]
     next: Option<String>,
-    /// What the work is, in a few words, to name its tab and session.
-    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = title_help())]
+    #[arg(long, conflicts_with_all = ["retry", "cancel"], help = title_help())]
     title: Option<String>,
     /// The delegation's lane, from L1, the most capable, to L6; TJ sets the model and effort.
     #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = lane_help())]

@@ -579,8 +579,9 @@ impl Versions {
     }
 }
 
-/// The plugins a project's sessions load, each with the file that selects it. TJ adds none of
-/// its own: a session loads exactly what the repository and the clone's personal layer select.
+/// The plugins a project's sessions load, each with the file that selects it. TJ adds no
+/// standards plugin of its own: a session loads what the repository and the clone's personal
+/// layer select.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Selection {
     names: BTreeMap<Name, Location>,

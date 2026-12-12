@@ -46,6 +46,10 @@ case_of marked-example 0 '' docs/a.md $'<!-- example: a repository\'s settings -
 case_of tracker-reference 0 '' src/a.rs 'const R: &str = "github:github.com/a/b:1, dev:github.com/x";'
 case_of marketplace-name 0 '' docs/a.md 'A `tjentic` plugin there loads at its pin.'
 case_of another-marketplace 0 '' docs/a.md 'Run x:review, from another marketplace.'
+case_of publisher 1 1 VISION.md 'Lane rules merged in agent-standards reached no session.'
+case_of skill-link 1 1 VISION.md '[convention](https://github.com/o/r/blob/main/plugins/docs/skills/conventions/guide/SKILL.md)'
+case_of standards-folder 0 '' docs/a.md 'See [plugins](docs/project-standards/README.md#personal-standards).'
+case_of standards-checker 1 1 docs/a.md 'Run `check-rust-standards --root .`.'
 case_of untracked-tests 0 '' tests/a.rs 'const P: &str = "rust@tjentic";'
 
 # A repository that enables no tjentic plugin is still checked for qualified names.

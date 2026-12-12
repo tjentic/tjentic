@@ -381,11 +381,12 @@ TJ loaded `personal`, the user's own standards plugin, in every session from 4 t
   [review]
   code = "dev:review"
   documents = "documentation:review"
+  design-paths = ["designs/**"]
   critical-paths = ["src/**", "migrations/**"]
   ```
 
   This repository's file is the only one with the old keys, checked on 4 Dec 2026. It changes in stage 10, not stage 9, because until the switch every pull request is reviewed by the installed `tj review`, which reads the old keys. Each subject has its own procedure key: `code`, `critical`, `documents` and `design`. A missing `critical` uses `code`'s procedure, because critical code is code. Any other missing key gets TJ's default procedure, never another subject's, so a design is never reviewed as code. The final names and nesting follow the configuration convention (R10).
-- **`design:review` would be a design-standards task skill.** Until it exists, this repository sets no `design` key, and designs get TJ's default procedure on L1.
+- **`design:review` would be a design-standards task skill.** Until it exists, this repository sets no `design` key, and its designs, the paths `design-paths` names, get TJ's default procedure on L1.
 - **Conventions and procedures come from the same revisions as a session's.** `tj review` reads the plugin selection as the review gate's requirement 2 and §2.3 say: the default branch's selection plus what the pull request's branch adds, so a pull request can't drop a plugin to escape its rules. It reads the procedure settings at the base head. It asks the runtime to make sure each pinned revision is on disk ([plugins at their pins](#24-plugins-at-their-pins)), keeps them from being deleted while it reads, and runs the launch's plugin check, refusing on a mismatch. This replaces `review --plugin`, through which Python passed its installs.
 - **A mixed pull request:** the second pass follows each present subject's procedure, on that most capable lane.
 - **The comment names the subject, lane, model and effort.**

@@ -36,7 +36,7 @@ const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handof
 --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
 --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
 and 32 characters, and is more than a number. LANE is the capability the work needs, from L1, \
-the most capable, to L6; TJ sets the model and effort. The lanes are for";
+the most capable, to L6; TJ sets the model and effort. The lanes:";
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
 /// takes errors; and setting a commit's status, which only `tj review` sets. The second is a

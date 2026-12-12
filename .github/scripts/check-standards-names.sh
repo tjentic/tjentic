@@ -7,8 +7,9 @@
 # `#[cfg(test)]` or `#[cfg(all(test, ...))]` attribute, since tests may use real plugins as
 # fixtures; and build.rs, the installers, README.md, VISION.md and the Markdown under docs/. A
 # name is `<plugin>@tjentic`; "the `<plugin>` plugin", other than "a `tjentic` plugin", which
-# names the marketplace; or `<plugin>:<skill>` for a plugin the repository's
-# .claude/settings.json enables. An example of a repository's settings may name plugins inside
+# names the marketplace; `<plugin>:<skill>` for a plugin the repository's .claude/settings.json
+# enables; a publisher, `<name>-standards`, other than inside a path or anchor such as
+# docs/project-standards/; or a path into a plugin's skills, `plugins/<plugin>/skills/`. An example of a repository's settings may name plugins inside
 # the fenced block right after the line `<!-- example: a repository's settings -->`.
 #
 # Usage: check-standards-names.sh [ROOT], ROOT being the repository, by default this one. Needs
@@ -20,6 +21,7 @@ marker="<!-- example: a repository's settings -->"
 plugins=$(jq -r '(.enabledPlugins // {}) | keys[] | select(endswith("@tjentic")) | sub("@tjentic$"; "")' \
   .claude/settings.json | paste -sd '|' -)
 pattern="\\b[a-z0-9][a-z0-9-]*@tjentic\\b|\`(?!tjentic\`)[a-z0-9-]+\` plugins?\\b"
+pattern+="|(?<![/#\\w-])[a-z0-9]+(?:-[a-z0-9]+)*-standards\\b(?![/\\w-])|\\bplugins/[a-z0-9-]+/skills/"
 # A skill name ends at a word's end, but not inside a reference such as github:github.com/a/b.
 [[ -z $plugins ]] || pattern+="|\\b(?:$plugins):[a-z][a-z0-9-]*\\b(?![./:@-]\\w)"
 

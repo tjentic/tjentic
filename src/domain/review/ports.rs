@@ -210,3 +210,18 @@ pub trait Forge {
     /// left the review unreported.
     fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError>;
 }
+
+/// The computer offered no way to hold off idle sleep, or refused.
+#[derive(Debug, Error)]
+#[error("the computer offered no way to hold off sleep")]
+pub struct HoldError(#[source] pub Cause);
+
+/// The computer's way to hold off idle sleep while a review runs.
+pub trait Inhibitor: Send + 'static {
+    /// What keeps sleep held off until it is dropped.
+    type Hold;
+
+    /// Hold off idle sleep, until the hold is dropped. It may take as long as the computer's
+    /// power service does to answer.
+    fn hold(&self) -> Result<Self::Hold, HoldError>;
+}

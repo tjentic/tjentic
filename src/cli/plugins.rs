@@ -50,8 +50,14 @@ pub(super) struct Upstream {
 }
 
 impl GitHubApi {
-    /// GitHub's API with the token `gh` holds, asked until `stop` is set.
-    pub(super) fn upstream(&self, stop: &Arc<AtomicBool>) -> Result<Upstream> {
+    /// GitHub's API, as `selection` reads it: with the token `gh` holds, asked until `stop` is
+    /// set, when it names a plugin to pin. A selection that names none reads nothing from
+    /// GitHub, so `gh` isn't asked, since it may take long to answer.
+    pub(super) fn upstream(
+        &self,
+        selection: &Selection,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<Upstream> {
         let api = match &self.github_api {
             None => Url::parse(Remote::GITHUB).context("cannot read GitHub's address")?,
             Some(api) if cfg!(debug_assertions) => api.clone(),
@@ -59,7 +65,9 @@ impl GitHubApi {
         };
         Ok(Upstream {
             api,
-            token: tj::github::token(stop),
+            token: (!selection.is_empty())
+                .then(|| tj::github::token(stop))
+                .flatten(),
             stop: Arc::clone(stop),
         })
     }

@@ -105,6 +105,13 @@ pub enum ProceduresError {
          such as [\"designs/**\"], since TJ treats no path as a design by default"
     )]
     DesignWithoutPaths,
+    /// The table names a procedure for critical code but no path that is critical, so the
+    /// procedure could never apply.
+    #[error(
+        "{FILE} sets review.critical but no review.critical-paths: name the paths that hold \
+         critical code, such as [\"src/**\"], since TJ treats no path as critical by default"
+    )]
+    CriticalWithoutPaths,
     /// A design or critical path isn't a pattern.
     #[error("{FILE} sets {key} to a pattern TJ can't match")]
     Pattern {
@@ -243,6 +250,9 @@ impl TryFrom<Table> for Settings {
         if table.design.is_some() && table.design_paths.is_empty() {
             return Err(ProceduresError::DesignWithoutPaths);
         }
+        if table.critical.is_some() && table.critical_paths.is_empty() {
+            return Err(ProceduresError::CriticalWithoutPaths);
+        }
         let paths = table.paths()?;
         let skill = |key, value: Option<String>| {
             value
@@ -282,8 +292,8 @@ mod tests {
     #[test]
     fn the_review_table_names_a_procedure_per_subject_and_the_design_and_critical_paths() {
         let Ok(settings) = read(
-            "merge = \"agents\"\n\n[review]\ncode = \"dev:review\"\n\
-             documents = \"documentation:review\"\ndesign-paths = [\"designs/**\"]\n\
+            "merge = \"agents\"\n\n[review]\ncode = \"example:review\"\n\
+             documents = \"example-docs:review\"\ndesign-paths = [\"designs/**\"]\n\
              critical-paths = [\"src/**\"]\n",
         ) else {
             panic!("refused");
@@ -292,9 +302,9 @@ mod tests {
         assert_eq!(
             settings.procedures,
             Procedures::new(
-                Some(skill("dev:review")),
+                Some(skill("example:review")),
                 None,
-                Some(skill("documentation:review")),
+                Some(skill("example-docs:review")),
                 None
             )
         );
@@ -307,7 +317,7 @@ mod tests {
         );
         assert_eq!(
             settings.procedures.of(Subject::CriticalCode),
-            Some(&skill("dev:review"))
+            Some(&skill("example:review"))
         );
     }
 
@@ -334,7 +344,7 @@ mod tests {
 
     #[test]
     fn the_old_keys_are_refused_naming_their_replacement_and_line() {
-        let error = refused("merge = \"agents\"\nreview = \"dev:review\"\n");
+        let error = refused("merge = \"agents\"\nreview = \"example:review\"\n");
         assert_eq!(
             error.to_string(),
             ".tjentic/config.toml:2: review was replaced by review.code"
@@ -344,8 +354,8 @@ mod tests {
     #[test]
     fn review_documents_is_refused_beside_either_layout() {
         for text in [
-            "review = \"dev:review\"\nreview-documents = \"documentation:review\"\n",
-            "review-documents = \"documentation:review\"\n[review]\ncode = \"dev:review\"\n",
+            "review = \"example:review\"\nreview-documents = \"example-docs:review\"\n",
+            "review-documents = \"example-docs:review\"\n[review]\ncode = \"example:review\"\n",
         ] {
             assert!(
                 matches!(
@@ -363,7 +373,7 @@ mod tests {
 
     #[test]
     fn an_unknown_key_a_wrong_type_a_bad_skill_or_pattern_is_refused() {
-        let unknown = refused("\n[review]\ncode = \"dev:review\"\nlane = \"L4\"\n");
+        let unknown = refused("\n[review]\ncode = \"example:review\"\nlane = \"L4\"\n");
         assert!(matches!(unknown, ProceduresError::Table { line: 2, .. }));
         assert!(unknown.to_string().contains("a newer TJ may know"));
         assert!(matches!(
@@ -377,6 +387,10 @@ mod tests {
         assert!(matches!(
             refused("[review]\ndesign = \"x:review\"\n"),
             ProceduresError::DesignWithoutPaths
+        ));
+        assert!(matches!(
+            refused("[review]\ncritical = \"x:review\"\n"),
+            ProceduresError::CriticalWithoutPaths
         ));
         assert!(matches!(
             refused("[review]\ndesign = \"review\"\ndesign-paths = [\"designs/**\"]\n"),

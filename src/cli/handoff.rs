@@ -406,7 +406,8 @@ impl Handoff {
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
             bail!(
-                "a handoff needs --lane and --reason: the lane is the capability the work needs, {}, and TJ sets the model and effort",
+                "a handoff needs --lane and --reason: the lane is the capability the work needs, \
+                 {}, and TJ sets the model and effort",
                 Lane::purposes()
             );
         };

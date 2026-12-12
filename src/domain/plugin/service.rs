@@ -140,7 +140,7 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let (plugins, stale) = if selection.names().next().is_none() {
+    let (plugins, stale) = if selection.is_empty() {
         (Vec::new(), None)
     } else {
         let reading = match ports.pins.read().await {

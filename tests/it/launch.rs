@@ -4,7 +4,10 @@
 
 use std::{
     fs::{self, File, TryLockError},
+    io::ErrorKind,
+    path::PathBuf,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
@@ -90,14 +93,34 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     assert!(!rig.path("args").exists(), "Claude started");
 }
 
+impl Rig {
+    /// Replace the rig's `gh` with one that records being asked, in the file this returns.
+    fn record_gh(&self) -> PathBuf {
+        let asked = self.path("bin/gh.asked");
+        fs::write(
+            self.path("bin/gh"),
+            "#!/bin/sh\ntouch \"$0.asked\"\nexit 1\n",
+        )
+        .unwrap();
+        asked
+    }
+
+    /// The plugin copies TJ holds under the rig's state folder.
+    fn plugin_copies(&self) -> Vec<PathBuf> {
+        fs::read_dir(state(self.root.path()).join("revisions"))
+            .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+    }
+}
+
 #[test]
-fn a_folder_outside_git_starts_with_no_plugins_and_reads_no_marketplace() {
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
     fs::create_dir(&folder).unwrap();
     // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
     rig.github.state().down = true;
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
@@ -109,6 +132,24 @@ fn a_folder_outside_git_starts_with_no_plugins_and_reads_no_marketplace() {
             .any(|argument| argument.contains("revisions/")),
         "{arguments:#?}"
     );
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // The project selects `rust`, but Codex won't load an untrusted folder's selection.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
 }
 
 #[test]
@@ -321,6 +362,22 @@ fn a_task_or_next_action_that_is_blank_is_refused_before_anything_is_offered() {
     }
 }
 
+/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
 /// A runtime of an older build, which holds the store, and a store of a baseline this build
 /// replaces: the runtime was started from a copy of `tj` that an update has since replaced.
 fn an_older_build_holds_the_store(rig: &Rig) {
@@ -330,11 +387,8 @@ fn an_older_build_holds_the_store(rig: &Rig) {
     fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
     let mut ensure = Command::new(&program);
     scratch(&mut ensure, rig.root.path());
-    let started = ensure
-        .arg("ensure")
-        .env("HOME", rig.path("home"))
-        .output()
-        .unwrap();
+    ensure.arg("ensure").env("HOME", rig.path("home"));
+    let started = output_of_a_copy(&mut ensure);
     assert!(started.status.success(), "{}", stderr(&started));
     // The runtime listens before it opens the store, which it then holds shared for as long as
     // it runs.

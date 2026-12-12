@@ -82,11 +82,26 @@ pub struct PathPatterns(Vec<glob::Pattern>);
 
 /// A path pattern isn't one TJ can match.
 #[derive(Debug, Error)]
-#[error("{pattern:?} is not a path pattern")]
-pub struct PatternError {
-    pattern: String,
-    #[source]
-    source: glob::PatternError,
+pub enum PatternError {
+    /// The text isn't a pattern.
+    #[error("{pattern:?} is not a path pattern")]
+    Invalid {
+        /// The text.
+        pattern: String,
+        /// Why.
+        #[source]
+        source: glob::PatternError,
+    },
+    /// The pattern names a folder. A pattern matches a file's whole path, so it would match
+    /// nothing.
+    #[error(
+        "{pattern:?} names a folder, and a pattern matches only whole file paths: write \
+         \"{pattern}**\" to match every file under it"
+    )]
+    Folder {
+        /// The pattern.
+        pattern: String,
+    },
 }
 
 impl PathPatterns {
@@ -98,12 +113,17 @@ impl PathPatterns {
         require_literal_leading_dot: false,
     };
 
-    /// The patterns `patterns`, refusing the first that isn't one.
+    /// The patterns `patterns`, refusing the first that isn't one or that names a folder.
     pub fn parse<'a>(patterns: impl IntoIterator<Item = &'a str>) -> Result<Self, PatternError> {
         patterns
             .into_iter()
             .map(|pattern| {
-                glob::Pattern::new(pattern).map_err(|source| PatternError {
+                if pattern.ends_with('/') {
+                    return Err(PatternError::Folder {
+                        pattern: pattern.to_owned(),
+                    });
+                }
+                glob::Pattern::new(pattern).map_err(|source| PatternError::Invalid {
                     pattern: pattern.to_owned(),
                     source,
                 })
@@ -248,6 +268,17 @@ mod tests {
         let error = PathPatterns::parse(["src/**", "a**"]).unwrap_err();
 
         assert_eq!(error.to_string(), "\"a**\" is not a path pattern");
+    }
+
+    #[test]
+    fn a_folder_is_refused_with_the_pattern_that_matches_its_files() {
+        let error = PathPatterns::parse(["designs/**", "designs/"]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "\"designs/\" names a folder, and a pattern matches only whole file paths: write \
+             \"designs/**\" to match every file under it"
+        );
     }
 
     #[test]

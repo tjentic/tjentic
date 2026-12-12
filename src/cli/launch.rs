@@ -287,7 +287,7 @@ pub(super) fn open<D: Driver>(
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(&endings.shared_flag())?;
+    let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
@@ -319,7 +319,8 @@ pub(super) fn open<D: Driver>(
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be asked: {}",
+            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
+             asked: {}",
             stale.commit.as_str(),
             stale.reason
         )?;

@@ -167,7 +167,7 @@ impl Forge {
         forge.write_pull();
         // Plugins the marketplace lists but the repository doesn't select, which no review
         // applies.
-        for (name, commit) in [("design", 'd'), ("personal", 'e')] {
+        for (name, commit) in [("unselected", 'd'), ("unused", 'e')] {
             forge.pin(name, commit, &[(".claude-plugin/plugin.json", "{}")]);
         }
         forge
@@ -495,6 +495,172 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
     assert!(printed.contains(&format!("{PULL}#comment-2")), "{printed}");
 }
 
+/// How many sleep blockers `systemd-inhibit --list` shows that name a review run by process
+/// `parent`, or `None` where the computer doesn't list them.
+#[cfg(target_os = "linux")]
+fn review_blockers(parent: u64) -> Option<usize> {
+    let listed = Command::new("systemd-inhibit")
+        .arg("--list")
+        .output()
+        .ok()?;
+    let parent = parent.to_string();
+    listed.status.success().then(|| {
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|line| line.contains("tj review is running"))
+            .filter(|line| line.split_whitespace().any(|field| field == parent))
+            .count()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sleep_is_held_off_during_both_passes_and_released_when_the_review_ends() {
+    let forge = Forge::new();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    // Where the computer has no logind to hold it, the review says so and the test has nothing
+    // to show.
+    if stderr(&output).contains("could not keep the computer awake") {
+        return;
+    }
+    let calls = forge.calls();
+    for call in &calls {
+        assert_eq!(strings(call, "blockers").len(), 1, "{}", call["step"]);
+    }
+    let parent = calls[0]["parent"].as_u64().unwrap();
+    assert!(matches!(review_blockers(parent), None | Some(0)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review() {
+    let forge = Forge::new();
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let said = stderr(&output);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("could not keep the computer awake"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{said}");
+    assert!(
+        lines[0].starts_with(
+            "tj review could not keep the computer awake, so it may sleep during the review: "
+        ),
+        "{said}"
+    );
+    assert_eq!(forge.states(), ["pending", "success"]);
+    for call in forge.calls() {
+        assert_eq!(strings(&call, "blockers"), Vec::<String>::new());
+    }
+}
+
+/// A system bus that accepts every connection and never answers, and how many it has accepted.
+#[cfg(target_os = "linux")]
+fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        // Held open, so the other end waits.
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    accepted
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bus_that_never_answers_costs_the_review_a_wait_and_one_line() {
+    let forge = Forge::new();
+    let socket = forge.path().join("silent-bus");
+    let accepted = silent_bus(&socket);
+
+    let output = forge
+        .command(&["7", "--host", "claude", "--hold-seconds", "2"])
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    let said = stderr(&output);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("could not keep the computer awake"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{said}");
+    assert!(
+        lines[0].ends_with("the computer didn't answer within 2s"),
+        "{said}"
+    );
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_while_a_bus_never_answers_stops_the_review_before_anything_is_posted() {
+    let forge = Forge::new();
+    let socket = forge.path().join("silent-bus");
+    let accepted = silent_bus(&socket);
+    let mut review = forge
+        .command(&["7", "--host", "claude", "--hold-seconds", "300"])
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if accepted.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(accepted.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    Command::new("kill")
+        .args(["-INT", &review.id().to_string()])
+        .status()
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = review.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(30) {
+            review.kill().unwrap();
+            panic!("the review kept waiting for the bus after Ctrl-C");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(forge.states(), Vec::<String>::new());
+}
+
 #[test]
 fn the_range_starts_at_the_base_branch_s_tip_not_the_pull_request_s_stale_base() {
     let mut forge = Forge::new();
@@ -614,9 +780,9 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
 #[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\n");
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[
             (
@@ -630,7 +796,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
         ],
     );
     forge.plugin(
-        "python",
+        "sample",
         'b',
         &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
     );
@@ -639,27 +805,28 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    let dev_at = brief.find("<convention name=\"dev:review-findings\">\nRate.\n</convention>");
-    let python_at = brief.find("<convention name=\"python:testing\">\nUse pytest.\n</convention>");
-    assert!(dev_at.unwrap() < python_at.unwrap(), "{brief}");
-    assert!(brief.contains("<procedure name=\"dev:review\">\nReview well.\n</procedure>"));
+    let example_at =
+        brief.find("<convention name=\"example:review-findings\">\nRate.\n</convention>");
+    let sample_at = brief.find("<convention name=\"sample:testing\">\nUse pytest.\n</convention>");
+    assert!(example_at.unwrap() < sample_at.unwrap(), "{brief}");
+    assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): dev:review."),
+        comment.contains("Procedures: code (2 paths, lane L4): example:review."),
         "{comment}"
     );
     assert!(
-        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`, `python` at `bbbbbbbbbbbb`."),
+        comment.contains("Conventions: `example` at `aaaaaaaaaaaa`, `sample` at `bbbbbbbbbbbb`."),
         "{comment}"
     );
 }
 
 #[test]
 fn a_finding_must_name_a_convention_the_review_applies() {
-    for (convention, expected) in [("python:testing", 0), ("python:naming", 2)] {
+    for (convention, expected) in [("sample:testing", 0), ("sample:naming", 2)] {
         let mut forge = Forge::new();
         forge.plugin(
-            "python",
+            "sample",
             'b',
             &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
         );
@@ -685,7 +852,7 @@ fn a_finding_must_name_a_convention_the_review_applies() {
             .unwrap()
             .to_owned();
         assert!(
-            schema.contains(r#""enum":["python:testing",null]"#),
+            schema.contains(r#""enum":["sample:testing",null]"#),
             "{schema}"
         );
     }
@@ -694,15 +861,19 @@ fn a_finding_must_name_a_convention_the_review_applies() {
 #[test]
 fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_status() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\n");
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("doesn't select the dev plugin"),
+        stderr(&output).contains("doesn't select the example plugin"),
         "{}",
         stderr(&output)
     );
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/conventions/x/SKILL.md", "Rule.")],
+    );
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
@@ -714,13 +885,18 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     assert_eq!(forge.calls(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
-    forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
+    forge.configure("[review]\ncode = \"example:review\"\n");
+    forge.plugin(
+        "example@team",
+        'b',
+        &[("skills/tasks/review/SKILL.md", "Go.")],
+    );
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output)
-            .contains("TJ can't apply dev:review: the dev plugin comes from another marketplace"),
+        stderr(&output).contains(
+            "TJ can't apply example:review: the example plugin comes from another marketplace"
+        ),
         "{}",
         stderr(&output)
     );
@@ -732,7 +908,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     let mut forge = Forge::new();
     // A plugin of another marketplace the base also enables is left out, not refused.
-    forge.enable_elsewhere("design@claude-plugins-official");
+    forge.enable_elsewhere("outside@another-marketplace");
     let refused = |forge: &Forge, reason: &str| {
         let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
@@ -773,7 +949,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     // The base's plugin of another marketplace is named.
     assert!(
         comment.contains(
-            "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
+            "Not reviewed against, being from another marketplace: ` outside@another-marketplace `."
         ),
         "{comment}"
     );
@@ -782,7 +958,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
 #[test]
 fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
     let mut forge = Forge::new();
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.github.state().down = true;
 
     let refused = forge.review(&[]);
@@ -829,12 +1005,12 @@ fn a_review_that_applies_no_plugin_never_reads_the_marketplace() {
 fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
     let mut forge = Forge::new();
     forge.pin(
-        "dev",
+        "example",
         'a',
         &[("skills/conventions/x/SKILL.md", "Base rule.")],
     );
     forge.pin(
-        "python",
+        "sample",
         'b',
         &[("skills/conventions/y/SKILL.md", "Added rule.")],
     );
@@ -850,11 +1026,11 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .concat();
         (json!({"enabledPlugins": claude}).to_string(), codex)
     };
-    let (claude, codex) = enable(&["dev@tjentic"]);
+    let (claude, codex) = enable(&["example@tjentic"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
-    // The pull request drops dev and adds python.
-    let (claude, codex) = enable(&["python@tjentic"]);
+    // The pull request drops example and adds sample.
+    let (claude, codex) = enable(&["sample@tjentic"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -921,7 +1097,7 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
 #[test]
 fn the_old_review_keys_are_refused_before_any_status() {
     let mut forge = Forge::new();
-    forge.configure("merge = \"agents\"\nreview = \"dev:review\"\n");
+    forge.configure("merge = \"agents\"\nreview = \"example:review\"\n");
 
     let output = forge.review(&[]);
 
@@ -938,7 +1114,7 @@ fn the_old_review_keys_are_refused_before_any_status() {
 #[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let mut forge = Forge::new();
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.plugin(
         "my_tool@team",
         'b',
@@ -952,7 +1128,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`."),
+        comment.contains("Conventions: `example` at `aaaaaaaaaaaa`."),
         "{comment}"
     );
     assert!(
@@ -2498,19 +2674,19 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
 #[test]
 fn a_rename_out_of_code_is_not_documentation_only() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\ndocuments = \"example-docs:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["rm", "--quiet", "app.txt", "feature.txt"]);
     commit(&author, &[("app.md", "x = 2\n")], "Rename");
     forge.publish(&[("notes.md", "notes\n")]);
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
     forge.plugin(
-        "documentation",
+        "example-docs",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
@@ -2519,9 +2695,12 @@ fn a_rename_out_of_code_is_not_documentation_only() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    assert!(brief.contains("<procedure name=\"dev:review\">"), "{brief}");
     assert!(
-        brief.contains("<procedure name=\"documentation:review\">"),
+        brief.contains("<procedure name=\"example:review\">"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("<procedure name=\"example-docs:review\">"),
         "{brief}"
     );
 }
@@ -2529,18 +2708,18 @@ fn a_rename_out_of_code_is_not_documentation_only() {
 #[test]
 fn documentation_alone_gets_the_documents_procedure() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\ndocuments = \"example-docs:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["reset", "--quiet", "--hard", "main"]);
     forge.publish(&[("notes.md", "notes\n")]);
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
     forge.plugin(
-        "documentation",
+        "example-docs",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
@@ -2550,12 +2729,11 @@ fn documentation_alone_gets_the_documents_procedure() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(
-        brief
-            .contains("<procedure name=\"documentation:review\">\nDocuments review.\n</procedure>"),
+        brief.contains("<procedure name=\"example-docs:review\">\nDocuments review.\n</procedure>"),
         "{brief}"
     );
     assert!(
-        !brief.contains("<procedure name=\"dev:review\">"),
+        !brief.contains("<procedure name=\"example:review\">"),
         "{brief}"
     );
 }

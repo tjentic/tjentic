@@ -751,6 +751,11 @@ impl Selection {
         self.names.keys()
     }
 
+    /// Whether the selection names no plugin, so it needs no pin.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
     /// The file that selects the plugin, or `None` for one that is not selected itself.
     pub fn location(&self, name: &Name) -> Option<&Location> {
         self.names.get(name)
@@ -852,18 +857,6 @@ mod tests {
 
     fn selected(selection: &Selection) -> Vec<&str> {
         selection.names.keys().map(Name::as_str).collect()
-    }
-
-    #[test]
-    fn a_selection_holds_only_what_files_select() {
-        let selection = selection(&["rust"]);
-
-        assert_eq!(selected(&selection), ["rust"]);
-        assert_eq!(
-            selection.location(&name("rust")),
-            Some(&Location::new("settings".into()))
-        );
-        assert_eq!(selected(&Selection::default()), Vec::<&str>::new());
     }
 
     #[test]

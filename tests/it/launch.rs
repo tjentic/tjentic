@@ -4,6 +4,7 @@
 
 use std::{
     fs::{self, File, TryLockError},
+    path::PathBuf,
     process::{Command, Output, Stdio},
 };
 
@@ -90,14 +91,34 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     assert!(!rig.path("args").exists(), "Claude started");
 }
 
+impl Rig {
+    /// Replace the rig's `gh` with one that records being asked, in the file this returns.
+    fn record_gh(&self) -> PathBuf {
+        let asked = self.path("bin/gh.asked");
+        fs::write(
+            self.path("bin/gh"),
+            "#!/bin/sh\ntouch \"$0.asked\"\nexit 1\n",
+        )
+        .unwrap();
+        asked
+    }
+
+    /// The plugin copies TJ holds under the rig's state folder.
+    fn plugin_copies(&self) -> Vec<PathBuf> {
+        fs::read_dir(state(self.root.path()).join("revisions"))
+            .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+    }
+}
+
 #[test]
-fn a_folder_outside_git_starts_with_no_plugins_and_reads_no_marketplace() {
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
     fs::create_dir(&folder).unwrap();
     // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
     rig.github.state().down = true;
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
@@ -109,6 +130,24 @@ fn a_folder_outside_git_starts_with_no_plugins_and_reads_no_marketplace() {
             .any(|argument| argument.contains("revisions/")),
         "{arguments:#?}"
     );
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // The project selects `rust`, but Codex won't load an untrusted folder's selection.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
 }
 
 #[test]

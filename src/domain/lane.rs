@@ -52,9 +52,9 @@ impl Lane {
     pub fn purpose(self) -> &'static str {
         match self {
             Self::L1 => "critical design",
-            Self::L2 => "high-stakes judgment",
+            Self::L2 => "high-stakes judgment or review",
             Self::L3 => "investigation",
-            Self::L4 => "specified implementation",
+            Self::L4 => "specified implementation or an ordinary review",
             Self::L5 => "mechanical work",
             Self::L6 => "clerical work",
         }
@@ -237,8 +237,9 @@ mod tests {
     fn the_purposes_name_every_lane_in_order() {
         assert_eq!(
             Lane::purposes(),
-            "L1 for critical design, L2 for high-stakes judgment, L3 for investigation, \
-             L4 for specified implementation, L5 for mechanical work and L6 for clerical work"
+            "L1 for critical design, L2 for high-stakes judgment or review, L3 for investigation, \
+             L4 for specified implementation or an ordinary review, L5 for mechanical work and L6 \
+             for clerical work"
         );
         assert!(Lane::help().contains(&Lane::purposes()));
     }

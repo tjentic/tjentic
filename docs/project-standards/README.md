@@ -13,7 +13,7 @@ Every plugin the tjentic organization publishes comes from one marketplace, [tje
   "extraKnownMarketplaces": {
     "tjentic": { "source": { "source": "github", "repo": "tjentic/marketplace" } }
   },
-  "enabledPlugins": { "python@tjentic": true }
+  "enabledPlugins": { "<plugin>@tjentic": true }
 }
 ```
 
@@ -22,7 +22,7 @@ Every plugin the tjentic organization publishes comes from one marketplace, [tje
 source_type = "git"
 source = "https://github.com/tjentic/marketplace.git"
 
-[plugins."python@tjentic"]
+[plugins."<plugin>@tjentic"]
 enabled = true
 ```
 

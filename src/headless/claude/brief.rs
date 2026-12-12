@@ -19,8 +19,8 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
     - TJ gives each changed path a subject by fixed rules: a design where the repository's \
     design-paths match, none by default, critical code where its critical-paths match, \
-    documents for Markdown, and code otherwise. The review runs on the most capable lane of its subjects, so the agent being \
-    reviewed can't choose its reviewer's model.\n\
+    documents for Markdown, and code otherwise. The review runs on the most capable lane of its \
+    subjects, so the agent being reviewed can't choose its reviewer's model.\n\
     - Each subject follows the procedure the repository's committed [review] table names for \
     it; critical code without one follows code's, and any other subject without one follows \
     TJ's own instructions, never another subject's procedure.\n\

@@ -296,9 +296,9 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     assert!(
         instructions.contains(
             "LANE is the capability the work needs, from L1, the most capable, to L6; TJ sets the \
-             model and effort. The lanes: L1 for critical design, L2 for high-stakes judgment, L3 \
-             for investigation, L4 for specified implementation, L5 for mechanical work and L6 \
-             for clerical work.\n"
+             model and effort. The lanes: L1 for critical design, L2 for high-stakes judgment or \
+             review, L3 for investigation, L4 for specified implementation or an ordinary review, \
+             L5 for mechanical work and L6 for clerical work.\n"
         ),
         "{instructions}"
     );

@@ -7,8 +7,8 @@ reason for it. Choose the lane the work needs, then pass
 `--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the command without
 both, and it makes no model call of its own: TJ turns the lane into a model and
 effort, so you never pick a model. L1 is for critical design, L2 for high-stakes
-judgment, L3 for investigation, L4 for specified implementation, L5 for
-mechanical work and L6 for clerical work. A change to the structure of code the
+judgment or review, L3 for investigation, L4 for specified implementation or an
+ordinary review, L5 for mechanical work and L6 for clerical work. A change to the structure of code the
 project's instructions name as critical, adding, removing, renaming, moving or
 reshaping a module, type, error or public interface, uses L3 or a more capable
 lane unless the design or task already decides each part of it, its shape and
@@ -126,15 +126,15 @@ The lane comes from what the pull request changes. Each changed path gets a subj
 
 ```toml
 [review]
-code = "dev:review"
-critical = "dev:review"
-documents = "documentation:review"
-design = "design:review"
+code = "<plugin>:<skill>"
+critical = "<plugin>:<skill>"
+documents = "<plugin>:<skill>"
+design = "<plugin>:<skill>"
 design-paths = ["designs/**"]
 critical-paths = ["src/**", "migrations/**"]
 ```
 
-Each key is optional. `critical` falls back to `code`'s procedure, because critical code is code; any other subject without a key follows TJ's own instructions, never another subject's procedure. A pattern matches the whole path, case-sensitively: `*` within one folder, `**` across any number. Without `design-paths`, no path is a design, so TJ refuses a `design` procedure without it; without `critical-paths`, no path is critical. A path both match is a design. A pull request with several subjects is reviewed once, on the most capable lane, and the second pass follows each subject's procedure for its paths.
+Each key is optional. `critical` falls back to `code`'s procedure, because critical code is code; any other subject without a key follows TJ's own instructions, never another subject's procedure. A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A folder is written `designs/**`; TJ refuses a pattern that ends in `/`, which would match no file. Without `design-paths`, no path is a design, so TJ refuses a `design` procedure without it; without `critical-paths`, no path is critical. A path both match is a design. A pull request with several subjects is reviewed once, on the most capable lane, and the second pass follows each subject's procedure for its paths.
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
 

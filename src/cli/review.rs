@@ -154,7 +154,7 @@ impl Review {
                 candidate.head(),
             )
             .context("can't read which plugins this review applies")?;
-        let upstream = self.api.upstream(&interrupted)?;
+        let upstream = self.api.upstream(&selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         // Where findings outside the change go, and TJ's record of what it files there, which
         // the item service needs. Nowhere doesn't stop the review.

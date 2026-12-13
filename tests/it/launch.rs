@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXIT, MANIFEST, RUST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -70,7 +70,7 @@ fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() 
         assert!(
             rig.arguments()
                 .iter()
-                .any(|argument| argument.contains("revisions/rust")),
+                .any(|argument| argument.contains("revisions/example")),
             "{variable}: {:#?}",
             rig.arguments()
         );
@@ -153,7 +153,7 @@ fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_gith
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    // The project selects `rust`, but Codex won't load an untrusted folder's selection.
+    // The project selects `example`, but Codex won't load an untrusted folder's selection.
     rig.github.state().down = true;
     let asked = rig.record_gh();
 
@@ -207,8 +207,8 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
         "x".repeat(200_000)
     );
     rig.github.publish(
-        "rust",
-        RUST,
+        "example",
+        EXAMPLE,
         &[
             (".claude-plugin/plugin.json", MANIFEST),
             ("skills/conventions/rules/SKILL.md", &long),

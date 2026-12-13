@@ -774,7 +774,7 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
             "{text}"
         );
     }
-    assert!(comment.contains("Conventions: none selected."), "{comment}");
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]

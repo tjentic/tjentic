@@ -253,32 +253,32 @@ mod tests {
     #[test]
     fn tj_s_copies_are_on_and_every_other_copy_of_a_tjentic_or_replaced_plugin_is_off() {
         let configured = BTreeMap::from([
-            ("rust@tjentic".to_owned(), setting(Some(true))),
-            ("python@tjentic".to_owned(), setting(None)),
-            ("dev@tjentic".to_owned(), setting(Some(false))),
-            ("rust@tjentic-rust".to_owned(), setting(Some(true))),
+            ("example@tjentic".to_owned(), setting(Some(true))),
+            ("omega@tjentic".to_owned(), setting(None)),
+            ("alpha@tjentic".to_owned(), setting(Some(false))),
+            ("example@tjentic-rust".to_owned(), setting(Some(true))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
 
-        let loading = Loading::new(None, &[copy("rust", "tj-k-7")], &configured);
+        let loading = Loading::new(None, &[copy("example", "tj-k-7")], &configured);
 
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("python@tjentic".to_owned(), false),
-                ("rust@tj-k-7".to_owned(), true),
-                ("rust@tjentic".to_owned(), false),
-                ("rust@tjentic-rust".to_owned(), false),
+                ("omega@tjentic".to_owned(), false),
+                ("example@tj-k-7".to_owned(), true),
+                ("example@tjentic".to_owned(), false),
+                ("example@tjentic-rust".to_owned(), false),
             ])
         );
     }
 
     #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(None, &[copy("rust", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(None, &[copy("example", "tj-k-7")], &BTreeMap::new());
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
-            {"key": "rust@tj-k-7:hooks/hooks.json:session_start:0:0",
-             "currentHash": "sha256:ab/cd", "pluginId": "rust@tj-k-7"},
+            {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
+             "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},
             {"key": "tool@elsewhere:hooks/hooks.json:stop:0:0",
              "currentHash": "sha256:ef/01", "pluginId": "tool@elsewhere"},
             {"key": "user:stop:0:0", "currentHash": "sha256:23/45"},
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(
             loading.hooks,
             BTreeMap::from([(
-                "rust@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
+                "example@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
                 "sha256:ab".to_owned()
             )])
         );
@@ -300,9 +300,9 @@ mod tests {
     fn a_name_with_dots_stays_one_key_inside_its_inline_table() {
         let loading = Loading {
             trust: Some((PathBuf::from("/home/me/.cache/work"), Trust::Trusted)),
-            plugins: BTreeMap::from([("rust.v2@tj-k-7".to_owned(), true)]),
+            plugins: BTreeMap::from([("example.v2@tj-k-7".to_owned(), true)]),
             hooks: BTreeMap::from([(
-                "rust.v2@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
+                "example.v2@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
                 "sha256:ab".to_owned(),
             )]),
         };
@@ -314,11 +314,11 @@ mod tests {
             Some("trusted")
         );
         assert_eq!(
-            settings["plugins"]["rust.v2@tj-k-7"]["enabled"].as_bool(),
+            settings["plugins"]["example.v2@tj-k-7"]["enabled"].as_bool(),
             Some(true)
         );
         assert_eq!(
-            settings["hooks"]["state"]["rust.v2@tj-k-7:hooks/hooks.json:session_start:0:0"]
+            settings["hooks"]["state"]["example.v2@tj-k-7:hooks/hooks.json:session_start:0:0"]
                 ["trusted_hash"]
                 .as_str(),
             Some("sha256:ab")

@@ -153,7 +153,12 @@ critical-paths = ["src/**", "migrations/**"]
 Each key is optional:
 
 - **Procedures.** `critical` falls back to `code`'s procedure, because critical code is code. Any other subject without a key follows TJ's own instructions, never another subject's procedure. The second pass follows each subject's procedure for its paths.
-- **Patterns.** A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A folder is written `designs/**`; TJ refuses a pattern that ends in `/`, which would match no file.
+- **Patterns.** A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A pattern with no `*`, `?` or `[` matches that path and every path under it, so `migrations` covers `migrations/**`.
+- **Refused patterns.** TJ refuses a pattern that no file's path could match:
+  - one that starts with `/` or `./`;
+  - one that is empty, is `.`, or has an empty, `.` or `..` part, as `src//**`, `src/./**` and `../x` do;
+  - one that ends in `/`, such as `designs/`: write `designs`, or `designs/**` for the files under it.
+- **Empty lists.** TJ refuses `design-paths = []` and `critical-paths = []`, since a list that names no path does nothing. Leave the key out instead.
 - **No paths by default.** Without `design-paths` no path is a design, and without `critical-paths` no path is critical. So TJ refuses a `design` or `critical` procedure set without its paths, since it could never apply.
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.

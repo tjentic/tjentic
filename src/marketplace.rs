@@ -222,27 +222,27 @@ mod tests {
     fn a_manifest_gives_each_plugins_pin_and_dependencies() {
         let marketplace = read(
             r#"
-            {"name": "rust", "source": {"source": "url", "url": "https://github.com/tjentic/rust-standards.git",
+            {"name": "example", "source": {"source": "url", "url": "https://github.com/tjentic/example-standards.git",
              "sha": "263f0415132214dea3b9444e835e6e10d102e045"}, "category": "Productivity"},
-            {"name": "diesel", "source": {"source": "git-subdir", "url": "https://github.com/tjentic/rust-standards", "path": "plugins/diesel",
-             "sha": "263F0415132214DEA3B9444E835E6E10D102E045"}, "dependencies": ["rust"]}
+            {"name": "beta", "source": {"source": "git-subdir", "url": "https://github.com/tjentic/example-standards", "path": "plugins/beta",
+             "sha": "263F0415132214DEA3B9444E835E6E10D102E045"}, "dependencies": ["example"]}
             "#,
         )
         .unwrap();
 
-        let repository = Repository::parse("tjentic/rust-standards").unwrap();
+        let repository = Repository::parse("tjentic/example-standards").unwrap();
         let expected = Marketplace::new([
             Plugin::new(
-                name("rust"),
+                name("example"),
                 Pin::parse(PIN).unwrap(),
                 Published::root(repository.clone()),
                 BTreeSet::new(),
             ),
             Plugin::new(
-                name("diesel"),
+                name("beta"),
                 Pin::parse(PIN).unwrap(),
-                Published::folder(repository, "plugins/diesel").unwrap(),
-                BTreeSet::from([name("rust")]),
+                Published::folder(repository, "plugins/beta").unwrap(),
+                BTreeSet::from([name("example")]),
             ),
         ])
         .unwrap();
@@ -252,17 +252,17 @@ mod tests {
     #[test]
     fn a_source_outside_github_or_its_repository_is_refused() {
         let elsewhere =
-            entry("rust", "url", PIN).replace("https://github.com/", "https://example/");
+            entry("example", "url", PIN).replace("https://github.com/", "https://example/");
         assert_eq!(
             read(&elsewhere),
             Err(ManifestError::Entry(EntryError::Repository {
-                plugin: name("rust"),
-                url: "https://example/tjentic/rust.git".to_owned()
+                plugin: name("example"),
+                url: "https://example/tjentic/example.git".to_owned()
             }))
         );
         for path in ["../up", "/root", "", "a/../b", r"a\\b"] {
             let outside = format!(
-                r#"{{"name": "rust", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/r", "path": "{path}", "sha": "{PIN}"}}}}"#
+                r#"{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/r", "path": "{path}", "sha": "{PIN}"}}}}"#
             );
             assert!(
                 matches!(
@@ -277,9 +277,9 @@ mod tests {
     #[test]
     fn a_short_or_missing_pin_is_refused() {
         for (plugin, text) in [
-            (entry("rust", "url", "263f041"), "263f041"),
+            (entry("example", "url", "263f041"), "263f041"),
             (
-                r#"{"name": "rust", "source": {"source": "url", "url": "u"}}"#.to_owned(),
+                r#"{"name": "example", "source": {"source": "url", "url": "u"}}"#.to_owned(),
                 "",
             ),
         ] {
@@ -288,7 +288,7 @@ mod tests {
             assert_eq!(
                 error,
                 ManifestError::Entry(EntryError::Pin {
-                    plugin: name("rust"),
+                    plugin: name("example"),
                     source: Pin::parse(text).unwrap_err()
                 })
             );
@@ -298,12 +298,12 @@ mod tests {
     #[test]
     fn an_unknown_source_kind_is_refused_by_name() {
         for kind in ["github", "npm"] {
-            let error = read(&entry("rust", kind, PIN)).unwrap_err();
+            let error = read(&entry("example", kind, PIN)).unwrap_err();
 
             assert_eq!(
                 error,
                 ManifestError::Entry(EntryError::Source {
-                    plugin: name("rust"),
+                    plugin: name("example"),
                     kind: kind.to_owned()
                 })
             );
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_bad_name_dependency_or_duplicate_is_refused() {
-        let rust = entry("rust", "url", PIN);
+        let example = entry("example", "url", PIN);
 
         assert_eq!(
             read(&entry("Rust", "url", PIN)),
@@ -335,17 +335,17 @@ mod tests {
             )))
         );
         assert_eq!(
-            read(&rust.replace(
-                r#""name": "rust","#,
-                r#""name": "rust", "dependencies": ["dev@other"],"#
+            read(&example.replace(
+                r#""name": "example","#,
+                r#""name": "example", "dependencies": ["alpha@other"],"#
             )),
             Err(ManifestError::Entry(EntryError::Dependency {
-                plugin: name("rust"),
-                source: Name::parse("dev@other").unwrap_err()
+                plugin: name("example"),
+                source: Name::parse("alpha@other").unwrap_err()
             }))
         );
         assert!(matches!(
-            read(&format!("{rust}, {rust}")),
+            read(&format!("{example}, {example}")),
             Err(ManifestError::Duplicate(_))
         ));
     }

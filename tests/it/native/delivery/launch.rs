@@ -18,9 +18,9 @@ use super::{
 use crate::local_github::GitHub;
 
 const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The prompt the wrapper gives Claude.
 const PROMPT: &str = "Check what the first request of this launch carries.";
@@ -57,12 +57,12 @@ fn launch_with(profile: &Profile, github: &GitHub, folder: &Path, more: &str) ->
         .unwrap_or_else(|| panic!("Claude printed no init event:\n{printed}"))
 }
 
-/// A local GitHub whose marketplace pins `design`, `personal` and `rust`, each with one
+/// A local GitHub whose marketplace pins `acme`, `lambda` and `example`, each with one
 /// always-on skill naming its pin in the folder its manifest names, and another a level deeper,
-/// where Claude lists no skill. A project here selects only `rust`.
+/// where Claude lists no skill. A project here selects only `example`.
 fn github() -> GitHub {
     let github = GitHub::start();
-    let pins = [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)];
+    let pins = [("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)];
     github.marketplace(MARKETPLACE, &pins);
     for (plugin, pin) in pins {
         github.publish(
@@ -94,24 +94,24 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = github();
-    let settings = r#"{"enabledPlugins": {"rust@tjentic": true}}"#;
+    let settings = r#"{"enabledPlugins": {"example@tjentic": true}}"#;
     let project = profile.project(
         "project",
         &[
             (".claude/settings.json", settings),
             (
                 ".codex/config.toml",
-                "[plugins.\"rust@tjentic\"]\nenabled = true\n",
+                "[plugins.\"example@tjentic\"]\nenabled = true\n",
             ),
         ],
     );
-    // A stale record of Claude's own: rust installed in a worktree since deleted (case 5).
+    // A stale record of Claude's own: example installed in a worktree since deleted (case 5).
     let installs = profile.folder("claude").join("plugins");
     fs::create_dir_all(&installs).unwrap();
     fs::write(
         installs.join("installed_plugins.json"),
         format!(
-            r#"{{"version": 2, "plugins": {{"rust@tjentic": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/rust", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
+            r#"{{"version": 2, "plugins": {{"example@tjentic": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/example", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
             gone = profile.folder("deleted-worktree").display(),
             stale = "9".repeat(40),
         ),
@@ -138,11 +138,11 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
         })
     };
     assert!(
-        held("rust", RUST),
-        "rust isn't loaded at its pin: {loaded:#?}"
+        held("example", EXAMPLE),
+        "example isn't loaded at its pin: {loaded:#?}"
     );
     // TJ loads exactly what the project selects, and adds no plugin of its own.
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL)] {
+    for (plugin, pin) in [("acme", ACME), ("lambda", LAMBDA)] {
         assert!(!held(plugin, pin), "{plugin} is loaded: {loaded:#?}");
     }
     assert!(
@@ -158,9 +158,9 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
         )
     });
     for (plugin, pin, expected) in [
-        ("design", DESIGN, 0),
-        ("personal", PERSONAL, 0),
-        ("rust", RUST, 1),
+        ("acme", ACME, 0),
+        ("lambda", LAMBDA, 0),
+        ("example", EXAMPLE, 1),
     ] {
         assert_eq!(
             occurrences(&request, &format!("{plugin}'s rule at {pin}.")),
@@ -171,10 +171,10 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_always_on_skil
     // Claude lists the skills in the folder the manifest names, and nothing deeper, as TJ reads
     // them.
     assert!(
-        occurrences(&request, "rust's rules") >= 1,
-        "Claude doesn't list rust:rules: {request:#}"
+        occurrences(&request, "example's rules") >= 1,
+        "Claude doesn't list example:rules: {request:#}"
     );
-    for deeper in ["rust's deep skill", "rust's deep rule"] {
+    for deeper in ["example's deep skill", "example's deep rule"] {
         assert_eq!(occurrences(&request, deeper), 0, "{deeper}: {request:#}");
     }
 }

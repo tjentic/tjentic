@@ -10,11 +10,11 @@
 //! critical-paths = ["src/**", "migrations/**"]
 //! ```
 
-use std::string::FromUtf8Error;
+use std::{ops::Range, string::FromUtf8Error};
 
-use serde::Deserialize;
+use serde::{Deserialize, de::IntoDeserializer as _};
 use thiserror::Error;
-use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 use crate::{
     config::StrExt as _,
@@ -118,6 +118,17 @@ pub enum ProceduresError {
         /// The line of `review.critical`, from 1.
         line: usize,
     },
+    /// A list of design or critical paths is empty, so it names no path.
+    #[error(
+        "{FILE}:{line}: {key} is an empty list, which names no path: list the paths, such as \
+         [\"src/**\"], or remove the key"
+    )]
+    EmptyPaths {
+        /// The line of the key, from 1.
+        line: usize,
+        /// The setting, in dotted form.
+        key: &'static str,
+    },
     /// A design or critical path isn't a pattern.
     #[error("{FILE}:{line}: {key} holds a pattern TJ can't match")]
     Pattern {
@@ -140,31 +151,6 @@ pub struct Settings {
     pub paths: Paths,
 }
 
-/// The parts of `.tjentic/config.toml` read here: the `[review]` table, and the keys it
-/// replaced, kept to refuse them by name.
-#[derive(Deserialize)]
-struct Document {
-    review: Option<Spanned<toml::Value>>,
-    #[serde(rename = "review-documents")]
-    review_documents: Option<Spanned<toml::Value>>,
-}
-
-/// The `[review]` table's keys that can be refused, read again to find the line each is on.
-#[derive(Deserialize)]
-struct Lines {
-    review: PathKeys,
-}
-
-#[derive(Deserialize)]
-struct PathKeys {
-    design: Option<Spanned<toml::Value>>,
-    critical: Option<Spanned<toml::Value>>,
-    #[serde(rename = "design-paths")]
-    design_paths: Option<Spanned<toml::Value>>,
-    #[serde(rename = "critical-paths")]
-    critical_paths: Option<Spanned<toml::Value>>,
-}
-
 /// The `[review]` table. Each key left out is its default: no procedure, which is TJ's own,
 /// and no design or critical paths.
 #[derive(Deserialize)]
@@ -174,10 +160,8 @@ struct Table {
     critical: Option<String>,
     documents: Option<String>,
     design: Option<String>,
-    #[serde(default)]
-    design_paths: Vec<String>,
-    #[serde(default)]
-    critical_paths: Vec<String>,
+    design_paths: Option<Vec<String>>,
+    critical_paths: Option<Vec<String>>,
 }
 
 /// The review settings `worktree`'s repository commits at `commit`, the base branch's head, so
@@ -213,10 +197,10 @@ enum Unread {
     Settings(ProceduresError),
 }
 
-/// The settings in the file's `text`.
+/// The settings in the file's `text`, which is parsed once: the keys' lines come from that parse.
 fn read(text: &str) -> Result<Settings, Unread> {
-    let document: Document = toml::from_str(text).map_err(|error| Unread::Toml(Box::new(error)))?;
-    let line = |span: std::ops::Range<usize>| {
+    let root = DeTable::parse(text).map_err(|error| Unread::Toml(Box::new(error)))?;
+    let line = |span: Range<usize>| {
         text.get(..span.start)
             .map_or(0, |before| before.matches('\n').count())
             + 1
@@ -232,75 +216,48 @@ fn read(text: &str) -> Result<Settings, Unread> {
             line: line(span),
         })
     };
-    if let Some(documents) = document.review_documents {
+    if let Some(documents) = root.get_ref().get("review-documents") {
         return Err(old("review-documents", documents.span()));
     }
-    let Some(review) = document.review else {
+    let Some(review) = root.get_ref().get("review") else {
         return Ok(Settings::default());
     };
-    let span = review.span();
-    let header = line(span.clone());
-    let table = match review.into_inner() {
-        // The old layout's `review = "<plugin>:<skill>"`.
-        toml::Value::String(_) => return Err(old("review", span)),
-        value => Table::deserialize(value).map_err(|source| {
-            Unread::Settings(ProceduresError::Table {
-                line: header,
-                source: Box::new(source),
-            })
-        })?,
-    };
-    // The key's own line, where the parser gives it, and otherwise the table's.
-    let key_line = |key: &str| {
-        let keys = toml::from_str::<Lines>(text).ok()?.review;
-        let found = match key {
-            "review.design" => keys.design,
-            "review.critical" => keys.critical,
-            "review.design-paths" => keys.design_paths,
-            _ => keys.critical_paths,
-        };
-        found.map(|value| line(value.span()))
-    };
-    table
-        .settings(&|key| key_line(key).unwrap_or(header))
-        .map_err(Unread::Settings)
-}
-
-impl Table {
-    /// The design and critical paths the table sets, refusing the first pattern TJ can't match
-    /// and naming its key.
-    fn paths(&self, line_of: &dyn Fn(&str) -> usize) -> Result<Paths, ProceduresError> {
-        let patterns = |key: &'static str, patterns: &[String]| {
-            PathPatterns::parse(patterns.iter().map(String::as_str)).map_err(|source| {
-                ProceduresError::Pattern {
-                    line: line_of(key),
-                    key,
-                    source,
-                }
-            })
-        };
-        Ok(Paths {
-            design: patterns("review.design-paths", &self.design_paths)?,
-            critical: patterns("review.critical-paths", &self.critical_paths)?,
-        })
+    let header = line(review.span());
+    // The old layout's `review = "<plugin>:<skill>"`.
+    if matches!(review.get_ref(), DeValue::String(_)) {
+        return Err(old("review", review.span()));
     }
+    let table = Table::deserialize(review.clone().into_deserializer()).map_err(|source| {
+        Unread::Settings(ProceduresError::Table {
+            line: header,
+            source: Box::new(source),
+        })
+    })?;
+    // The key's own line, and the table's where the key can't be found.
+    let line_of = |key: &str| {
+        review
+            .get_ref()
+            .as_table()
+            .and_then(|table| table.get(key.trim_start_matches("review.")))
+            .map_or(header, |value| line(value.span()))
+    };
+    table.settings(line_of).map_err(Unread::Settings)
 }
 
 impl Table {
     /// The settings the table gives, whose keys `line_of` finds the line of, from 1.
-    fn settings(self, line_of: &dyn Fn(&str) -> usize) -> Result<Settings, ProceduresError> {
-        let table = self;
-        if table.design.is_some() && table.design_paths.is_empty() {
+    fn settings(self, line_of: impl Fn(&str) -> usize) -> Result<Settings, ProceduresError> {
+        if self.design.is_some() && self.design_paths.is_none() {
             return Err(ProceduresError::DesignWithoutPaths {
                 line: line_of("review.design"),
             });
         }
-        if table.critical.is_some() && table.critical_paths.is_empty() {
+        if self.critical.is_some() && self.critical_paths.is_none() {
             return Err(ProceduresError::CriticalWithoutPaths {
                 line: line_of("review.critical"),
             });
         }
-        let paths = table.paths(line_of)?;
+        let paths = self.paths(&line_of)?;
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
@@ -309,12 +266,41 @@ impl Table {
         };
         Ok(Settings {
             procedures: Procedures::new(
-                skill("review.code", table.code)?,
-                skill("review.critical", table.critical)?,
-                skill("review.documents", table.documents)?,
-                skill("review.design", table.design)?,
+                skill("review.code", self.code)?,
+                skill("review.critical", self.critical)?,
+                skill("review.documents", self.documents)?,
+                skill("review.design", self.design)?,
             ),
             paths,
+        })
+    }
+
+    /// The design and critical paths the table sets, refusing the first empty list or pattern
+    /// TJ can't match, and naming its key.
+    fn paths(&self, line_of: impl Fn(&str) -> usize) -> Result<Paths, ProceduresError> {
+        let patterns = |key: &'static str, patterns: Option<&Vec<String>>| {
+            let line = line_of(key);
+            let patterns = patterns.map_or(&[][..], Vec::as_slice);
+            PathPatterns::parse(patterns.iter().map(String::as_str))
+                .map_err(|source| ProceduresError::Pattern { line, key, source })
+        };
+        let empty = |key: &'static str, patterns: &Option<Vec<String>>| {
+            patterns
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+                .then(|| ProceduresError::EmptyPaths {
+                    line: line_of(key),
+                    key,
+                })
+        };
+        if let Some(error) = empty("review.design-paths", &self.design_paths)
+            .or_else(|| empty("review.critical-paths", &self.critical_paths))
+        {
+            return Err(error);
+        }
+        Ok(Paths {
+            design: patterns("review.design-paths", self.design_paths.as_ref())?,
+            critical: patterns("review.critical-paths", self.critical_paths.as_ref())?,
         })
     }
 }
@@ -452,6 +438,19 @@ mod tests {
                 line: 2,
                 key: "review.critical-paths",
                 ..
+            }
+        ));
+        let empty = refused("[review]\ncode = \"example:review\"\ncritical-paths = []\n");
+        assert_eq!(
+            empty.to_string(),
+            ".tjentic/config.toml:3: review.critical-paths is an empty list, which names no \
+             path: list the paths, such as [\"src/**\"], or remove the key"
+        );
+        assert!(matches!(
+            refused("[review]\ndesign = \"x:review\"\ndesign-paths = []\n"),
+            ProceduresError::EmptyPaths {
+                line: 3,
+                key: "review.design-paths"
             }
         ));
         let design =

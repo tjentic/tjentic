@@ -98,6 +98,12 @@ pub enum PatternError {
         /// The pattern.
         pattern: String,
     },
+    /// The pattern leaves the repository.
+    #[error("{pattern:?} goes above the repository root: write a path from the root")]
+    Outside {
+        /// The pattern.
+        pattern: String,
+    },
     /// The pattern starts at the repository root, which a path never does.
     #[error(
         "{pattern:?} starts with {prefix:?}, and a pattern matches paths from the repository \
@@ -138,6 +144,11 @@ impl PathPatterns {
             .map(|pattern| {
                 if pattern.is_empty() || pattern == "." {
                     return Err(PatternError::Empty {
+                        pattern: pattern.to_owned(),
+                    });
+                }
+                if pattern.split('/').any(|part| part == "..") {
+                    return Err(PatternError::Outside {
                         pattern: pattern.to_owned(),
                     });
                 }
@@ -330,6 +341,19 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_pattern_that_goes_above_the_root_is_refused() {
+        for pattern in ["../shared", "src/../../x"] {
+            let error = PathPatterns::parse([pattern]).unwrap_err();
+
+            assert!(
+                error.to_string().contains("above the repository root"),
+                "{error}"
+            );
+        }
+        assert!(PathPatterns::parse(["a..b/**"]).is_ok());
     }
 
     #[test]

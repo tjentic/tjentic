@@ -112,6 +112,21 @@ pub enum ProceduresError {
          critical code, such as [\"src/**\"], since TJ treats no path as critical by default"
     )]
     CriticalWithoutPaths,
+    /// Whether a pattern names a folder of the commit couldn't be read.
+    #[error(
+        "{FILE} at {commit} sets {key} to {pattern:?}, and git could not say whether it names a folder"
+    )]
+    Folder {
+        /// The commit it was read at, such as the base branch's head.
+        commit: String,
+        /// The setting, in dotted form.
+        key: &'static str,
+        /// The pattern.
+        pattern: String,
+        /// Why.
+        #[source]
+        source: Box<FileError>,
+    },
     /// A design or critical path isn't a pattern.
     #[error("{FILE} sets {key} to a pattern TJ can't match")]
     Pattern {
@@ -190,13 +205,14 @@ pub fn settings(worktree: &Worktree, commit: &Oid) -> Result<Settings, Procedure
             .texts()
             .filter(|pattern| !pattern.contains(['*', '?', '[']))
         {
-            let folder =
-                worktree
-                    .holds_folder(commit, pattern)
-                    .map_err(|source| ProceduresError::Read {
-                        commit: at(),
-                        source,
-                    })?;
+            let folder = worktree.holds_folder(commit, pattern).map_err(|source| {
+                ProceduresError::Folder {
+                    commit: at(),
+                    key,
+                    pattern: pattern.to_owned(),
+                    source: Box::new(source),
+                }
+            })?;
             if folder {
                 return Err(ProceduresError::Pattern {
                     key,

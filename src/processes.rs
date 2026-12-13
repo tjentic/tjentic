@@ -210,4 +210,11 @@ mod tests {
         assert!(StartTime(0).time().is_err());
         assert!(StartTime(1_800_000_000).time().is_ok());
     }
+
+    /// sysinfo never opens the idle process, PID 0, so it can't read its start time (#518).
+    #[cfg(windows)]
+    #[test]
+    fn the_idle_process_which_the_table_cannot_inspect_is_not_running() {
+        assert_eq!(Table.started_at(0).unwrap(), None);
+    }
 }

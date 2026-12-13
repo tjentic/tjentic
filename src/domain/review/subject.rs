@@ -92,8 +92,10 @@ pub enum PatternError {
         #[source]
         source: glob::PatternError,
     },
-    /// The pattern names no file: it is empty or the current folder.
-    #[error("{pattern:?} names no file: write a path such as \"src/**\"")]
+    /// The pattern is empty or has an empty or `.` part, as `src//**` and `src/./**` do.
+    #[error(
+        "{pattern:?} names no file: it is empty or has an empty or \".\" part, which no path has"
+    )]
     Empty {
         /// The pattern.
         pattern: String,
@@ -142,16 +144,6 @@ impl PathPatterns {
         patterns
             .into_iter()
             .map(|pattern| {
-                if pattern.is_empty() || pattern == "." {
-                    return Err(PatternError::Empty {
-                        pattern: pattern.to_owned(),
-                    });
-                }
-                if pattern.split('/').any(|part| part == "..") {
-                    return Err(PatternError::Outside {
-                        pattern: pattern.to_owned(),
-                    });
-                }
                 if let Some(prefix) = ["/", "./"]
                     .into_iter()
                     .find(|prefix| pattern.starts_with(prefix))
@@ -163,6 +155,19 @@ impl PathPatterns {
                 }
                 if pattern.ends_with('/') {
                     return Err(PatternError::Folder {
+                        pattern: pattern.to_owned(),
+                    });
+                }
+                if pattern.split('/').any(|part| part == "..") {
+                    return Err(PatternError::Outside {
+                        pattern: pattern.to_owned(),
+                    });
+                }
+                if pattern
+                    .split('/')
+                    .any(|part| part.is_empty() || part == ".")
+                {
+                    return Err(PatternError::Empty {
                         pattern: pattern.to_owned(),
                     });
                 }
@@ -330,39 +335,27 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_that_starts_at_the_root_is_refused_since_no_path_does() {
-        for pattern in ["/designs/**", "./src/**"] {
+    fn a_pattern_no_path_can_match_is_refused_naming_why() {
+        for (pattern, reason) in [
+            ("/designs/**", "starts with"),
+            ("./src/**", "starts with"),
+            ("../shared", "above the repository root"),
+            ("src/../../x", "above the repository root"),
+            ("", "names no file"),
+            (".", "names no file"),
+            ("src//**", "names no file"),
+            ("src/./**", "names no file"),
+            ("src/.", "names no file"),
+        ] {
             let error = PathPatterns::parse([pattern]).unwrap_err();
 
             assert!(
-                error
-                    .to_string()
-                    .starts_with(&format!("{pattern:?} starts with")),
+                error.to_string().starts_with(&format!("{pattern:?} ")),
                 "{error}"
             );
+            assert!(error.to_string().contains(reason), "{pattern:?}: {error}");
         }
-    }
-
-    #[test]
-    fn a_pattern_that_goes_above_the_root_is_refused() {
-        for pattern in ["../shared", "src/../../x"] {
-            let error = PathPatterns::parse([pattern]).unwrap_err();
-
-            assert!(
-                error.to_string().contains("above the repository root"),
-                "{error}"
-            );
-        }
-        assert!(PathPatterns::parse(["a..b/**"]).is_ok());
-    }
-
-    #[test]
-    fn an_empty_pattern_and_the_current_folder_are_refused() {
-        for pattern in ["", "."] {
-            let error = PathPatterns::parse([pattern]).unwrap_err();
-
-            assert!(error.to_string().contains("names no file"), "{error}");
-        }
+        assert!(PathPatterns::parse(["a..b/**", ".github/**", "src/.x"]).is_ok());
     }
 
     #[test]

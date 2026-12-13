@@ -111,14 +111,12 @@ pub enum PatternError {
         pattern: String,
     },
     /// The pattern ends in a `/`, which no path does.
-    #[error(
-        "{pattern:?} ends in a slash, which no path does: write \"{0}\" to match that path and \
-         everything under it, or \"{0}/**\" to match only the files under it",
-        pattern.trim_end_matches('/')
-    )]
+    #[error("{pattern:?} ends in a slash, which no path does: {fix}")]
     TrailingSlash {
         /// The pattern.
         pattern: String,
+        /// What to write instead.
+        fix: String,
     },
     /// The pattern starts at the repository root, which a path never does.
     #[error(
@@ -168,8 +166,18 @@ impl PathPatterns {
                     });
                 }
                 if folder.len() < pattern.len() {
+                    // Only a pattern with no wildcard also matches what is under it.
+                    let fix = if folder.contains(['*', '?', '[']) {
+                        format!("write \"{folder}/**\" to match every file under it")
+                    } else {
+                        format!(
+                            "write \"{folder}\" to match that path and everything under it, or \
+                             \"{folder}/**\" to match only the files under it"
+                        )
+                    };
                     return Err(PatternError::TrailingSlash {
                         pattern: pattern.to_owned(),
+                        fix,
                     });
                 }
                 let invalid = |source| PatternError::Invalid {
@@ -352,6 +360,12 @@ mod tests {
             error.to_string(),
             "\"designs/\" ends in a slash, which no path does: write \"designs\" to match that \
              path and everything under it, or \"designs/**\" to match only the files under it"
+        );
+        let wild = PathPatterns::parse(["src/*/"]).unwrap_err();
+        assert!(
+            wild.to_string()
+                .ends_with("write \"src/*/**\" to match every file under it"),
+            "{wild}"
         );
     }
 

@@ -48,7 +48,7 @@ const DOCS_CHECK: [(&str, &str); 2] = [
     (".github/workflows/ci.yml", "astral-sh/setup-uv@"),
     (
         ".github/workflows/ci.yml",
-        "uv tool run --from \"git+https://github.com/tjentic/documentation-standards.git@",
+        "uv tool run --from \"git+https://github.com/tommystandards/documentation-standards.git@",
     ),
 ];
 

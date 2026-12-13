@@ -51,6 +51,7 @@ impl sysinfo::Process {
     }
 
     /// When it started.
+    #[cfg(unix)]
     fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         StartTime(self.start_time()).time()
     }
@@ -70,17 +71,55 @@ pub struct Table;
 
 impl Processes for Table {
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
-        let pid = Pid::from_u32(pid);
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
+        let mut entry = Entry::new(pid)?;
+        let first = entry.read();
+        started_at_from(first, || entry.read())
+    }
+}
+
+/// One PID's entry in the process table, read as often as asked.
+struct Entry {
+    system: System,
+    pid: Pid,
+}
+
+impl Entry {
+    fn new(pid: u32) -> Result<Self, ProcessTableError> {
+        Ok(Self {
+            system: System::new().map_err(|e| ProcessTableError(Box::new(e)))?,
+            pid: Pid::from_u32(pid),
+        })
+    }
+
+    /// The start time of the process that now has the PID, or `None` when none runs: the table
+    /// no longer lists the PID, or its process has exited.
+    fn read(&mut self) -> Option<StartTime> {
+        // Asked to remove dead processes, sysinfo drops a PID no longer listed from `system`, so
+        // a later read sees it go.
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[self.pid]),
             true,
             ProcessRefreshKind::nothing(),
         );
-        match system.process(pid) {
-            Some(process) if !process.has_exited() => process.started_at().map(Some),
-            _ => Ok(None),
-        }
+        self.system
+            .process(self.pid)
+            .filter(|process| !process.has_exited())
+            .map(|process| StartTime(process.start_time()))
+    }
+}
+
+/// When a process started, from `first`, its start time in a read of the table, or `None` when
+/// it isn't running. On Windows sysinfo lists processes and only then opens each for its start
+/// time, which reads zero when it can't: for one that ends in between, as a killed job's do
+/// (#518), and for a live one this account can't open. So after a zero, `again` reads the table
+/// once more: a process no longer listed has gone, and one still listed is unknown.
+fn started_at_from(
+    first: Option<StartTime>,
+    again: impl FnOnce() -> Option<StartTime>,
+) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+    match first {
+        Some(StartTime(0)) => again().map(StartTime::time).transpose(),
+        start => start.map(StartTime::time).transpose(),
     }
 }
 
@@ -209,5 +248,44 @@ mod tests {
     fn an_uninspectable_process_is_unknown_not_stopped() {
         assert!(StartTime(0).time().is_err());
         assert!(StartTime(1_800_000_000).time().is_ok());
+    }
+
+    #[test]
+    fn a_process_listed_without_a_start_time_has_gone_only_once_it_is_no_longer_listed() {
+        let started = StartTime(1_800_000_000);
+        let at = started.time().unwrap();
+        let unread = StartTime(0);
+        for (first, again, expected) in [
+            (None, Some(unread), Some(None)),
+            (Some(started), Some(unread), Some(Some(at))),
+            // It ended between being listed and being opened, as a killed job's processes do (#518).
+            (Some(unread), None, Some(None)),
+            (Some(unread), Some(started), Some(Some(at))),
+            // Still listed and still unread: unknown, never stopped.
+            (Some(unread), Some(unread), None),
+        ] {
+            assert_eq!(
+                started_at_from(first, || again).ok(),
+                expected,
+                "{first:?} then {again:?}"
+            );
+        }
+    }
+
+    /// Only on Unix, where a collected process leaves the table at once: on Windows one stays
+    /// listed while any process holds a handle to it (#526). sysinfo drops an unlisted PID in code
+    /// both share.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_read_of_an_entry_sees_its_process_go() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut entry = Entry::new(child.id()).unwrap();
+        assert!(entry.read().is_some());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(entry.read(), None);
     }
 }

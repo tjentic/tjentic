@@ -384,7 +384,7 @@ fn an_old_branch_loads_the_default_branchs_selection_and_its_own_additions() {
     let old = profile.worktree(&main, "old");
     main.enable(&["example@tjentic", "gamma@tjentic", "alpha@tjentic"]);
     profile.commit(&main);
-    // The branch adds two plugins, one from a replaced marketplace, and removes `github`.
+    // The branch adds two plugins, one from a replaced marketplace, and removes `gamma`.
     old.enable(&[
         "example@tjentic-rust",
         "omega@tjentic",
@@ -670,7 +670,7 @@ fn a_remote_named_by_its_url_is_passed_over() {
 #[test]
 fn a_refusal_after_an_unreadable_old_file_names_that_file() {
     for (inherited, added, refused) in [
-        // The clients differ, because only Claude counts `github` as the branch's own.
+        // The clients differ, because only Claude counts `gamma` as the branch's own.
         (
             "gamma@tjentic",
             "gamma@tjentic",

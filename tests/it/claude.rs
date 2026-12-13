@@ -20,8 +20,8 @@ use uuid::Uuid;
 use super::{Reaper, local_github::GitHub, scratch, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 pub(super) const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// What the stand-in exits with, so the case sees `tj claude` pass it on.
@@ -84,9 +84,9 @@ impl Rig {
         let github = GitHub::start();
         github.marketplace(
             MARKETPLACE,
-            &[("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)],
+            &[("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)],
         );
-        for (plugin, pin) in [("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)] {
+        for (plugin, pin) in [("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)] {
             github.publish(
                 plugin,
                 pin,

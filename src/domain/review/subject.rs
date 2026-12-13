@@ -96,14 +96,17 @@ pub enum PatternError {
     /// The pattern is empty or has an empty or `.` part, as `src//**`, `src/./**` and a
     /// trailing `/` do.
     #[error(
-        "{pattern:?} names no file: it is empty or has an empty or \".\" part, which no path has"
+        "{pattern:?} names no file: it is empty or has an empty or \".\" part, which no path has; \
+         write a name between the slashes, such as \"src/**\""
     )]
     Empty {
         /// The pattern.
         pattern: String,
     },
-    /// The pattern leaves the repository.
-    #[error("{pattern:?} goes above the repository root: write a path from the root")]
+    /// The pattern has a `..` part.
+    #[error(
+        "{pattern:?} contains a \"..\" part, and a pattern names paths from the repository root: write the path without it"
+    )]
     Outside {
         /// The pattern.
         pattern: String,
@@ -334,12 +337,12 @@ mod tests {
         for (pattern, reason) in [
             ("/designs/**", "starts with"),
             ("./src/**", "starts with"),
-            ("../shared", "above the repository root"),
-            ("src/../../x", "above the repository root"),
+            ("../shared", "contains a \"..\" part"),
+            ("src/../../x", "contains a \"..\" part"),
             ("", "names no file"),
             (".", "names no file"),
             ("designs/", "names no file"),
-            ("../", "above the repository root"),
+            ("../", "contains a \"..\" part"),
             ("src//**", "names no file"),
             ("src/./**", "names no file"),
             ("src/.", "names no file"),

@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn a_name_is_lowercase_letters_digits_and_hyphens() {
-        for text in ["example", "github-actions", "net8"] {
+        for text in ["example", "sample-plugin", "net8"] {
             assert_eq!(Name::parse(text).unwrap().as_str(), text);
             assert_eq!(
                 Name::parse_qualified(&format!("{text}@tjentic")),

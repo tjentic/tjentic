@@ -17,8 +17,8 @@ use super::{
 use crate::local_github::GitHub;
 
 const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The prompt the wrapper gives Claude.
@@ -55,7 +55,7 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
 /// convention naming its pin. A project here selects only `example`.
 fn github() -> GitHub {
     let github = GitHub::start();
-    let pins = [("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)];
+    let pins = [("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)];
     github.marketplace(MARKETPLACE, &pins);
     for (plugin, pin) in pins {
         github.publish(
@@ -131,7 +131,7 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         "example isn't loaded at its pin: {loaded:#?}"
     );
     // TJ loads exactly what the project selects, and adds no plugin of its own.
-    for (plugin, pin) in [("acme", DESIGN), ("lambda", PERSONAL)] {
+    for (plugin, pin) in [("acme", ACME), ("lambda", LAMBDA)] {
         assert!(!held(plugin, pin), "{plugin} is loaded: {loaded:#?}");
     }
     assert!(
@@ -147,8 +147,8 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         )
     });
     for (plugin, pin, expected) in [
-        ("acme", DESIGN, 0),
-        ("lambda", PERSONAL, 0),
+        ("acme", ACME, 0),
+        ("lambda", LAMBDA, 0),
         ("example", EXAMPLE, 1),
     ] {
         assert_eq!(

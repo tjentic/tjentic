@@ -121,7 +121,7 @@ pub enum ProceduresError {
     /// A design or critical path isn't a pattern.
     #[error("{FILE}:{line}: {key} holds a pattern TJ can't match")]
     Pattern {
-        /// The line that starts the `[review]` table, from 1.
+        /// The line of the key, from 1.
         line: usize,
         /// The setting, in dotted form.
         key: &'static str,
@@ -147,6 +147,20 @@ struct Document {
     review: Option<Spanned<toml::Value>>,
     #[serde(rename = "review-documents")]
     review_documents: Option<Spanned<toml::Value>>,
+}
+
+/// The `[review]` table's path keys, read again to find the line each is on.
+#[derive(Deserialize)]
+struct Lines {
+    review: PathKeys,
+}
+
+#[derive(Deserialize)]
+struct PathKeys {
+    #[serde(rename = "design-paths")]
+    design: Option<Spanned<toml::Value>>,
+    #[serde(rename = "critical-paths")]
+    critical: Option<Spanned<toml::Value>>,
 }
 
 /// The `[review]` table. Each key left out is its default: no procedure, which is TJ's own,
@@ -234,16 +248,32 @@ fn read(text: &str) -> Result<Settings, Unread> {
             })
         })?,
     };
-    table.settings(header).map_err(Unread::Settings)
+    // The key's own line, where the parser gives it, and otherwise the table's.
+    let key_line = |key: &str| {
+        let keys = toml::from_str::<Lines>(text).ok()?.review;
+        let found = match key {
+            "review.design-paths" => keys.design,
+            _ => keys.critical,
+        };
+        found.map(|value| line(value.span()))
+    };
+    table
+        .settings(header, &|key| key_line(key).unwrap_or(header))
+        .map_err(Unread::Settings)
 }
 
 impl Table {
     /// The design and critical paths the table sets, refusing the first pattern TJ can't match
     /// and naming its key.
-    fn paths(&self, line: usize) -> Result<Paths, ProceduresError> {
-        let patterns = |key, patterns: &[String]| {
-            PathPatterns::parse(patterns.iter().map(String::as_str))
-                .map_err(|source| ProceduresError::Pattern { line, key, source })
+    fn paths(&self, line_of: &dyn Fn(&str) -> usize) -> Result<Paths, ProceduresError> {
+        let patterns = |key: &'static str, patterns: &[String]| {
+            PathPatterns::parse(patterns.iter().map(String::as_str)).map_err(|source| {
+                ProceduresError::Pattern {
+                    line: line_of(key),
+                    key,
+                    source,
+                }
+            })
         };
         Ok(Paths {
             design: patterns("review.design-paths", &self.design_paths)?,
@@ -253,8 +283,13 @@ impl Table {
 }
 
 impl Table {
-    /// The settings the table gives, whose `[review]` header is on `line`, from 1.
-    fn settings(self, line: usize) -> Result<Settings, ProceduresError> {
+    /// The settings the table gives, whose `[review]` header is on `line`, from 1, and whose
+    /// path key `line_of` finds the line of.
+    fn settings(
+        self,
+        line: usize,
+        line_of: &dyn Fn(&str) -> usize,
+    ) -> Result<Settings, ProceduresError> {
         let table = self;
         if table.design.is_some() && table.design_paths.is_empty() {
             return Err(ProceduresError::DesignWithoutPaths { line });
@@ -262,7 +297,7 @@ impl Table {
         if table.critical.is_some() && table.critical_paths.is_empty() {
             return Err(ProceduresError::CriticalWithoutPaths { line });
         }
-        let paths = table.paths(line)?;
+        let paths = table.paths(line_of)?;
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
@@ -411,15 +446,16 @@ mod tests {
         assert!(matches!(
             refused("[review]\ncritical-paths = [\"src/a**\"]\n"),
             ProceduresError::Pattern {
-                line: 1,
+                line: 2,
                 key: "review.critical-paths",
                 ..
             }
         ));
-        let design = refused("[review]\ndesign-paths = [\"designs/a**\"]\n");
+        let design =
+            refused("[review]\ncode = \"example:review\"\ndesign-paths = [\"designs/a**\"]\n");
         assert_eq!(
             design.to_string(),
-            ".tjentic/config.toml:1: review.design-paths holds a pattern TJ can't match"
+            ".tjentic/config.toml:3: review.design-paths holds a pattern TJ can't match"
         );
     }
 }

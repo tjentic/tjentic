@@ -156,7 +156,8 @@ Each key is optional:
 - **Patterns.** A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A pattern with no `*`, `?` or `[` matches that path and every path under it, so `migrations` covers `migrations/**`.
 - **Refused patterns.** TJ refuses a pattern that no file's path could match:
   - one that starts with `/` or `./`;
-  - one that is empty, is `.`, or has an empty, `.` or `..` part, as `src//**`, `src/./**`, a trailing `/` and `../x` do.
+  - one that is empty, is `.`, or has an empty, `.` or `..` part, as `src//**`, `src/./**` and `../x` do;
+  - one that ends in `/`, such as `designs/`: write `designs`, or `designs/**` for the files under it.
 - **Empty lists.** TJ refuses `design-paths = []` and `critical-paths = []`, since a list that names no path does nothing. Leave the key out instead.
 - **No paths by default.** Without `design-paths` no path is a design, and without `critical-paths` no path is critical. So TJ refuses a `design` or `critical` procedure set without its paths, since it could never apply.
 

@@ -93,8 +93,7 @@ pub enum PatternError {
         #[source]
         source: glob::PatternError,
     },
-    /// The pattern is empty or has an empty or `.` part, as `src//**`, `src/./**` and a
-    /// trailing `/` do.
+    /// The pattern is empty or has an empty or `.` part, as `src//**` and `src/./**` do.
     #[error(
         "{pattern:?} names no file: it is empty or has an empty or \".\" part, which no path has; \
          write a name between the slashes, such as \"src/**\""
@@ -108,6 +107,16 @@ pub enum PatternError {
         "{pattern:?} contains a \"..\" part, and a pattern names paths from the repository root: write the path without it"
     )]
     Outside {
+        /// The pattern.
+        pattern: String,
+    },
+    /// The pattern ends in a `/`, which no path does.
+    #[error(
+        "{pattern:?} ends in a slash, which no path does: write \"{0}\" to match that path and \
+         everything under it, or \"{0}/**\" to match only the files under it",
+        pattern.trim_end_matches('/')
+    )]
+    TrailingSlash {
         /// The pattern.
         pattern: String,
     },
@@ -152,11 +161,14 @@ impl PathPatterns {
                         pattern: pattern.to_owned(),
                     });
                 }
-                if pattern
-                    .split('/')
-                    .any(|part| part.is_empty() || part == ".")
-                {
+                let folder = pattern.trim_end_matches('/');
+                if folder.split('/').any(|part| part.is_empty() || part == ".") {
                     return Err(PatternError::Empty {
+                        pattern: pattern.to_owned(),
+                    });
+                }
+                if folder.len() < pattern.len() {
+                    return Err(PatternError::TrailingSlash {
                         pattern: pattern.to_owned(),
                     });
                 }
@@ -333,6 +345,17 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_slash_names_both_fixes() {
+        let error = PathPatterns::parse(["designs/"]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "\"designs/\" ends in a slash, which no path does: write \"designs\" to match that \
+             path and everything under it, or \"designs/**\" to match only the files under it"
+        );
+    }
+
+    #[test]
     fn a_pattern_no_path_can_match_is_refused_naming_why() {
         for (pattern, reason) in [
             ("/designs/**", "starts with"),
@@ -341,7 +364,8 @@ mod tests {
             ("src/../../x", "contains a \"..\" part"),
             ("", "names no file"),
             (".", "names no file"),
-            ("designs/", "names no file"),
+            ("designs/", "ends in a slash"),
+            ("designs//", "ends in a slash"),
             ("../", "contains a \"..\" part"),
             ("src//**", "names no file"),
             ("src/./**", "names no file"),

@@ -5,6 +5,7 @@
 use std::{
     fs::{self, File, TryLockError},
     io::ErrorKind,
+    path::PathBuf,
     process::{Command, Output, Stdio},
     time::Duration,
 };
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{DESIGN, ENDS_WITHIN, EXIT, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, Rig, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -69,7 +70,7 @@ fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() 
         assert!(
             rig.arguments()
                 .iter()
-                .any(|argument| argument.contains("revisions/rust")),
+                .any(|argument| argument.contains("revisions/example")),
             "{variable}: {:#?}",
             rig.arguments()
         );
@@ -92,24 +93,75 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     assert!(!rig.path("args").exists(), "Claude started");
 }
 
+impl Rig {
+    /// Replace the rig's `gh` with one that records being asked, in the file this returns.
+    fn record_gh(&self) -> PathBuf {
+        let asked = self.path("bin/gh.asked");
+        fs::write(
+            self.path("bin/gh"),
+            "#!/bin/sh\ntouch \"$0.asked\"\nexit 1\n",
+        )
+        .unwrap();
+        asked
+    }
+
+    /// The plugin copies TJ holds under the rig's state folder.
+    fn plugin_copies(&self) -> Vec<PathBuf> {
+        fs::read_dir(state(self.root.path()).join("revisions"))
+            .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+    }
+}
+
 #[test]
-fn a_folder_outside_git_starts_with_only_the_plugins_tj_requires() {
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
     fs::create_dir(&folder).unwrap();
+    // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
     assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
     let arguments = rig.arguments();
-    let loads = |plugin: &str| {
-        arguments
+    assert!(
+        !arguments
             .iter()
-            .any(|argument| argument.contains(&format!("revisions/{plugin}")))
-    };
-    assert!(loads("design"), "{arguments:#?}");
-    assert!(!loads("rust"), "{arguments:#?}");
+            .any(|argument| argument.contains("revisions/")),
+        "{arguments:#?}"
+    );
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let asked = rig.record_gh();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    assert!(asked.exists(), "gh was not asked for a token");
+}
+
+#[test]
+fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // The project selects `example`, but Codex won't load an untrusted folder's selection.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
 }
 
 #[test]
@@ -152,11 +204,22 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     // One convention longer than Linux's limit on one argument.
     let long = format!("---\nname: rules\n---\n{}\n", "x".repeat(200_000));
     rig.github.publish(
-        "design",
-        DESIGN,
+        "example",
+        EXAMPLE,
         &[("skills/conventions/rules/SKILL.md", &long)],
         &[],
     );
+    // Codex loads the project's plugins only in a folder it trusts.
+    let codex = rig.path("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            fs::canonicalize(&rig.project).unwrap().display()
+        ),
+    )
+    .unwrap();
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 

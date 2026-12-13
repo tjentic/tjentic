@@ -359,14 +359,14 @@ mod tests {
         let answer: ConfigAnswer = serde_json::from_value(json!({
             "config": {
                 "developer_instructions": null,
-                "plugins": {"rust@tjentic": {}, "dev@tjentic": {"enabled": false}},
+                "plugins": {"example@tjentic": {}, "alpha@tjentic": {"enabled": false}},
                 "model": "gpt",
             },
         }))
         .unwrap();
 
         assert_eq!(answer.config.developer_instructions, None);
-        assert_eq!(answer.config.plugins["rust@tjentic"].enabled, None);
-        assert_eq!(answer.config.plugins["dev@tjentic"].enabled, Some(false));
+        assert_eq!(answer.config.plugins["example@tjentic"].enabled, None);
+        assert_eq!(answer.config.plugins["alpha@tjentic"].enabled, Some(false));
     }
 }

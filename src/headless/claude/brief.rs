@@ -17,15 +17,15 @@ const LISTED: usize = 300;
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
     - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
-    - TJ gives each changed path a subject by fixed rules: a design under designs/, critical \
-    code where the repository's critical-paths match, documents for Markdown, and code \
-    otherwise. The review runs on the most capable lane of its subjects, so the agent being \
-    reviewed can't choose its reviewer's model.\n\
+    - TJ gives each changed path a subject by fixed rules: a design where the repository's \
+    design-paths match, none by default, critical code where its critical-paths match, \
+    documents for Markdown, and code otherwise. The review runs on the most capable lane of its \
+    subjects, so the agent being reviewed can't choose its reviewer's model.\n\
     - Each subject follows the procedure the repository's committed [review] table names for \
     it; critical code without one follows code's, and any other subject without one follows \
     TJ's own instructions, never another subject's procedure.\n\
-    - The base is the base branch's tip when the review starts, and the procedures and \
-    critical paths are read there, so a pull request can't choose its own review.\n\
+    - The base is the base branch's tip when the review starts, and the procedures, design \
+    paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
     - The conventions are those of the tjentic marketplace's plugins the base branch selects, \
@@ -379,11 +379,11 @@ mod tests {
 
     #[test]
     fn the_brief_holds_the_range_native_output_conventions_and_procedure() {
-        let dev = plugin::Name::parse("dev").unwrap();
+        let example = plugin::Name::parse("example").unwrap();
         let standards = Standards::new(
-            vec![Revision::new(dev.clone(), Pin::parse(HEAD).unwrap())],
+            vec![Revision::new(example.clone(), Pin::parse(HEAD).unwrap())],
             Conventions::new([Convention::new(
-                dev,
+                example,
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
             )
@@ -392,7 +392,7 @@ mod tests {
                 Subject::Code,
                 vec!["src/a.rs".to_owned()],
                 Some(Procedure::new(
-                    Skill::parse("dev:review").unwrap(),
+                    Skill::parse("example:review").unwrap(),
                     "Steps. Read @AGENTS.md.\n".to_owned(),
                 )),
             )],
@@ -436,13 +436,12 @@ mod tests {
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
-            "<convention name=\"dev:review-findings\">\nRate. List with --author ＠me.\n</convention>"
+            "<convention name=\"example:review-findings\">\nRate. List with --author \
+             ＠me.\n</convention>"
         ));
-        assert!(
-            text.contains(
-                "<procedure name=\"dev:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
-            )
-        );
+        assert!(text.contains(
+            "<procedure name=\"example:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
+        ));
         assert!(!text.contains("@me") && !text.contains("@AGENTS"));
     }
 
@@ -460,7 +459,7 @@ mod tests {
     fn each_subject_names_its_paths_and_procedure_and_each_procedure_is_given_once() {
         let review = || {
             Some(Procedure::new(
-                Skill::parse("dev:review").unwrap(),
+                Skill::parse("example:review").unwrap(),
                 "Steps.".to_owned(),
             ))
         };
@@ -483,12 +482,16 @@ mod tests {
 
         let design = text.find("The design (1 path), with TJ's default:\n- designs/a.md");
         let critical = text.find(
-            "The critical code (1 path), with the repository's procedure dev:review:\n- src/a.rs",
+            "The critical code (1 path), with the repository's procedure example:review:\n- \
+             src/a.rs",
         );
-        let code = text.find("The code (1 path), with the repository's procedure dev:review:");
+        let code = text.find("The code (1 path), with the repository's procedure example:review:");
         assert!(design.is_some() && code.is_some(), "{text}");
         assert!(design < critical && critical < code, "{text}");
-        assert_eq!(text.matches("<procedure name=\"dev:review\">").count(), 1);
+        assert_eq!(
+            text.matches("<procedure name=\"example:review\">").count(),
+            1
+        );
     }
 
     #[test]

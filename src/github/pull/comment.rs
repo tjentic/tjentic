@@ -129,13 +129,15 @@ impl<'a> Comment<'a> {
                 )
             })
             .collect();
-        lines.push(if plugins.is_empty() && standards.skipped().is_empty() {
-            "Conventions: none selected.".to_owned()
-        } else if plugins.is_empty() {
-            "Conventions: none applied.".to_owned()
-        } else {
-            format!("Conventions: {}.", plugins.join(", "))
-        });
+        lines.push(
+            if plugins.is_empty() && standards.skipped().is_empty() && !standards.private() {
+                "Conventions: none selected.".to_owned()
+            } else if plugins.is_empty() {
+                "Conventions: none applied.".to_owned()
+            } else {
+                format!("Conventions: {}.", plugins.join(", "))
+            },
+        );
         if !standards.skipped().is_empty() {
             let skipped: Vec<String> = standards
                 .skipped()
@@ -398,7 +400,7 @@ mod tests {
             Location::new("src/a.rs".to_owned(), Some(7)).unwrap(),
             kind,
             Severity::High,
-            (kind == Kind::Standards).then(|| "dev:comments".to_owned()),
+            (kind == Kind::Standards).then(|| "example:comments".to_owned()),
             summary.to_owned(),
             "It breaks.".to_owned(),
             None,
@@ -426,7 +428,7 @@ mod tests {
                 ),
                 standards: Standards::new(
                     vec![Revision::new(
-                        Name::parse("dev").unwrap(),
+                        Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
                     Conventions::new([]),
@@ -435,7 +437,7 @@ mod tests {
                             Subject::Code,
                             vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
                             Some(Procedure::new(
-                                Skill::parse("dev:review").unwrap(),
+                                Skill::parse("example:review").unwrap(),
                                 String::new(),
                             )),
                         ),
@@ -499,9 +501,9 @@ mod tests {
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
             "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
-            "Procedures: code (2 paths, lane L4): dev:review; documents (1 path, lane L4): TJ's \
-             default.",
-            "Conventions: `dev` at `cccccccccccc`.",
+            "Procedures: code (2 paths, lane L4): example:review; documents (1 path, lane L4): \
+             TJ's default.",
+            "Conventions: `example` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
             "2 not blocking. Fix each marked for this PR before merging",
@@ -674,11 +676,11 @@ mod tests {
         );
         assert!(text.contains("The `review` status is `error`"));
         assert!(
-            text.contains("\nProcedures: code (2 paths, lane L4): dev:review;"),
+            text.contains("\nProcedures: code (2 paths, lane L4): example:review;"),
             "{text}"
         );
         assert!(
-            text.contains("\nConventions: `dev` at `cccccccccccc`."),
+            text.contains("\nConventions: `example` at `cccccccccccc`."),
             "{text}"
         );
 

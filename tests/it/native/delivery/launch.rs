@@ -17,9 +17,9 @@ use super::{
 use crate::local_github::GitHub;
 
 const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The prompt the wrapper gives Claude.
 const PROMPT: &str = "Check what the first request of this launch carries.";
@@ -51,11 +51,11 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
         .unwrap_or_else(|| panic!("Claude printed no init event:\n{printed}"))
 }
 
-/// A local GitHub whose marketplace pins `design`, `personal` and `rust`, each with one
-/// convention naming its pin.
+/// A local GitHub whose marketplace pins `acme`, `lambda` and `example`, each with one
+/// convention naming its pin. A project here selects only `example`.
 fn github() -> GitHub {
     let github = GitHub::start();
-    let pins = [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)];
+    let pins = [("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)];
     github.marketplace(MARKETPLACE, &pins);
     for (plugin, pin) in pins {
         github.publish(
@@ -83,24 +83,24 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
     let model = Model::start();
     let profile = Profile::new(&model);
     let github = github();
-    let settings = r#"{"enabledPlugins": {"rust@tjentic": true}}"#;
+    let settings = r#"{"enabledPlugins": {"example@tjentic": true}}"#;
     let project = profile.project(
         "project",
         &[
             (".claude/settings.json", settings),
             (
                 ".codex/config.toml",
-                "[plugins.\"rust@tjentic\"]\nenabled = true\n",
+                "[plugins.\"example@tjentic\"]\nenabled = true\n",
             ),
         ],
     );
-    // A stale record of Claude's own: rust installed in a worktree since deleted (case 5).
+    // A stale record of Claude's own: example installed in a worktree since deleted (case 5).
     let installs = profile.folder("claude").join("plugins");
     fs::create_dir_all(&installs).unwrap();
     fs::write(
         installs.join("installed_plugins.json"),
         format!(
-            r#"{{"version": 2, "plugins": {{"rust@tjentic": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/rust", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
+            r#"{{"version": 2, "plugins": {{"example@tjentic": [{{"scope": "local", "projectPath": "{gone}", "installPath": "{gone}/example", "version": "0", "gitCommitSha": "{stale}"}}]}}}}"#,
             gone = profile.folder("deleted-worktree").display(),
             stale = "9".repeat(40),
         ),
@@ -121,14 +121,18 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         })
         .collect();
     let revisions = profile.folder("state").join("tjentic").join("revisions");
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
-        let held = loaded.iter().find(|(_, path)| {
+    let held = |plugin: &str, pin: &str| {
+        loaded.iter().any(|(_, path)| {
             Path::new(path).starts_with(revisions.join(plugin)) && path.contains(&pin[..7])
-        });
-        assert!(
-            held.is_some(),
-            "{plugin} isn't loaded at its pin: {loaded:#?}"
-        );
+        })
+    };
+    assert!(
+        held("example", EXAMPLE),
+        "example isn't loaded at its pin: {loaded:#?}"
+    );
+    // TJ loads exactly what the project selects, and adds no plugin of its own.
+    for (plugin, pin) in [("acme", ACME), ("lambda", LAMBDA)] {
+        assert!(!held(plugin, pin), "{plugin} is loaded: {loaded:#?}");
     }
     assert!(
         !loaded
@@ -142,10 +146,14 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
             model.requests()
         )
     });
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
+    for (plugin, pin, expected) in [
+        ("acme", ACME, 0),
+        ("lambda", LAMBDA, 0),
+        ("example", EXAMPLE, 1),
+    ] {
         assert_eq!(
             occurrences(&request, &format!("{plugin}'s rule at {pin}.")),
-            1,
+            expected,
             "{plugin}'s convention: {request:#}"
         );
     }

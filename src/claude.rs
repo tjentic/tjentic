@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     domain::{
         client::Client,
+        item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{ConventionNameError, TagName, TwiceError},
@@ -29,13 +30,6 @@ use crate::{
 };
 use installs::Installs;
 use monitor::Monitor;
-
-/// TJ's own instructions, ahead of the conventions: how to hand work to a new tab.
-const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
---lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
---title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
-and 32 characters, and is more than a number. LANE is the agent:lanes skill's \
-choice, L1 to L6: run it first. TJ sets the model and effort.";
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
 /// takes errors; and setting a commit's status, which only `tj review` sets. The second is a
@@ -209,10 +203,11 @@ impl Driver {
             }
         }
         let conventions = conventions.to_string();
+        let hint = handoff::hint();
         Ok(if conventions.is_empty() {
-            format!("{HANDOFF_HINT}\n")
+            format!("{hint}\n")
         } else {
-            format!("{HANDOFF_HINT}\n\n{conventions}")
+            format!("{hint}\n\n{conventions}")
         })
     }
 
@@ -403,9 +398,9 @@ mod tests {
                 folder: self.path("project"),
                 plugins: vec![Replica::new(
                     Generation::new(3).unwrap(),
-                    Revision::new(Name::parse("rust").unwrap(), Pin::parse(PIN).unwrap()),
+                    Revision::new(Name::parse("example").unwrap(), Pin::parse(PIN).unwrap()),
                     Place::Own,
-                    self.path("revisions/rust/0000000003-aaaaaaa"),
+                    self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
                 conventions: Conventions::new([]),
@@ -451,7 +446,7 @@ mod tests {
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
         let rig = Rig::new(
-            r#""rust@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+            r#""example@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
         );
 
         let screen = rig.screen(&rig.start(Conversation::New));
@@ -467,13 +462,13 @@ mod tests {
         assert_eq!(after(&arguments, "--system-prompt-snapshot"), "off");
         assert_eq!(
             after(&arguments, "--plugin-dir"),
-            rig.path("revisions/rust/0000000003-aaaaaaa")
+            rig.path("revisions/example/0000000003-aaaaaaa")
                 .to_string_lossy()
         );
         let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
         assert_eq!(
             settings,
-            json!({"enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false}})
+            json!({"enabledPlugins": {"example@tjentic": false, "old@tjentic-learning": false}})
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
         assert_eq!(

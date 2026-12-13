@@ -165,8 +165,9 @@ impl Forge {
         };
         forge.clone_of(REPOSITORY);
         forge.write_pull();
-        // The plugins TJ loads in every session, whatever the repository selects.
-        for (name, commit) in [("design", 'd'), ("personal", 'e')] {
+        // Plugins the marketplace lists but the repository doesn't select, which no review
+        // applies.
+        for (name, commit) in [("unselected", 'd'), ("unused", 'e')] {
             forge.pin(name, commit, &[(".claude-plugin/plugin.json", "{}")]);
         }
         forge
@@ -752,11 +753,8 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
         comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
         "{comment}"
     );
-    // The plugins TJ loads in every session apply to every review.
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    // TJ applies no plugin of its own.
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
 }
 
 #[test]
@@ -776,18 +774,15 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
             "{text}"
         );
     }
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\n");
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[
             (
@@ -801,7 +796,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
         ],
     );
     forge.plugin(
-        "python",
+        "sample",
         'b',
         &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
     );
@@ -810,30 +805,28 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    let dev_at = brief.find("<convention name=\"dev:review-findings\">\nRate.\n</convention>");
-    let python_at = brief.find("<convention name=\"python:testing\">\nUse pytest.\n</convention>");
-    assert!(dev_at.unwrap() < python_at.unwrap(), "{brief}");
-    assert!(brief.contains("<procedure name=\"dev:review\">\nReview well.\n</procedure>"));
+    let example_at =
+        brief.find("<convention name=\"example:review-findings\">\nRate.\n</convention>");
+    let sample_at = brief.find("<convention name=\"sample:testing\">\nUse pytest.\n</convention>");
+    assert!(example_at.unwrap() < sample_at.unwrap(), "{brief}");
+    assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): dev:review."),
+        comment.contains("Procedures: code (2 paths, lane L4): example:review."),
         "{comment}"
     );
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`, `python` at `bbbbbbbbbbbb`."
-        ),
+        comment.contains("Conventions: `example` at `aaaaaaaaaaaa`, `sample` at `bbbbbbbbbbbb`."),
         "{comment}"
     );
 }
 
 #[test]
 fn a_finding_must_name_a_convention_the_review_applies() {
-    for (convention, expected) in [("python:testing", 0), ("python:naming", 2)] {
+    for (convention, expected) in [("sample:testing", 0), ("sample:naming", 2)] {
         let mut forge = Forge::new();
         forge.plugin(
-            "python",
+            "sample",
             'b',
             &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
         );
@@ -859,7 +852,7 @@ fn a_finding_must_name_a_convention_the_review_applies() {
             .unwrap()
             .to_owned();
         assert!(
-            schema.contains(r#""enum":["python:testing",null]"#),
+            schema.contains(r#""enum":["sample:testing",null]"#),
             "{schema}"
         );
     }
@@ -868,15 +861,19 @@ fn a_finding_must_name_a_convention_the_review_applies() {
 #[test]
 fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_status() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\n");
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("doesn't select the dev plugin"),
+        stderr(&output).contains("doesn't select the example plugin"),
         "{}",
         stderr(&output)
     );
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/conventions/x/SKILL.md", "Rule.")],
+    );
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
@@ -888,13 +885,18 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     assert_eq!(forge.calls(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\n");
-    forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
+    forge.configure("[review]\ncode = \"example:review\"\n");
+    forge.plugin(
+        "example@team",
+        'b',
+        &[("skills/tasks/review/SKILL.md", "Go.")],
+    );
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output)
-            .contains("TJ can't apply dev:review: the dev plugin comes from another marketplace"),
+        stderr(&output).contains(
+            "TJ can't apply example:review: the example plugin comes from another marketplace"
+        ),
         "{}",
         stderr(&output)
     );
@@ -906,7 +908,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     let mut forge = Forge::new();
     // A plugin of another marketplace the base also enables is left out, not refused.
-    forge.enable_elsewhere("design@claude-plugins-official");
+    forge.enable_elsewhere("outside@another-marketplace");
     let refused = |forge: &Forge, reason: &str| {
         let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
@@ -935,10 +937,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `ghost` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`."
-        ),
+        comment.contains("Conventions: `ghost` at `aaaaaaaaaaaa`."),
         "{comment}"
     );
     assert!(
@@ -950,7 +949,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     // The base's plugin of another marketplace is named.
     assert!(
         comment.contains(
-            "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
+            "Not reviewed against, being from another marketplace: ` outside@another-marketplace `."
         ),
         "{comment}"
     );
@@ -958,7 +957,8 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
 
 #[test]
 fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
-    let forge = Forge::new();
+    let mut forge = Forge::new();
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.github.state().down = true;
 
     let refused = forge.review(&[]);
@@ -985,15 +985,32 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 }
 
 #[test]
+fn a_review_that_applies_no_plugin_never_reads_the_marketplace() {
+    let forge = Forge::new();
+    forge.github.state().down = true;
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("marketplace"),
+        "{}",
+        stderr(&output)
+    );
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
+}
+
+#[test]
 fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
     let mut forge = Forge::new();
     forge.pin(
-        "dev",
+        "example",
         'a',
         &[("skills/conventions/x/SKILL.md", "Base rule.")],
     );
     forge.pin(
-        "python",
+        "sample",
         'b',
         &[("skills/conventions/y/SKILL.md", "Added rule.")],
     );
@@ -1009,11 +1026,11 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .concat();
         (json!({"enabledPlugins": claude}).to_string(), codex)
     };
-    let (claude, codex) = enable(&["dev@tjentic"]);
+    let (claude, codex) = enable(&["example@tjentic"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
-    // The pull request drops dev and adds python.
-    let (claude, codex) = enable(&["python@tjentic"]);
+    // The pull request drops example and adds sample.
+    let (claude, codex) = enable(&["sample@tjentic"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1032,7 +1049,7 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
 #[test]
 fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\ncritical-paths = [\"app.txt\"]\n");
 
     // The pull request changes app.txt, which the base's settings make critical.
     let critical = forge.review(&[]);
@@ -1063,12 +1080,24 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
         comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
         "{comment}"
     );
+
+    // Without `design-paths`, no folder holds designs, `designs/` included.
+    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+    let undesigned = forge.review(&[]);
+
+    assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
+        "{comment}"
+    );
+    assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
 }
 
 #[test]
 fn the_old_review_keys_are_refused_before_any_status() {
     let mut forge = Forge::new();
-    forge.configure("merge = \"agents\"\nreview = \"dev:review\"\n");
+    forge.configure("merge = \"agents\"\nreview = \"example:review\"\n");
 
     let output = forge.review(&[]);
 
@@ -1085,7 +1114,7 @@ fn the_old_review_keys_are_refused_before_any_status() {
 #[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let mut forge = Forge::new();
-    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
     forge.plugin(
         "my_tool@team",
         'b',
@@ -1099,10 +1128,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains(
-            "Conventions: `design` at `dddddddddddd`, `dev` at `aaaaaaaaaaaa`, `personal` at \
-             `eeeeeeeeeeee`."
-        ),
+        comment.contains("Conventions: `example` at `aaaaaaaaaaaa`."),
         "{comment}"
     );
     assert!(
@@ -1110,7 +1136,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tjentic marketplace, TJ's own still apply.
+    // In a repository that selects no plugin of the tjentic marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
@@ -1120,10 +1146,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
-    assert!(
-        comment.contains("Conventions: `design` at `dddddddddddd`, `personal` at `eeeeeeeeeeee`."),
-        "{comment}"
-    );
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]
@@ -2651,19 +2674,19 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
 #[test]
 fn a_rename_out_of_code_is_not_documentation_only() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\ndocuments = \"example-docs:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["rm", "--quiet", "app.txt", "feature.txt"]);
     commit(&author, &[("app.md", "x = 2\n")], "Rename");
     forge.publish(&[("notes.md", "notes\n")]);
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
     forge.plugin(
-        "documentation",
+        "example-docs",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
@@ -2672,9 +2695,12 @@ fn a_rename_out_of_code_is_not_documentation_only() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    assert!(brief.contains("<procedure name=\"dev:review\">"), "{brief}");
     assert!(
-        brief.contains("<procedure name=\"documentation:review\">"),
+        brief.contains("<procedure name=\"example:review\">"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("<procedure name=\"example-docs:review\">"),
         "{brief}"
     );
 }
@@ -2682,18 +2708,18 @@ fn a_rename_out_of_code_is_not_documentation_only() {
 #[test]
 fn documentation_alone_gets_the_documents_procedure() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n");
+    forge.configure("[review]\ncode = \"example:review\"\ndocuments = \"example-docs:review\"\n");
     let author = forge.author();
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["reset", "--quiet", "--hard", "main"]);
     forge.publish(&[("notes.md", "notes\n")]);
     forge.plugin(
-        "dev",
+        "example",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
     forge.plugin(
-        "documentation",
+        "example-docs",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
@@ -2703,12 +2729,11 @@ fn documentation_alone_gets_the_documents_procedure() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
     assert!(
-        brief
-            .contains("<procedure name=\"documentation:review\">\nDocuments review.\n</procedure>"),
+        brief.contains("<procedure name=\"example-docs:review\">\nDocuments review.\n</procedure>"),
         "{brief}"
     );
     assert!(
-        !brief.contains("<procedure name=\"dev:review\">"),
+        !brief.contains("<procedure name=\"example:review\">"),
         "{brief}"
     );
 }

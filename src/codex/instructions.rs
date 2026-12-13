@@ -5,21 +5,28 @@ use std::ffi::OsString;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{session::Launch, standards::Conventions};
+use crate::domain::{item::handoff, session::Launch, standards::Conventions};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, then the selected conventions, each part apart by a blank line.
+/// then the launch's label, TJ's hint about handing work off, then the selected conventions, each
+/// part apart by a blank line.
 pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, conventions: &Conventions) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
+    let hint = handoff::hint();
     let conventions = conventions.to_string();
-    [own.unwrap_or_default(), &label, conventions.trim_end()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    [
+        own.unwrap_or_default(),
+        &label,
+        &hint,
+        conventions.trim_end(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 /// A command line too long for the system to start.
@@ -98,9 +105,9 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_then_the_conventions() {
+    fn the_user_s_own_text_comes_first_then_the_label_the_handoff_hint_and_the_conventions() {
         let conventions = Conventions::new([Convention::new(
-            Name::parse("rust").unwrap(),
+            Name::parse("example").unwrap(),
             "naming".to_owned(),
             "Name things.".to_owned(),
         )
@@ -111,8 +118,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n<convention name=\"rust:naming\">\nName things.\n</convention>",
-                launch()
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n<convention name=\"example:naming\">\nName \
+                 things.\n</convention>",
+                launch(),
+                handoff::hint()
             )
         );
     }
@@ -121,7 +130,7 @@ mod tests {
     fn missing_parts_leave_no_blank_lines() {
         assert_eq!(
             compose(Some(""), launch(), &Conventions::new([])),
-            format!("{LAUNCH_LABEL} {}", launch())
+            format!("{LAUNCH_LABEL} {}\n\n{}", launch(), handoff::hint())
         );
     }
 

@@ -77,12 +77,19 @@ fn settle(
 /// A session's plugins, each held at its pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
-    /// The marketplace commit whose pins they are.
-    pub commit: Oid,
     /// One copy of each plugin the session loads, in name order.
     pub replicas: Vec<Replica>,
-    /// Why the marketplace was read as before, when GitHub couldn't be asked.
-    pub stale: Option<String>,
+    /// The marketplace as read before, when GitHub couldn't be asked.
+    pub stale: Option<Stale>,
+}
+
+/// The marketplace as TJ last read it, used because GitHub couldn't be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stale {
+    /// The marketplace commit whose pins were used.
+    pub commit: Oid,
+    /// Why GitHub couldn't be asked.
+    pub reason: String,
 }
 
 /// A session can't start on its plugins.
@@ -109,10 +116,11 @@ pub struct Ports<'a, P, R, S> {
     pub reports: &'a S,
 }
 
-/// The plugins a session loads at `place`: `selection`, with the plugins TJ requires and
-/// everything each needs, held at the pins of the marketplace's default branch. A marketplace
-/// read as before, because GitHub couldn't be asked, and a refusal are each recorded as a
-/// report, at `now`, by this `tj_version`; a read stopped by the process's ending is not.
+/// The plugins a session loads at `place`: `selection` and everything each needs, held at the
+/// pins of the marketplace's default branch. A selection of nothing needs no pin, so the
+/// marketplace isn't read. A marketplace read as before, because GitHub couldn't be asked, and
+/// a refusal are each recorded as a report, at `now`, by this `tj_version`; a read stopped by
+/// the process's ending is not.
 pub async fn prepare(
     selection: Selection,
     place: &Place,
@@ -132,36 +140,42 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let reading = match ports.pins.read().await {
-        Ok(reading) => reading,
-        // A stop is no failure, so it has nothing to record.
-        Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
-        Err(error) => {
-            report(error.display_full().to_string()).await;
-            return Err(PrepareError::Pins(error));
+    let (plugins, stale) = if selection.is_empty() {
+        (Vec::new(), None)
+    } else {
+        let reading = match ports.pins.read().await {
+            Ok(reading) => reading,
+            // A stop is no failure, so it has nothing to record.
+            Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
+            Err(error) => {
+                report(error.display_full().to_string()).await;
+                return Err(PrepareError::Pins(error));
+            }
+        };
+        let stale = reading.stale.clone().map(|reason| Stale {
+            commit: reading.commit.clone(),
+            reason,
+        });
+        if let Some(stale) = &stale {
+            report(format!(
+                "used the tjentic marketplace at {}, as last read: {}",
+                stale.commit.as_str(),
+                stale.reason
+            ))
+            .await;
         }
+        let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
+            Ok(plugins) => plugins.into_iter().cloned().collect(),
+            Err(error) => {
+                report(error.display_full().to_string()).await;
+                return Err(PrepareError::Resolve(error));
+            }
+        };
+        (plugins, stale)
     };
-    if let Some(stale) = &reading.stale {
-        report(format!(
-            "used the tjentic marketplace at {}, as last read: {stale}",
-            reading.commit.as_str()
-        ))
-        .await;
-    }
-    let selection = selection.with_required();
-    let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
-        Ok(plugins) => plugins.into_iter().cloned().collect(),
-        Err(error) => {
-            report(error.display_full().to_string()).await;
-            return Err(PrepareError::Resolve(error));
-        }
-    };
+    // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
-        Ok(replicas) => Ok(Prepared {
-            commit: reading.commit,
-            replicas,
-            stale: reading.stale,
-        }),
+        Ok(replicas) => Ok(Prepared { replicas, stale }),
         Err(error) => {
             report(error.display_full().to_string()).await;
             Err(PrepareError::Hold(error))
@@ -328,46 +342,46 @@ mod tests {
     fn a_missing_revision_is_fetched_once_and_held() {
         let mut shelf = Fake::default();
 
-        let held = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        let held = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
 
-        assert_eq!(shelf.fetched, ["rust"]);
+        assert_eq!(shelf.fetched, ["example"]);
         assert_eq!(shelf.held, held);
     }
 
     #[test]
     fn a_copy_that_holds_its_pin_is_used_as_it_is() {
         let mut shelf = Fake::default();
-        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
 
-        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
 
-        assert_eq!(shelf.fetched, ["rust"]);
+        assert_eq!(shelf.fetched, ["example"]);
         assert_eq!(shelf.held[0], shelf.held[1]);
     }
 
     #[test]
     fn a_copy_that_differs_is_replaced_from_the_pin_once() {
         let mut shelf = Fake::default();
-        let first = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        let first = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
         shelf.checks = vec![changed(), None];
 
-        let second = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        let second = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
 
-        assert_eq!(shelf.fetched, ["rust", "rust"]);
+        assert_eq!(shelf.fetched, ["example", "example"]);
         assert_ne!(first, second);
     }
 
     #[test]
     fn a_replacement_that_differs_too_is_refused_naming_the_plugin_and_pin() {
         let mut shelf = Fake::default();
-        hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap();
+        hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap();
         shelf.checks = vec![changed(), changed()];
 
-        let error = hold(&mut shelf, &Place::Own, &[plugin("rust")]).unwrap_err();
+        let error = hold(&mut shelf, &Place::Own, &[plugin("example")]).unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            format!("rust's copy isn't its pin {PIN}: missing: a.md")
+            format!("example's copy isn't its pin {PIN}: missing: a.md")
         );
         assert_eq!(shelf.held.len(), 1, "nothing more is held");
     }
@@ -377,11 +391,11 @@ mod tests {
         let mut shelf = Fake::default();
         let codex = Place::Codex(PathBuf::from("codex"));
 
-        let held = hold(&mut shelf, &codex, &[plugin("rust")]).unwrap();
-        hold(&mut shelf, &codex, &[plugin("rust")]).unwrap();
+        let held = hold(&mut shelf, &codex, &[plugin("example")]).unwrap();
+        hold(&mut shelf, &codex, &[plugin("example")]).unwrap();
 
-        assert_eq!(shelf.fetched, ["rust"]);
-        assert_eq!(shelf.copied, ["rust"]);
+        assert_eq!(shelf.fetched, ["example"]);
+        assert_eq!(shelf.copied, ["example"]);
         assert_eq!(held[0].place(), &codex);
     }
 
@@ -460,7 +474,7 @@ mod tests {
     ) -> (Result<Prepared, PrepareError>, Vec<String>, Vec<Failure>) {
         let pins = Marketplaced(
             stale.map(str::to_owned),
-            ["design", "personal", "rust", "dev"].map(plugin).to_vec(),
+            ["example", "other", "sample"].map(plugin).to_vec(),
         );
         let revisions = Runtime {
             asked: RefCell::new(Vec::new()),
@@ -474,7 +488,7 @@ mod tests {
         };
         let outcome = run(prepare(
             Selection::new([(
-                Name::parse("rust").unwrap(),
+                Name::parse("example").unwrap(),
                 crate::domain::plugin::Location::new("settings".into()),
             )]),
             &Place::Own,
@@ -490,11 +504,11 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_that_selects_neither_still_loads_design_and_personal() {
+    fn a_session_holds_only_what_the_repository_selects() {
         let (prepared, asked, reports) = prepared(None, false);
 
-        assert_eq!(asked, ["design", "personal", "rust"]);
-        assert_eq!(prepared.unwrap().replicas.len(), 3);
+        assert_eq!(asked, ["example"]);
+        assert_eq!(prepared.unwrap().replicas.len(), 1);
         assert_eq!(reports, []);
     }
 
@@ -513,7 +527,7 @@ mod tests {
 
         assert!(matches!(prepared, Err(PrepareError::Hold(_))));
         assert_eq!(reports.len(), 1);
-        assert!(reports[0].output.contains("design"));
+        assert!(reports[0].output.contains("example"));
     }
 
     struct Offline;
@@ -524,7 +538,7 @@ mod tests {
         }
     }
 
-    /// `prepare` for a repository selecting `rust`, against `pins`, and the reports it recorded.
+    /// `prepare` for a repository selecting `example`, against `pins`, and the reports it recorded.
     fn refused(pins: &impl Pins) -> (Result<Prepared, PrepareError>, Vec<Failure>) {
         let revisions = Runtime {
             asked: RefCell::new(Vec::new()),
@@ -538,7 +552,7 @@ mod tests {
         };
         let outcome = run(prepare(
             Selection::new([(
-                Name::parse("rust").unwrap(),
+                Name::parse("example").unwrap(),
                 crate::domain::plugin::Location::new("settings".into()),
             )]),
             &Place::Own,
@@ -579,15 +593,15 @@ mod tests {
 
     #[test]
     fn a_plugin_the_marketplace_does_not_list_is_refused_and_recorded() {
-        // The marketplace lists neither `personal` nor anything else TJ requires.
-        let pins = Marketplaced(None, ["design", "rust"].map(plugin).to_vec());
+        // The marketplace doesn't list `example`, which the repository selects.
+        let pins = Marketplaced(None, ["sample"].map(plugin).to_vec());
 
         let (outcome, reports) = refused(&pins);
 
         assert!(matches!(outcome, Err(PrepareError::Resolve(_))));
         assert_eq!(reports.len(), 1);
         assert!(
-            reports[0].output.contains("personal"),
+            reports[0].output.contains("example"),
             "{}",
             reports[0].output
         );

@@ -154,7 +154,7 @@ impl Review {
         );
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-        let subjects = change.subjects(&settings.critical);
+        let subjects = change.subjects(&settings.paths);
         let lead = subjects
             .lead()
             .context("the pull request's change has no paths to review")?;
@@ -166,7 +166,7 @@ impl Review {
                 candidate.head(),
             )
             .context("can't read which plugins this review applies")?;
-        let upstream = self.api.upstream(&interrupted)?;
+        let upstream = self.api.upstream(&selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         // Where findings outside the change go, and TJ's record of what it files there, which
         // the item service needs. Nowhere doesn't stop the review.
@@ -339,13 +339,15 @@ impl Review {
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
+    /// Whether the personal layer selects a plugin of another marketplace.
+    private: bool,
 }
 
 impl Plugins {
-    /// `selection`, with the plugins TJ requires and everything each needs, held at its pin
-    /// in TJ's copies under `state`, through `upstream`, until the review ends. Refused, before
-    /// any status, when the marketplace can't be read, doesn't list a plugin, or a copy can't
-    /// be made to hold exactly its pin's files: the review would miss their conventions.
+    /// `selection` and everything each plugin needs, held at its pin in TJ's copies under
+    /// `state`, through `upstream`, until the review ends. Refused, before any status, when the
+    /// marketplace can't be read, doesn't list a plugin, or a copy can't be made to hold exactly
+    /// its pin's files: the review would miss their conventions.
     fn hold(
         selection: Selection,
         state: &Path,
@@ -358,6 +360,7 @@ impl Plugins {
             .collect();
         others.sort();
         others.dedup();
+        let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
@@ -365,8 +368,9 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {stale}",
-                    prepared.commit.as_str()
+                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    stale.commit.as_str(),
+                    stale.reason
                 )
                 .for_terminal()
             );
@@ -376,13 +380,21 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        Ok(Self { trees, others })
+        Ok(Self {
+            trees,
+            others,
+            private,
+        })
     }
 
     /// The plugins' conventions, and each of `subjects` with the procedure `procedures` gives
     /// it, read from its plugin's copy.
     fn standards(self, subjects: &Subjects, procedures: &Procedures) -> Result<Standards> {
-        let Self { trees, others } = self;
+        let Self {
+            trees,
+            others,
+            private,
+        } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -406,7 +418,8 @@ impl Plugins {
             Conventions::new(conventions),
             parts,
         )
-        .with_skipped(others))
+        .with_skipped(others)
+        .with_private(private))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.

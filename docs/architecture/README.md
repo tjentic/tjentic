@@ -108,7 +108,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `terminal` | Kitty: the tab a handoff opens for its recipient |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `[review]` table of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
-| `marketplace` | The marketplace's manifest, and `marketplace::remote`, its pins read from GitHub at each start |
+| `marketplace` | The marketplace's manifest, and `marketplace::remote`, its pins read from GitHub at each start that has a plugin to load |
 | `revisions` | A plugin revision's tree on disk, or a client's install of a plugin, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |

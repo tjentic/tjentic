@@ -279,15 +279,15 @@ pub(super) fn open<D: Driver>(
     let selection = match &worktree {
         Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
         // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads only the plugins TJ requires.
-        _ => Selection::required(),
+        // loads no plugin of TJ's selection.
+        _ => Selection::default(),
     };
     selection::print_notes(&selection)?;
     let personal = selection
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(&endings.shared_flag())?;
+    let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
@@ -319,8 +319,10 @@ pub(super) fn open<D: Driver>(
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be asked: {stale}",
-            prepared.commit.as_str()
+            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
+             asked: {}",
+            stale.commit.as_str(),
+            stale.reason
         )?;
     }
     let conventions = Conventions::new(

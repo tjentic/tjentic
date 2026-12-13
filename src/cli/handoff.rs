@@ -54,6 +54,23 @@ const PASSED: [&str; 9] = [
     "CODEX_HOME",
 ];
 
+/// The full help of the option that takes a delegation's lane: what each lane is for.
+fn lane_help() -> String {
+    format!(
+        "The delegation's lane: the capability the work needs, {}. TJ sets the model and effort.",
+        Lane::purposes()
+    )
+}
+
+/// The full help of the option that takes a tab's title: what it says and how long it may be.
+fn title_help() -> String {
+    format!(
+        "What the work is, to name its tab and session, in at most {} words and {} characters.",
+        handoff::TabTitle::WORDS,
+        handoff::TabTitle::CHARACTERS
+    )
+}
+
 /// `tj handoff`.
 #[derive(Args)]
 pub(crate) struct Handoff {
@@ -76,11 +93,10 @@ pub(crate) struct Handoff {
     /// The recipient's next action, when TASK is an item's name.
     #[arg(long, value_name = "ACTION", conflicts_with_all = ["retry", "cancel"])]
     next: Option<String>,
-    /// What the work is, in at most 6 words and 32 characters, to name its tab and session.
-    #[arg(long, conflicts_with_all = ["retry", "cancel"])]
+    #[arg(long, conflicts_with_all = ["retry", "cancel"], help = title_help())]
     title: Option<String>,
-    /// The delegation's lane, L1 to L6, chosen with agent:lanes; TJ sets the model and effort.
-    #[arg(long, conflicts_with_all = ["retry", "cancel"])]
+    /// The delegation's lane, from L1, the most capable, to L6; TJ sets the model and effort.
+    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = lane_help())]
     lane: Option<String>,
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
@@ -406,7 +422,9 @@ impl Handoff {
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
             bail!(
-                "a handoff needs --lane and --reason: choose the lane with the agent:lanes skill, and TJ sets the model and effort"
+                "a handoff needs --lane and --reason: the lane is the capability the work needs, \
+                 {}, and TJ sets the model and effort",
+                Lane::purposes()
             );
         };
         let lane = <Lane as strum::VariantArray>::VARIANTS

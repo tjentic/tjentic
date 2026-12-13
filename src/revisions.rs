@@ -20,7 +20,7 @@ use thiserror::Error;
 
 use crate::domain::{
     plugin::Revision,
-    standards::{Convention, ConventionNameError, TagName},
+    standards::{self, SkillNameError, TagName},
 };
 
 /// The folder holding each revision's tree, at `<plugin>/<commit>/`.
@@ -60,7 +60,7 @@ pub enum ReadError {
         path: PathBuf,
         /// Why.
         #[source]
-        source: ConventionNameError,
+        source: SkillNameError,
     },
     /// A client's install of a plugin is gone from where the client recorded it.
     #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
@@ -97,7 +97,8 @@ pub enum SkillsError {
     /// Two always-on skills of one plugin are in folders of one name, which would name both
     /// alike.
     #[error(
-        "{} and {} are both always-on skills named {name}: rename one",
+        "{} and {} are both always-on skills named {name}: the plugin's publisher must rename one \
+of them",
         .first.display(),
         .second.display()
     )]
@@ -116,7 +117,7 @@ pub enum SkillsError {
 #[derive(Debug, Default)]
 pub struct Skills {
     /// The always-on skills, each named by its folder, in no order.
-    pub always_on: Vec<Convention>,
+    pub always_on: Vec<standards::Skill>,
     /// At most how many characters Claude's skill list spends on the skills: an entry each, of
     /// the skill's name and its frontmatter, the most of a description Claude lists.
     pub listing: usize,
@@ -267,7 +268,7 @@ impl Folder {
 
     /// The conventions of `revision`, read from its tree at `<plugin>/<commit>/`, as
     /// [`Tree::conventions`] reads them.
-    pub fn conventions(&self, revision: &Revision) -> Result<Vec<Convention>, ReadError> {
+    pub fn conventions(&self, revision: &Revision) -> Result<Vec<standards::Skill>, ReadError> {
         let path = self
             .0
             .join(revision.plugin().as_str())
@@ -339,7 +340,7 @@ impl Tree {
     }
 
     /// The conventions, as [`PathExt::conventions_of`] reads them.
-    pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
+    pub fn conventions(&self) -> Result<Vec<standards::Skill>, ReadError> {
         self.folder()?
             .conventions_of(&TagName::from(self.revision.plugin().clone()))
     }
@@ -435,7 +436,7 @@ impl Path {
     /// in no order. Nothing else is read: not its tasks, nothing outside `skills/` and nothing
     /// deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and
     /// a tree without `skills/conventions/` has none.
-    fn conventions_of(&self, plugin: &TagName) -> Result<Vec<Convention>, ReadError> {
+    fn conventions_of(&self, plugin: &TagName) -> Result<Vec<standards::Skill>, ReadError> {
         let folder = self.join("skills").join("conventions");
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
@@ -460,11 +461,11 @@ impl Path {
                 .file_name()
                 .into_string()
                 .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            let convention = Convention::new(plugin.clone(), name, skill.text().to_owned())
+            let convention = standards::Skill::new(plugin.clone(), name, skill.text().to_owned())
                 .map_err(|source| ReadError::Name {
-                    path: entry.path(),
-                    source,
-                })?;
+                path: entry.path(),
+                source,
+            })?;
             conventions.push(convention);
         }
         Ok(conventions)
@@ -544,14 +545,13 @@ impl Skills {
                 });
             }
             let convention =
-                Convention::new(plugin.clone(), name.to_owned(), skill.text().to_owned()).map_err(
-                    |source| {
+                standards::Skill::new(plugin.clone(), name.to_owned(), skill.text().to_owned())
+                    .map_err(|source| {
                         SkillsError::Read(ReadError::Name {
                             path: folder.clone(),
                             source,
                         })
-                    },
-                )?;
+                    })?;
             skills.always_on.push(convention);
         }
         Ok(skills)
@@ -641,8 +641,8 @@ mod tests {
         (folder, install)
     }
 
-    fn convention(name: &str, text: &str) -> Convention {
-        Convention::new(
+    fn convention(name: &str, text: &str) -> standards::Skill {
+        standards::Skill::new(
             TagName::parse("notes").unwrap(),
             name.to_owned(),
             text.to_owned(),
@@ -653,7 +653,7 @@ mod tests {
     /// A skill file that `metadata.always-on` marks, with `P` after its frontmatter.
     const ON: &[u8] = b"---\nname: pace\nmetadata:\n  always-on: true\n---\nP";
 
-    fn always_on(install: &Install) -> Vec<Convention> {
+    fn always_on(install: &Install) -> Vec<standards::Skill> {
         let mut found = install.skills().unwrap().always_on;
         found.sort_by_key(|convention| format!("{convention:?}"));
         found

@@ -24,7 +24,7 @@ use crate::{
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{ConventionNameError, TagName, TwiceError},
+        standards::{SkillNameError, TagName, TwiceError},
     },
     revisions::{self, Install},
 };
@@ -93,10 +93,11 @@ pub enum StartError {
         plugin: Identity,
         /// Why.
         #[source]
-        source: ConventionNameError,
+        source: SkillNameError,
     },
-    /// A personal plugin's skills couldn't be read from Claude's install.
-    #[error("cannot read the skills of {plugin} where Claude installed it")]
+    /// A personal plugin's skills can't be used: its install couldn't be read, or its skills
+    /// are refused.
+    #[error("cannot use the skills of {plugin}: {source}")]
     Skills {
         /// The plugin.
         plugin: Identity,
@@ -408,7 +409,7 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::Conventions,
+        standards::Skills,
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -448,7 +449,7 @@ mod tests {
                     self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
-                always_on: Conventions::new([]),
+                always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),
                 setting: None,

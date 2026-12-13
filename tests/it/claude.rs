@@ -333,9 +333,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     // A subagent gets the always-on skills and nothing else.
     assert_eq!(
         fs::read_to_string(rig.path("subagents")).unwrap(),
-        format!(
-            "<convention name=\"example:rules\">\nexample's rule at {EXAMPLE}.\n</convention>\n"
-        )
+        format!("<skill name=\"example:rules\">\nexample's rule at {EXAMPLE}.\n</skill>\n")
     );
     // The lane sentence, whole, as the hint and `Lane::purposes` compose it.
     assert!(
@@ -890,7 +888,7 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_claude_i
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
     assert!(
-        instructions.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        instructions.contains("<skill name=\"notes:pace\">\nnotes' rule.\n</skill>"),
         "{instructions}"
     );
     assert!(!instructions.contains("notes' quiz"), "{instructions}");
@@ -949,7 +947,7 @@ fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
     assert!(
-        instructions.contains("<convention name=\"My_notes:pace\">\nnotes' rule.\n</convention>"),
+        instructions.contains("<skill name=\"My_notes:pace\">\nnotes' rule.\n</skill>"),
         "{instructions}"
     );
 }

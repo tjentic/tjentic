@@ -86,7 +86,7 @@ metadata:
 ```
 
 - **TJ reads the field from whatever is selected.** It names no standard. It reads the skills Claude lists: each folder holding a `SKILL.md`, directly in a plugin's `skills/` or in a folder its `.claude-plugin/plugin.json` names under `skills`, such as `skills/conventions/`, and nothing deeper.
-- **Each always-on text goes in a tag** naming the skill as both clients do: `<convention name="<plugin>:<name>">`.
+- **Each always-on text goes in a tag** naming the skill as both clients do: `<skill name="<plugin>:<name>">`.
 - **What the field takes.** `true` or `false`, written plain or as a string; leaving it out means false.
 - **What stops the start, naming the file:**
   - Any other value, an empty one, or `always-on` at the frontmatter's top level instead of under `metadata`. One nested under another key, such as a misspelled `meta:`, isn't read and marks nothing.

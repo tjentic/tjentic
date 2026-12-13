@@ -392,7 +392,7 @@ mod tests {
             ports::{CheckoutError, FileError, Unfinished},
             subject::Subject,
         },
-        standards::Conventions,
+        standards,
     };
 
     fn finding(kind: Kind, summary: &str) -> Finding {
@@ -431,7 +431,7 @@ mod tests {
                         Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
-                    Conventions::new([]),
+                    standards::Skills::new([]),
                     vec![
                         Part::new(
                             Subject::Code,

@@ -34,7 +34,7 @@ use tj::{
             Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
             Wrapper, ports::Driver,
         },
-        standards::Conventions,
+        standards::Skills,
     },
     github,
     history::claude::Profile as ClaudeProfile,
@@ -331,7 +331,7 @@ pub(super) fn open<D: Driver>(
         .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
         .collect::<Result<Vec<_>, _>>()?;
     let listing = skills.iter().map(|skills| skills.listing).sum();
-    let always_on = Conventions::new(skills.into_iter().flat_map(|skills| skills.always_on));
+    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
     if endings.asked() {

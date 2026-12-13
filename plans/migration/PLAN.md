@@ -170,7 +170,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Decided while building | Why |
 | --- | --- |
 | The `revisions` adapter starts in 2c, and `plugin::Revision` comes forward from 2h | Reading a tree is I/O, which `domain` doesn't do, and a tree on disk is one revision's |
-| `Conventions::new` takes the conventions of any number of revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
+| `Skills::new` takes the conventions of any number of revisions, and its `Display` is the text: each convention inside `<skill name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
 | A convention's frontmatter is left out, by dev-standards' review resolver's line rule, written by hand | Neither client shows frontmatter to the model. The frontmatter crates aren't maintained or parse YAML the clients needn't accept. |
 
 PR #143 also shipped code no caller needs, against personal's proportionate-implementation convention, which TJentic didn't select until [#145](https://github.com/tjentic/tjentic/issues/145). Its reviews raised cases no caller produces, and each was answered with more code instead of being dropped. [#147](https://github.com/tjentic/tjentic/issues/147) removed:
@@ -185,7 +185,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 | Open decision, from [PR #143](https://github.com/tjentic/tjentic/pull/143) | Today | Recommendation |
 | --- | --- | --- |
-| The form of the text | Each convention's text after its frontmatter, inside `<convention name="<plugin>:<name>">`, a blank line between them | Keep it. Steps 3 and 6 send it as the instructions, and their native cases show the model reading it. |
+| The form of the text | Each convention's text after its frontmatter, inside `<skill name="<plugin>:<name>">`, a blank line between them | Keep it. Steps 3 and 6 send it as the instructions, and their native cases show the model reading it. |
 
 | Gap left by step 2c | Closes in |
 | --- | --- |

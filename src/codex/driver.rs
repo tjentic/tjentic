@@ -28,7 +28,7 @@ use crate::{
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
-        standards::{ConventionNameError, Conventions, TagName, TwiceError},
+        standards::{self, SkillNameError, TagName, TwiceError},
     },
     folders::{NotUnicodeError, PathExt as _},
     revisions::{Skills, SkillsError},
@@ -101,10 +101,11 @@ pub enum StartError {
         plugin: Identity,
         /// Why.
         #[source]
-        source: ConventionNameError,
+        source: SkillNameError,
     },
-    /// A personal plugin's skills couldn't be read where Codex loads them.
-    #[error("cannot read the skills of {plugin} where Codex loads them")]
+    /// A personal plugin's skills can't be used: they couldn't be read where Codex loads them, or
+    /// they are refused.
+    #[error("cannot use the skills of {plugin}: {source}")]
     Skills {
         /// The plugin.
         plugin: Identity,
@@ -342,7 +343,7 @@ impl Driver {
     /// marketplace among the `listed` skills Codex loads, read from where Codex loads them. A
     /// plugin Codex doesn't load gives none, as Codex lists none of its skills. Every other skill
     /// reaches the thread, and its child threads, in Codex's skill list.
-    fn always_on(start: &Start, listed: &[ListedSkill]) -> Result<Conventions, StartError> {
+    fn always_on(start: &Start, listed: &[ListedSkill]) -> Result<standards::Skills, StartError> {
         let mut always_on = start.always_on.clone();
         for plugin in &start.personal {
             let identity = plugin.to_string();

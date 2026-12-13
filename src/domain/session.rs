@@ -18,7 +18,7 @@ use super::{
     lane,
     plugin::{Identity, replica::Replica},
     slug::{self, Slug},
-    standards::Conventions,
+    standards::Skills,
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -1056,7 +1056,7 @@ pub struct Start {
     /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.
-    pub always_on: Conventions,
+    pub always_on: Skills,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
     /// each skill's name and the most of its description Claude may list.
     pub listing: usize,

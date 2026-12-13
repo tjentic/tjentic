@@ -304,7 +304,7 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     assert!(output.status.success(), "{}", stderr(&output));
     let arguments = rig.codex_arguments().join("\n");
     assert!(
-        arguments.contains("<convention name=\"notes:pace\">\nthe rule of 1.0.0.\n</convention>"),
+        arguments.contains("<skill name=\"notes:pace\">\nthe rule of 1.0.0.\n</skill>"),
         "{arguments}"
     );
     for absent in ["1.0.0-rc1", "notes' quiz", "other's rule"] {

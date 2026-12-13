@@ -83,7 +83,7 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tjentic marketplace and
+/// A pull request on a local GitHub, the clone that reviews it, and the `acme` marketplace and
 /// its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
@@ -247,8 +247,8 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tjentic marketplace, whose publisher
-    /// holds `files` there. `name` is the plugin's identity, in the `tjentic` marketplace
+    /// A plugin the clone loads, pinned at `commit` in the `acme` marketplace, whose publisher
+    /// holds `files` there. `name` is the plugin's identity, in the `acme` marketplace
     /// unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
@@ -272,7 +272,7 @@ impl Forge {
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tjentic marketplace, and publish it there
+    /// Pin `name` at `commit` in a new commit of the `acme` marketplace, and publish it there
     /// holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
@@ -288,7 +288,7 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tjentic marketplace, through its personal
+    /// Have the clone's sessions load `name` of the `acme` marketplace, through its personal
     /// layer.
     fn select(&self, name: &str) {
         let personal = self
@@ -298,19 +298,30 @@ impl Forge {
             .join("tjentic")
             .join("config.toml");
         fs::create_dir_all(personal.parent().unwrap()).unwrap();
-        let mut selected: Vec<String> = fs::read_to_string(&personal)
+        let text = fs::read_to_string(&personal).unwrap_or_default();
+        let mut selected: Vec<String> = text
+            .lines()
+            .next()
             .unwrap_or_default()
             .split('"')
             .skip(1)
             .step_by(2)
             .map(str::to_owned)
             .collect();
-        let identity = format!("{name}@tjentic");
+        let identity = format!("{name}@acme");
         if !selected.contains(&identity) {
             selected.push(identity);
         }
         let quoted: Vec<String> = selected.iter().map(|each| format!("{each:?}")).collect();
-        fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
+        // The repository declares no marketplace, so the personal layer does.
+        fs::write(
+            personal,
+            format!(
+                "plugins = [{}]\n[marketplaces]\nacme = \"acme/marketplace\"\n",
+                quoted.join(", ")
+            ),
+        )
+        .unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -923,7 +934,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
         .github
         .state()
         .tarballs
-        .retain(|key, _| !key.starts_with("tjentic/ghost-"));
+        .retain(|key, _| !key.starts_with("acme/ghost-"));
     refused(
         &forge,
         &format!("cannot download ghost at its pin {}", "a".repeat(40)),
@@ -965,7 +976,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
     assert!(
-        stderr(&refused).contains("cannot read the tjentic marketplace, and TJ has never read it"),
+        stderr(&refused).contains("cannot read the marketplace, and TJ has never read it"),
         "{}",
         stderr(&refused)
     );
@@ -978,7 +989,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&offline), 0, "{}", stderr(&offline));
     assert!(
-        stderr(&offline).contains("tj review used the tjentic marketplace at"),
+        stderr(&offline).contains("tj review used the marketplace acme/marketplace at"),
         "{}",
         stderr(&offline)
     );
@@ -1024,13 +1035,16 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .map(|identity| format!("[plugins.\"{identity}\"]\nenabled = true\n"))
             .collect::<Vec<_>>()
             .concat();
-        (json!({"enabledPlugins": claude}).to_string(), codex)
+        (
+            json!({"extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}}, "enabledPlugins": claude}).to_string(),
+            codex,
+        )
     };
-    let (claude, codex) = enable(&["example@tjentic"]);
+    let (claude, codex) = enable(&["example@acme"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops example and adds sample.
-    let (claude, codex) = enable(&["sample@tjentic"]);
+    let (claude, codex) = enable(&["sample@acme"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1136,7 +1150,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tjentic marketplace, none applies.
+    // In a repository that selects no plugin of the marketplace TJ pins, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",

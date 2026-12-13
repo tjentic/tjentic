@@ -18,7 +18,8 @@ use super::{
 };
 
 /// Print the plugins the project of the current folder's worktree selects, each with its pin
-/// in the tjentic marketplace on GitHub through `api`, and a note for each plugin left out.
+/// in the marketplace it declares, read on GitHub through `api`, and a note for each plugin
+/// left out.
 pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let directory = match invocation.caller.worktree() {
         Some(worktree) => worktree,
@@ -29,18 +30,18 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let selection = Checkout::new(worktree).selection()?;
     print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
-    let plugins = if selection.is_empty() {
-        Vec::new()
-    } else {
+    let pinned = selection.origin().filter(|_| !selection.is_empty());
+    let plugins = if let Some(origin) = pinned {
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
         let upstream = api.upstream(&selection, &Arc::new(AtomicBool::new(false)))?;
-        let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
+        let reading = plugins::pins(invocation.folders.state()?, &upstream, origin)?;
         if let Some(stale) = &reading.stale {
             writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "used the tjentic marketplace at {}, as TJ last read it: {stale}",
+                    "used the marketplace {} at {}, as TJ last read it: {stale}",
+                    origin.repository(),
                     reading.commit.as_str()
                 )
                 .for_terminal()
@@ -53,6 +54,8 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
             .into_iter()
             .cloned()
             .collect()
+    } else {
+        Vec::new()
     };
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()
@@ -92,11 +95,6 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
         )
     });
-    let left_out = selection.replaced().map(|(identity, location)| {
-        format!(
-            "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
-        )
-    });
     let others = selection.others().map(|(identity, location)| {
         format!(
             "left out {identity}, which {location} enables: it comes from another marketplace, which TJ's pins don't cover"
@@ -108,7 +106,7 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
         )
     });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(left_out).chain(others).chain(personal) {
+    for note in unread.chain(others).chain(personal) {
         writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
     }
     Ok(())

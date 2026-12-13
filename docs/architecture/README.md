@@ -75,7 +75,7 @@ A session process starts each child in a process group of its own on Unix, an in
 | `plugins/cache/tj-<key>-<generation>/<plugin>/<short commit>/` and `plugins/tj-staging-<key>/` in a Codex profile | A Codex copy of a revision, under a marketplace name of its own that carries the state folder's key, so state folders sharing one profile never touch each other's | Only `tj runtime`, which copies it from TJ's own copy |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `config.toml`, whose `[lanes]` table `tj lanes` and `tj review` read | `tj lanes`, `tj review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `[review]` table `tj review` reads at the base branch, refusing the old `review` and `review-documents` keys | `tj` |
-| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection`, `tj claude`, `tj codex`, `tj handoff`, `tj review` |
+| The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins and marketplaces | `tj selection`, `tj claude`, `tj codex`, `tj handoff`, `tj review` |
 | `reviews/` in TJ's cache folder (`~/.cache/tjentic`, or `%LOCALAPPDATA%\tjentic\cache` on Windows) | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
 | Each client's own profile | The installed plugins, where a Claude session takes the conventions of a personal plugin from another marketplace, and the saved conversations recovery reads | The client, `tj claude`, `tj recover` |
 

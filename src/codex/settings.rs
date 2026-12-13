@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
-    domain::plugin::{Marketplace, replica::Replica},
+    domain::plugin::{Origin, replica::Replica},
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
 
@@ -44,18 +44,20 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tjentic` plugin, and
-    /// every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
-    /// other marketplaces stay as Codex's settings have them.
+    /// TJ's `copies` on, as Codex knows them, and every plugin of `pinned`, the marketplace TJ
+    /// pins, that `configured` turns on, off. Plugins of other marketplaces stay as Codex's
+    /// settings have them.
     pub fn new(
         trust: Option<(PathBuf, Trust)>,
         copies: &[Replica],
+        pinned: Option<&Origin>,
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
         let mut plugins: BTreeMap<String, bool> = configured
             .iter()
             .filter(|(identity, setting)| {
-                setting.enabled != Some(false) && Marketplace::covers(identity)
+                setting.enabled != Some(false)
+                    && pinned.is_some_and(|pinned| pinned.covers(identity))
             })
             .map(|(identity, _)| (identity.clone(), false))
             .collect();
@@ -215,9 +217,12 @@ pub fn arguments(settings: &[(String, Value)]) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::plugin::{
-        Name, Revision,
-        replica::{Generation, Place},
+    use crate::domain::{
+        forge::Repository,
+        plugin::{
+            Name, Revision,
+            replica::{Generation, Place},
+        },
     };
 
     fn copy(plugin: &str, marketplace: &str) -> Replica {
@@ -251,31 +256,47 @@ mod tests {
     }
 
     #[test]
-    fn tj_s_copies_are_on_and_every_other_copy_of_a_tjentic_or_replaced_plugin_is_off() {
+    fn tj_s_copies_are_on_and_every_other_copy_of_a_pinned_plugin_is_off() {
         let configured = BTreeMap::from([
-            ("example@tjentic".to_owned(), setting(Some(true))),
-            ("omega@tjentic".to_owned(), setting(None)),
-            ("alpha@tjentic".to_owned(), setting(Some(false))),
-            ("example@tjentic-rust".to_owned(), setting(Some(true))),
+            ("example@acme".to_owned(), setting(Some(true))),
+            ("omega@acme".to_owned(), setting(None)),
+            ("alpha@acme".to_owned(), setting(Some(false))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
+        let pinned = Origin::new(
+            "acme".to_owned(),
+            Repository::parse("acme/marketplace").unwrap(),
+        );
 
-        let loading = Loading::new(None, &[copy("example", "tj-k-7")], &configured);
+        let loading = Loading::new(
+            None,
+            &[copy("example", "tj-k-7")],
+            Some(&pinned),
+            &configured,
+        );
 
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("omega@tjentic".to_owned(), false),
+                ("omega@acme".to_owned(), false),
                 ("example@tj-k-7".to_owned(), true),
-                ("example@tjentic".to_owned(), false),
-                ("example@tjentic-rust".to_owned(), false),
+                ("example@acme".to_owned(), false),
             ])
         );
     }
 
     #[test]
+    fn without_a_pinned_marketplace_codex_keeps_its_own_plugins() {
+        let configured = BTreeMap::from([("example@acme".to_owned(), setting(Some(true)))]);
+
+        let loading = Loading::new(None, &[], None, &configured);
+
+        assert_eq!(loading.plugins, BTreeMap::new());
+    }
+
+    #[test]
     fn only_the_hooks_of_tj_s_copies_are_trusted_by_the_hash_before_the_slash() {
-        let mut loading = Loading::new(None, &[copy("example", "tj-k-7")], &BTreeMap::new());
+        let mut loading = Loading::new(None, &[copy("example", "tj-k-7")], None, &BTreeMap::new());
         let hooks: HooksAnswer = serde_json::from_value(serde_json::json!({"data": [{"hooks": [
             {"key": "example@tj-k-7:hooks/hooks.json:session_start:0:0",
              "currentHash": "sha256:ab/cd", "pluginId": "example@tj-k-7"},

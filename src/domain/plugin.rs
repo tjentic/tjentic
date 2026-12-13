@@ -18,11 +18,11 @@ use thiserror::Error;
 
 use super::forge::{Oid, Repository};
 
-/// A plugin's name in the `tjentic` marketplace: lowercase letters, digits and `-`.
+/// A plugin's name in the marketplace TJ pins: lowercase letters, digits and `-`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
-/// Why text does not name a plugin of the `tjentic` marketplace.
+/// Why text does not name a plugin of the marketplace TJ pins.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NameError {
     /// No name was given.
@@ -35,13 +35,13 @@ pub enum NameError {
         name: String,
     },
     /// The text says no marketplace.
-    #[error("{name:?} names no marketplace: write it as <plugin>@tjentic")]
+    #[error("{name:?} names no marketplace: write it as <plugin>@<marketplace>")]
     Unqualified {
         /// The refused text.
         name: String,
     },
-    /// The text names another marketplace.
-    #[error("{name:?} is from the marketplace {marketplace:?}: TJ loads only <plugin>@tjentic")]
+    /// The text names another marketplace than the one TJ pins.
+    #[error("{name:?} is from the marketplace {marketplace:?}, whose pins TJ doesn't hold")]
     OtherMarketplace {
         /// The refused text, as written.
         name: String,
@@ -67,14 +67,15 @@ impl Name {
         }
     }
 
-    /// Accept a name as settings write it, `<plugin>@tjentic`.
-    pub(crate) fn parse_qualified(text: &str) -> Result<Self, NameError> {
+    /// Accept a name as settings write it, `<plugin>@<pinned>`, where `pinned` is the
+    /// marketplace TJ pins.
+    pub(crate) fn parse_qualified(text: &str, pinned: &str) -> Result<Self, NameError> {
         let Some((name, marketplace)) = text.split_once('@') else {
             return Err(NameError::Unqualified {
                 name: text.to_owned(),
             });
         };
-        if marketplace != Marketplace::NAME {
+        if marketplace != pinned {
             return Err(NameError::OtherMarketplace {
                 name: text.to_owned(),
                 marketplace: marketplace.to_owned(),
@@ -308,6 +309,40 @@ impl Plugin {
     }
 }
 
+/// The marketplace TJ pins for a repository, as its Claude settings declare it under
+/// `extraKnownMarketplaces`: the name that ends its plugins' identities, and the GitHub
+/// repository whose default branch holds its manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Origin {
+    name: String,
+    repository: Repository,
+}
+
+impl Origin {
+    /// The marketplace `name`, published by `repository`.
+    pub fn new(name: String, repository: Repository) -> Self {
+        Self { name, repository }
+    }
+
+    /// Its name, which ends each of its plugins' `plugin@marketplace`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The repository that holds its manifest.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// Whether `identity`, a client's `plugin@marketplace`, is one of its plugins: one whose own
+    /// copy a TJ session turns off.
+    pub fn covers(&self, identity: &str) -> bool {
+        identity
+            .rsplit_once('@')
+            .is_some_and(|(_, marketplace)| marketplace == self.name)
+    }
+}
+
 /// The marketplace's plugin list, as one commit of it holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Marketplace {
@@ -343,25 +378,6 @@ pub enum ResolveError {
 }
 
 impl Marketplace {
-    /// Its name in both clients' manifests, which ends every plugin's identity.
-    pub(crate) const NAME: &str = "tjentic";
-
-    /// The marketplaces it replaced. Branches cut before then still select their plugins.
-    const REPLACED: [&str; 4] = [
-        "tjentic-project",
-        "tjentic-rust",
-        "tjentic-python",
-        "tjentic-learning",
-    ];
-
-    /// Whether `identity`, a client's `plugin@marketplace`, is a plugin of this marketplace or of
-    /// one it replaced: one whose own copy a TJ session turns off.
-    pub(crate) fn covers(identity: &str) -> bool {
-        identity.rsplit_once('@').is_some_and(|(_, marketplace)| {
-            marketplace == Self::NAME || Self::REPLACED.contains(&marketplace)
-        })
-    }
-
     pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
         let mut listed = BTreeMap::new();
         for plugin in plugins {
@@ -451,16 +467,28 @@ impl fmt::Display for Location {
     }
 }
 
-/// What one settings file enables, as written, before TJ checks any of it.
+/// What one settings file enables, as written, before TJ checks any of it, and the
+/// marketplaces on GitHub it declares, by name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Listing {
     location: Location,
     enabled: BTreeSet<String>,
+    declared: BTreeMap<String, Repository>,
 }
 
 impl Listing {
     pub(crate) fn new(location: Location, enabled: BTreeSet<String>) -> Self {
-        Self { location, enabled }
+        Self {
+            location,
+            enabled,
+            declared: BTreeMap::new(),
+        }
+    }
+
+    /// The listing, declaring each of `declared`'s marketplaces, by name, on GitHub.
+    pub(crate) fn declaring(mut self, declared: BTreeMap<String, Repository>) -> Self {
+        self.declared = declared;
+        self
     }
 
     pub(crate) fn into_enabled(self) -> BTreeSet<String> {
@@ -507,6 +535,7 @@ impl Versions {
         let location = match error {
             SelectError::Name { location, .. }
             | SelectError::Identity { location, .. }
+            | SelectError::Marketplaces { location, .. }
             | SelectError::Differ {
                 present_in: location,
                 ..
@@ -522,13 +551,13 @@ impl Versions {
 
     /// The file that would have to enable `plugin` for this client to load it: the checkout's,
     /// or the default branch's where the checkout enables it only as the branch inherited it.
-    fn file_lacking(&self, plugin: &Name) -> &Location {
+    fn file_lacking(&self, plugin: &Name, pinned: &str) -> &Location {
         match &self.default {
             Some(default)
                 if self
                     .checkout
                     .enabled
-                    .contains(&format!("{plugin}@{}", Marketplace::NAME)) =>
+                    .contains(&format!("{plugin}@{pinned}")) =>
             {
                 &default.location
             }
@@ -537,29 +566,18 @@ impl Versions {
     }
 
     /// The default branch's plugins and the ones this branch added itself, so that a branch's
-    /// removal takes effect only once merged. The plugins of replaced marketplaces go into
-    /// `replaced`, and those of other marketplaces into `others`.
+    /// removal takes effect only once merged. Those of `pinned`, the marketplace TJ pins, are
+    /// selected, and those of other marketplaces go into `others`.
     fn selection(
         &self,
-        replaced: &mut BTreeMap<String, Location>,
+        pinned: Option<&str>,
         others: &mut BTreeMap<Identity, Location>,
     ) -> Result<Selection, SelectError> {
-        let added = self
-            .checkout
-            .entries()
-            .filter(|(identity, _)| !self.base.contains(*identity));
         let mut names = Vec::new();
-        for (identity, location) in self.default.iter().flat_map(Listing::entries).chain(added) {
-            match Name::parse_qualified(identity) {
-                Ok(name) => names.push((name, location.clone())),
-                Err(NameError::OtherMarketplace { marketplace, .. })
-                    if Marketplace::REPLACED.contains(&marketplace.as_str()) =>
-                {
-                    replaced
-                        .entry(identity.clone())
-                        .or_insert_with(|| location.clone());
-                }
-                Err(NameError::OtherMarketplace { .. }) => {
+        for (identity, location) in self.entries() {
+            match pinned.map(|pinned| Name::parse_qualified(identity, pinned)) {
+                Some(Ok(name)) => names.push((name, location.clone())),
+                None | Some(Err(NameError::OtherMarketplace { .. })) => {
                     let identity =
                         Identity::parse(identity).map_err(|source| SelectError::Identity {
                             location: location.clone(),
@@ -567,7 +585,7 @@ impl Versions {
                         })?;
                     others.entry(identity).or_insert_with(|| location.clone());
                 }
-                Err(source) => {
+                Some(Err(source)) => {
                     return Err(SelectError::Name {
                         location: location.clone(),
                         source,
@@ -577,14 +595,67 @@ impl Versions {
         }
         Ok(Selection::new(names))
     }
+
+    /// The default branch's entries, then those this branch added itself.
+    fn entries(&self) -> impl Iterator<Item = (&String, &Location)> {
+        let added = self
+            .checkout
+            .entries()
+            .filter(|(identity, _)| !self.base.contains(*identity));
+        self.default.iter().flat_map(Listing::entries).chain(added)
+    }
+
+    /// The marketplace TJ pins: of the marketplaces on GitHub that this Claude file or the
+    /// `personal` layer declares, the one whose plugins this file, `codex`'s or the `personal`
+    /// layer enables. A declaration in the `personal`
+    /// layer wins, then the checkout's, then the default branch's. `None` when none is.
+    fn origin(
+        &self,
+        codex: &Self,
+        personal: Option<&Listing>,
+    ) -> Result<Option<Origin>, SelectError> {
+        let mut declared: BTreeMap<String, Repository> = self
+            .default
+            .iter()
+            .flat_map(|default| default.declared.clone())
+            .collect();
+        declared.extend(self.checkout.declared.clone());
+        if let Some(personal) = personal {
+            declared.extend(personal.declared.clone());
+        }
+        let used: BTreeSet<&str> = self
+            .entries()
+            .chain(codex.entries())
+            .chain(personal.into_iter().flat_map(Listing::entries))
+            .filter_map(|(identity, _)| {
+                identity
+                    .rsplit_once('@')
+                    .map(|(_, marketplace)| marketplace)
+            })
+            .collect();
+        let mut candidates = declared
+            .into_iter()
+            .filter(|(name, _)| used.contains(name.as_str()));
+        match (candidates.next(), candidates.next()) {
+            (None, _) => Ok(None),
+            (Some((name, repository)), None) => Ok(Some(Origin::new(name, repository))),
+            (Some((first, _)), Some((second, _))) => Err(SelectError::Marketplaces {
+                location: self.checkout.location.clone(),
+                names: [first, second]
+                    .into_iter()
+                    .chain(candidates.map(|(name, _)| name))
+                    .collect(),
+            }),
+        }
+    }
 }
 
 /// The plugins a project's sessions load, each with the file that selects it: those the
 /// repository and the clone's personal layer select.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Selection {
+    origin: Option<Origin>,
     names: BTreeMap<Name, Location>,
-    replaced: BTreeMap<String, Location>,
     others: BTreeMap<Identity, Location>,
     personal: BTreeMap<Identity, Location>,
     unread: Vec<Location>,
@@ -622,15 +693,29 @@ pub enum SelectError {
     },
     /// The two clients would load different plugins.
     #[error(
-        "{plugin}@tjentic is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
+        "{plugin}@{marketplace} is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
     )]
     Differ {
         /// The plugin one client lacks.
         plugin: Name,
+        /// The marketplace TJ pins, which lists it.
+        marketplace: String,
         /// The file that enables it.
         present_in: Location,
         /// The other client's file.
         missing_from: Location,
+    },
+    /// Claude's settings enable plugins of several marketplaces they declare on GitHub, and TJ
+    /// pins one.
+    #[error(
+        "{location} enables plugins of the marketplaces {}: TJ pins one marketplace per repository, so enable plugins of one",
+        .names.join(", ")
+    )]
+    Marketplaces {
+        /// The file.
+        location: Location,
+        /// The marketplaces' names.
+        names: Vec<String>,
     },
 }
 
@@ -642,16 +727,6 @@ pub enum PersonalError {
     Malformed {
         /// The refused entry.
         entry: String,
-    },
-    /// The entry names a replaced marketplace.
-    #[error(
-        "{entry:?} is from the replaced marketplace {marketplace:?}: name the plugin from the tjentic marketplace instead"
-    )]
-    Replaced {
-        /// The refused entry.
-        entry: String,
-        /// The marketplace it names.
-        marketplace: String,
     },
 }
 
@@ -668,47 +743,41 @@ impl Selection {
         }
     }
 
-    /// What a checkout's sessions load: each client's committed plugins, which must be the same
-    /// for both, and then the personal ones. A personal plugin may come from any marketplace
-    /// but a replaced one.
+    /// What a checkout's sessions load: each client's committed plugins of the marketplace TJ
+    /// pins, which Claude's settings declare and which must be the same for both, and then the
+    /// personal ones. A personal plugin may come from any marketplace.
     pub(crate) fn from_settings(
         claude: &Versions,
         codex: &Versions,
         personal: Option<&Listing>,
     ) -> Result<Self, SelectError> {
-        let mut replaced = BTreeMap::new();
+        let origin = claude.origin(codex, personal)?;
+        let pinned = origin.as_ref().map(Origin::name);
         let mut others = BTreeMap::new();
-        let ours = claude.selection(&mut replaced, &mut others)?;
-        let theirs = codex.selection(&mut replaced, &mut others)?;
-        ours.check_within(&theirs, codex)?;
-        theirs.check_within(&ours, claude)?;
+        let ours = claude.selection(pinned, &mut others)?;
+        let theirs = codex.selection(pinned, &mut others)?;
+        if let Some(pinned) = pinned {
+            ours.check_within(&theirs, codex, pinned)?;
+            theirs.check_within(&ours, claude, pinned)?;
+        }
         let mut mine = Vec::new();
         let mut elsewhere = BTreeMap::new();
         for (identity, location) in personal.into_iter().flat_map(Listing::entries) {
-            let refuse = |source| SelectError::Personal {
-                location: location.clone(),
-                source,
-            };
             // Its shape first, so a malformed entry gets advice for the personal layer.
             let Ok(parsed) = Identity::parse(identity) else {
-                return Err(refuse(PersonalError::Malformed {
-                    entry: identity.clone(),
-                }));
-            };
-            match Name::parse_qualified(identity) {
-                Ok(name) => mine.push((name, location.clone())),
-                Err(NameError::OtherMarketplace { marketplace, .. })
-                    if Marketplace::REPLACED.contains(&marketplace.as_str()) =>
-                {
-                    return Err(refuse(PersonalError::Replaced {
+                return Err(SelectError::Personal {
+                    location: location.clone(),
+                    source: PersonalError::Malformed {
                         entry: identity.clone(),
-                        marketplace,
-                    }));
-                }
-                Err(NameError::OtherMarketplace { .. }) => {
+                    },
+                });
+            };
+            match pinned.map(|pinned| Name::parse_qualified(identity, pinned)) {
+                Some(Ok(name)) => mine.push((name, location.clone())),
+                None | Some(Err(NameError::OtherMarketplace { .. })) => {
                     elsewhere.entry(parsed).or_insert_with(|| location.clone());
                 }
-                Err(source) => {
+                Some(Err(source)) => {
                     return Err(SelectError::Name {
                         location: location.clone(),
                         source,
@@ -717,7 +786,7 @@ impl Selection {
             }
         }
         let mut selection = Self::new(ours.names.into_iter().chain(mine));
-        selection.replaced = replaced;
+        selection.origin = origin;
         selection.others = others;
         selection.personal = elsewhere;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
@@ -725,7 +794,12 @@ impl Selection {
     }
 
     /// Refuse a plugin that `other`, the selection `theirs` gave, lacks.
-    fn check_within(&self, other: &Self, theirs: &Versions) -> Result<(), SelectError> {
+    fn check_within(
+        &self,
+        other: &Self,
+        theirs: &Versions,
+        pinned: &str,
+    ) -> Result<(), SelectError> {
         let missing = self
             .names
             .iter()
@@ -734,10 +808,17 @@ impl Selection {
             None => Ok(()),
             Some((plugin, present_in)) => Err(SelectError::Differ {
                 plugin: plugin.clone(),
+                marketplace: pinned.to_owned(),
                 present_in: present_in.clone(),
-                missing_from: theirs.file_lacking(plugin).clone(),
+                missing_from: theirs.file_lacking(plugin, pinned).clone(),
             }),
         }
+    }
+
+    /// The marketplace TJ pins, which lists the selected plugins; `None` when the repository
+    /// enables none from a marketplace it declares on GitHub.
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
     }
 
     /// The selected plugins, by name.
@@ -767,14 +848,6 @@ impl Selection {
         self.personal.iter()
     }
 
-    /// What was left out because the marketplace replaced its own: each `plugin@marketplace`
-    /// and the file that still enables it.
-    pub fn replaced(&self) -> impl Iterator<Item = (&str, &Location)> {
-        self.replaced
-            .iter()
-            .map(|(identity, location)| (identity.as_str(), location))
-    }
-
     /// What was left out because it comes from another marketplace, which loads as each client
     /// decides and which TJ's pins don't cover: each `plugin@marketplace` and the file that
     /// enables it.
@@ -798,7 +871,7 @@ mod tests {
             Plugin::new(
                 name(plugin),
                 Pin::parse(PIN).unwrap(),
-                Source::root(Repository::parse(&format!("tjentic/{plugin}")).unwrap()),
+                Source::root(Repository::parse(&format!("acme/{plugin}")).unwrap()),
                 dependencies.iter().copied().map(name).collect(),
             )
         }))
@@ -821,12 +894,34 @@ mod tests {
     }
 
     fn listing(file: &str, enabled: &[&str]) -> Listing {
-        Listing::new(
+        let listing = Listing::new(
             Location::new(file.into()),
             enabled
                 .iter()
                 .map(|&identity| identity.to_owned())
                 .collect(),
+        );
+        // Claude's settings declare the marketplace TJ pins.
+        if file == "claude" {
+            listing.declaring(declared(&[ACME]))
+        } else {
+            listing
+        }
+    }
+
+    const ACME: (&str, &str) = ("acme", "acme/marketplace");
+
+    fn declared(marketplaces: &[(&str, &str)]) -> BTreeMap<String, Repository> {
+        marketplaces
+            .iter()
+            .map(|&(name, repository)| (name.to_owned(), Repository::parse(repository).unwrap()))
+            .collect()
+    }
+
+    fn acme() -> Origin {
+        Origin::new(
+            "acme".to_owned(),
+            Repository::parse("acme/marketplace").unwrap(),
         )
     }
 
@@ -840,7 +935,8 @@ mod tests {
         let committed = Listing::new(
             Location::committed(file.into(), "origin/main".to_owned()),
             listing(file, default).into_enabled(),
-        );
+        )
+        .declaring(listing(file, &[]).declared);
         Versions::new(
             Some(committed),
             listing(file, base).into_enabled(),
@@ -858,7 +954,7 @@ mod tests {
         for text in ["example", "sample-plugin", "net8"] {
             assert_eq!(Name::parse(text).unwrap().as_str(), text);
             assert_eq!(
-                Name::parse_qualified(&format!("{text}@tjentic")),
+                Name::parse_qualified(&format!("{text}@acme"), "acme"),
                 Name::parse(text)
             );
         }
@@ -867,8 +963,11 @@ mod tests {
     #[test]
     fn other_text_is_not_a_name() {
         assert_eq!(Name::parse(""), Err(NameError::Empty));
-        assert_eq!(Name::parse_qualified("@tjentic"), Err(NameError::Empty));
-        for text in ["Rust", "a_b", "a b", "example@tjentic", "é", "a\u{1b}"] {
+        assert_eq!(
+            Name::parse_qualified("@acme", "acme"),
+            Err(NameError::Empty)
+        );
+        for text in ["Rust", "a_b", "a b", "example@acme", "é", "a\u{1b}"] {
             assert_eq!(
                 Name::parse(text),
                 Err(NameError::Invalid {
@@ -877,7 +976,7 @@ mod tests {
             );
         }
         assert_eq!(
-            Name::parse_qualified("example"),
+            Name::parse_qualified("example", "acme"),
             Err(NameError::Unqualified {
                 name: "example".to_owned()
             })
@@ -885,17 +984,17 @@ mod tests {
     }
 
     #[test]
-    fn an_old_identity_is_refused_by_name_and_never_read_as_the_plugin() {
-        let error = Name::parse_qualified("example@tjentic-rust").unwrap_err();
+    fn another_marketplaces_identity_is_refused_by_name_and_never_read_as_the_plugin() {
+        let error = Name::parse_qualified("example@acme-rust", "acme").unwrap_err();
 
         assert_eq!(
             error,
             NameError::OtherMarketplace {
-                name: "example@tjentic-rust".to_owned(),
-                marketplace: "tjentic-rust".to_owned()
+                name: "example@acme-rust".to_owned(),
+                marketplace: "acme-rust".to_owned()
             }
         );
-        assert!(error.to_string().contains("\"example@tjentic-rust\""));
+        assert!(error.to_string().contains("\"example@acme-rust\""));
     }
 
     #[test]
@@ -989,7 +1088,7 @@ mod tests {
         let plugin = Plugin::new(
             name("example"),
             Pin::parse(PIN).unwrap(),
-            Source::root(Repository::parse("tjentic/example").unwrap()),
+            Source::root(Repository::parse("acme/example").unwrap()),
             BTreeSet::new(),
         );
 
@@ -1026,8 +1125,8 @@ mod tests {
     #[test]
     fn without_a_default_branch_the_checkout_is_the_selection() {
         let selection = Selection::from_settings(
-            &uncommitted("claude", &["example@tjentic"]),
-            &uncommitted("codex", &["example@tjentic"]),
+            &uncommitted("claude", &["example@acme"]),
+            &uncommitted("codex", &["example@acme"]),
             None,
         )
         .unwrap();
@@ -1046,9 +1145,9 @@ mod tests {
         let versions = |file| {
             branched(
                 file,
-                &["example@tjentic", "gamma@tjentic", "alpha@tjentic"],
-                &["example@tjentic", "gamma@tjentic"],
-                &["example@tjentic", "omega@tjentic"],
+                &["example@acme", "gamma@acme", "alpha@acme"],
+                &["example@acme", "gamma@acme"],
+                &["example@acme", "omega@acme"],
             )
         };
 
@@ -1071,7 +1170,7 @@ mod tests {
 
     #[test]
     fn a_plugin_the_default_branch_removed_is_not_the_branchs_addition() {
-        let versions = |file| branched(file, &[], &["example@tjentic"], &["example@tjentic"]);
+        let versions = |file| branched(file, &[], &["example@acme"], &["example@acme"]);
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
@@ -1098,37 +1197,110 @@ mod tests {
     }
 
     #[test]
-    fn replaced_marketplaces_are_left_out_and_reported_once() {
-        let old = [
-            "sigma@tjentic-project",
-            "example@tjentic-rust",
-            "omega@tjentic-python",
-            "kappa@tjentic-learning",
-        ];
-        let versions = |file| branched(file, &old, &[], &["alpha@tjentic", "example@tjentic-rust"]);
+    fn the_declared_marketplace_whose_plugins_are_enabled_is_pinned() {
+        let selection = Selection::from_settings(
+            &uncommitted("claude", &["example@acme"]),
+            &uncommitted("codex", &["example@acme"]),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+    }
+
+    #[test]
+    fn without_a_declared_marketplace_every_plugin_is_another_marketplaces() {
+        let claude = Versions::new(
+            None,
+            BTreeSet::new(),
+            Vec::new(),
+            Listing::new(
+                Location::new("claude".into()),
+                ["example@acme".to_owned()].into(),
+            ),
+        );
 
         let selection =
-            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+            Selection::from_settings(&claude, &uncommitted("codex", &[]), None).unwrap();
 
-        assert_eq!(selected(&selection), ["alpha"]);
-        let replaced: Vec<_> = selection.replaced().map(|(identity, _)| identity).collect();
+        assert_eq!(selection.origin(), None);
+        assert!(selection.is_empty());
         assert_eq!(
-            replaced,
-            [
-                "example@tjentic-rust",
-                "kappa@tjentic-learning",
-                "omega@tjentic-python",
-                "sigma@tjentic-project"
-            ]
+            selection
+                .others()
+                .map(|(identity, _)| identity.to_string())
+                .collect::<Vec<_>>(),
+            ["example@acme"]
+        );
+    }
+
+    #[test]
+    fn a_declared_marketplace_whose_plugins_none_enables_is_not_pinned() {
+        let claude = Versions::new(
+            None,
+            BTreeSet::new(),
+            Vec::new(),
+            listing("claude", &["notes@journal"])
+                .declaring(declared(&[ACME, ("journal-old", "acme/journal")])),
+        );
+
+        let selection =
+            Selection::from_settings(&claude, &uncommitted("codex", &[]), None).unwrap();
+
+        assert_eq!(selection.origin(), None);
+    }
+
+    #[test]
+    fn the_checkouts_declaration_of_a_marketplace_wins_over_the_default_branchs() {
+        let enabled = ["example@acme"];
+        let mut claude = branched("claude", &enabled, &enabled, &enabled);
+        claude.checkout = claude
+            .checkout
+            .declaring(declared(&[("acme", "acme/moved")]));
+
+        let selection = Selection::from_settings(
+            &claude,
+            &branched("codex", &enabled, &enabled, &enabled),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            selection.origin(),
+            Some(&Origin::new(
+                "acme".to_owned(),
+                Repository::parse("acme/moved").unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn plugins_of_two_declared_marketplaces_are_refused_naming_both() {
+        let claude = Versions::new(
+            None,
+            BTreeSet::new(),
+            Vec::new(),
+            listing("claude", &["example@acme", "notes@journal"])
+                .declaring(declared(&[ACME, ("journal", "acme/journal")])),
+        );
+
+        let error =
+            Selection::from_settings(&claude, &uncommitted("codex", &[]), None).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "claude enables plugins of the marketplaces acme, journal: TJ pins one marketplace \
+             per repository, so enable plugins of one"
         );
     }
 
     #[test]
     fn clients_that_differ_are_refused_naming_the_plugin_and_both_files() {
-        let both = uncommitted("claude", &["alpha@tjentic", "example@tjentic"]);
-        let one = uncommitted("codex", &["alpha@tjentic"]);
+        let both = uncommitted("claude", &["alpha@acme", "example@acme"]);
+        let one = uncommitted("codex", &["alpha@acme"]);
         let missing = SelectError::Differ {
             plugin: name("example"),
+            marketplace: "acme".to_owned(),
             present_in: Location::new("claude".into()),
             missing_from: Location::new("codex".into()),
         };
@@ -1138,13 +1310,13 @@ mod tests {
         assert_eq!(error, missing);
         assert_eq!(
             error.to_string(),
-            "example@tjentic is enabled in claude but not in codex: \
+            "example@acme is enabled in claude but not in codex: \
              enable it for both clients or for neither"
         );
 
         let error = Selection::from_settings(
             &uncommitted("claude", &[]),
-            &uncommitted("codex", &["example@tjentic"]),
+            &uncommitted("codex", &["example@acme"]),
             None,
         )
         .unwrap_err();
@@ -1153,6 +1325,7 @@ mod tests {
             error,
             SelectError::Differ {
                 plugin: name("example"),
+                marketplace: "acme".to_owned(),
                 present_in: Location::new("codex".into()),
                 missing_from: Location::new("claude".into()),
             }
@@ -1162,7 +1335,7 @@ mod tests {
     #[test]
     fn a_difference_on_the_default_branch_is_reported_there() {
         // The default branch lacks `example` for Codex, and this branch inherited it for both.
-        let inherited = ["example@tjentic"];
+        let inherited = ["example@acme"];
         let claude = branched("claude", &inherited, &inherited, &inherited);
         let codex = branched("codex", &[], &inherited, &inherited);
 
@@ -1172,6 +1345,7 @@ mod tests {
             error,
             SelectError::Differ {
                 plugin: name("example"),
+                marketplace: "acme".to_owned(),
                 present_in: Location::committed("claude".into(), "origin/main".to_owned()),
                 missing_from: Location::committed("codex".into(), "origin/main".to_owned()),
             }
@@ -1181,7 +1355,7 @@ mod tests {
     #[test]
     fn a_personal_plugin_is_added_without_a_place_in_the_client_files() {
         let empty = |file| uncommitted(file, &[]);
-        let personal = listing("personal", &["zeta@tjentic"]);
+        let personal = listing("personal", &["zeta@acme"]);
 
         let selection =
             Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
@@ -1194,10 +1368,10 @@ mod tests {
 
     #[test]
     fn a_personal_plugin_does_not_settle_a_difference_between_the_clients() {
-        let personal = listing("personal", &["example@tjentic"]);
+        let personal = listing("personal", &["example@acme"]);
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &["example@tjentic"]),
+            &uncommitted("claude", &["example@acme"]),
             &uncommitted("codex", &[]),
             Some(&personal),
         )
@@ -1208,9 +1382,9 @@ mod tests {
 
     #[test]
     fn another_marketplaces_plugin_is_left_out_and_named_with_its_file() {
-        let foreign = ["acme@claude-plugins-official", "example@tjentic"];
+        let foreign = ["acme@claude-plugins-official", "example@acme"];
         let claude = uncommitted("claude", &foreign);
-        let codex = uncommitted("codex", &["example@tjentic"]);
+        let codex = uncommitted("codex", &["example@acme"]);
 
         let selection = Selection::from_settings(&claude, &codex, None).unwrap();
 
@@ -1228,28 +1402,22 @@ mod tests {
     }
 
     #[test]
-    fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
-        for identity in [
-            "example@tjentic",
-            "example@tjentic-rust",
-            "kappa@tjentic-learning",
-        ] {
-            assert!(Marketplace::covers(identity), "{identity}");
-        }
+    fn a_marketplace_covers_only_its_own_plugins() {
+        assert!(acme().covers("example@acme"));
         for identity in [
             "example@elsewhere",
             "example",
-            "tjentic@other",
-            "example@tjentic-other",
+            "acme@other",
+            "example@acme-other",
         ] {
-            assert!(!Marketplace::covers(identity), "{identity}");
+            assert!(!acme().covers(identity), "{identity}");
         }
     }
 
     #[test]
     fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
         let empty = |file| uncommitted(file, &[]);
-        let personal = listing("personal", &["notes@journal", "zeta@tjentic"]);
+        let personal = listing("personal", &["notes@journal", "zeta@acme"]);
 
         let selection =
             Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
@@ -1270,8 +1438,8 @@ mod tests {
         let empty = |file| uncommitted(file, &[]);
         for entry in [
             "@journal",
-            "@tjentic",
-            "@tjentic-rust",
+            "@acme",
+            "@acme-rust",
             "notes@",
             "a@b@c",
             "notes",
@@ -1293,24 +1461,5 @@ mod tests {
                 "{entry}: {error:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_personal_plugin_from_a_replaced_marketplace_is_refused_with_its_file() {
-        let empty = |file| uncommitted(file, &[]);
-        // A replaced marketplace is tolerated in committed history only.
-        let personal = listing("personal", &["example@tjentic-rust"]);
-
-        let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
-            .unwrap_err();
-
-        assert!(
-            matches!(
-                &error,
-                SelectError::Personal { location, source: PersonalError::Replaced { .. } }
-                    if *location == Location::new("personal".into())
-            ),
-            "{error:?}"
-        );
     }
 }

@@ -45,7 +45,7 @@ impl TagName {
     }
 }
 
-/// Every plugin name of the tjentic marketplace can go in a tag.
+/// Every plugin name of the marketplace TJ pins can go in a tag.
 impl From<Name> for TagName {
     fn from(name: Name) -> Self {
         Self(name.as_str().to_owned())

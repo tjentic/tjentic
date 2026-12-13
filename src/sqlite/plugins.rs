@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{copies, copy_files, loaded, marketplace},
+    schema::{copies, copy_files, loaded, marketplaces},
 };
 use crate::domain::{
     forge::{Oid, Repository},
@@ -111,13 +111,17 @@ fn number(generation: Generation) -> Result<i64, StorageError> {
 }
 
 impl Store {
-    /// The marketplace as TJ last read it, if it ever has.
-    pub fn marketplace(&mut self) -> Result<Option<MarketplaceRead>, ReadError> {
-        let row: Option<(String, Option<String>, String)> = marketplace::table
+    /// The marketplace `repository` holds, as TJ last read it, if it ever has.
+    pub fn marketplace(
+        &mut self,
+        repository: &Repository,
+    ) -> Result<Option<MarketplaceRead>, ReadError> {
+        let row: Option<(String, Option<String>, String)> = marketplaces::table
+            .find(repository.to_string())
             .select((
-                marketplace::revision,
-                marketplace::etag,
-                marketplace::manifest,
+                marketplaces::revision,
+                marketplaces::etag,
+                marketplaces::manifest,
             ))
             .first(&mut self.connection)
             .optional()?;
@@ -131,27 +135,28 @@ impl Store {
         .transpose()
     }
 
-    /// Keep `read` as the marketplace TJ read last, at `at`.
+    /// Keep `read` as the marketplace `repository` holds, as TJ read it last, at `at`.
     pub fn record_marketplace(
         &mut self,
+        repository: &Repository,
         read: &MarketplaceRead,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        diesel::insert_into(marketplace::table)
+        diesel::insert_into(marketplaces::table)
             .values((
-                marketplace::id.eq(1),
-                marketplace::revision.eq(read.commit.as_str()),
-                marketplace::etag.eq(read.etag.as_deref()),
-                marketplace::manifest.eq(&read.manifest),
-                marketplace::read_at.eq(at.stamp()),
+                marketplaces::repository.eq(repository.to_string()),
+                marketplaces::revision.eq(read.commit.as_str()),
+                marketplaces::etag.eq(read.etag.as_deref()),
+                marketplaces::manifest.eq(&read.manifest),
+                marketplaces::read_at.eq(at.stamp()),
             ))
-            .on_conflict(marketplace::id)
+            .on_conflict(marketplaces::repository)
             .do_update()
             .set((
-                marketplace::revision.eq(excluded(marketplace::revision)),
-                marketplace::etag.eq(excluded(marketplace::etag)),
-                marketplace::manifest.eq(excluded(marketplace::manifest)),
-                marketplace::read_at.eq(excluded(marketplace::read_at)),
+                marketplaces::revision.eq(excluded(marketplaces::revision)),
+                marketplaces::etag.eq(excluded(marketplaces::etag)),
+                marketplaces::manifest.eq(excluded(marketplaces::manifest)),
+                marketplaces::read_at.eq(excluded(marketplaces::read_at)),
             ))
             .execute(&mut self.connection)?;
         Ok(())

@@ -318,7 +318,12 @@ impl Driver {
     /// Codex's screen for `start`, as [`Port::start`] gives it.
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
-        let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
+        let first = Loading::new(
+            self.trust.clone(),
+            &start.plugins,
+            start.marketplace.as_ref(),
+            &BTreeMap::new(),
+        );
         if let Conversation::Resume(handle) = start.conversation {
             self.check_free(&first, handle.native_id(), &start.folder)?;
         }
@@ -337,7 +342,12 @@ impl Driver {
             None => None,
         };
         server.close();
-        let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
+        let mut loading = Loading::new(
+            self.trust.clone(),
+            &start.plugins,
+            start.marketplace.as_ref(),
+            &config.config.plugins,
+        );
         loading.trust_hooks(&hooks);
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),

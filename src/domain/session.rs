@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     client::{self, Client},
     lane,
-    plugin::{Identity, replica::Replica},
+    plugin::{Identity, Origin, replica::Replica},
     slug::{self, Slug},
     standards::Conventions,
     tracker::Reference,
@@ -1053,6 +1053,9 @@ pub struct Start {
     pub folder: PathBuf,
     /// Each plugin it loads, held at its pin where this client loads it.
     pub plugins: Vec<Replica>,
+    /// The marketplace TJ pins the plugins of, whose own copies in the client TJ turns off;
+    /// `None` when it pins none.
+    pub marketplace: Option<Origin>,
     /// The selected plugins' conventions, which go into TJ's instructions.
     pub conventions: Conventions,
     /// The plugins of other marketplaces that the clone's personal layer selects, which TJ

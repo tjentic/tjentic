@@ -99,8 +99,8 @@ diesel::table! {
 }
 
 diesel::table! {
-    marketplace (id) {
-        id -> Nullable<BigInt>,
+    marketplaces (repository) {
+        repository -> Text,
         revision -> Text,
         etag -> Nullable<Text>,
         manifest -> Text,
@@ -311,7 +311,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     lane_decisions,
     launches,
     loaded,
-    marketplace,
+    marketplaces,
     messages,
     offers,
     pr_decisions,

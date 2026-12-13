@@ -22,7 +22,7 @@ use crate::{
     domain::{
         client::Client,
         item::handoff,
-        plugin::{Identity, Marketplace, replica::Place},
+        plugin::{Identity, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{ConventionNameError, TagName, TwiceError},
     },
@@ -141,9 +141,8 @@ impl Driver {
     }
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the tjentic marketplace, or of one it replaced, that the profile's
-    /// settings or a project's settings enable, in the folder or above it up to its
-    /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
+    /// every other plugin of the marketplace TJ pins that the profile's settings or a project's
+    /// settings enable, in the folder or above it up to its repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     fn settings(&self, start: &Start) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
@@ -160,15 +159,18 @@ impl Driver {
             );
         }
         let mut off = BTreeMap::new();
+        let Some(marketplace) = &start.marketplace else {
+            return Ok(json!({ "enabledPlugins": off }));
+        };
         for plugin in &start.plugins {
             off.insert(
-                format!("{}@{}", plugin.revision().plugin(), Marketplace::NAME),
+                format!("{}@{}", plugin.revision().plugin(), marketplace.name()),
                 false,
             );
         }
         for file in files {
             for identity in file.plugins()? {
-                if Marketplace::covers(&identity) {
+                if marketplace.covers(&identity) {
                     off.insert(identity, false);
                 }
             }
@@ -357,9 +359,10 @@ mod tests {
     use super::*;
     use crate::domain::{
         client::{Effort, Family},
+        forge::Repository,
         lane::Setting,
         plugin::{
-            Name, Pin, Revision,
+            Name, Origin, Pin, Revision,
             replica::{Generation, Replica},
         },
         session::Title,
@@ -403,6 +406,10 @@ mod tests {
                     self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
+                marketplace: Some(Origin::new(
+                    "acme".to_owned(),
+                    Repository::parse("acme/marketplace").unwrap(),
+                )),
                 conventions: Conventions::new([]),
                 personal: Vec::new(),
                 setting: None,
@@ -445,9 +452,7 @@ mod tests {
 
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
-        let rig = Rig::new(
-            r#""example@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
-        );
+        let rig = Rig::new(r#""example@acme": true, "old@acme": true, "own@elsewhere": true"#);
 
         let screen = rig.screen(&rig.start(Conversation::New));
 
@@ -468,7 +473,7 @@ mod tests {
         let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
         assert_eq!(
             settings,
-            json!({"enabledPlugins": {"example@tjentic": false, "old@tjentic-learning": false}})
+            json!({"enabledPlugins": {"example@acme": false, "old@acme": false}})
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
         assert_eq!(

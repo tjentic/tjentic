@@ -287,6 +287,7 @@ pub(super) fn open<D: Driver>(
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
+    let marketplace = selection.origin().cloned();
     let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
@@ -319,8 +320,8 @@ pub(super) fn open<D: Driver>(
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
-             asked: {}",
+            "tj: used the marketplace {} at {}, as last read, because GitHub couldn't be asked: {}",
+            stale.repository,
             stale.commit.as_str(),
             stale.reason
         )?;
@@ -367,6 +368,7 @@ pub(super) fn open<D: Driver>(
             conversation: opening.conversation,
             folder: opening.folder,
             plugins: prepared.replicas,
+            marketplace,
             conventions,
             personal,
             setting: opening.setting,

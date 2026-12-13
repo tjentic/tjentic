@@ -8,7 +8,7 @@ use super::{
     replica::{Place, Replica},
 };
 use crate::domain::{
-    forge::Oid,
+    forge::{Oid, Repository},
     report::{Failure, ports::Reports},
 };
 
@@ -86,6 +86,8 @@ pub struct Prepared {
 /// The marketplace as TJ last read it, used because GitHub couldn't be asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stale {
+    /// The marketplace's repository.
+    pub repository: Repository,
     /// The marketplace commit whose pins were used.
     pub commit: Oid,
     /// Why GitHub couldn't be asked.
@@ -140,10 +142,9 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let (plugins, stale) = if selection.is_empty() {
-        (Vec::new(), None)
-    } else {
-        let reading = match ports.pins.read().await {
+    let pinned = selection.origin().filter(|_| !selection.is_empty());
+    let (plugins, stale) = if let Some(origin) = pinned {
+        let reading = match ports.pins.read(origin).await {
             Ok(reading) => reading,
             // A stop is no failure, so it has nothing to record.
             Err(error @ PinsError::Stopped) => return Err(PrepareError::Pins(error)),
@@ -153,12 +154,14 @@ pub async fn prepare(
             }
         };
         let stale = reading.stale.clone().map(|reason| Stale {
+            repository: origin.repository().clone(),
             commit: reading.commit.clone(),
             reason,
         });
         if let Some(stale) = &stale {
             report(format!(
-                "used the tjentic marketplace at {}, as last read: {}",
+                "used the marketplace {} at {}, as last read: {}",
+                stale.repository,
                 stale.commit.as_str(),
                 stale.reason
             ))
@@ -172,6 +175,8 @@ pub async fn prepare(
             }
         };
         (plugins, stale)
+    } else {
+        (Vec::new(), None)
     };
     // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
@@ -188,7 +193,7 @@ pub async fn prepare(
 pub enum ApplyError {
     /// The plugin comes from another marketplace, whose pins TJ doesn't hold.
     #[error(
-        "the {0} plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins"
+        "the {0} plugin comes from another marketplace, and TJ applies only the plugins of the marketplace it pins"
     )]
     OtherMarketplace(Name),
     /// The repository doesn't select the plugin.
@@ -230,7 +235,7 @@ mod tests {
         forge::Repository,
         id::Id,
         plugin::{
-            Marketplace, Name, Pin, Revision, Source,
+            Marketplace, Name, Origin, Pin, Revision, Source,
             ports::Reading,
             replica::{Difference, Generation},
         },
@@ -246,7 +251,7 @@ mod tests {
         Plugin::new(
             Name::parse(name).unwrap(),
             Pin::parse(PIN).unwrap(),
-            Source::root(Repository::parse(&format!("tjentic/{name}")).unwrap()),
+            Source::root(Repository::parse(&format!("acme/{name}")).unwrap()),
             BTreeSet::new(),
         )
     }
@@ -399,10 +404,23 @@ mod tests {
         assert_eq!(held[0].place(), &codex);
     }
 
+    /// `example`, of the marketplace TJ pins.
+    fn selecting_example() -> Selection {
+        let mut selection = Selection::new([(
+            Name::parse("example").unwrap(),
+            crate::domain::plugin::Location::new("settings".into()),
+        )]);
+        selection.origin = Some(Origin::new(
+            "acme".to_owned(),
+            Repository::parse("acme/marketplace").unwrap(),
+        ));
+        selection
+    }
+
     struct Marketplaced(Option<String>, Vec<Plugin>);
 
     impl Pins for Marketplaced {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Ok(Reading {
                 commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
                 marketplace: Marketplace::new(self.1.clone()).unwrap(),
@@ -487,10 +505,7 @@ mod tests {
             reports: &reports,
         };
         let outcome = run(prepare(
-            Selection::new([(
-                Name::parse("example").unwrap(),
-                crate::domain::plugin::Location::new("settings".into()),
-            )]),
+            selecting_example(),
             &Place::Own,
             ports,
             Utc::now,
@@ -533,7 +548,7 @@ mod tests {
     struct Offline;
 
     impl Pins for Offline {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Err(PinsError::Unavailable("GitHub answered 503".into())))
         }
     }
@@ -551,10 +566,7 @@ mod tests {
             reports: &reports,
         };
         let outcome = run(prepare(
-            Selection::new([(
-                Name::parse("example").unwrap(),
-                crate::domain::plugin::Location::new("settings".into()),
-            )]),
+            selecting_example(),
             &Place::Own,
             ports,
             Utc::now,
@@ -566,7 +578,7 @@ mod tests {
     struct Stopped;
 
     impl Pins for Stopped {
-        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+        fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Err(PinsError::Stopped))
         }
     }

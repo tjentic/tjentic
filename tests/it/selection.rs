@@ -11,7 +11,7 @@ use easy_ext::ext;
 use tempfile::TempDir;
 use url::Url;
 
-use crate::local_github::GitHub;
+use crate::local_github::{DECLARATION, GitHub};
 
 /// The marketplace's commit on the local GitHub.
 const MARKETPLACE: &str = "ffffffffffffffffffffffffffffffffffffffff";
@@ -47,7 +47,7 @@ impl Path {
             .map(|identity| format!(r#""{identity}": true"#))
             .collect();
         self.join(".claude").join("settings.json").put(&format!(
-            r#"{{"enabledPlugins": {{{}}}}}"#,
+            r#"{{{DECLARATION}, "enabledPlugins": {{{}}}}}"#,
             enabled.join(",")
         ));
     }
@@ -87,15 +87,12 @@ impl Profile {
             .iter()
             .map(|(name, digit, dependencies)| {
                 format!(
-                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://github.com/tjentic/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
+                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://github.com/acme/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
                     digit.to_string().repeat(40)
                 )
             })
             .collect();
-        format!(
-            r#"{{"name": "tjentic", "plugins": [{}]}}"#,
-            entries.join(",")
-        )
+        format!(r#"{{"name": "acme", "plugins": [{}]}}"#, entries.join(","))
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -216,10 +213,10 @@ fn shown(folder: &str, file: &str) -> String {
 fn two_repositories_select_differently_from_one_profile() {
     let profile = Profile::new();
     let first = profile.repository("first");
-    first.enable(&["example@tjentic", "alpha@tjentic"]);
+    first.enable(&["example@acme", "alpha@acme"]);
     profile.commit(&first);
     let second = profile.repository("second");
-    second.enable(&["omega@tjentic"]);
+    second.enable(&["omega@acme"]);
     profile.commit(&second);
 
     assert_eq!(profile.selected(&first), ["alpha", "example"]);
@@ -230,7 +227,7 @@ fn two_repositories_select_differently_from_one_profile() {
 fn each_plugin_is_printed_with_its_pin_and_what_selects_it() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["beta@tjentic"]);
+    root.enable(&["beta@acme"]);
     profile.commit(&root);
     let nested = root.join("src");
     fs::create_dir(&nested).unwrap();
@@ -270,19 +267,19 @@ fn each_plugin_is_printed_with_its_pin_and_what_selects_it() {
 fn a_personal_selection_applies_to_its_repository_and_worktrees_only() {
     let profile = Profile::new();
     let mine = profile.repository("mine");
-    mine.enable(&["example@tjentic"]);
+    mine.enable(&["example@acme"]);
     profile.commit(&mine);
     let worktree = profile.worktree(&mine, "feature");
     let other = profile.repository("other");
-    other.enable(&["example@tjentic"]);
+    other.enable(&["example@acme"]);
     profile.commit(&other);
     mine.join(".git")
         .join("tjentic")
         .join("config.toml")
-        .put("plugins = [\"zeta@tjentic\"]\n");
+        .put("plugins = [\"zeta@acme\"]\n");
     profile
         .path(".config/tjentic/config.toml")
-        .put("plugins = [\"omega@tjentic\"]\n[plugins.\"omega@tjentic\"]\n");
+        .put("plugins = [\"omega@acme\"]\n[plugins.\"omega@acme\"]\n");
 
     assert_eq!(profile.selected(&mine), ["example", "zeta"]);
     assert_eq!(profile.selected(&worktree), ["example", "zeta"]);
@@ -294,7 +291,7 @@ fn a_personal_selection_applies_to_its_repository_and_worktrees_only() {
 fn a_personal_plugin_from_another_marketplace_is_named_and_not_pinned() {
     let profile = Profile::new();
     let root = profile.repository("mine");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
     profile.commit(&root);
     root.join(".git")
         .join("tjentic")
@@ -316,7 +313,7 @@ fn a_repository_with_only_a_personal_selection_needs_no_committed_file() {
     root.join(".git")
         .join("tjentic")
         .join("config.toml")
-        .put("plugins = [\"zeta@tjentic\"]\n");
+        .put("plugins = [\"zeta@acme\"]\n[marketplaces]\nacme = \"acme/marketplace\"\n");
 
     assert_eq!(profile.selected(&root), ["zeta"]);
 }
@@ -325,13 +322,13 @@ fn a_repository_with_only_a_personal_selection_needs_no_committed_file() {
 fn client_lists_that_differ_are_refused_naming_the_plugin_and_both_files() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable_claude(&["alpha@tjentic", "example@tjentic"]);
-    root.enable_codex(&["alpha@tjentic"]);
+    root.enable_claude(&["alpha@acme", "example@acme"]);
+    root.enable_codex(&["alpha@acme"]);
 
     let refusal = profile.refusal(&root);
 
     for part in [
-        "example@tjentic".to_owned(),
+        "example@acme".to_owned(),
         shown(".claude", "settings.json"),
         shown(".codex", "config.toml"),
     ] {
@@ -343,7 +340,7 @@ fn client_lists_that_differ_are_refused_naming_the_plugin_and_both_files() {
 fn an_unlisted_plugin_is_refused_naming_it_and_the_file() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["rsut@tjentic"]);
+    root.enable(&["rsut@acme"]);
 
     let refusal = profile.refusal(&root);
 
@@ -355,23 +352,38 @@ fn an_unlisted_plugin_is_refused_naming_it_and_the_file() {
 }
 
 #[test]
-fn another_marketplaces_plugin_is_refused_naming_it_and_the_file() {
+fn the_marketplace_the_repository_declares_is_the_one_read() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.join(".git")
-        .join("tjentic")
-        .join("config.toml")
-        .put("plugins = [\"example@tjentic-rust\"]\n");
+    root.enable(&["example@acme"]);
+    // The local GitHub publishes the marketplace at acme/marketplace only.
+    let settings = root.join(".claude").join("settings.json");
+    let text = fs::read_to_string(&settings).unwrap();
+    settings.put(&text.replace("acme/marketplace", "acme/elsewhere"));
 
     let refusal = profile.refusal(&root);
 
     assert!(
-        refusal.contains("\"example@tjentic-rust\" is from the replaced marketplace"),
+        refusal.contains("cannot read the marketplace, and TJ has never read it")
+            && refusal.contains("/repos/acme/elsewhere/commits/HEAD"),
         "{refusal}"
     );
+}
+
+#[test]
+fn without_a_declared_marketplace_no_plugin_is_pinned() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.enable(&["example@acme"]);
+    let settings = root.join(".claude").join("settings.json");
+    settings.put(r#"{"enabledPlugins": {"example@acme": true}}"#);
+
+    let (table, left_out) = profile.printed(&root);
+
+    assert!(table.contains("this project selects no plugins"), "{table}");
     assert!(
-        refusal.contains(&shown("tjentic", "config.toml")),
-        "{refusal}"
+        left_out.contains("left out example@acme") && left_out.contains("another marketplace"),
+        "{left_out}"
     );
 }
 
@@ -379,17 +391,13 @@ fn another_marketplaces_plugin_is_refused_naming_it_and_the_file() {
 fn an_old_branch_loads_the_default_branchs_selection_and_its_own_additions() {
     let profile = Profile::new();
     let main = profile.repository("project");
-    main.enable(&["example@tjentic-rust", "gamma@tjentic"]);
+    main.enable(&["example@elsewhere", "gamma@acme"]);
     profile.commit(&main);
     let old = profile.worktree(&main, "old");
-    main.enable(&["example@tjentic", "gamma@tjentic", "alpha@tjentic"]);
+    main.enable(&["example@acme", "gamma@acme", "alpha@acme"]);
     profile.commit(&main);
-    // The branch adds two plugins, one from a replaced marketplace, and removes `gamma`.
-    old.enable(&[
-        "example@tjentic-rust",
-        "omega@tjentic",
-        "kappa@tjentic-learning",
-    ]);
+    // The branch adds two plugins, one from another marketplace, and removes `gamma`.
+    old.enable(&["example@elsewhere", "omega@acme", "kappa@elsewhere"]);
 
     for committed in [false, true] {
         if committed {
@@ -403,7 +411,7 @@ fn an_old_branch_loads_the_default_branchs_selection_and_its_own_additions() {
             ["alpha", "example", "gamma", "omega"]
         );
         assert_eq!(left_out.lines().count(), 1, "{left_out}");
-        assert!(left_out.contains("kappa@tjentic-learning"), "{left_out}");
+        assert!(left_out.contains("kappa@elsewhere"), "{left_out}");
     }
 }
 
@@ -411,10 +419,10 @@ fn an_old_branch_loads_the_default_branchs_selection_and_its_own_additions() {
 fn an_uncommitted_removal_waits_for_the_merge_and_an_addition_does_not() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
     profile.commit(&root);
 
-    root.enable(&["omega@tjentic"]);
+    root.enable(&["omega@acme"]);
 
     assert_eq!(profile.selected(&root), ["example", "omega"]);
 }
@@ -423,7 +431,7 @@ fn an_uncommitted_removal_waits_for_the_merge_and_an_addition_does_not() {
 fn a_repository_without_commits_uses_the_checkouts_selection() {
     let profile = Profile::new();
     let root = profile.repository("new");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
 
     assert_eq!(profile.selected(&root), ["example"]);
 }
@@ -432,11 +440,11 @@ fn a_repository_without_commits_uses_the_checkouts_selection() {
 fn a_branch_with_a_history_of_its_own_adds_all_it_enables() {
     let profile = Profile::new();
     let main = profile.repository("project");
-    main.enable(&["example@tjentic"]);
+    main.enable(&["example@acme"]);
     profile.commit(&main);
     let apart = profile.worktree(&main, "apart");
     profile.git(&apart, &["switch", "-q", "--orphan", "unrelated"]);
-    apart.enable(&["omega@tjentic"]);
+    apart.enable(&["omega@acme"]);
     assert_eq!(profile.selected(&apart), ["example", "omega"]);
 
     profile.commit(&apart);
@@ -448,14 +456,14 @@ fn a_branch_with_a_history_of_its_own_adds_all_it_enables() {
 fn the_remotes_default_branch_counts_unless_the_local_one_already_holds_it() {
     let profile = Profile::new();
     let upstream = profile.repository("upstream");
-    upstream.enable(&["example@tjentic"]);
+    upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
     let clone = profile.path("clone");
     profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
     let selected_by = |directory: &Path| profile.printed(directory).0;
 
     // The local branch is behind.
-    upstream.enable(&["example@tjentic", "alpha@tjentic"]);
+    upstream.enable(&["example@acme", "alpha@acme"]);
     profile.commit(&upstream);
     profile.git(&clone, &["fetch", "-q"]);
     assert_eq!(profile.selected(&clone), ["alpha", "example"]);
@@ -463,7 +471,7 @@ fn the_remotes_default_branch_counts_unless_the_local_one_already_holds_it() {
 
     // The local branch holds a removal that isn't pushed yet.
     profile.git(&clone, &["merge", "-q", "--ff-only", "origin/main"]);
-    clone.enable(&["example@tjentic"]);
+    clone.enable(&["example@acme"]);
     profile.commit(&clone);
     assert_eq!(profile.selected(&clone), ["example"]);
     assert!(selected_by(&clone).contains("at main\n"));
@@ -471,7 +479,7 @@ fn the_remotes_default_branch_counts_unless_the_local_one_already_holds_it() {
     assert_eq!(profile.selected(&feature), ["example"]);
 
     // The two have diverged, so the local branch no longer holds the remote's.
-    upstream.enable(&["example@tjentic", "alpha@tjentic", "omega@tjentic"]);
+    upstream.enable(&["example@acme", "alpha@acme", "omega@acme"]);
     profile.commit(&upstream);
     profile.git(&clone, &["fetch", "-q"]);
     assert_eq!(profile.selected(&feature), ["alpha", "example", "omega"]);
@@ -481,10 +489,10 @@ fn the_remotes_default_branch_counts_unless_the_local_one_already_holds_it() {
 fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     let profile = Profile::new();
     let upstream = profile.repository("upstream");
-    upstream.enable(&["example@tjentic"]);
+    upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
     let fork = profile.repository("fork");
-    fork.enable(&["omega@tjentic"]);
+    fork.enable(&["omega@acme"]);
     profile.commit(&fork);
     profile.git(
         profile.home.path(),
@@ -492,7 +500,7 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     );
     let clone = profile.path("clone");
     let branch = profile.worktree(&clone, "feature");
-    clone.enable(&["alpha@tjentic"]);
+    clone.enable(&["alpha@acme"]);
     profile.commit(&clone);
     profile.git(&branch, &["merge", "-q", "--ff-only", "main"]);
 
@@ -524,7 +532,7 @@ fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
     for single_branch in [false, true] {
         let profile = Profile::new();
         let upstream = profile.repository("upstream");
-        upstream.enable(&["example@tjentic"]);
+        upstream.enable(&["example@acme"]);
         profile.commit(&upstream);
         let url = Url::from_directory_path(&upstream).unwrap();
         let mut clone = vec!["clone", "-q", url.as_str(), "clone"];
@@ -534,7 +542,7 @@ fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
         profile.git(profile.home.path(), &clone);
         let clone = profile.path("clone");
         let feature = profile.worktree(&clone, "feature");
-        feature.enable(&["example@tjentic", "omega@tjentic"]);
+        feature.enable(&["example@acme", "omega@acme"]);
         profile.commit(&feature);
         // The remote renames its default branch, and a prune removes the old one.
         profile.git(&upstream, &["branch", "-m", "trunk"]);
@@ -565,7 +573,7 @@ fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
 fn a_remote_with_a_slash_in_its_name_has_a_default_branch() {
     let profile = Profile::new();
     let upstream = profile.repository("upstream");
-    upstream.enable(&["example@tjentic"]);
+    upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
     profile.git(
         profile.home.path(),
@@ -574,7 +582,7 @@ fn a_remote_with_a_slash_in_its_name_has_a_default_branch() {
     let clone = profile.path("clone");
     profile.git(&clone, &["switch", "-q", "-c", "feature"]);
     profile.git(&clone, &["branch", "-q", "-D", "main"]);
-    clone.enable(&["omega@tjentic"]);
+    clone.enable(&["omega@acme"]);
     profile.commit(&clone);
 
     let (table, _) = profile.printed(&clone);
@@ -587,7 +595,7 @@ fn a_remote_with_a_slash_in_its_name_has_a_default_branch() {
 fn a_partial_clone_missing_a_settings_file_says_how_to_fetch_it() {
     let profile = Profile::new();
     let upstream = profile.repository("upstream");
-    upstream.enable(&["example@tjentic"]);
+    upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
     profile.git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
     profile.git(
@@ -601,7 +609,7 @@ fn a_partial_clone_missing_a_settings_file_says_how_to_fetch_it() {
     );
     let clone = profile.path("clone");
     // The default branch moves, and a fetch brings the commit without its files' contents.
-    upstream.enable(&["example@tjentic", "alpha@tjentic"]);
+    upstream.enable(&["example@acme", "alpha@acme"]);
     profile.commit(&upstream);
     profile.git(&clone, &["fetch", "-q"]);
     let commit = profile.git(&clone, &["rev-parse", "origin/main"]);
@@ -625,12 +633,12 @@ fn a_file_broken_where_the_branch_left_counts_as_enabling_nothing_there() {
     let profile = Profile::new();
     let main = profile.repository("project");
     main.join(".claude").join("settings.json").put("{");
-    main.enable_codex(&["example@tjentic"]);
+    main.enable_codex(&["example@acme"]);
     profile.commit(&main);
     let old = profile.worktree(&main, "old");
-    main.enable(&["example@tjentic", "alpha@tjentic"]);
+    main.enable(&["example@acme", "alpha@acme"]);
     profile.commit(&main);
-    old.enable(&["example@tjentic", "omega@tjentic"]);
+    old.enable(&["example@acme", "omega@acme"]);
     profile.commit(&old);
 
     let (_, notes) = profile.printed(&old);
@@ -647,7 +655,7 @@ fn a_file_broken_where_the_branch_left_counts_as_enabling_nothing_there() {
 fn a_remote_named_by_its_url_is_passed_over() {
     let profile = Profile::new();
     let upstream = profile.repository("upstream");
-    upstream.enable(&["example@tjentic"]);
+    upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
     profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
     let clone = profile.path("clone");
@@ -671,25 +679,21 @@ fn a_remote_named_by_its_url_is_passed_over() {
 fn a_refusal_after_an_unreadable_old_file_names_that_file() {
     for (inherited, added, refused) in [
         // The clients differ, because only Claude counts `gamma` as the branch's own.
-        (
-            "gamma@tjentic",
-            "gamma@tjentic",
-            "gamma@tjentic is enabled in",
-        ),
+        ("gamma@acme", "gamma@acme", "gamma@acme is enabled in"),
         // Both add a plugin that the marketplace doesn't list.
-        ("alpha@tjentic", "gone@tjentic", "no plugin gone"),
+        ("alpha@acme", "gone@acme", "no plugin gone"),
     ] {
         let profile = Profile::new();
         let main = profile.repository("project");
         main.join(".claude").join("settings.json").put("{");
-        main.enable_codex(&["example@tjentic", inherited]);
+        main.enable_codex(&["example@acme", inherited]);
         profile.commit(&main);
         let old = profile.worktree(&main, "old");
-        main.enable(&["example@tjentic"]);
+        main.enable(&["example@acme"]);
         profile.commit(&main);
-        old.enable_claude(&["example@tjentic", added]);
+        old.enable_claude(&["example@acme", added]);
         if added != inherited {
-            old.enable_codex(&["example@tjentic", added]);
+            old.enable_codex(&["example@acme", added]);
         }
 
         let refusal = profile.refusal(&old);
@@ -706,34 +710,34 @@ fn a_refusal_after_an_unreadable_old_file_names_that_file() {
 fn a_refusal_names_an_unreadable_old_file_only_where_it_could_be_the_cause() {
     let profile = Profile::new();
     let main = profile.repository("project");
-    main.enable_claude(&["example@tjentic"]);
+    main.enable_claude(&["example@acme"]);
     main.join(".codex").join("config.toml").put("[");
     profile.commit(&main);
     let old = profile.worktree(&main, "old");
-    main.enable(&["example@tjentic"]);
+    main.enable(&["example@acme"]);
     profile.commit(&main);
 
     // Counting more Codex plugins as the branch's own can't make Codex lack one.
-    old.enable_claude(&["example@tjentic", "alpha@tjentic"]);
-    old.enable_codex(&["example@tjentic"]);
+    old.enable_claude(&["example@acme", "alpha@acme"]);
+    old.enable_codex(&["example@acme"]);
     let refusal = profile.refusal(&old);
     assert!(
-        refusal.contains("alpha@tjentic is enabled in") && !refusal.contains("could not read"),
+        refusal.contains("alpha@acme is enabled in") && !refusal.contains("could not read"),
         "{refusal}"
     );
 
     // It can make Claude lack one.
-    old.enable_claude(&["example@tjentic"]);
-    old.enable_codex(&["example@tjentic", "alpha@tjentic"]);
+    old.enable_claude(&["example@acme"]);
+    old.enable_codex(&["example@acme", "alpha@acme"]);
     let refusal = profile.refusal(&old);
     assert!(
-        refusal.contains("alpha@tjentic is enabled in")
+        refusal.contains("alpha@acme is enabled in")
             && refusal.contains("could not read .codex/config.toml at "),
         "{refusal}"
     );
 
     // The personal layer's mistakes have nothing to do with it.
-    old.enable(&["example@tjentic"]);
+    old.enable(&["example@acme"]);
     main.join(".git")
         .join("tjentic")
         .join("config.toml")
@@ -762,17 +766,14 @@ fn a_broken_committed_file_is_refused_naming_it_and_the_commit() {
 }
 
 #[test]
-fn a_replaced_identity_reaches_the_terminal_escaped() {
+fn another_marketplaces_identity_reaches_the_terminal_escaped() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["ru\\u001bst@tjentic-rust"]);
+    root.enable(&["ru\\u001bst@elsewhere"]);
 
     let (_, left_out) = profile.printed(&root);
 
-    assert!(
-        left_out.contains(r"ru\u{1b}st@tjentic-rust"),
-        "{left_out:?}"
-    );
+    assert!(left_out.contains(r"ru\u{1b}st@elsewhere"), "{left_out:?}");
     assert!(!left_out.contains('\u{1b}'), "{left_out:?}");
 }
 
@@ -780,10 +781,10 @@ fn a_replaced_identity_reaches_the_terminal_escaped() {
 fn the_directory_decides_the_repository_whatever_git_is_pointed_at() {
     let profile = Profile::new();
     let named = profile.repository("named");
-    named.enable(&["example@tjentic"]);
+    named.enable(&["example@acme"]);
     profile.commit(&named);
     let other = profile.repository("other");
-    other.enable(&["omega@tjentic"]);
+    other.enable(&["omega@acme"]);
     profile.commit(&other);
 
     // As in a Git hook of the other repository.
@@ -829,7 +830,7 @@ fn a_project_that_selects_nothing_needs_no_marketplace() {
 fn a_manifest_saved_with_a_byte_order_mark_is_read() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
     profile.github.manifest(
         "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         &format!("\u{feff}{}", Profile::manifest()),
@@ -842,13 +843,13 @@ fn a_manifest_saved_with_a_byte_order_mark_is_read() {
 fn a_marketplace_tj_cannot_read_and_never_read_is_refused() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
     profile.github.state().manifests.clear();
 
     let refusal = profile.refusal(&root);
 
     assert!(
-        refusal.contains("cannot read the tjentic marketplace, and TJ has never read it"),
+        refusal.contains("cannot read the marketplace, and TJ has never read it"),
         "{refusal}"
     );
 }
@@ -857,7 +858,7 @@ fn a_marketplace_tj_cannot_read_and_never_read_is_refused() {
 fn offline_the_pins_tj_last_read_are_used_and_named() {
     let profile = Profile::new();
     let root = profile.repository("project");
-    root.enable(&["example@tjentic"]);
+    root.enable(&["example@acme"]);
     profile.commit(&root);
     assert_eq!(profile.selected(&root), ["example"]);
     profile.github.state().down = true;
@@ -867,7 +868,7 @@ fn offline_the_pins_tj_last_read_are_used_and_named() {
     assert!(table.contains(&"6".repeat(40)), "{table}");
     assert!(
         notes.contains(&format!(
-            "used the tjentic marketplace at {MARKETPLACE}, as TJ last read it"
+            "used the marketplace acme/marketplace at {MARKETPLACE}, as TJ last read it"
         )),
         "{notes}"
     );

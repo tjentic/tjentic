@@ -3,7 +3,7 @@ use std::error::Error;
 use thiserror::Error;
 
 use super::{
-    Marketplace, Name, Plugin,
+    Marketplace, Name, Origin, Plugin,
     replica::{Difference, Place, Replica},
 };
 use crate::domain::forge::Oid;
@@ -24,19 +24,19 @@ pub struct Reading {
 #[derive(Debug, Error)]
 pub enum PinsError {
     /// Neither GitHub nor the store gave a marketplace.
-    #[error("cannot read the tjentic marketplace, and TJ has never read it")]
+    #[error("cannot read the marketplace, and TJ has never read it")]
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
     /// GitHub gave a manifest TJ refuses, such as one naming a source outside GitHub. The last
     /// read isn't used instead, so a refused pin is never passed over in silence.
-    #[error("TJ refuses the tjentic marketplace's manifest")]
+    #[error("TJ refuses the marketplace's manifest")]
     Refused(#[source] Box<dyn Error + Send + Sync>),
     /// TJ's store couldn't read or keep the marketplace. The last read isn't used instead, so
     /// pins GitHub has moved are never passed over in silence.
-    #[error("cannot keep the tjentic marketplace in TJ's store")]
+    #[error("cannot keep the marketplace in TJ's store")]
     Store(#[source] Box<dyn Error + Send + Sync>),
     /// The process was asked to end before the marketplace was read. The last read isn't used
     /// instead, and nothing is recorded: the process is ending, not failing.
-    #[error("stopped before the tjentic marketplace was read")]
+    #[error("stopped before the marketplace was read")]
     Stopped,
 }
 
@@ -46,9 +46,8 @@ pub enum PinsError {
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
 )]
 pub trait Pins {
-    /// The marketplace at its default branch's commit now, or as last read when that can't be
-    /// had.
-    async fn read(&self) -> Result<Reading, PinsError>;
+    /// `origin` at its default branch's commit now, or as last read when that can't be had.
+    async fn read(&self, origin: &Origin) -> Result<Reading, PinsError>;
 }
 
 /// The plugins couldn't be held at their pins.

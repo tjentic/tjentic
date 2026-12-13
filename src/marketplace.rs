@@ -1,4 +1,4 @@
-//! The `tjentic` marketplace's manifest.
+//! The manifest of the marketplace TJ pins.
 //!
 //! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
 //! marketplace's own checks hold both clients' manifests to the same pins.
@@ -20,11 +20,13 @@ use crate::domain::{
 /// Why a manifest is not the marketplace's plugin list.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ManifestError {
-    /// The manifest is another marketplace's.
-    #[error("it is the marketplace {name:?}, not tjentic")]
+    /// The manifest is another marketplace's than the repository's settings declare.
+    #[error("it is the marketplace {name:?}, not {expected:?}, which the settings declare")]
     Marketplace {
         /// The name the manifest gives.
         name: String,
+        /// The name the settings declare.
+        expected: String,
     },
     /// One of its plugins is refused.
     #[error("invalid plugin entry")]
@@ -175,16 +177,16 @@ impl TryFrom<Entry> for Plugin {
     }
 }
 
-impl TryFrom<Manifest> for Marketplace {
-    type Error = ManifestError;
-
-    fn try_from(manifest: Manifest) -> Result<Self, ManifestError> {
-        if manifest.name != Marketplace::NAME {
+impl Manifest {
+    /// The plugins it lists, when it is the manifest of the marketplace named `expected`.
+    fn into_marketplace(self, expected: &str) -> Result<Marketplace, ManifestError> {
+        if self.name != expected {
             return Err(ManifestError::Marketplace {
-                name: manifest.name,
+                name: self.name,
+                expected: expected.to_owned(),
             });
         }
-        let plugins = manifest
+        let plugins = self
             .plugins
             .into_iter()
             .map(Plugin::try_from)
@@ -204,13 +206,15 @@ mod tests {
 
     /// The marketplace a manifest listing `plugins` gives.
     fn read(plugins: &str) -> Result<Marketplace, ManifestError> {
-        let text = format!(r#"{{"name": "tjentic", "plugins": [{plugins}]}}"#);
-        Marketplace::try_from(serde_json::from_str::<Manifest>(&text).unwrap())
+        let text = format!(r#"{{"name": "acme", "plugins": [{plugins}]}}"#);
+        serde_json::from_str::<Manifest>(&text)
+            .unwrap()
+            .into_marketplace("acme")
     }
 
     fn entry(name: &str, kind: &str, sha: &str) -> String {
         format!(
-            r#"{{"name": "{name}", "source": {{"source": "{kind}", "url": "https://github.com/tjentic/{name}.git", "sha": "{sha}"}}}}"#
+            r#"{{"name": "{name}", "source": {{"source": "{kind}", "url": "https://github.com/acme/{name}.git", "sha": "{sha}"}}}}"#
         )
     }
 
@@ -222,15 +226,15 @@ mod tests {
     fn a_manifest_gives_each_plugins_pin_and_dependencies() {
         let marketplace = read(
             r#"
-            {"name": "example", "source": {"source": "url", "url": "https://github.com/tjentic/example-standards.git",
+            {"name": "example", "source": {"source": "url", "url": "https://github.com/acme/example-standards.git",
              "sha": "263f0415132214dea3b9444e835e6e10d102e045"}, "category": "Productivity"},
-            {"name": "beta", "source": {"source": "git-subdir", "url": "https://github.com/tjentic/example-standards", "path": "plugins/beta",
+            {"name": "beta", "source": {"source": "git-subdir", "url": "https://github.com/acme/example-standards", "path": "plugins/beta",
              "sha": "263F0415132214DEA3B9444E835E6E10D102E045"}, "dependencies": ["example"]}
             "#,
         )
         .unwrap();
 
-        let repository = Repository::parse("tjentic/example-standards").unwrap();
+        let repository = Repository::parse("acme/example-standards").unwrap();
         let expected = Marketplace::new([
             Plugin::new(
                 name("example"),
@@ -257,12 +261,12 @@ mod tests {
             read(&elsewhere),
             Err(ManifestError::Entry(EntryError::Repository {
                 plugin: name("example"),
-                url: "https://example/tjentic/example.git".to_owned()
+                url: "https://example/acme/example.git".to_owned()
             }))
         );
         for path in ["../up", "/root", "", "a/../b", r"a\\b"] {
             let outside = format!(
-                r#"{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/r", "path": "{path}", "sha": "{PIN}"}}}}"#
+                r#"{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/acme/r", "path": "{path}", "sha": "{PIN}"}}}}"#
             );
             assert!(
                 matches!(
@@ -314,12 +318,13 @@ mod tests {
     fn another_marketplaces_manifest_is_refused() {
         let manifest = serde_json::from_str::<Manifest>(r#"{"name": "other", "plugins": []}"#);
 
-        let error = Marketplace::try_from(manifest.unwrap()).unwrap_err();
+        let error = manifest.unwrap().into_marketplace("acme").unwrap_err();
 
         assert_eq!(
             error,
             ManifestError::Marketplace {
-                name: "other".to_owned()
+                name: "other".to_owned(),
+                expected: "acme".to_owned()
             }
         );
     }

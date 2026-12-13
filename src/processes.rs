@@ -23,19 +23,14 @@ use crate::domain::session::ports::{ProcessTableError, Processes};
 struct StartTime(u64);
 
 impl StartTime {
-    fn time(self) -> Result<DateTime<Utc>, ProcessTableError> {
-        let unknown = || {
-            ProcessTableError(Box::new(std::io::Error::other(
-                "unknown process start time",
-            )))
-        };
+    /// The time, or `None` when it is zero or out of range.
+    fn time(self) -> Option<DateTime<Utc>> {
         if self.0 == 0 {
-            return Err(unknown());
+            return None;
         }
         i64::try_from(self.0)
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-            .ok_or_else(unknown)
     }
 }
 
@@ -50,8 +45,8 @@ impl sysinfo::Process {
         )
     }
 
-    /// When it started.
-    fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
+    /// When it started, or `None` when the table couldn't inspect it.
+    fn started_at(&self) -> Option<DateTime<Utc>> {
         StartTime(self.start_time()).time()
     }
 
@@ -77,10 +72,15 @@ impl Processes for Table {
             true,
             ProcessRefreshKind::nothing(),
         );
-        match system.process(pid) {
-            Some(process) if !process.has_exited() => process.started_at().map(Some),
-            _ => Ok(None),
-        }
+        // A listed process whose start time can't be read has gone or isn't TJ's. On Windows
+        // sysinfo opens a process only after listing it, so one that ends in between, as a
+        // killed job's do, reads as zero (#518). TJ asks only about processes it recorded with a
+        // start time, and this account can always open its own, so a live one that can't be
+        // read is another account's or the system's.
+        Ok(system
+            .process(pid)
+            .filter(|process| !process.has_exited())
+            .and_then(ProcessExt::started_at))
     }
 }
 
@@ -89,7 +89,7 @@ impl Table {
     pub fn booted_at(&self) -> Option<DateTime<Utc>> {
         System::boot_time()
             .ok()
-            .and_then(|seconds| StartTime(seconds).time().ok())
+            .and_then(|seconds| StartTime(seconds).time())
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
@@ -206,9 +206,9 @@ mod tests {
     }
 
     #[test]
-    fn an_uninspectable_process_is_unknown_not_stopped() {
-        assert!(StartTime(0).time().is_err());
-        assert!(StartTime(1_800_000_000).time().is_ok());
+    fn an_uninspectable_process_is_not_running() {
+        assert_eq!(StartTime(0).time(), None);
+        assert!(StartTime(1_800_000_000).time().is_some());
     }
 
     /// sysinfo never opens the idle process, PID 0, so it can't read its start time (#518).

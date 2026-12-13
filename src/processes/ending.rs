@@ -333,10 +333,7 @@ mod imp {
             if !seen.insert(pid) || system.process(pid).is_some_and(ProcessExt::is_runtime) {
                 continue;
             }
-            if let Some(started) = system
-                .process(pid)
-                .and_then(|process| process.started_at().ok())
-            {
+            if let Some(started) = system.process(pid).and_then(ProcessExt::started_at) {
                 found.push(Wrapper::new(pid.as_u32(), started));
             }
             next.extend(children.get(&pid).into_iter().flatten().copied());

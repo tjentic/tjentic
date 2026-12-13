@@ -76,7 +76,8 @@ pub struct Paths {
 }
 
 /// Path patterns, each matching case-sensitively against the whole `/`-separated path: `*`
-/// within one folder, `**` across any number.
+/// within one folder, `**` across any number. A pattern with no wildcard matches that path and
+/// every path under it, so `migrations` covers `migrations/**`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PathPatterns(Vec<glob::Pattern>);
 
@@ -92,7 +93,8 @@ pub enum PatternError {
         #[source]
         source: glob::PatternError,
     },
-    /// The pattern is empty or has an empty or `.` part, as `src//**` and `src/./**` do.
+    /// The pattern is empty or has an empty or `.` part, as `src//**`, `src/./**` and a
+    /// trailing `/` do.
     #[error(
         "{pattern:?} names no file: it is empty or has an empty or \".\" part, which no path has"
     )]
@@ -117,17 +119,6 @@ pub enum PatternError {
         /// What it starts with.
         prefix: &'static str,
     },
-    /// The pattern names a folder. A pattern matches a file's whole path, so it would match
-    /// nothing.
-    #[error(
-        "{pattern:?} names a folder, and a pattern matches only whole file paths: write \
-         \"{}/**\" to match every file under it",
-        pattern.trim_end_matches('/')
-    )]
-    Folder {
-        /// The pattern.
-        pattern: String,
-    },
 }
 
 impl PathPatterns {
@@ -139,7 +130,7 @@ impl PathPatterns {
         require_literal_leading_dot: false,
     };
 
-    /// The patterns `patterns`, refusing the first that isn't one or that names a folder.
+    /// The patterns `patterns`, refusing the first that isn't one or that no path could match.
     pub fn parse<'a>(patterns: impl IntoIterator<Item = &'a str>) -> Result<Self, PatternError> {
         patterns
             .into_iter()
@@ -151,11 +142,6 @@ impl PathPatterns {
                     return Err(PatternError::Rooted {
                         pattern: pattern.to_owned(),
                         prefix,
-                    });
-                }
-                if pattern.ends_with('/') {
-                    return Err(PatternError::Folder {
-                        pattern: pattern.to_owned(),
                     });
                 }
                 if pattern.split('/').any(|part| part == "..") {
@@ -171,18 +157,18 @@ impl PathPatterns {
                         pattern: pattern.to_owned(),
                     });
                 }
-                glob::Pattern::new(pattern).map_err(|source| PatternError::Invalid {
+                let invalid = |source| PatternError::Invalid {
                     pattern: pattern.to_owned(),
                     source,
-                })
+                };
+                let mut compiled = vec![glob::Pattern::new(pattern).map_err(invalid)?];
+                if !pattern.contains(['*', '?', '[']) {
+                    compiled.push(glob::Pattern::new(&format!("{pattern}/**")).map_err(invalid)?);
+                }
+                Ok(compiled)
             })
-            .collect::<Result<_, _>>()
-            .map(Self)
-    }
-
-    /// The patterns' text, in the order they were given.
-    pub fn texts(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(glob::Pattern::as_str)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|patterns| Self(patterns.concat()))
     }
 
     /// Whether a pattern matches `path`.
@@ -317,21 +303,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_with_no_wildcard_matches_that_path_and_every_path_under_it() {
+        for (pattern, path, matches) in [
+            ("migrations", "migrations/0001.sql", true),
+            ("migrations", "migrations", true),
+            ("migrations", "migrations/a/b.sql", true),
+            ("migrations", "migrationsx/a", false),
+            ("migrations", "db/migrations/a.sql", false),
+            ("src/lib.rs", "src/lib.rs", true),
+            ("src/*", "src/a.rs", true),
+            ("src/*", "src/a/b.rs", false),
+        ] {
+            assert_eq!(
+                patterns(&[pattern]).matches(path),
+                matches,
+                "{pattern} {path}"
+            );
+        }
+    }
+
+    #[test]
     fn a_pattern_glob_cannot_read_is_refused_by_name() {
         let error = PathPatterns::parse(["src/**", "a**"]).unwrap_err();
 
         assert_eq!(error.to_string(), "\"a**\" is not a path pattern");
-    }
-
-    #[test]
-    fn a_folder_is_refused_with_the_pattern_that_matches_its_files() {
-        let error = PathPatterns::parse(["designs/**", "designs/"]).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "\"designs/\" names a folder, and a pattern matches only whole file paths: write \
-             \"designs/**\" to match every file under it"
-        );
     }
 
     #[test]
@@ -343,6 +338,8 @@ mod tests {
             ("src/../../x", "above the repository root"),
             ("", "names no file"),
             (".", "names no file"),
+            ("designs/", "names no file"),
+            ("../", "above the repository root"),
             ("src//**", "names no file"),
             ("src/./**", "names no file"),
             ("src/.", "names no file"),

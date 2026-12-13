@@ -112,21 +112,6 @@ pub enum ProceduresError {
          critical code, such as [\"src/**\"], since TJ treats no path as critical by default"
     )]
     CriticalWithoutPaths,
-    /// Whether a pattern names a folder of the commit couldn't be read.
-    #[error(
-        "{FILE} at {commit} sets {key} to {pattern:?}, and git could not say whether it names a folder"
-    )]
-    Folder {
-        /// The commit it was read at, such as the base branch's head.
-        commit: String,
-        /// The setting, in dotted form.
-        key: &'static str,
-        /// The pattern.
-        pattern: String,
-        /// Why.
-        #[source]
-        source: Box<FileError>,
-    },
     /// A design or critical path isn't a pattern.
     #[error("{FILE} sets {key} to a pattern TJ can't match")]
     Pattern {
@@ -189,41 +174,13 @@ pub fn settings(worktree: &Worktree, commit: &Oid) -> Result<Settings, Procedure
         commit: at(),
         source,
     })?;
-    let settings = read(text.without_byte_order_mark()).map_err(|error| match error {
+    read(text.without_byte_order_mark()).map_err(|error| match error {
         Unread::Toml(source) => ProceduresError::Parse {
             commit: at(),
             source,
         },
         Unread::Settings(error) => error,
-    })?;
-    // A pattern matches whole file paths, so one that names a folder of the commit matches nothing.
-    for (key, patterns) in [
-        ("review.design-paths", &settings.paths.design),
-        ("review.critical-paths", &settings.paths.critical),
-    ] {
-        for pattern in patterns
-            .texts()
-            .filter(|pattern| !pattern.contains(['*', '?', '[']))
-        {
-            let folder = worktree.holds_folder(commit, pattern).map_err(|source| {
-                ProceduresError::Folder {
-                    commit: at(),
-                    key,
-                    pattern: pattern.to_owned(),
-                    source: Box::new(source),
-                }
-            })?;
-            if folder {
-                return Err(ProceduresError::Pattern {
-                    key,
-                    source: PatternError::Folder {
-                        pattern: pattern.to_owned(),
-                    },
-                });
-            }
-        }
-    }
-    Ok(settings)
+    })
 }
 
 /// Why a file's text gives no settings: it isn't TOML, or its settings are refused.

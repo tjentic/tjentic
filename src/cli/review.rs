@@ -339,6 +339,8 @@ impl Review {
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
+    /// Whether the personal layer selects a plugin of another marketplace.
+    private: bool,
 }
 
 impl Plugins {
@@ -358,6 +360,7 @@ impl Plugins {
             .collect();
         others.sort();
         others.dedup();
+        let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
@@ -377,13 +380,21 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        Ok(Self { trees, others })
+        Ok(Self {
+            trees,
+            others,
+            private,
+        })
     }
 
     /// The plugins' conventions, and each of `subjects` with the procedure `procedures` gives
     /// it, read from its plugin's copy.
     fn standards(self, subjects: &Subjects, procedures: &Procedures) -> Result<Standards> {
-        let Self { trees, others } = self;
+        let Self {
+            trees,
+            others,
+            private,
+        } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -407,7 +418,8 @@ impl Plugins {
             Conventions::new(conventions),
             parts,
         )
-        .with_skipped(others))
+        .with_skipped(others)
+        .with_private(private))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.

@@ -774,7 +774,7 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
             "{text}"
         );
     }
-    assert!(comment.contains("Conventions: none selected."), "{comment}");
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]
@@ -1092,24 +1092,6 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
         "{comment}"
     );
     assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
-}
-
-#[test]
-fn a_path_pattern_that_names_a_folder_of_the_base_is_refused_before_any_status() {
-    let mut forge = Forge::new();
-    // The base holds `.tjentic`, a folder, so no file's whole path matches the pattern.
-    forge.configure("[review]\ncritical-paths = [\".tjentic\"]\n");
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("\".tjentic\" names a folder")
-            && stderr(&output).contains("write \".tjentic/**\""),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
 }
 
 #[test]

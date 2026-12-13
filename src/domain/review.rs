@@ -831,6 +831,9 @@ pub struct Standards {
     parts: Vec<Part>,
     /// The selected plugins from another marketplace, which TJ doesn't read.
     skipped: Vec<Identity>,
+    /// Whether the clone's personal layer selects a plugin of another marketplace, which the
+    /// comment never names.
+    private: bool,
 }
 
 impl Standards {
@@ -843,6 +846,7 @@ impl Standards {
             conventions,
             parts,
             skipped: Vec::new(),
+            private: false,
         }
     }
 
@@ -851,6 +855,17 @@ impl Standards {
     #[must_use]
     pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
+    }
+
+    /// These standards, saying that the personal layer selects a plugin of another marketplace.
+    #[must_use]
+    pub fn with_private(self, private: bool) -> Self {
+        Self { private, ..self }
+    }
+
+    /// Whether the personal layer selects a plugin of another marketplace, not applied.
+    pub(crate) fn private(&self) -> bool {
+        self.private
     }
 
     /// The selected plugins not applied, by their full identities.

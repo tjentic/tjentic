@@ -565,17 +565,6 @@ impl Worktree {
             .map_err(unread)
     }
 
-    /// Whether `commit` holds a folder at `path`, relative to the root, with `/` between its
-    /// parts.
-    pub(crate) fn holds_folder(&self, commit: &Oid, path: &str) -> Result<bool, FileError> {
-        self.entry_at(commit, &format!(":(literal){path}"))
-            .map(|entry| entry.starts_with("040000 tree "))
-            .map_err(|source| FileError::Git {
-                object: format!("{}:{path}", commit.as_str()),
-                source,
-            })
-    }
-
     /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
     fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
         let entry = self

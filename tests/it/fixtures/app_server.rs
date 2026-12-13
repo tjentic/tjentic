@@ -44,8 +44,10 @@ fn main() {
         },
         PathBuf::from,
     );
-    // A launch's own screen is no app-server, and answers nothing.
+    // A launch's own screen is no app-server, and answers nothing; its arguments are kept for the
+    // tests, one a line.
     if !args.iter().any(|arg| arg == "app-server") {
+        fs::write(directory.join("codex-args"), args.join("\n")).expect("keep the arguments");
         return;
     }
     // The names of what each app-server was started with, for the tests that say what it must
@@ -76,6 +78,9 @@ fn main() {
             "initialize" => "{}".to_owned(),
             "config/read" => r#"{"config":{}}"#.to_owned(),
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // The skills a test says Codex loads, or none.
+            "skills/list" => fs::read_to_string(directory.join("skills.json"))
+                .unwrap_or_else(|_| r#"{"data":[{"cwd":"","errors":[],"skills":[]}]}"#.to_owned()),
             "thread/search" => fs::read_to_string(directory.join("search.json"))
                 .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned()),
             "thread/list" => match line.find("\"includedThreadIds\":[\"") {

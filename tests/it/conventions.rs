@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use tj::{
     domain::{
         plugin::{Name, Pin, Revision},
-        standards::Conventions,
+        standards::Skills,
     },
     revisions::{Folder, ReadError},
 };
@@ -65,7 +65,7 @@ impl Trees {
     fn text(&self) -> Result<String, ReadError> {
         Folder::new(self.folder.path())
             .conventions(&publisher())
-            .map(|conventions| Conventions::new(conventions).to_string())
+            .map(|conventions| Skills::new(conventions).to_string())
     }
 }
 
@@ -76,7 +76,7 @@ fn a_revisions_conventions_are_its_convention_files_in_name_order() {
         .unwrap();
 
     let expected = fs::read_to_string(fixtures().join("expected-conventions.md")).unwrap();
-    assert_eq!(Conventions::new(conventions).to_string(), expected);
+    assert_eq!(Skills::new(conventions).to_string(), expected);
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn only_a_folder_with_a_skill_file_is_a_convention() {
 
     assert_eq!(
         trees.text().unwrap(),
-        "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
+        "<skill name=\"publisher:naming\">\nName it.\n</skill>\n"
     );
 }
 

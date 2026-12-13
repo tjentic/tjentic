@@ -24,7 +24,7 @@ use crate::{
         item::handoff,
         plugin::{Identity, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{ConventionNameError, TagName, TwiceError},
+        standards::{SkillNameError, TagName, TwiceError},
     },
     revisions::{self, Install},
 };
@@ -86,30 +86,31 @@ pub enum StartError {
         /// The plugin.
         plugin: Identity,
     },
-    /// A personal plugin's name can't name its conventions in their tags.
-    #[error("{plugin} has no plugin name TJ can name its conventions by")]
+    /// A personal plugin's name can't name its skills in their tags.
+    #[error("{plugin} has no plugin name TJ can name its skills by")]
     PluginName {
         /// The plugin.
         plugin: Identity,
         /// Why.
         #[source]
-        source: ConventionNameError,
+        source: SkillNameError,
     },
-    /// A personal plugin's conventions couldn't be read from Claude's install.
-    #[error("cannot read the conventions of {plugin} where Claude installed it")]
-    Conventions {
+    /// A personal plugin's skills can't be used: its install couldn't be read, or its skills
+    /// are refused.
+    #[error("cannot use the skills of {plugin}")]
+    Skills {
         /// The plugin.
         plugin: Identity,
         /// Why, boxed because a Windows path makes it large.
         #[source]
-        source: Box<revisions::ReadError>,
+        source: Box<revisions::SkillsError>,
     },
-    /// A personal plugin has a convention a selected plugin of the same name has.
+    /// A personal plugin has an always-on skill a selected plugin of the same name has.
     #[error(transparent)]
     Twice(#[from] TwiceError),
 }
 
-/// Starts Claude Code's own screen with TJ's plugins at their pins, conventions and tools.
+/// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Driver {
     /// Claude Code's program.
@@ -142,8 +143,12 @@ impl Driver {
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
     /// every other plugin of the marketplace TJ pins that the profile's settings or a project's
-    /// settings enable, in the folder or above it up to its repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
-    fn settings(&self, start: &Start) -> Result<Value, StartError> {
+    /// settings enable, in the folder or above it up to its repository's root. TJ's copies load
+    /// through `--plugin-dir` as `<plugin>@inline` (R4).
+    /// It also gives Claude's skill list room for `listing` characters with every description,
+    /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
+    /// default where none does, which the skills TJ doesn't read keep, as without TJ.
+    fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
             .folder
@@ -159,29 +164,46 @@ impl Driver {
             );
         }
         let mut off = BTreeMap::new();
-        let Some(marketplace) = &start.marketplace else {
-            return Ok(json!({ "enabledPlugins": off }));
-        };
-        for plugin in &start.plugins {
-            off.insert(
-                format!("{}@{}", plugin.revision().plugin(), marketplace.name()),
-                false,
-            );
-        }
-        for file in files {
-            for identity in file.plugins()? {
-                if marketplace.covers(&identity) {
-                    off.insert(identity, false);
-                }
+        let marketplace = start.marketplace.as_ref();
+        if let Some(marketplace) = marketplace {
+            for plugin in &start.plugins {
+                off.insert(
+                    format!("{}@{}", plugin.revision().plugin(), marketplace.name()),
+                    false,
+                );
             }
         }
-        Ok(json!({ "enabledPlugins": off }))
+        let mut own: Option<f64> = None;
+        for file in files {
+            let settings = file.read()?;
+            let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
+            for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
+                if marketplace.is_some_and(|marketplace| marketplace.covers(identity)) {
+                    off.insert(identity.clone(), false);
+                }
+            }
+            // `--settings` outranks the files, so the largest share one of them sets is kept.
+            if let Some(theirs) = settings.get(LISTING_SHARE).and_then(Value::as_f64) {
+                own = Some(own.map_or(theirs, |own| own.max(theirs)));
+            }
+        }
+        let mut settings = json!({ "enabledPlugins": off });
+        // With no skill to make room for, Claude's own share stands.
+        if listing > 0 {
+            let share =
+                (own.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0) + listing_fraction(listing)).min(1.0);
+            settings[LISTING_SHARE] = json!(share);
+        }
+        Ok(settings)
     }
 
-    /// TJ's instructions for the session: its own, then the selected conventions, with those of
-    /// each personal plugin from another marketplace read from Claude's own install of it.
-    fn instructions(&self, start: &Start) -> Result<String, StartError> {
-        let mut conventions = start.conventions.clone();
+    /// The selected always-on skills' text, with those of each personal plugin from another
+    /// marketplace read from Claude's own install of it, and how many characters Claude's skill
+    /// list spends on every skill, theirs included. Every other skill reaches the session, and
+    /// its subagents, in that list.
+    fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
+        let mut always_on = start.always_on.clone();
+        let mut listing = start.listing;
         if !start.personal.is_empty() {
             let installs = Installs::read(&self.profile)?;
             for plugin in &start.personal {
@@ -195,22 +217,18 @@ impl Driver {
                         plugin: plugin.clone(),
                         source,
                     })?;
-                let found = Install::new(name, path).conventions().map_err(|source| {
-                    StartError::Conventions {
-                        plugin: plugin.clone(),
-                        source: Box::new(source),
-                    }
-                })?;
-                conventions.add(found)?;
+                let found =
+                    Install::new(name, path)
+                        .skills()
+                        .map_err(|source| StartError::Skills {
+                            plugin: plugin.clone(),
+                            source: Box::new(source),
+                        })?;
+                listing += found.listing;
+                always_on.add(found.always_on)?;
             }
         }
-        let conventions = conventions.to_string();
-        let hint = handoff::hint();
-        Ok(if conventions.is_empty() {
-            format!("{hint}\n")
-        } else {
-            format!("{hint}\n\n{conventions}")
-        })
+        Ok((always_on.to_string(), listing))
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
@@ -265,7 +283,7 @@ impl Driver {
             flag.into(),
             conversation.native_id().to_string().into(),
             // Rebuild the system prompt on every launch, so a resume gets this launch's
-            // conventions.
+            // always-on skills.
             "--system-prompt-snapshot".into(),
             "off".into(),
         ];
@@ -278,15 +296,30 @@ impl Driver {
             // The tab keeps the title TJ gave it.
             environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
         }
-        let instructions = start.scratch.join("instructions.md");
-        fs::write(&instructions, self.instructions(start)?).map_err(|source| {
-            StartError::Instructions {
-                path: instructions.clone(),
+        // The session's instructions are TJ's own, then the always-on skills; a subagent's are
+        // the always-on skills alone. Each goes in a file of the launch's, as an argument.
+        let write = |name: &str, text: &str| {
+            let file = start.scratch.join(name);
+            fs::write(&file, text).map_err(|source| StartError::Instructions {
+                path: file.clone(),
                 source,
-            }
-        })?;
+            })?;
+            Ok::<_, StartError>(file.into_os_string())
+        };
+        let (always_on, listing) = self.skills(start)?;
+        let hint = format!("{}\n", handoff::hint());
+        let instructions = if always_on.is_empty() {
+            hint
+        } else {
+            format!("{hint}\n{always_on}")
+        };
         arguments.push("--append-system-prompt-file".into());
-        arguments.push(instructions.into_os_string());
+        arguments.push(write("instructions.md", &instructions)?);
+        if !always_on.is_empty() {
+            // Hidden from `claude --help` in 2.1.332, which the native cases check.
+            arguments.push("--append-subagent-system-prompt-file".into());
+            arguments.push(write("subagents.md", &always_on)?);
+        }
         for plugin in &start.plugins {
             arguments.push("--plugin-dir".into());
             arguments.push(plugin.folder().into());
@@ -295,7 +328,7 @@ impl Driver {
         arguments.push("--plugin-dir".into());
         arguments.push(monitor.into_os_string());
         arguments.push("--settings".into());
-        arguments.push(self.settings(start)?.to_string().into());
+        arguments.push(self.settings(start, listing)?.to_string().into());
         arguments.push("--mcp-config".into());
         arguments.push(self.tools().to_string().into());
         if let Some(setting) = &start.setting {
@@ -318,13 +351,32 @@ impl Driver {
     }
 }
 
+/// Claude's setting for the share of a context window its skill list may take.
+const LISTING_SHARE: &str = "skillListingBudgetFraction";
+
+/// The share Claude gives its skill list when no settings file sets one.
+const DEFAULT_SHARE: f64 = 0.01;
+
+/// The fewest tokens a context window of Claude's models holds.
+const SMALLEST_WINDOW: u32 = 200_000;
+
+/// The characters per token Claude counts its skill list's budget in.
+const CHARACTERS_PER_TOKEN: u32 = 4;
+
+/// The share of the context window, in Claude's `skillListingBudgetFraction`, that `listing`
+/// characters take in the smallest window, so that no model drops their descriptions for want of
+/// room. A larger window has room to spare, which only a longer list would use.
+fn listing_fraction(listing: usize) -> f64 {
+    let listing = u32::try_from(listing).unwrap_or(u32::MAX);
+    f64::from(listing) / f64::from(SMALLEST_WINDOW * CHARACTERS_PER_TOKEN)
+}
+
 /// A Claude settings file, which may enable plugins.
 struct SettingsFile(PathBuf);
 
 impl SettingsFile {
-    /// The plugin identities, `plugin@marketplace`, it mentions under `enabledPlugins`, on or
-    /// off; none when there is no such file, or it isn't settings Claude would read.
-    fn plugins(&self) -> Result<Vec<String>, StartError> {
+    /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
+    fn read(&self) -> Result<Value, StartError> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
             Err(error)
@@ -333,7 +385,7 @@ impl SettingsFile {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok(Vec::new());
+                return Ok(Value::Null);
             }
             Err(source) => {
                 return Err(StartError::Settings {
@@ -343,12 +395,7 @@ impl SettingsFile {
             }
         };
         // Claude refuses settings it can't read, and so starts without what they enable.
-        let settings: Value =
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
-        Ok(settings
-            .get("enabledPlugins")
-            .and_then(Value::as_object)
-            .map_or_default(|plugins| plugins.keys().cloned().collect()))
+        Ok(serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null))
     }
 }
 
@@ -366,7 +413,7 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::Conventions,
+        standards::Skills,
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -410,7 +457,8 @@ mod tests {
                     "acme".to_owned(),
                     Repository::parse("acme/marketplace").unwrap(),
                 )),
-                conventions: Conventions::new([]),
+                always_on: Skills::new([]),
+                listing: 12_000,
                 personal: Vec::new(),
                 setting: None,
                 title: None,
@@ -473,7 +521,12 @@ mod tests {
         let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
         assert_eq!(
             settings,
-            json!({"enabledPlugins": {"example@acme": false, "old@acme": false}})
+            json!({
+                "enabledPlugins": {"example@acme": false, "old@acme": false},
+                // Claude's default 1%, and room for the 12,000 characters the start's skills
+                // take in a 200,000-token window.
+                "skillListingBudgetFraction": 0.025,
+            })
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
         assert_eq!(
@@ -526,5 +579,49 @@ mod tests {
                 .environment
                 .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
         );
+    }
+
+    #[test]
+    fn the_selected_skills_get_room_above_the_share_claude_would_give_its_list() {
+        // The rig's start takes 12,000 characters, 0.015 of a 200,000-token window.
+        for (theirs, listing, share) in [
+            (None, 12_000, Some(0.025)),
+            (Some(0.5), 12_000, Some(0.515)),
+            (Some(0.02), 12_000, Some(0.035)),
+            (Some(0.005), 12_000, Some(0.02)),
+            (Some(0.02), usize::MAX, Some(1.0)),
+            // Nothing to make room for: Claude's own share stands.
+            (None, 0, None),
+            (Some(0.005), 0, None),
+        ] {
+            let rig = Rig::new("");
+            fs::create_dir_all(rig.path("profile")).unwrap();
+            if let Some(theirs) = theirs {
+                fs::write(
+                    rig.path("profile/settings.json"),
+                    json!({ "skillListingBudgetFraction": theirs }).to_string(),
+                )
+                .unwrap();
+            }
+            let mut start = rig.start(Conversation::New);
+            start.listing = listing;
+
+            let arguments = rig.screen(&start).arguments;
+
+            let arguments: Vec<String> = arguments
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+            let given = settings
+                .get("skillListingBudgetFraction")
+                .map(Value::as_f64);
+            match (given, share) {
+                (Some(Some(given)), Some(share)) => {
+                    assert!((given - share).abs() < 1e-9, "{theirs:?}: {given}");
+                }
+                (given, share) => assert_eq!(given, share.map(Some), "{theirs:?} {listing}"),
+            }
+        }
     }
 }

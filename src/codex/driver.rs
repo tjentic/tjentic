@@ -20,16 +20,18 @@ use super::{
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{ConfigRead, HooksList, Model, ModelList, ThreadResume},
+    wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
     domain::{
         client::{Client, Family},
-        plugin::replica::Place,
+        plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
+        standards::{self, SkillNameError, TagName, TwiceError},
     },
     folders::{NotUnicodeError, PathExt as _},
+    revisions::{Skills, SkillsError},
     sqlite::worker::Worker,
     worktree::{GitError, Worktree},
 };
@@ -92,6 +94,28 @@ pub enum StartError {
     /// The lane's model couldn't be chosen.
     #[error(transparent)]
     Model(#[from] ModelError),
+    /// A personal plugin's name can't name its skills in their tags.
+    #[error("{plugin} has no plugin name TJ can name its skills by")]
+    PluginName {
+        /// The plugin.
+        plugin: Identity,
+        /// Why.
+        #[source]
+        source: SkillNameError,
+    },
+    /// A personal plugin's skills can't be used: they couldn't be read where Codex loads them, or
+    /// they are refused.
+    #[error("cannot use the skills of {plugin}")]
+    Skills {
+        /// The plugin.
+        plugin: Identity,
+        /// Why, boxed because a Windows path makes it large.
+        #[source]
+        source: Box<SkillsError>,
+    },
+    /// A personal plugin has an always-on skill a selected plugin of the same name has.
+    #[error(transparent)]
+    Twice(#[from] TwiceError),
 }
 
 /// The newest model of a lane's family couldn't be chosen.
@@ -282,7 +306,7 @@ impl Port for Driver {
 
     /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
     /// TJ's tools, and the user's developer instructions joined with the launch's label, the
-    /// handoff hint and the conventions, read from an app-server loading the same plugins. A
+    /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
         let screen = self.screen(start);
@@ -315,6 +339,36 @@ impl Port for Driver {
 }
 
 impl Driver {
+    /// The selected always-on skills, with those of each personal plugin from another
+    /// marketplace among the `listed` skills Codex loads, read from where Codex loads them. A
+    /// plugin Codex doesn't load gives none, as Codex lists none of its skills. Every other skill
+    /// reaches the thread, and its child threads, in Codex's skill list.
+    fn always_on(start: &Start, listed: &[ListedSkill]) -> Result<standards::Skills, StartError> {
+        let mut always_on = start.always_on.clone();
+        for plugin in &start.personal {
+            let identity = plugin.to_string();
+            let folders: Vec<PathBuf> = listed
+                .iter()
+                .filter(|skill| skill.enabled && skill.plugin_id.as_ref() == Some(&identity))
+                .filter_map(|skill| skill.path.parent().map(Path::to_path_buf))
+                .collect();
+            if folders.is_empty() {
+                continue;
+            }
+            let name =
+                TagName::parse(plugin.plugin()).map_err(|source| StartError::PluginName {
+                    plugin: plugin.clone(),
+                    source,
+                })?;
+            let found = Skills::read(&name, folders).map_err(|source| StartError::Skills {
+                plugin: plugin.clone(),
+                source: Box::new(source),
+            })?;
+            always_on.add(found.always_on)?;
+        }
+        Ok(always_on)
+    }
+
     /// Codex's screen for `start`, as [`Port::start`] gives it.
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
@@ -334,6 +388,18 @@ impl Driver {
         let hooks = server.call(&HooksList {
             cwds: vec![start.folder.clone()],
         })?;
+        let listed = if start.personal.is_empty() {
+            Vec::new()
+        } else {
+            server
+                .call(&SkillsList {
+                    cwds: vec![start.folder.clone()],
+                })?
+                .data
+                .into_iter()
+                .flat_map(|entry| entry.skills)
+                .collect()
+        };
         let model = match &start.setting {
             Some(setting) => Some((
                 newest(&mut server, setting.family())?,
@@ -352,7 +418,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
-            &start.conventions,
+            &Self::always_on(start, &listed)?,
         );
         let screen = Settings {
             tj: self.tj.clone(),

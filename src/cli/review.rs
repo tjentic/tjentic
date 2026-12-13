@@ -29,7 +29,7 @@ use tj::{
             service::{self, ReviewError},
             subject::Subjects,
         },
-        standards::Conventions,
+        standards,
     },
     escape::StrExt,
     folders,
@@ -416,7 +416,7 @@ impl Plugins {
         }
         Ok(Standards::new(
             trees.iter().map(|tree| tree.revision().clone()).collect(),
-            Conventions::new(conventions),
+            standards::Skills::new(conventions),
             parts,
         )
         .with_skipped(others)

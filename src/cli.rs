@@ -159,16 +159,16 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Open Claude Code in the current folder, with the project's plugins at their pins, their
-    /// conventions and TJ's tools.
+    /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
+    /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select from the
     /// marketplace the project declares, at the commits it pins; TJ adds no standards plugin of
     /// its own. A plugin that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
     /// exit code. Resume a session with `tj recover`.
     Claude(launch::Arguments),
-    /// Open Codex in the current folder, with the project's plugins at their pins, their
-    /// conventions and TJ's tools.
+    /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
+    /// tools.
     ///
     /// The plugins are the ones the project and the clone's personal layer select from the
     /// marketplace the project declares, at the commits it pins; TJ adds no standards plugin of

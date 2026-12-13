@@ -170,6 +170,45 @@ impl Call for HooksList {
     type Answer = HooksAnswer;
 }
 
+/// `skills/list`: the skills Codex loads in each folder.
+#[derive(Debug, Serialize)]
+pub struct SkillsList {
+    /// The folders.
+    pub cwds: Vec<PathBuf>,
+}
+
+/// What `skills/list` answers: one entry per folder.
+#[derive(Debug, Deserialize)]
+pub struct SkillsAnswer {
+    /// The folders' skills.
+    pub data: Vec<SkillsEntry>,
+}
+
+/// One folder's skills.
+#[derive(Debug, Deserialize)]
+pub struct SkillsEntry {
+    /// Its skills.
+    pub skills: Vec<ListedSkill>,
+}
+
+/// One skill Codex loads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedSkill {
+    /// Its `SKILL.md`.
+    pub path: PathBuf,
+    /// Whether Codex's settings leave it on.
+    pub enabled: bool,
+    /// The plugin it comes from, as `<plugin>@<marketplace>`, when one does.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+}
+
+impl Call for SkillsList {
+    const METHOD: &'static str = "skills/list";
+    type Answer = SkillsAnswer;
+}
+
 /// `thread/list`, newest first: the current account's threads that the CLI started in one of
 /// `cwd`, from any model provider.
 #[derive(Debug, Serialize)]

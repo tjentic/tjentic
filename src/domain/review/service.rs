@@ -136,7 +136,7 @@ mod tests {
         forge::Oid,
         lane::Lane,
         review::{Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity},
-        standards::Conventions,
+        standards::Skills,
     };
 
     /// What the review did on GitHub, in order.
@@ -300,7 +300,7 @@ mod tests {
     ) -> Result<Concluded, ReviewError> {
         let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
         let candidate = Candidate::new(oid('a'), oid('b'));
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), Skills::new([]), Vec::new());
         let tree = Tree {
             checks: RefCell::new(0),
             changed_after,

@@ -745,7 +745,7 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
 
     let judge = &forge.calls()[1];
     let brief = judge["stdin"].as_str().unwrap();
-    assert!(!brief.contains("<convention"));
+    assert!(!brief.contains("<skill"));
     assert!(!brief.contains("<procedure"));
     assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
     let comment = &forge.comments()[0];
@@ -805,9 +805,8 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    let example_at =
-        brief.find("<convention name=\"example:review-findings\">\nRate.\n</convention>");
-    let sample_at = brief.find("<convention name=\"sample:testing\">\nUse pytest.\n</convention>");
+    let example_at = brief.find("<skill name=\"example:review-findings\">\nRate.\n</skill>");
+    let sample_at = brief.find("<skill name=\"sample:testing\">\nUse pytest.\n</skill>");
     assert!(example_at.unwrap() < sample_at.unwrap(), "{brief}");
     assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];

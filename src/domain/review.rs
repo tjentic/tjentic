@@ -23,7 +23,7 @@ use super::{
     forge::Oid,
     lane::Lane,
     plugin::{self, Identity, NameError, Revision},
-    standards::Conventions,
+    standards,
 };
 
 /// A pull request's whole change: its merge base with the base branch, and its head.
@@ -827,7 +827,7 @@ impl Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Standards {
     revisions: Vec<Revision>,
-    conventions: Conventions,
+    conventions: standards::Skills,
     parts: Vec<Part>,
     /// The selected plugins from another marketplace, which TJ doesn't read.
     skipped: Vec<Identity>,
@@ -839,7 +839,11 @@ pub struct Standards {
 impl Standards {
     /// The `revisions` whose `conventions` apply, and each of the change's `parts`, in the
     /// order of their subjects.
-    pub fn new(revisions: Vec<Revision>, conventions: Conventions, mut parts: Vec<Part>) -> Self {
+    pub fn new(
+        revisions: Vec<Revision>,
+        conventions: standards::Skills,
+        mut parts: Vec<Part>,
+    ) -> Self {
         parts.sort_by_key(Part::subject);
         Self {
             revisions,
@@ -879,7 +883,7 @@ impl Standards {
     }
 
     /// The conventions applied.
-    pub(crate) fn conventions(&self) -> &Conventions {
+    pub(crate) fn conventions(&self) -> &standards::Skills {
         &self.conventions
     }
 
@@ -1323,7 +1327,7 @@ mod tests {
             "sonnet".to_owned(),
             Effort::new("high".to_owned()).unwrap(),
         );
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let line = |findings: &Findings| {
             Report::new(
                 &candidate,
@@ -1440,14 +1444,14 @@ mod tests {
         let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
         let standards = Standards::new(
             Vec::new(),
-            Conventions::new([]),
+            standards::Skills::new([]),
             vec![part(Subject::Documents), part(Subject::CriticalCode)],
         );
         assert_eq!(standards.lead(), Some(Subject::CriticalCode));
         let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
         assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
         assert_eq!(
-            Standards::new(Vec::new(), Conventions::new([]), Vec::new()).lead(),
+            Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
             None
         );
     }

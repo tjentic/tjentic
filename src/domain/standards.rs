@@ -1,5 +1,5 @@
-//! The conventions put in front of the model: the rules in each selected plugin's
-//! `skills/conventions/`, and never its tasks.
+//! Skills' texts put in front of the model, each tagged with its name: a review's skills,
+//! the rules in each selected plugin's `skills/conventions/`, and a session's always-on skills.
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -10,36 +10,35 @@ use thiserror::Error;
 
 use super::plugin::Name;
 
-/// One convention of a plugin revision: the text of its `SKILL.md` after the frontmatter.
+/// One skill of a plugin revision, such as a convention: the text of its `SKILL.md` after the
+/// frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Convention {
+pub struct Skill {
     plugin: TagName,
     name: String,
     text: String,
 }
 
-/// A name that can go in a convention's tag, `<convention name="<plugin>:<name>">`: not empty,
+/// A name that can go in a skill's tag, `<skill name="<plugin>:<name>">`: not empty,
 /// and without whitespace, `"`, `<`, `>` or `:`. A plugin of another marketplace follows that
 /// marketplace's naming rules, so its name is only held to these.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TagName(String);
 
-/// The text can't go in a convention's tag.
+/// The text can't go in a skill's tag.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "{0:?} can't name a convention: a name is not empty and has no space, quote, `<`, `>` or `:`"
-)]
-pub struct ConventionNameError(String);
+#[error("{0:?} can't name a skill: a name is not empty and has no space, quote, `<`, `>` or `:`")]
+pub struct SkillNameError(String);
 
 impl TagName {
-    /// Accept `text` if a convention's tag can hold it.
-    pub fn parse(text: &str) -> Result<Self, ConventionNameError> {
+    /// Accept `text` if a skill's tag can hold it.
+    pub fn parse(text: &str) -> Result<Self, SkillNameError> {
         if text.is_empty()
             || text
                 .chars()
                 .any(|char| char.is_whitespace() || matches!(char, '"' | '<' | '>' | ':'))
         {
-            return Err(ConventionNameError(text.to_owned()));
+            return Err(SkillNameError(text.to_owned()));
         }
         Ok(Self(text.to_owned()))
     }
@@ -58,14 +57,14 @@ impl fmt::Display for TagName {
     }
 }
 
-impl Convention {
-    /// `name` is the convention's folder, which both clients name the skill by. It goes in the
-    /// convention's tag, as [`TagName`] says.
+impl Skill {
+    /// `name` is the skill's folder, which both clients name the skill by. It goes in the
+    /// skill's tag, as [`TagName`] says.
     pub(crate) fn new(
         plugin: impl Into<TagName>,
         name: String,
         text: String,
-    ) -> Result<Self, ConventionNameError> {
+    ) -> Result<Self, SkillNameError> {
         TagName::parse(&name)?;
         Ok(Self {
             plugin: plugin.into(),
@@ -75,46 +74,42 @@ impl Convention {
     }
 }
 
-/// Two plugins of one name, from different marketplaces, both have a convention of one name.
+/// Two plugins of one name, from different marketplaces, both have a skill of one name.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "two selected plugins named {plugin} both have the convention {name}: select only one of them"
-)]
+#[error("two selected plugins named {plugin} both have the skill {name}: select only one of them")]
 pub struct TwiceError {
     /// The plugins' name.
     plugin: TagName,
-    /// The convention's name.
+    /// The skill's name.
     name: String,
 }
 
-/// The conventions of every selected plugin, ordered by plugin and then name.
+/// The skills of every selected plugin, whether a review's conventions or a session's always-on
+/// skills, ordered by plugin and then name.
 ///
-/// Its `Display` is the text put in front of the model: each convention's text, without the
-/// blank lines and spaces around it, inside a `<convention>` tag naming it as both clients name
-/// the skill, `<plugin>:<name>`, with a blank line between conventions.
+/// Its `Display` is the text put in front of the model: each skill's text, without the
+/// blank lines and spaces around it, inside a `<skill>` tag naming it as both clients name
+/// the skill, `<plugin>:<name>`, with a blank line between skills.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Conventions {
+pub struct Skills {
     texts: BTreeMap<(TagName, String), String>,
 }
 
-impl Conventions {
-    /// Collects the conventions of the revisions of one selection, which name each of them
-    /// once: a plugin's name and a convention's folder are each unique.
-    pub fn new(conventions: impl IntoIterator<Item = Convention>) -> Self {
-        let texts = conventions
+impl Skills {
+    /// Collects the skills of the revisions of one selection, which name each of them
+    /// once: a plugin's name is unique, and its reader refuses two skills of one name in it.
+    pub fn new(skills: impl IntoIterator<Item = Skill>) -> Self {
+        let texts = skills
             .into_iter()
-            .map(|Convention { plugin, name, text }| ((plugin, name), text))
+            .map(|Skill { plugin, name, text }| ((plugin, name), text))
             .collect();
         Self { texts }
     }
 
-    /// Adds the conventions of a plugin from another marketplace, refusing one whose plugin and
-    /// convention names are already here.
-    pub fn add(
-        &mut self,
-        conventions: impl IntoIterator<Item = Convention>,
-    ) -> Result<(), TwiceError> {
-        for Convention { plugin, name, text } in conventions {
+    /// Adds the skills of a plugin from another marketplace, refusing one whose plugin and
+    /// skill names are already here.
+    pub fn add(&mut self, skills: impl IntoIterator<Item = Skill>) -> Result<(), TwiceError> {
+        for Skill { plugin, name, text } in skills {
             match self.texts.entry((plugin, name)) {
                 Entry::Vacant(entry) => {
                     entry.insert(text);
@@ -128,7 +123,7 @@ impl Conventions {
         Ok(())
     }
 
-    /// Each convention's name, `<plugin>:<name>`, as its tag gives it.
+    /// Each skill's name, `<plugin>:<name>`, as its tag gives it.
     pub(crate) fn names(&self) -> impl Iterator<Item = String> {
         self.texts
             .keys()
@@ -136,15 +131,15 @@ impl Conventions {
     }
 }
 
-impl fmt::Display for Conventions {
+impl fmt::Display for Skills {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, ((plugin, name), text)) in self.texts.iter().enumerate() {
             if index > 0 {
                 writeln!(f)?;
             }
-            writeln!(f, "<convention name=\"{plugin}:{name}\">")?;
+            writeln!(f, "<skill name=\"{plugin}:{name}\">")?;
             writeln!(f, "{}", text.trim())?;
-            writeln!(f, "</convention>")?;
+            writeln!(f, "</skill>")?;
         }
         Ok(())
     }
@@ -154,8 +149,8 @@ impl fmt::Display for Conventions {
 mod tests {
     use super::*;
 
-    fn convention(plugin: &str, name: &str, text: &str) -> Convention {
-        Convention::new(
+    fn skill(plugin: &str, name: &str, text: &str) -> Skill {
+        Skill::new(
             Name::parse(plugin).unwrap(),
             name.to_owned(),
             text.to_owned(),
@@ -164,87 +159,79 @@ mod tests {
     }
 
     #[test]
-    fn conventions_come_out_by_plugin_and_then_name() {
-        let conventions = Conventions::new([
-            convention("example", "testing", "T"),
-            convention("another", "persistence", "D"),
-            convention("example", "naming", "N"),
+    fn skills_come_out_by_plugin_and_then_name() {
+        let skills = Skills::new([
+            skill("example", "testing", "T"),
+            skill("another", "persistence", "D"),
+            skill("example", "naming", "N"),
         ]);
 
         assert_eq!(
-            conventions.to_string(),
-            "<convention name=\"another:persistence\">\nD\n</convention>\n\n\
-             <convention name=\"example:naming\">\nN\n</convention>\n\n\
-             <convention name=\"example:testing\">\nT\n</convention>\n"
+            skills.to_string(),
+            "<skill name=\"another:persistence\">\nD\n</skill>\n\n\
+             <skill name=\"example:naming\">\nN\n</skill>\n\n\
+             <skill name=\"example:testing\">\nT\n</skill>\n"
         );
     }
 
     #[test]
-    fn a_convention_loses_the_blank_lines_and_spaces_around_it() {
-        let conventions = Conventions::new([convention("example", "naming", "\n  \n# Naming\n\n")]);
+    fn a_skill_loses_the_blank_lines_and_spaces_around_it() {
+        let skills = Skills::new([skill("example", "naming", "\n  \n# Naming\n\n")]);
 
         assert_eq!(
-            conventions.to_string(),
-            "<convention name=\"example:naming\">\n# Naming\n</convention>\n"
+            skills.to_string(),
+            "<skill name=\"example:naming\">\n# Naming\n</skill>\n"
         );
     }
 
     #[test]
     fn a_name_that_would_break_its_tag_is_refused() {
         for name in ["", "bad name", "a\"b", "a<b", "a>b", "a:b", "tab\there"] {
-            let refused = Convention::new(
+            let refused = Skill::new(
                 Name::parse("example").unwrap(),
                 name.to_owned(),
                 String::new(),
             );
 
-            assert_eq!(
-                refused,
-                Err(ConventionNameError(name.to_owned())),
-                "{name:?}"
-            );
+            assert_eq!(refused, Err(SkillNameError(name.to_owned())), "{name:?}");
         }
     }
 
     #[test]
     fn another_marketplace_s_plugin_name_needs_only_to_fit_the_tag() {
         let plugin = TagName::parse("My_Notes.v2").unwrap();
-        let conventions =
-            Conventions::new([Convention::new(plugin, "pace".to_owned(), "P".to_owned()).unwrap()]);
+        let skills = Skills::new([Skill::new(plugin, "pace".to_owned(), "P".to_owned()).unwrap()]);
 
-        assert_eq!(
-            conventions.names().collect::<Vec<_>>(),
-            ["My_Notes.v2:pace"]
-        );
+        assert_eq!(skills.names().collect::<Vec<_>>(), ["My_Notes.v2:pace"]);
         for refused in ["", "my notes", "a:b", "a\"b"] {
             assert_eq!(
                 TagName::parse(refused),
-                Err(ConventionNameError(refused.to_owned()))
+                Err(SkillNameError(refused.to_owned()))
             );
         }
     }
 
     #[test]
-    fn a_convention_named_twice_is_refused_and_one_named_once_is_added() {
-        let mut conventions = Conventions::new([convention("notes", "pace", "A")]);
+    fn a_skill_named_twice_is_refused_and_one_named_once_is_added() {
+        let mut skills = Skills::new([skill("notes", "pace", "A")]);
 
-        assert_eq!(conventions.add([convention("notes", "voice", "B")]), Ok(()));
+        assert_eq!(skills.add([skill("notes", "voice", "B")]), Ok(()));
         assert_eq!(
-            conventions.add([convention("notes", "pace", "C")]),
+            skills.add([skill("notes", "pace", "C")]),
             Err(TwiceError {
                 plugin: TagName::parse("notes").unwrap(),
                 name: "pace".to_owned()
             })
         );
         assert_eq!(
-            conventions.names().collect::<Vec<_>>(),
+            skills.names().collect::<Vec<_>>(),
             ["notes:pace", "notes:voice"]
         );
-        assert!(conventions.to_string().contains("\nA\n"));
+        assert!(skills.to_string().contains("\nA\n"));
     }
 
     #[test]
-    fn no_conventions_give_no_text() {
-        assert_eq!(Conventions::new([]).to_string(), "");
+    fn no_skills_give_no_text() {
+        assert_eq!(Skills::new([]).to_string(), "");
     }
 }

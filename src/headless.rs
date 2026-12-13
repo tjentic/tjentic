@@ -37,7 +37,7 @@ use crate::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError, Said},
     },
-    domain::standards::Conventions,
+    domain::standards::Skills,
     worktree::REPOSITORY_VARIABLES,
 };
 
@@ -83,7 +83,7 @@ pub(crate) struct UnknownConvention(String);
 
 impl Schema {
     /// The schema for a review that applies `conventions`.
-    pub(crate) fn new(conventions: &Conventions) -> Self {
+    pub(crate) fn new(conventions: &Skills) -> Self {
         let mut schema: serde_json::Value =
             serde_json::from_str(SHAPE).expect("the shape is valid JSON");
         let conventions: Vec<String> = conventions.names().collect();
@@ -476,7 +476,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::domain::{plugin::Name, review::Status, standards::Convention};
+    use crate::domain::{plugin::Name, review::Status, standards::Skill};
 
     fn parse(json: &str) -> serde_json::Result<Returned> {
         serde_json::from_str(json)
@@ -484,7 +484,7 @@ mod tests {
 
     /// The schema of a review that applies no convention.
     fn schema() -> Schema {
-        Schema::new(&Conventions::new([]))
+        Schema::new(&Skills::new([]))
     }
 
     impl Schema {
@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn a_finding_names_a_convention_the_review_applies_or_none() {
-        let conventions = Conventions::new([Convention::new(
+        let conventions = Skills::new([Skill::new(
             Name::parse("example").unwrap(),
             "naming".to_owned(),
             "N".to_owned(),

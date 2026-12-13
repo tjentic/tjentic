@@ -365,7 +365,7 @@ mod tests {
         forge::Oid,
         plugin::{self, Pin, Revision},
         review::{Held, Procedure, Rendering, Skill, subject::Subject},
-        standards::{Convention, Conventions},
+        standards,
     };
 
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -382,7 +382,7 @@ mod tests {
         let example = plugin::Name::parse("example").unwrap();
         let standards = Standards::new(
             vec![Revision::new(example.clone(), Pin::parse(HEAD).unwrap())],
-            Conventions::new([Convention::new(
+            standards::Skills::new([standards::Skill::new(
                 example,
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
@@ -436,8 +436,8 @@ mod tests {
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
-            "<convention name=\"example:review-findings\">\nRate. List with --author \
-             ＠me.\n</convention>"
+            "<skill name=\"example:review-findings\">\nRate. List with --author \
+             ＠me.\n</skill>"
         ));
         assert!(text.contains(
             "<procedure name=\"example:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
@@ -447,11 +447,11 @@ mod tests {
 
     #[test]
     fn a_brief_without_standards_has_no_conventions_or_procedure() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let change = Change::new(Vec::new());
         let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
-        assert!(!text.contains("<convention"));
+        assert!(!text.contains("<skill"));
         assert!(!text.contains("<procedure"));
     }
 
@@ -465,7 +465,7 @@ mod tests {
         };
         let standards = Standards::new(
             Vec::new(),
-            Conventions::new([]),
+            standards::Skills::new([]),
             vec![
                 Part::new(Subject::Code, vec!["install.sh".to_owned()], review()),
                 Part::new(Subject::Design, vec!["designs/a.md".to_owned()], None),
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_brief_lists_so_many_paths_and_counts_the_rest() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let change = Change::new((0..LISTED + 5).map(|index| format!("f{index}")).collect());
         let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn a_path_the_brief_spells_otherwise_is_known_by_its_spelling() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let change =
             Change::new(vec!["it's@2x.bin".to_owned(), "a\tb".to_owned()]).with_held(vec![

@@ -51,6 +51,7 @@ impl sysinfo::Process {
     }
 
     /// When it started.
+    #[cfg(unix)]
     fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         StartTime(self.start_time()).time()
     }
@@ -70,22 +71,40 @@ pub struct Table;
 
 impl Processes for Table {
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
-        let pid = Pid::from_u32(pid);
-        let mut read = || {
-            // A process no longer listed is removed from `system`, so a second read sees it go.
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&[pid]),
-                true,
-                ProcessRefreshKind::nothing(),
-            );
-            system
-                .process(pid)
-                .filter(|process| !process.has_exited())
-                .map(|process| StartTime(process.start_time()))
-        };
-        let first = read();
-        started_at_from(first, read)
+        let mut entry = Entry::new(pid)?;
+        let first = entry.read();
+        started_at_from(first, || entry.read())
+    }
+}
+
+/// One PID's entry in the process table, read as often as asked.
+struct Entry {
+    system: System,
+    pid: Pid,
+}
+
+impl Entry {
+    fn new(pid: u32) -> Result<Self, ProcessTableError> {
+        Ok(Self {
+            system: System::new().map_err(|e| ProcessTableError(Box::new(e)))?,
+            pid: Pid::from_u32(pid),
+        })
+    }
+
+    /// The start time of the process that now has the PID, or `None` when none runs: the table
+    /// no longer lists the PID, or its process has exited.
+    fn read(&mut self) -> Option<StartTime> {
+        // Asked to remove dead processes, sysinfo drops a PID no longer listed from `system`, so
+        // a later read sees it go.
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[self.pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        self.system
+            .process(self.pid)
+            .filter(|process| !process.has_exited())
+            .map(|process| StartTime(process.start_time()))
     }
 }
 
@@ -253,11 +272,20 @@ mod tests {
         }
     }
 
-    /// sysinfo never opens the idle process, PID 0, which always runs, so the table lists it
-    /// without a start time every time it reads it.
-    #[cfg(windows)]
+    /// Only on Unix, where a collected process leaves the table at once: on Windows one stays
+    /// listed while any process holds a handle to it (#526). sysinfo drops an unlisted PID in code
+    /// both share.
+    #[cfg(unix)]
     #[test]
-    fn a_running_process_the_table_cannot_open_is_unknown() {
-        assert!(Table.started_at(0).is_err());
+    fn a_second_read_of_an_entry_sees_its_process_go() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut entry = Entry::new(child.id()).unwrap();
+        assert!(entry.read().is_some());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(entry.read(), None);
     }
 }

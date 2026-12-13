@@ -398,9 +398,9 @@ mod tests {
                 folder: self.path("project"),
                 plugins: vec![Replica::new(
                     Generation::new(3).unwrap(),
-                    Revision::new(Name::parse("rust").unwrap(), Pin::parse(PIN).unwrap()),
+                    Revision::new(Name::parse("example").unwrap(), Pin::parse(PIN).unwrap()),
                     Place::Own,
-                    self.path("revisions/rust/0000000003-aaaaaaa"),
+                    self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
                 conventions: Conventions::new([]),
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
         let rig = Rig::new(
-            r#""rust@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+            r#""example@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
         );
 
         let screen = rig.screen(&rig.start(Conversation::New));
@@ -462,13 +462,13 @@ mod tests {
         assert_eq!(after(&arguments, "--system-prompt-snapshot"), "off");
         assert_eq!(
             after(&arguments, "--plugin-dir"),
-            rig.path("revisions/rust/0000000003-aaaaaaa")
+            rig.path("revisions/example/0000000003-aaaaaaa")
                 .to_string_lossy()
         );
         let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
         assert_eq!(
             settings,
-            json!({"enabledPlugins": {"rust@tjentic": false, "old@tjentic-learning": false}})
+            json!({"enabledPlugins": {"example@tjentic": false, "old@tjentic-learning": false}})
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
         assert_eq!(

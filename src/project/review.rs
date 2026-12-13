@@ -101,20 +101,28 @@ pub enum ProceduresError {
     /// The table names a procedure for designs but no path that is one, so the procedure could
     /// never apply.
     #[error(
-        "{FILE} sets review.design but no review.design-paths: name the paths that hold designs, \
-         such as [\"designs/**\"], since TJ treats no path as a design by default"
+        "{FILE}:{line}: review sets design but no design-paths: name the paths that hold \
+         designs, such as [\"designs/**\"], since TJ treats no path as a design by default"
     )]
-    DesignWithoutPaths,
+    DesignWithoutPaths {
+        /// The line that starts the `[review]` table, from 1.
+        line: usize,
+    },
     /// The table names a procedure for critical code but no path that is critical, so the
     /// procedure could never apply.
     #[error(
-        "{FILE} sets review.critical but no review.critical-paths: name the paths that hold \
+        "{FILE}:{line}: review sets critical but no critical-paths: name the paths that hold \
          critical code, such as [\"src/**\"], since TJ treats no path as critical by default"
     )]
-    CriticalWithoutPaths,
+    CriticalWithoutPaths {
+        /// The line that starts the `[review]` table, from 1.
+        line: usize,
+    },
     /// A design or critical path isn't a pattern.
-    #[error("{FILE} sets {key} to a pattern TJ can't match")]
+    #[error("{FILE}:{line}: {key} holds a pattern TJ can't match")]
     Pattern {
+        /// The line that starts the `[review]` table, from 1.
+        line: usize,
         /// The setting, in dotted form.
         key: &'static str,
         /// Why.
@@ -215,26 +223,27 @@ fn read(text: &str) -> Result<Settings, Unread> {
         return Ok(Settings::default());
     };
     let span = review.span();
+    let header = line(span.clone());
     let table = match review.into_inner() {
         // The old layout's `review = "<plugin>:<skill>"`.
         toml::Value::String(_) => return Err(old("review", span)),
         value => Table::deserialize(value).map_err(|source| {
             Unread::Settings(ProceduresError::Table {
-                line: line(span),
+                line: header,
                 source: Box::new(source),
             })
         })?,
     };
-    Settings::try_from(table).map_err(Unread::Settings)
+    table.settings(header).map_err(Unread::Settings)
 }
 
 impl Table {
     /// The design and critical paths the table sets, refusing the first pattern TJ can't match
     /// and naming its key.
-    fn paths(&self) -> Result<Paths, ProceduresError> {
+    fn paths(&self, line: usize) -> Result<Paths, ProceduresError> {
         let patterns = |key, patterns: &[String]| {
             PathPatterns::parse(patterns.iter().map(String::as_str))
-                .map_err(|source| ProceduresError::Pattern { key, source })
+                .map_err(|source| ProceduresError::Pattern { line, key, source })
         };
         Ok(Paths {
             design: patterns("review.design-paths", &self.design_paths)?,
@@ -243,24 +252,24 @@ impl Table {
     }
 }
 
-impl TryFrom<Table> for Settings {
-    type Error = ProceduresError;
-
-    fn try_from(table: Table) -> Result<Self, ProceduresError> {
+impl Table {
+    /// The settings the table gives, whose `[review]` header is on `line`, from 1.
+    fn settings(self, line: usize) -> Result<Settings, ProceduresError> {
+        let table = self;
         if table.design.is_some() && table.design_paths.is_empty() {
-            return Err(ProceduresError::DesignWithoutPaths);
+            return Err(ProceduresError::DesignWithoutPaths { line });
         }
         if table.critical.is_some() && table.critical_paths.is_empty() {
-            return Err(ProceduresError::CriticalWithoutPaths);
+            return Err(ProceduresError::CriticalWithoutPaths { line });
         }
-        let paths = table.paths()?;
+        let paths = table.paths(line)?;
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
                 .transpose()
                 .map_err(|source| ProceduresError::Skill { key, source })
         };
-        Ok(Self {
+        Ok(Settings {
             procedures: Procedures::new(
                 skill("review.code", table.code)?,
                 skill("review.critical", table.critical)?,
@@ -386,11 +395,11 @@ mod tests {
         ));
         assert!(matches!(
             refused("[review]\ndesign = \"x:review\"\n"),
-            ProceduresError::DesignWithoutPaths
+            ProceduresError::DesignWithoutPaths { line: 1 }
         ));
         assert!(matches!(
             refused("[review]\ncritical = \"x:review\"\n"),
-            ProceduresError::CriticalWithoutPaths
+            ProceduresError::CriticalWithoutPaths { line: 1 }
         ));
         assert!(matches!(
             refused("[review]\ndesign = \"review\"\ndesign-paths = [\"designs/**\"]\n"),
@@ -402,6 +411,7 @@ mod tests {
         assert!(matches!(
             refused("[review]\ncritical-paths = [\"src/a**\"]\n"),
             ProceduresError::Pattern {
+                line: 1,
                 key: "review.critical-paths",
                 ..
             }
@@ -409,7 +419,7 @@ mod tests {
         let design = refused("[review]\ndesign-paths = [\"designs/a**\"]\n");
         assert_eq!(
             design.to_string(),
-            ".tjentic/config.toml sets review.design-paths to a pattern TJ can't match"
+            ".tjentic/config.toml:1: review.design-paths holds a pattern TJ can't match"
         );
     }
 }

@@ -62,7 +62,7 @@ exit 7
 "#;
 
 /// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
-/// `design`, `personal` and `example`, and a project that selects only `example`.
+/// `acme`, `lambda` and `example`, and a project that selects only `example`.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -84,17 +84,9 @@ impl Rig {
         let github = GitHub::start();
         github.marketplace(
             MARKETPLACE,
-            &[
-                ("design", DESIGN),
-                ("personal", PERSONAL),
-                ("example", EXAMPLE),
-            ],
+            &[("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)],
         );
-        for (plugin, pin) in [
-            ("design", DESIGN),
-            ("personal", PERSONAL),
-            ("example", EXAMPLE),
-        ] {
+        for (plugin, pin) in [("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)] {
             github.publish(
                 plugin,
                 pin,
@@ -271,7 +263,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         "example isn't loaded from TJ's copy: {folders:#?}"
     );
     // TJ loads exactly what the project selects, and adds no plugin of its own.
-    for plugin in ["design", "personal"] {
+    for plugin in ["acme", "lambda"] {
         assert!(!loads(plugin), "{plugin} is loaded: {folders:#?}");
     }
     // The monitor plugin, which runs this build's `tj watch`.
@@ -297,8 +289,8 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         1,
         "{instructions}"
     );
-    assert!(!instructions.contains("design's rule"), "{instructions}");
-    assert!(!instructions.contains("personal's rule"), "{instructions}");
+    assert!(!instructions.contains("acme's rule"), "{instructions}");
+    assert!(!instructions.contains("lambda's rule"), "{instructions}");
     assert!(instructions.contains("tj handoff"));
     // The lane sentence, whole, as the hint and `Lane::purposes` compose it.
     assert!(

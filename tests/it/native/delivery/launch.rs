@@ -51,15 +51,11 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
         .unwrap_or_else(|| panic!("Claude printed no init event:\n{printed}"))
 }
 
-/// A local GitHub whose marketplace pins `design`, `personal` and `example`, each with one
+/// A local GitHub whose marketplace pins `acme`, `lambda` and `example`, each with one
 /// convention naming its pin. A project here selects only `example`.
 fn github() -> GitHub {
     let github = GitHub::start();
-    let pins = [
-        ("design", DESIGN),
-        ("personal", PERSONAL),
-        ("example", EXAMPLE),
-    ];
+    let pins = [("acme", DESIGN), ("lambda", PERSONAL), ("example", EXAMPLE)];
     github.marketplace(MARKETPLACE, &pins);
     for (plugin, pin) in pins {
         github.publish(
@@ -135,7 +131,7 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         "example isn't loaded at its pin: {loaded:#?}"
     );
     // TJ loads exactly what the project selects, and adds no plugin of its own.
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL)] {
+    for (plugin, pin) in [("acme", DESIGN), ("lambda", PERSONAL)] {
         assert!(!held(plugin, pin), "{plugin} is loaded: {loaded:#?}");
     }
     assert!(
@@ -151,8 +147,8 @@ fn claude_starts_on_the_selected_plugins_at_their_pins_with_their_conventions_on
         )
     });
     for (plugin, pin, expected) in [
-        ("design", DESIGN, 0),
-        ("personal", PERSONAL, 0),
+        ("acme", DESIGN, 0),
+        ("lambda", PERSONAL, 0),
         ("example", EXAMPLE, 1),
     ] {
         assert_eq!(

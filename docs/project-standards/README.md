@@ -90,10 +90,10 @@ metadata:
 - **What the field takes.** `true` or `false`, written plain or as a string; leaving it out means false.
 - **What stops the start, naming the file:**
   - Any other value, an empty one, or `always-on` at the frontmatter's top level instead of under `metadata`. One nested under another key, such as a misspelled `meta:`, isn't read and marks nothing.
-  - Frontmatter that mentions `always-on` but isn't YAML.
+  - Frontmatter that isn't YAML and has a line opening with the key `always-on:`.
   - An always-on skill that isn't UTF-8, or whose folder name holds a space, a quote, `<`, `>` or `:`.
   - Two always-on skills of one plugin in folders of one name.
-- **What doesn't stop it.** A skill that doesn't mention `always-on` marks nothing, whatever its frontmatter or encoding, and the clients read it as usual. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
+- **What doesn't stop it.** A skill that isn't marked always-on is read only for its size: its file needn't be UTF-8, and its frontmatter needn't be YAML unless a line opens with `always-on:`. The clients read it as usual, and a description that merely says "always-on" marks nothing. Nor does a folder, link or `SKILL.md` that can't be read, which no client lists either.
 
 Claude takes TJ's instructions in a file of the launch's, through `--append-system-prompt-file`. A subagent gets the always-on texts alone, without TJ's handoff hint, through `--append-subagent-system-prompt-file`, which `claude --help` doesn't list.
 

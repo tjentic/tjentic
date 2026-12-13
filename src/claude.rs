@@ -97,7 +97,7 @@ pub enum StartError {
     },
     /// A personal plugin's skills can't be used: its install couldn't be read, or its skills
     /// are refused.
-    #[error("cannot use the skills of {plugin}: {source}")]
+    #[error("cannot use the skills of {plugin}")]
     Skills {
         /// The plugin.
         plugin: Identity,

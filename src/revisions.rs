@@ -78,7 +78,7 @@ pub enum SkillsError {
     /// The tree, or a skill in it, can't be read.
     #[error(transparent)]
     Read(ReadError),
-    /// A skill's frontmatter mentions `always-on` and is not YAML a mapping can be read from.
+    /// A skill's frontmatter has an `always-on` key and is not YAML a mapping can be read from.
     #[error("cannot read the frontmatter of {}", .path.display())]
     Frontmatter {
         /// The skill's file.
@@ -230,20 +230,33 @@ impl Skill {
 
     /// Its frontmatter, read as YAML; `None` when it has none. Frontmatter that isn't YAML, as a
     /// description with an unquoted `: ` makes, which the clients read anyway, is `None` too,
-    /// unless it mentions `always-on`: then it is refused, naming `file`, since it may mean a
-    /// mark TJ can't read.
+    /// unless a line of it opens with an `always-on` key: then it is refused, naming `file`,
+    /// since it may mean a mark TJ can't read. The word in a description marks nothing.
     fn frontmatter(&self, file: &Path) -> Result<Option<Frontmatter>, SkillsError> {
         let Some(yaml) = self.parts().0 else {
             return Ok(None);
         };
         match serde_saphyr::from_str(yaml) {
             Ok(frontmatter) => Ok(Some(frontmatter)),
-            Err(_) if !yaml.contains(ALWAYS_ON) => Ok(None),
+            Err(_) if !Self::has_always_on_key(yaml) => Ok(None),
             Err(source) => Err(SkillsError::Frontmatter {
                 path: file.to_owned(),
                 source: Box::new(source),
             }),
         }
+    }
+
+    /// Whether a line of `yaml` opens, after any indentation, with the key `always-on`, bare or
+    /// in quotes, and a colon.
+    fn has_always_on_key(yaml: &str) -> bool {
+        yaml.lines().any(|line| {
+            let key = line.trim_start_matches([' ', '\t']);
+            let key = key.strip_prefix(['"', '\'']).unwrap_or(key);
+            key.strip_prefix(ALWAYS_ON).is_some_and(|rest| {
+                rest.trim_start_matches(['"', '\'', ' ', '\t'])
+                    .starts_with(':')
+            })
+        })
     }
 
     /// At most how many characters Claude's skill list spends on this skill of `plugin`, in the
@@ -842,17 +855,40 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_frontmatter_that_mentions_always_on_or_an_always_on_that_isn_t_a_yes_or_no_is_refused()
-     {
-        let (_folder, install) = installed(&[(
-            "pace/SKILL.md",
-            b"---\nname: [pace\nmetadata:\n  always-on: true\n---\nP",
-        )]);
-        assert!(matches!(
-            install.skills(),
-            Err(SkillsError::Frontmatter { path, .. }) if path.ends_with("pace/SKILL.md")
-        ));
+    fn unreadable_frontmatter_is_refused_only_with_an_always_on_key_line() {
+        for (frontmatter, refused) in [
+            ("name: [pace\nmetadata:\n  always-on: true", true),
+            ("name: [pace\nalways-on: true", true),
+            ("name: [pace\n\t\"always-on\" : true", true),
+            ("name: [pace\n  'always-on': true", true),
+            (
+                "name: [pace\ndescription: Use when: marking a skill always-on",
+                false,
+            ),
+            (
+                "name: [pace\ndescription: marks nothing, though it says always-on: here",
+                false,
+            ),
+            ("name: [pace\n# always-on: true", false),
+            ("name: [pace\nmetadata:\n  not-always-on: true", false),
+        ] {
+            let file = format!("---\n{frontmatter}\n---\nP");
+            let (_folder, install) = installed(&[("pace/SKILL.md", file.as_bytes())]);
+            let read = install.skills();
+            if refused {
+                assert!(
+                    matches!(&read, Err(SkillsError::Frontmatter { path, .. }) if path.ends_with("pace/SKILL.md")),
+                    "{frontmatter:?}: {read:?}"
+                );
+            } else {
+                let skills = read.unwrap_or_else(|error| panic!("{frontmatter:?}: {error:?}"));
+                assert!(skills.always_on.is_empty(), "{frontmatter:?}");
+            }
+        }
+    }
 
+    #[test]
+    fn an_always_on_that_isn_t_a_yes_or_no_is_refused() {
         for frontmatter in [
             "metadata:\n  always-on: yes please",
             "metadata:\n  always-on: 1",

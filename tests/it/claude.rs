@@ -928,6 +928,32 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
 }
 
 #[test]
+fn a_refused_personal_plugin_stops_the_start_naming_its_cause_once() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "user",
+        "installPath": rig.path("installs/notes"),
+    })]);
+    fs::write(
+        rig.path("installs/notes/skills/conventions/pace/SKILL.md"),
+        "---\nname: pace\nmetadata:\n  always-on: 1\n---\nP",
+    )
+    .unwrap();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_ne!(output.status.code(), Some(EXIT));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("cannot use the skills of notes@journal"),
+        "{errors}"
+    );
+    assert_eq!(errors.matches("always-on takes").count(), 1, "{errors}");
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
 fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

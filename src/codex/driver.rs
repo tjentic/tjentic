@@ -105,7 +105,7 @@ pub enum StartError {
     },
     /// A personal plugin's skills can't be used: they couldn't be read where Codex loads them, or
     /// they are refused.
-    #[error("cannot use the skills of {plugin}: {source}")]
+    #[error("cannot use the skills of {plugin}")]
     Skills {
         /// The plugin.
         plugin: Identity,

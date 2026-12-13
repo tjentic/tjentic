@@ -18,6 +18,10 @@
 //! cargo test --locked --test it -- --ignored --nocapture rulesets::
 //! ```
 //!
+//! It covers the `tjentic` organization only. The standards publishers and the marketplace moved
+//! to `tommystandards`, which TJentic doesn't own, so their rulesets are that organization's to
+//! check.
+//!
 //! It checks the definition of the branch `RULESETS_BRANCH` names, or of the default branch when
 //! that is unset. The other cases check the rules on fixed answers.
 

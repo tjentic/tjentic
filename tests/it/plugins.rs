@@ -468,12 +468,12 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
     assert_eq!(again, first);
     assert_eq!(
         rig.github
-            .requests("/repos/tjentic/marketplace/commits/HEAD"),
+            .requests("/repos/tommystandards/marketplace/commits/HEAD"),
         [200, 304, 200]
     );
     assert_eq!(
         rig.github
-            .requests("/repos/tjentic/marketplace/contents/")
+            .requests("/repos/tommystandards/marketplace/contents/")
             .len(),
         2,
         "only a new commit's manifest is fetched"

@@ -23,14 +23,19 @@ use crate::domain::session::ports::{ProcessTableError, Processes};
 struct StartTime(u64);
 
 impl StartTime {
-    /// The time, or `None` when it is zero or out of range.
-    fn time(self) -> Option<DateTime<Utc>> {
+    fn time(self) -> Result<DateTime<Utc>, ProcessTableError> {
+        let unknown = || {
+            ProcessTableError(Box::new(std::io::Error::other(
+                "unknown process start time",
+            )))
+        };
         if self.0 == 0 {
-            return None;
+            return Err(unknown());
         }
         i64::try_from(self.0)
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .ok_or_else(unknown)
     }
 }
 
@@ -45,8 +50,8 @@ impl sysinfo::Process {
         )
     }
 
-    /// When it started, or `None` when the table couldn't inspect it.
-    fn started_at(&self) -> Option<DateTime<Utc>> {
+    /// When it started.
+    fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         StartTime(self.start_time()).time()
     }
 
@@ -67,20 +72,35 @@ impl Processes for Table {
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
         let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
         let pid = Pid::from_u32(pid);
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        // A listed process whose start time can't be read has gone or isn't TJ's. On Windows
-        // sysinfo opens a process only after listing it, so one that ends in between, as a
-        // killed job's do, reads as zero (#518). TJ asks only about processes it recorded with a
-        // start time, and this account can always open its own, so a live one that can't be
-        // read is another account's or the system's.
-        Ok(system
-            .process(pid)
-            .filter(|process| !process.has_exited())
-            .and_then(ProcessExt::started_at))
+        let mut read = || {
+            // A process no longer listed is removed from `system`, so a second read sees it go.
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            system
+                .process(pid)
+                .filter(|process| !process.has_exited())
+                .map(|process| StartTime(process.start_time()))
+        };
+        let first = read();
+        started_at_from(first, read)
+    }
+}
+
+/// When a process started, from `first`, its start time in a read of the table, or `None` when
+/// it isn't running. On Windows sysinfo lists processes and only then opens each for its start
+/// time, which reads zero when it can't: for one that ends in between, as a killed job's do
+/// (#518), and for a live one this account can't open. So after a zero, `again` reads the table
+/// once more: a process no longer listed has gone, and one still listed is unknown.
+fn started_at_from(
+    first: Option<StartTime>,
+    again: impl FnOnce() -> Option<StartTime>,
+) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+    match first {
+        Some(StartTime(0)) => again().map(StartTime::time).transpose(),
+        start => start.map(StartTime::time).transpose(),
     }
 }
 
@@ -89,7 +109,7 @@ impl Table {
     pub fn booted_at(&self) -> Option<DateTime<Utc>> {
         System::boot_time()
             .ok()
-            .and_then(|seconds| StartTime(seconds).time())
+            .and_then(|seconds| StartTime(seconds).time().ok())
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
@@ -206,15 +226,38 @@ mod tests {
     }
 
     #[test]
-    fn an_uninspectable_process_is_not_running() {
-        assert_eq!(StartTime(0).time(), None);
-        assert!(StartTime(1_800_000_000).time().is_some());
+    fn an_uninspectable_process_is_unknown_not_stopped() {
+        assert!(StartTime(0).time().is_err());
+        assert!(StartTime(1_800_000_000).time().is_ok());
     }
 
-    /// sysinfo never opens the idle process, PID 0, so it can't read its start time (#518).
+    #[test]
+    fn a_process_listed_without_a_start_time_has_gone_only_once_it_is_no_longer_listed() {
+        let started = StartTime(1_800_000_000);
+        let at = started.time().unwrap();
+        let unread = StartTime(0);
+        for (first, again, expected) in [
+            (None, Some(unread), Some(None)),
+            (Some(started), Some(unread), Some(Some(at))),
+            // It ended between being listed and being opened, as a killed job's processes do (#518).
+            (Some(unread), None, Some(None)),
+            (Some(unread), Some(started), Some(Some(at))),
+            // Still listed and still unread: unknown, never stopped.
+            (Some(unread), Some(unread), None),
+        ] {
+            assert_eq!(
+                started_at_from(first, || again).ok(),
+                expected,
+                "{first:?} then {again:?}"
+            );
+        }
+    }
+
+    /// sysinfo never opens the idle process, PID 0, which always runs, so the table lists it
+    /// without a start time every time it reads it.
     #[cfg(windows)]
     #[test]
-    fn the_idle_process_which_the_table_cannot_inspect_is_not_running() {
-        assert_eq!(Table.started_at(0).unwrap(), None);
+    fn a_running_process_the_table_cannot_open_is_unknown() {
+        assert!(Table.started_at(0).is_err());
     }
 }

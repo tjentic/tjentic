@@ -1,6 +1,6 @@
 [marketplaces.tjentic]
 source_type = "git"
-source = "https://github.com/tjentic/marketplace.git"
+source = "https://github.com/tommystandards/marketplace.git"
 
 # Codex doesn't install a plugin's dependencies, so rust is listed beside diesel.
 [plugins."agent@tjentic"]

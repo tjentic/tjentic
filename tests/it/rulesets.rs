@@ -1,4 +1,5 @@
-//! Rulesets hold: every public tjentic repository's default branch keeps the rules each pull
+//! Rulesets hold: every public tjentic repository's default branch, and that of each marketplace
+//! this repository's `.claude/settings.json` declares, keeps the rules each pull
 //! request passes through. Its rulesets require a pull request, forbid force pushes and
 //! deletion, and require the `review` status and checks that ran on the branch's latest merged
 //! pull request, so a required check that never runs can't lock the repository. `review` is left
@@ -212,14 +213,15 @@ fn gh(arguments: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).expect("gh api prints JSON")
 }
 
-/// The checks that ran on the head of the latest pull request merged into `branch`.
+/// The checks that ran on the head of the latest pull request merged into `branch` of
+/// `repository`, an `owner/name`.
 fn checks_that_ran(repository: &str, branch: &str) -> Option<BTreeSet<String>> {
     let pulls = listing(&format!(
-        "repos/{ORGANIZATION}/{repository}/pulls?state=closed&base={branch}&sort=updated&direction=desc&per_page=100"
+        "repos/{repository}/pulls?state=closed&base={branch}&sort=updated&direction=desc&per_page=100"
     ));
     let merged = pulls.iter().find(|pull| !pull["merged_at"].is_null())?;
     let commit = format!(
-        "repos/{ORGANIZATION}/{repository}/commits/{}",
+        "repos/{repository}/commits/{}",
         merged["head"]["sha"].as_str()?
     );
     let runs = pages(&format!("{commit}/check-runs?per_page=100"))
@@ -247,15 +249,14 @@ fn rulesets(repository: &str, rules: &[Value]) -> Vec<Value> {
         .filter_map(|rule| rule["ruleset_id"].as_u64())
         .collect();
     ids.into_iter()
-        .map(|id| api(&format!("repos/{ORGANIZATION}/{repository}/rulesets/{id}")))
+        .map(|id| api(&format!("repos/{repository}/rulesets/{id}")))
         .collect()
 }
 
 /// What GitHub says about `repository`'s branch `name`, and the rulesets it applies there.
+/// `repository` is an `owner/name`.
 fn read_branch(repository: &str, name: &str) -> (Branch, Vec<Value>) {
-    let rules = listing(&format!(
-        "repos/{ORGANIZATION}/{repository}/rules/branches/{name}"
-    ));
+    let rules = listing(&format!("repos/{repository}/rules/branches/{name}"));
     let applied = rulesets(repository, &rules);
     let bypass = applied
         .iter()
@@ -264,6 +265,20 @@ fn read_branch(repository: &str, name: &str) -> (Branch, Vec<Value>) {
         .map(|actors| actors.concat());
     let ran = checks_that_ran(repository, name);
     (Branch { rules, bypass, ran }, applied)
+}
+
+/// The GitHub repository of each marketplace this repository's `.claude/settings.json`
+/// declares, as `owner/name`: sessions here load the plugins its pins name.
+fn declared_marketplaces() -> Vec<String> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/settings.json");
+    let settings: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    settings["extraKnownMarketplaces"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter(|declared| declared["source"]["source"] == "github")
+        .filter_map(|declared| declared["source"]["repo"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// The definition of `branch`'s ruleset under `.github/rulesets/`, if this repository has one.
@@ -289,21 +304,27 @@ fn every_public_tjentic_repository_keeps_its_rules() {
         "orgs/{ORGANIZATION}/repos?type=public&per_page=100"
     ));
     let mut failed = Vec::new();
-    for repository in repositories.iter().filter(|repo| repo["archived"] != true) {
-        let name = repository["name"].as_str().unwrap();
-        let default = repository["default_branch"].as_str().unwrap();
-        let (branch, _) = read_branch(name, default);
+    let checked = repositories
+        .iter()
+        .filter(|repo| repo["archived"] != true)
+        .map(|repo| repo["full_name"].as_str().unwrap().to_owned())
+        .chain(declared_marketplaces());
+    for name in checked {
+        let default = api(&format!("repos/{name}"))["default_branch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let default = default.as_str();
+        let (branch, _) = read_branch(&name, default);
         if branch.bypass.is_none() {
-            println!(
-                "::notice::{ORGANIZATION}/{name}: skipped the bypass actors, which this token cannot read"
-            );
+            println!("::notice::{name}: skipped the bypass actors, which this token cannot read");
         }
         let problems = branch.problems();
         for problem in &problems {
-            println!("::error::{ORGANIZATION}/{name}: {default} {problem}");
+            println!("::error::{name}: {default} {problem}");
         }
         println!(
-            "{ORGANIZATION}/{name}: {}",
+            "{name}: {}",
             if problems.is_empty() {
                 "holds"
             } else {
@@ -311,7 +332,7 @@ fn every_public_tjentic_repository_keeps_its_rules() {
             }
         );
         if !problems.is_empty() {
-            failed.push(name.to_owned());
+            failed.push(name);
         }
     }
 
@@ -322,7 +343,7 @@ fn every_public_tjentic_repository_keeps_its_rules() {
             .to_owned()
     });
     if let Some((path, definition)) = definition(&target) {
-        let (_, applied) = read_branch(REPOSITORY, &target);
+        let (_, applied) = read_branch(&format!("{ORGANIZATION}/{REPOSITORY}"), &target);
         let name = definition["name"].as_str().unwrap_or_default();
         let problems = match applied.iter().find(|ruleset| ruleset["name"] == name) {
             Some(ruleset) => differences(&definition, ruleset),

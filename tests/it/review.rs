@@ -313,7 +313,17 @@ impl Forge {
         fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
     }
 
+    /// `tj review` with `args`, on lane L4 for an ordinary review unless they state a lane.
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.unstated(args);
+        if !args.contains(&"--lane") {
+            command.args(["--lane", "L4", "--reason", "Ordinary review"]);
+        }
+        command
+    }
+
+    /// `tj review` with `args` alone.
+    fn unstated(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
@@ -750,7 +760,7 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
     assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
+        comment.contains("Procedures: code (2 paths): TJ's default."),
         "{comment}"
     );
     // TJ applies no plugin of its own.
@@ -811,7 +821,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     assert!(brief.contains("<procedure name=\"example:review\">\nReview well.\n</procedure>"));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): example:review."),
+        comment.contains("Procedures: code (2 paths): example:review."),
         "{comment}"
     );
     assert!(
@@ -1046,51 +1056,106 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
 }
 
 #[test]
-fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them() {
+fn a_design_is_reviewed_on_the_lane_the_caller_states_not_l1() {
     let mut forge = Forge::new();
-    forge.configure("[review]\ndesign-paths = [\"designs/**\"]\ncritical-paths = [\"app.txt\"]\n");
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/design-review/SKILL.md", "Check the design.")],
+    );
+    forge.configure(
+        "[review]\ndesign = \"example:design-review\"\ndesign-paths = [\"designs/**\"]\n",
+    );
+    // A one-line change to a design, which paths once sent to L1.
+    forge.publish(&[("designs/lanes.md", "# Design\n\nOne more line.\n")]);
 
-    // The pull request changes app.txt, which the base's settings make critical.
-    let critical = forge.review(&[]);
+    let output = forge.review(&[
+        "--lane",
+        "L4",
+        "--reason",
+        "Checks a change-log line against a settled design",
+    ]);
 
-    assert_eq!(code(&critical), 0, "{}", stderr(&critical));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
     let args = strings(&forge.calls()[1], "args");
-    assert_eq!(after(&args, "--model"), "opus");
-    assert_eq!(after(&args, "--effort"), "xhigh");
+    assert_eq!(after(&args, "--model"), "sonnet");
+    assert_eq!(after(&args, "--effort"), "high");
     let comment = forge.comments().pop().unwrap();
     assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
-    );
-    assert!(
         comment.contains(
-            "Procedures: critical code (1 path, lane L2): TJ's default; code (1 path, lane L4): \
-             TJ's default."
+            "Reviewer: claude, `sonnet` at `high` (lane L4: ` Checks a change-log line against \
+             a settled design `)."
         ),
         "{comment}"
     );
-
-    forge.publish(&[("designs/lanes.md", "# Design\n")]);
-    let design = forge.review(&[]);
-
-    assert_eq!(code(&design), 0, "{}", stderr(&design));
-    let comment = forge.comments().pop().unwrap();
     assert!(
-        comment.contains("Reviewer: claude, `fable` at `xhigh` (lane L1, for its design)."),
+        comment.contains("Procedures: design (1 path): example:design-review;"),
         "{comment}"
     );
 
-    // Without `design-paths`, no folder holds designs, `designs/` included.
-    forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
-    let undesigned = forge.review(&[]);
+    // A lane the caller states higher is the one the review runs on, whatever the paths.
+    let output = forge.review(&["--lane", "L2", "--reason", "High-stakes review"]);
 
-    assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
-    let comment = forge.comments().pop().unwrap();
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let args = strings(&forge.calls()[3], "args");
+    assert_eq!(after(&args, "--model"), "opus");
+    assert_eq!(after(&args, "--effort"), "xhigh");
+}
+
+#[test]
+fn a_review_without_a_lane_and_reason_is_refused_before_any_status() {
+    let forge = Forge::new();
+
+    for args in [
+        &["7", "--host", "claude"][..],
+        &["7", "--host", "claude", "--lane", "L4"],
+        &["7", "--host", "claude", "--reason", "Ordinary review"],
+        &[
+            "7",
+            "--host",
+            "claude",
+            "--lane",
+            "L7",
+            "--reason",
+            "Ordinary review",
+        ],
+        &["7", "--host", "claude", "--lane", "L4", "--reason", " "],
+    ] {
+        let output = forge.unstated(args).output().unwrap();
+
+        assert_eq!(code(&output), 2, "{args:?}: {}", stderr(&output));
+        assert_eq!(forge.statuses(), Vec::<Value>::new(), "{args:?}");
+        assert_eq!(forge.calls(), Vec::<Value>::new(), "{args:?}");
+    }
+    let output = forge.unstated(&["7", "--host", "claude"]).output().unwrap();
     assert!(
-        comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L2, for its critical code)."),
-        "{comment}"
+        stderr(&output).starts_with(
+            "tj: a review needs --lane and --reason: the lane is the \
+             capability the work needs, L1 for critical design"
+        ),
+        "{}",
+        stderr(&output)
     );
-    assert!(comment.contains("documents (1 path, lane L4)"), "{comment}");
+}
+
+#[test]
+fn paths_that_only_chose_the_lane_are_refused_before_any_status_naming_lane() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncode = \"example:review\"\ncritical-paths = [\"src/**\"]\n");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            ".tjentic/config.toml:3: review.critical-paths without review.critical chose only \
+             the review's lane, which was replaced by tj review --lane"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]

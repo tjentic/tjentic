@@ -132,9 +132,9 @@ mod tests {
     use super::*;
     use crate::domain::review::ports::{CheckoutError, FileError, PassError};
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
-        lane::Lane,
+        lane::{Decision, Lane, Setting},
         review::{Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity},
         standards::Skills,
     };
@@ -180,9 +180,14 @@ mod tests {
                 findings,
                 reviewer: Reviewer::new(
                     Client::Claude,
-                    Lane::L4,
-                    "sonnet".to_owned(),
-                    Effort::new("high".to_owned()).unwrap(),
+                    Decision {
+                        lane: Lane::L4,
+                        setting: Setting::new(
+                            Family::Sonnet,
+                            Effort::new("high".to_owned()).unwrap(),
+                        ),
+                        reason: "Ordinary review".to_owned(),
+                    },
                 ),
             }
         }

@@ -40,22 +40,15 @@ impl<'a> Comment<'a> {
                  to this head.",
                 report.candidate().range()
             ),
-            match report.standards().lead() {
-                Some(lead) => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
-                    reviewer.client(),
-                    reviewer.model(),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-                None => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}).",
-                    reviewer.client(),
-                    reviewer.model(),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-            },
+            // The reason is the caller's text, so it is shown inert too.
+            format!(
+                "Reviewer: {}, `{}` at `{}` (lane {}: {}).",
+                reviewer.client(),
+                reviewer.model(),
+                reviewer.effort().as_str(),
+                reviewer.lane(),
+                self.inline(reviewer.reason())
+            ),
         ]
     }
 
@@ -110,10 +103,9 @@ impl<'a> Comment<'a> {
                     .procedure()
                     .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
                 format!(
-                    "{} ({}, lane {}): {procedure}",
+                    "{} ({}): {procedure}",
                     part.subject(),
-                    Counted(part.paths().len(), "path"),
-                    part.subject().lane()
+                    Counted(part.paths().len(), "path")
                 )
             })
             .collect();
@@ -382,9 +374,9 @@ impl Body {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
-        lane::Lane,
+        lane::{Decision, Lane, Setting},
         plugin::{Name, Pin, Revision},
         review::{
             Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
@@ -420,11 +412,17 @@ mod tests {
             let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
             Self {
                 candidate: Candidate::new(oid('a'), oid('b')),
+                // The reason mentions a team, which the comment must show inert.
                 reviewer: Reviewer::new(
                     Client::Claude,
-                    Lane::L4,
-                    "sonnet".to_owned(),
-                    Effort::new("high".to_owned()).unwrap(),
+                    Decision {
+                        lane: Lane::L4,
+                        setting: Setting::new(
+                            Family::Sonnet,
+                            Effort::new("high".to_owned()).unwrap(),
+                        ),
+                        reason: "Ordinary review for @team".to_owned(),
+                    },
                 ),
                 standards: Standards::new(
                     vec![Revision::new(
@@ -500,9 +498,8 @@ mod tests {
         for expected in [
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
-            "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
-            "Procedures: code (2 paths, lane L4): example:review; documents (1 path, lane L4): \
-             TJ's default.",
+            "Reviewer: claude, `sonnet` at `high` (lane L4: ` Ordinary review for @team `).",
+            "Procedures: code (2 paths): example:review; documents (1 path): TJ's default.",
             "Conventions: `example` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
@@ -676,7 +673,7 @@ mod tests {
         );
         assert!(text.contains("The `review` status is `error`"));
         assert!(
-            text.contains("\nProcedures: code (2 paths, lane L4): example:review;"),
+            text.contains("\nProcedures: code (2 paths): example:review;"),
             "{text}"
         );
         assert!(

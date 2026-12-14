@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::domain::{
     client::Client,
-    lane::{Lane, Setting},
+    lane::Lane,
     session::{self, Handle},
 };
 
@@ -149,17 +149,6 @@ impl State {
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("{0:?} is not a transfer state")]
 pub struct StateError(String);
-
-/// The lane an offer was made on, and what it gives the recipient's client.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decision {
-    /// The lane.
-    pub lane: Lane,
-    /// Its model family and effort on the recipient's client.
-    pub setting: Setting,
-    /// Why the work has that lane.
-    pub reason: String,
-}
 
 /// One offer of an item to a recipient.
 #[derive(Debug, Clone)]

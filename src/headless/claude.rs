@@ -7,7 +7,7 @@ use self::brief::Brief;
 use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
     client::{Client, Effort},
-    lane::Lane,
+    lane::{Decision, Lane},
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
         ports::{PassError, Passes, Said},
@@ -86,23 +86,22 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Claude running `model`, as Claude names it, at `effort`, the setting of `lane`.
+    /// Claude on `decision`'s lane, running the model family and effort its setting gives.
     ///
     /// # Errors
     ///
-    /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
-    pub fn new(
-        pass: Pass,
-        model: String,
-        effort: Effort,
-        lane: Lane,
-    ) -> Result<Self, UnsupportedEffort> {
+    /// [`UnsupportedEffort`] when `/code-review` doesn't take the effort.
+    pub fn new(pass: Pass, decision: Decision) -> Result<Self, UnsupportedEffort> {
+        let effort = decision.setting.effort();
         if !EFFORTS.contains(&effort.as_str()) {
-            return Err(UnsupportedEffort { lane, effort });
+            return Err(UnsupportedEffort {
+                lane: decision.lane,
+                effort: effort.clone(),
+            });
         }
         Ok(Self {
             pass,
-            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
+            reviewer: Reviewer::new(Client::Claude, decision),
         })
     }
 
@@ -113,7 +112,7 @@ impl Claude {
         command
             .arg("-p")
             .args(prompt)
-            .args(["--model", self.reviewer.model()])
+            .args(["--model", &self.reviewer.model().to_string()])
             .args(["--effort", self.reviewer.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);

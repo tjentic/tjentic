@@ -5,7 +5,7 @@
 pub mod ports;
 /// The review itself, from `pending` to its result.
 pub mod service;
-/// What each changed path is, which decides the review's lane.
+/// What each changed path is, which decides the procedure its part follows.
 pub mod subject;
 
 use std::fmt;
@@ -19,9 +19,9 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort},
+    client::{Client, Effort, Family},
     forge::Oid,
-    lane::Lane,
+    lane::{Decision, Lane},
     plugin::{self, Identity, NameError, Revision},
     standards,
 };
@@ -729,7 +729,7 @@ impl Change {
 }
 
 /// The review procedures a repository names, one for each subject. One it doesn't name is TJ's
-/// default, except critical code's, which is code's.
+/// default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Procedures {
     code: Option<Skill>,
@@ -754,13 +754,13 @@ impl Procedures {
         }
     }
 
-    /// The procedure `subject` gets: its own, or for critical code the code's, because
-    /// critical code is code. None is TJ's default, never another subject's, so a design is
-    /// never reviewed as code.
+    /// The procedure `subject` gets: its own. None is TJ's default, never another subject's,
+    /// so a design is never reviewed as code. Critical code always has its own, since the
+    /// settings refuse critical paths without it.
     pub fn of(&self, subject: Subject) -> Option<&Skill> {
         match subject {
             Subject::Design => self.design.as_ref(),
-            Subject::CriticalCode => self.critical.as_ref().or(self.code.as_ref()),
+            Subject::CriticalCode => self.critical.as_ref(),
             Subject::Code => self.code.as_ref(),
             Subject::Documents => self.documents.as_ref(),
         }
@@ -891,34 +891,20 @@ impl Standards {
     pub(crate) fn parts(&self) -> &[Part] {
         &self.parts
     }
-
-    /// The subject whose lane the review gets: the most capable of the parts'.
-    pub(crate) fn lead(&self) -> Option<Subject> {
-        self.parts
-            .iter()
-            .map(Part::subject)
-            .min_by_key(|subject| subject.lane())
-    }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives.
+/// Who reviews: the client, and the lane the caller stated with its reason, which gives the
+/// model and effort.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
     client: Client,
-    lane: Lane,
-    model: String,
-    effort: Effort,
+    decision: Decision,
 }
 
 impl Reviewer {
-    /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: String, effort: Effort) -> Self {
-        Self {
-            client,
-            lane,
-            model,
-            effort,
-        }
+    /// `client` on `decision`'s lane, running the model and effort it gives `client`.
+    pub fn new(client: Client, decision: Decision) -> Self {
+        Self { client, decision }
     }
 
     pub(crate) fn client(&self) -> Client {
@@ -926,15 +912,21 @@ impl Reviewer {
     }
 
     pub(crate) fn lane(&self) -> Lane {
-        self.lane
+        self.decision.lane
     }
 
-    pub(crate) fn model(&self) -> &str {
-        &self.model
+    /// Why the review has its lane, as the caller said.
+    pub(crate) fn reason(&self) -> &str {
+        &self.decision.reason
+    }
+
+    /// The model family, whose name the client takes as the model.
+    pub(crate) fn model(&self) -> Family {
+        self.decision.setting.family()
     }
 
     pub(crate) fn effort(&self) -> &Effort {
-        &self.effort
+        self.decision.setting.effort()
     }
 }
 
@@ -1069,6 +1061,7 @@ impl fmt::Display for Counted<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::lane::Setting;
 
     const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1318,15 +1311,19 @@ mod tests {
         }
     }
 
+    /// An ordinary review's lane, L4, on Claude Sonnet at `high`.
+    fn ordinary() -> Decision {
+        Decision {
+            lane: Lane::L4,
+            setting: Setting::new(Family::Sonnet, Effort::new("high".to_owned()).unwrap()),
+            reason: "Ordinary review".to_owned(),
+        }
+    }
+
     #[test]
     fn the_verdict_counts_blocking_findings_by_kind() {
         let candidate = candidate();
-        let reviewer = Reviewer::new(
-            Client::Claude,
-            Lane::L4,
-            "sonnet".to_owned(),
-            Effort::new("high".to_owned()).unwrap(),
-        );
+        let reviewer = Reviewer::new(Client::Claude, ordinary());
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let line = |findings: &Findings| {
             Report::new(
@@ -1409,14 +1406,11 @@ mod tests {
     }
 
     #[test]
-    fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
+    fn a_subject_without_its_own_procedure_gets_tj_s_never_another_subject_s() {
         let skill = |text| Some(Skill::parse(text).unwrap());
         let code = Procedures::new(skill("example:review"), None, None, None);
         assert_eq!(code.of(Subject::Code), skill("example:review").as_ref());
-        assert_eq!(
-            code.of(Subject::CriticalCode),
-            skill("example:review").as_ref()
-        );
+        assert_eq!(code.of(Subject::CriticalCode), None);
         assert_eq!(code.of(Subject::Documents), None);
         assert_eq!(code.of(Subject::Design), None);
         let each = Procedures::new(
@@ -1440,19 +1434,14 @@ mod tests {
     }
 
     #[test]
-    fn standards_lead_with_their_most_capable_subject() {
+    fn standards_keep_their_parts_in_the_order_of_their_subjects() {
         let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
         let standards = Standards::new(
             Vec::new(),
             standards::Skills::new([]),
             vec![part(Subject::Documents), part(Subject::CriticalCode)],
         );
-        assert_eq!(standards.lead(), Some(Subject::CriticalCode));
         let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
         assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
-        assert_eq!(
-            Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
-            None
-        );
     }
 }

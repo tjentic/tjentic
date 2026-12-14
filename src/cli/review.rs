@@ -23,6 +23,7 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
+        lane::Decision,
         plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
@@ -61,6 +62,12 @@ pub(super) struct Review {
     /// either client's session, until Codex can be confined to the checkout.
     #[arg(long, value_parser = Client::parse)]
     host: Option<Client>,
+    /// The review's lane, from L1, the most capable, to L6; TJ sets the model and effort.
+    #[arg(long, long_help = super::lanes::help("The review's"))]
+    lane: Option<String>,
+    /// Why the review has that lane: the judgement the change needs.
+    #[arg(long)]
+    reason: Option<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -103,6 +110,9 @@ impl Review {
             ),
             (Some(Client::Claude), _) | (None, Some(_)) => {}
         }
+        // Stated like any delegated work's, so TJ, not the caller, picks the model.
+        let (lane, reason) =
+            super::lanes::stated("a review", self.lane.as_deref(), self.reason.as_deref())?;
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -155,9 +165,6 @@ impl Review {
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
-        let lead = subjects
-            .lead()
-            .context("the pull request's change has no paths to review")?;
         let selection = Checkout::new(clone.clone())
             .proposed(
                 checkout.repository(),
@@ -187,10 +194,12 @@ impl Review {
             ),
         };
         let standards = plugins.standards(&subjects, &settings.procedures)?;
-        // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
-        let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
+        let decision = Decision {
+            lane,
+            setting: ladder.setting(lane, Client::Claude).clone(),
+            reason: reason.to_owned(),
+        };
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -207,12 +216,7 @@ impl Review {
             Duration::from_secs(self.pass_seconds),
             interrupted,
         );
-        let passes = Claude::new(
-            pass,
-            setting.family().to_string(),
-            setting.effort().clone(),
-            lane,
-        )?;
+        let passes = Claude::new(pass, decision)?;
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         );

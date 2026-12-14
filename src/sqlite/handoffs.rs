@@ -19,8 +19,8 @@ use super::{
 };
 use crate::domain::{
     client::{Client, Effort, Family},
-    item::handoff::{AnswerError, Decision, Item, State, TabTitle, Transfer},
-    lane::{Lane, Setting},
+    item::handoff::{AnswerError, Item, State, TabTitle, Transfer},
+    lane::{Decision, Lane, Setting},
     session::Handle,
 };
 

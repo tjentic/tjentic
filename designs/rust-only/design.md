@@ -15,7 +15,7 @@
 - **One branch, fourteen stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built, with [two exceptions](#10-change-log), for #435 and #456, which the switch carries over (§2.3).
 - **Rust has its own database and folders.** It never opens Python's. Your Python data stays where it is, untouched, for a rollback.
 - **Every command starts the same way.** `main` works out once which client and conversation is calling. The command then runs that client's side through core's `Driver` port. Every session loads exactly the pinned plugins, from TJ's own copies, or refuses to start and names the plugin.
-- **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it.
+- **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it. *Reversed on 14 Dec 2026 (Tommy): the caller of `tj review` states the lane and its reason, as for any delegated work. See the change log.*
 - **The installers and self-update use `cargo`.**
 
 ---
@@ -365,7 +365,7 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 ### 2.9 Review lanes
 
 - **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` and the fixed rules that give TJ's own work its lane. Python's `lanes.py` goes.
-- **`domain::review::Subject` is what a pull request changes.** `Subject::lane()` is fixed, and a pull request takes the most capable lane of its subjects, L1 before L2 before L4:
+- **`domain::review::Subject` is what a pull request changes.** `Subject::lane()` is fixed, and a pull request takes the most capable lane of its subjects, L1 before L2 before L4: *Reversed on 14 Dec 2026 (Tommy): the caller of `tj review` states the lane and its reason, as for any delegated work. See the change log.*
 
   | Subject | Lane | From `agent:lanes` |
   | --- | --- | --- |
@@ -551,7 +551,7 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | R6 | `cargo install`, through the installers | Decided | **Release binaries from CI:** faster updates, but they need publishing and signing ([question 3](#9-open-questions)) |
 | R7 | The crate becomes `tj` at the repository root in stage 1, before any parallel stage | Decided | **Moving it at the switch:** rejected, because every stage would build on paths that change at the end |
 | R8 | `ureq` stays | Decided | **`reqwest` now:** nothing here needs asynchronous HTTP. It waits for step 4a. |
-| R9 | A review's lane comes from its subject, by fixed rules | Decided by Tommy, 4 Dec 2026 | **A flag:** rejected for D6's reason. **L4 always:** a typo and a core change got the same review. **The design's Level row:** that means parsing prose. |
+| R9 | A review's lane comes from its subject, by fixed rules. *Reversed on 14 Dec 2026 (Tommy): the caller states it.* | Decided by Tommy, 4 Dec 2026 | **A flag:** rejected for D6's reason. **L4 always:** a typo and a core change got the same review. **The design's Level row:** that means parsing prose. |
 | R10 | Every TJ setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), written before stages 3 and 9. Each repository's `.tjentic/` files change once, at the switch. | Decided by Tommy, 4 Dec 2026 | **Only `[review]` now, the rest later:** every repository's settings would change twice, and stages 3 and 9 would be reshaped. Given up: stages 3 and 9 wait for the convention. |
 | R11 | The Python leaves the branch in stage 1. Stages read it on `main` as a reference. | Decided | **Delete it at the end:** every stage would have to keep it building and tested, which shapes the Rust around it, the exact failure this fixes |
 | R12 | The `codex` adapter hand-writes wire types for the app-server calls Python makes today: `initialize`, `config/read`, `model/list`, `skills/list`, `hooks/list`, `plugin/installed`, `thread/list`, `thread/read`, `thread/turns/list`, `thread/start`, `thread/resume`, `thread/name/set`, `thread/inject_items` and `turn/start`, in `codex::wire` | Decided | **Generated types (core's `typify` question):** they belong with step 3's full protocol, which core leaves open. Given up: fourteen calls written by hand, replaced at step 3. |
@@ -762,6 +762,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 <details>
 <summary>Change log</summary>
 
+- 14 Dec 2026: a review's lane is stated, not derived (Tommy, 14 Dec 2026: "It should use lanes like everything else"), which reverses R9 and §2.9's lanes by subject. A one-line change-log entry in a design sent [#535](https://github.com/tjentic/tjentic/pull/535)'s review to L1, whose model hit its spending limit and blocked the review for days. `tj review` takes `--lane` and `--reason` and refuses a review without both, as `tj handoff` does, and the comment names the lane and reason. Subjects now choose only each part's procedure, so TJ refuses `design-paths` without `design` and `critical-paths` without `critical`, naming `tj review --lane`, and critical code no longer falls back to code's procedure. The rules are in the [workflow docs](../../docs/workflows/README.md); the [review gate](../review-gate/design.md)'s change log has the same row. Awaiting Tommy's acceptance with the pull request.
 - 12 Dec 2026: TJ and the standards are separate (Tommy, 12 Dec 2026, [#500](https://github.com/tjentic/tjentic/pull/500)), which reverses parts of §2.3, §2.4 and §2.9, each marked where it stands. TJ adds no `design` or `personal` to a selection and requires no plugin, so an empty selection reads no marketplace, and a folder not admitted loads none. A review's `Design` subject is a path a `[review] design-paths` pattern matches, none by default, in place of the fixed `designs/` folder, and a `design` or `critical` procedure without its paths is refused. The rules are in the [workflow docs](../../docs/workflows/README.md) and the [project-standards docs](../../docs/project-standards/README.md); the [review gate](../review-gate/design.md)'s change log has the same row. Awaiting Tommy's acceptance with the pull request.
 - 10 Dec 2026: the marketplace read stops when the launch is asked to end, [#479](https://github.com/tjentic/tjentic/issues/479): its request gives up at once, not at its 20-second timeout, and a stopped read is an error of its own that uses no last read and records no `Report` (§2.4).
 - 10 Dec 2026: only a handoff recipient's first conversation takes the item, [#483](https://github.com/tjentic/tjentic/issues/483): a subagent, a fork or a later `/new` thread, and a claim whose lock is gone, take nothing (§2.5).

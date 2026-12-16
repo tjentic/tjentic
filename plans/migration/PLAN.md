@@ -405,7 +405,7 @@ Learning lives in learning-standards. Its [design](https://github.com/tjentic/le
 
 **Open pull requests.** [PR #10](https://github.com/tjentic/tjentic/pull/10) is closed because its change reached main in [PR #12](https://github.com/tjentic/tjentic/pull/12). [PR #11](https://github.com/tjentic/tjentic/pull/11) is closed unmerged because it extends the launch path the core rebuild replaces. Its explicit recipient host, receipted transfer and [routing cases](https://github.com/tjentic/tjentic/blob/bccaf42bfa01a76580da8066feddab6bb013beb2/scripts/routing-eval/RESULTS.md) become handoff's acceptance. [PR #15](https://github.com/tjentic/tjentic/pull/15) is merged: legacy code is refactored to the selected standards when it moves.
 
-**Remaining standards migration.** Port each subject from plugin-template into the convention format when a project first selects it, starting with C++. React is a framework, so it goes in its language's repository.
+**Remaining standards migration.** Port each subject from plugin-template into the convention format when a project first selects it, starting with C++. React is a framework, so it goes in its language's repository. The sources are in the `tj-agents` organisation, which is to be deleted: port from it while it stands, then from the copy [#571](https://github.com/tjentic/tjentic/issues/571) asks for. If Tommy keeps no copy, write the subject afresh.
 
 | Subject | Destination | Legacy source |
 | --- | --- | --- |
@@ -417,7 +417,7 @@ Learning lives in learning-standards. Its [design](https://github.com/tjentic/le
 
 ### How to continue a capability
 
-Trace one real action through the old entry point, its tests and any relevant incident, from the revision the sources name or a copy of it if one exists (the old organisation is being deleted), or otherwise from TJentic's own tests. Compare the outcome with the supported host today. Record whether to reuse, redesign, defer or retire the capability and why. Discuss a material trade-off if it is unclear who relies on the behavior. Keep a common operation such as `tj watch` and resolve the host once. When implementations diverge, give each host a matching module behind that operation.
+Trace one real action through the old entry point, its tests and any relevant incident, from the revision the sources name, or from the copy [#571](https://github.com/tjentic/tjentic/issues/571) asks for once the old organisation is deleted. Without either, use TJentic's own tests. Compare the outcome with the supported host today. Record whether to reuse, redesign, defer or retire the capability and why. Discuss a material trade-off if it is unclear who relies on the behavior. Keep a common operation such as `tj watch` and resolve the host once. When implementations diverge, give each host a matching module behind that operation.
 
 In the PR or handoff, identify the legacy source, candidate revision, standards received or read **before editing**, how each moved component was refactored to those standards, and one repeatable before-and-after check through the installed entry point. Distinguish later review and runtime tests from authoring evidence. Mark unavailable evidence as unknown. Exercise both Claude and Codex for shared behavior. At handoff or merge, update the affected checkpoint row with the result, next action and a durable PR or commit link. A contributor in another checkout should be able to resume from that row alone.
 

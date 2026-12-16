@@ -1265,14 +1265,16 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 ### 5.2 From TJ Agents
 
+Sources are named `repository@commit` in the old `tj-agents` organisation, which is to be deleted. The [legacy sources](../plans/migration/SOURCES.md) explain the names.
+
 | Idea | Source | Decision |
 | --- | --- | --- |
 | An unknown lane is an error, never a fallback | lane resolver (agent@475d4d5, .agents/agent/resources/lanes/resolve.py) | **Kept** in `Lane::parse` |
 | A client's whole process tree ends with it | tj_hook.rs (cli@7d650f8, src/bin/tj_hook.rs), process.rs (cli@7d650f8, src/process.rs) | **Kept**, rewritten on `process-wrap` |
 | Reload between turns, never into your typing | update gate (cli@7d650f8, src/run/update/gate.rs) | **Kept**; the driver sees turns, so no guessing |
-| Write the pinned tree directly | agent#197 at `9c01819` | **Kept** in `revisions` |
+| Write the pinned tree directly | TJ Agents' agent#197 at `9c01819` | **Kept** in `revisions` |
 | One message route with explicit outcomes and no fallback | message.rs (cli@7d650f8, src/message.rs) | **Kept** in `message` |
-| Codex `--remote`: same terminal, draft kept, next turn sees the new skill | cli#172 at `2e406f2` | **Kept** as an acceptance case |
+| Codex `--remote`: same terminal, draft kept, next turn sees the new skill | TJ Agents' cli#172 at `2e406f2` | **Kept** as an acceptance case |
 | One central marketplace for every plugin, projected into both clients' manifests | tj-agents/marketplace@7ebc67b | **Taken**: `tjentic/marketplace`, named `tjentic` in both manifests |
 | Pin updates by Renovate | renovate-config@b4877a0 (default.json) | **Kept as the interim**: the preset moved to `tjentic/renovate-config`, and the Renovate app was installed for the marketplace on 30 Nov 2026 ([decision D7](#decisions-before-building)). |
 | SessionStart binding, `TJ_*` variables, procedural hooks, typing `/reload-plugins` into the composer, reload through a shared daemon, polling relays, the bot identity | [Why TJ Agents broke](../plans/migration/PLAN.md#full-control-of-claude-and-codex) | **Dropped** |
@@ -1544,7 +1546,7 @@ The `Feed` port with its GitHub adapter following the marketplace, reading each 
 | --- | --- | --- |
 | Identity change | When a plugin's identity changes, as when `agent@tjentic-project`, `rust@tjentic-rust`, `python@tjentic-python` or `learning@tjentic-learning` became `<plugin>@tjentic`, TJ removes the replaced installs and marketplace registrations at every scope, including local-scope records other worktrees left. Claude loads the first record per plugin in `installed_plugins.json`, so a stale record shadows the new one; on 29 Nov 2026 sessions ran an old `agent` plugin that way. | Native, both clients |
 | One copy of each standard | A managed session loads exactly one copy of each selected standards plugin, the one the marketplace pins, and an installed `tj` that is behind either updates itself or refuses to launch, saying why. On 30 Nov 2026 a session launched by an installed `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` (`9b78177`) beside `rust@tjentic` (`263f041`) for one worktree. The old copy's SessionStart hook loaded stale conventions without the naming file, so the writing and reviewing agents checked step 2a against old rules. | Native, both clients |
-| Codex `--remote` (cli#172) | Same terminal, the draft kept, and the next turn sees a newly installed skill | Native, `tmux` |
+| Codex `--remote` (TJ Agents' cli#172) | Same terminal, the draft kept, and the next turn sees a newly installed skill | Native, `tmux` |
 | Live pins A to B | A plugin the marketplace pins moves from A to B in an open session beside an unchanged control plugin | Native |
 | No change | An unchanged marketplace causes no reload and no request beyond the 304s | Integration, fake `Feed` |
 | Failed reload | A broken revision B keeps A loaded, records a `Report` and retries at the next revision | Native |

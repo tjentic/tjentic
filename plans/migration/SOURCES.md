@@ -1,6 +1,6 @@
 # TJ Agents migration sources
 
-Use the [migration plan](PLAN.md) for capability decisions and installed acceptance cases. The November 2026 inventory covered 26 TJ Agents repositories and six related projects. Each source below is named as `repository@revision`, with its path where one file mattered. The `tj-agents` organisation that held them is being deleted (6 December 2026), so these names no longer resolve to a page and are kept for provenance. A marketplace pin identifies the version distributed at the time. Product vision (.github@278a0f7, VISION.md) · Marketplace pins (marketplace@7ebc67b, plugins.json)
+Use the [migration plan](PLAN.md) for capability decisions and installed acceptance cases. The November 2026 inventory covered 26 TJ Agents repositories and six related projects. Each source below is named as `repository@revision`, with its path where one file mattered. The `tj-agents` organisation that holds them is to be deleted (6 December 2026), so they are names, not links. The full commits are in [the inventory](#not-yet-carried-over). Once it is deleted, trust nothing found under `tj-agents`: anyone can register the name. Check a saved copy against the full commit. A marketplace pin identifies the version distributed at the time. Product vision (.github@278a0f7, VISION.md) · Marketplace pins (marketplace@7ebc67b, plugins.json)
 
 The old documentation index identified which repository owned a capability, and its design records explained the original intent behind delegation, deferring a handoff and tracking recurring bugs. Both went with the organisation, so rely on the implementation and regression tests the TJentic cases name. Repository index (docs@ee0b8a1, README.md) · Orchestration (docs@ee0b8a1, plans/agent-orchestration/GAMEPLAN.md) · Handoff priority (docs@ee0b8a1, plans/handoff-priority/PLAN.md) · Recurring problems (docs@ee0b8a1, plans/problem-management/PLAN.md)
 
@@ -39,7 +39,7 @@ Vibetonomy’s published Claude bridge addresses live permission replies by requ
 
 ## Not yet carried over
 
-On 30 November 2026 Tommy decided to archive `tj-agents` rather than delete it, so the links below would stay valid. He is deleting it instead (6 December 2026), so the links were removed and the revisions are kept as names only. Anything a row below says to keep from the organisation, such as a backup branch or an issue's text, is lost with it unless a copy was made first, and none is recorded here.
+On 30 November 2026 Tommy decided to archive `tj-agents` rather than delete it. He is deleting it instead (6 December 2026), so the links here are now names. No copy is recorded. [#571](https://github.com/tjentic/tjentic/issues/571) asks him whether to keep one, and recommends deleting nothing before he answers. The rows below that port, keep or review something from it need that copy; without one, what they name is lost.
 
 An inventory on 30 November 2026 of every repository in the `tj-agents` organisation, checked against the publishers under `tjentic`, `tjentic/marketplace`, `tjshell`, `voice` and `renovate-config`, and against the design and plan on this branch. An earlier port read only `tj-agents/core`, and missed `company`'s `design-first` and `feature-plan` and `work`'s `design` and `plans`. Each is now recorded in the plan's [design before code](PLAN.md#requirements-and-design-before-code), and the `company` plugin it plans is where the other employer skills would go.
 
@@ -47,33 +47,35 @@ Each old item is one of four things. **Carried** means it moved, even if rewritt
 
 | Repository at its pinned SHA | Items | Carried | Dropped | Planned | Missing |
 | --- | --- | --- | --- | --- | --- |
-| agent@475d4d5 | 26 | 10 | 4 | 6 | 6 |
-| agent-store@e74cf48 | 3 | 2 | 0 | 0 | 1 |
-| aspire@17fbb2e | 2 | 0 | 0 | 1 | 1 |
-| azure@25dccc1 | 16 | 0 | 0 | 0 | 16 |
-| bash@de83012 | 12 | 0 | 0 | 11 | 1 |
-| cli@7d650f8 | 16 | 8 | 1 | 2 | 5 |
-| company@db2ceba (private) | 19 | 0 | 0 | 4 | 15 |
-| core@a687a37 (private) | 67 | 41 | 3 | 5 | 18 |
-| cpp@5b116c4 | 23 | 0 | 0 | 21 | 2 |
-| docs@ee0b8a1 | 6 | 2 | 1 | 0 | 3 |
-| dotnet@8aadd89 (private) | 57 | 0 | 0 | 55 | 2 |
-| github@8bf21b7 (private) | 8 | 1 | 2 | 0 | 5 |
-| github-actions@9c5bd2d | 20 | 8 | 2 | 2 | 8 |
-| handy@e827255 (private) | 1 | 1 | 0 | 0 | 0 |
-| learning@22d3ea2 | 6 | 2 | 2 | 0 | 2 |
-| marketplace@7ebc67b | 4 | 1 | 0 | 0 | 3 |
-| nvim@21779f5 | 4 | 0 | 0 | 0 | 4 |
-| personal@18919f8 | 10 | 3 | 1 | 1 | 5 |
-| python@cd14394 | 19 | 18 | 0 | 0 | 1 |
-| react@3b3b7fa | 25 | 0 | 0 | 24 | 1 |
-| renovate-config@b4877a0 | 2 | 1 | 0 | 0 | 1 |
-| rust@69bbaff | 21 | 18 | 0 | 2 | 1 |
-| template@a304090 | 14 | 6 | 2 | 0 | 6 |
-| work@4a05cc5 (private) | 15 | 0 | 0 | 2 | 13 |
-| work-items@1e75797 (private) | 6 | 3 | 0 | 0 | 3 |
-| .github@278a0f7 | 3 | 1 | 0 | 0 | 2 |
+| agent@475d4d591c5b1e2963c7ea5feb281d7aad52d7e0 | 26 | 10 | 4 | 6 | 6 |
+| agent-store@e74cf48e45b24ef165f7281a984d60cfe8204032 | 3 | 2 | 0 | 0 | 1 |
+| aspire@17fbb2ed7d6324bf0a57c3e08c824bc44cd8e045 | 2 | 0 | 0 | 1 | 1 |
+| azure@25dccc121fa1c1b2f8fb90721b6410ede70a9f9e | 16 | 0 | 0 | 0 | 16 |
+| bash@de83012929d49cfb7eb91c8fb40fc30c587540bf | 12 | 0 | 0 | 11 | 1 |
+| cli@7d650f875704613e5296f35af9c7c680752ec85b | 16 | 8 | 1 | 2 | 5 |
+| company@db2ceba8edfd88aeb3210fea50bed8a1685caa79 (private) | 19 | 0 | 0 | 4 | 15 |
+| core@a687a37040588f78a37ea6ea77013e4e8adfc25d (private) | 67 | 41 | 3 | 5 | 18 |
+| cpp@5b116c470c951760f668825814cef0a5df11d763 | 23 | 0 | 0 | 21 | 2 |
+| docs@ee0b8a1f0605d95fbb5b4a1a0f1fdcf075052827 | 6 | 2 | 1 | 0 | 3 |
+| dotnet@8aadd894a6cfe3820a1582b3abc58cc7356ae189 (private) | 57 | 0 | 0 | 55 | 2 |
+| github@8bf21b71ec4ef942c3a6c9ad40e46f1e81f23927 (private) | 8 | 1 | 2 | 0 | 5 |
+| github-actions@9c5bd2db704a5790e4fe8642a04b0b9239280442 | 20 | 8 | 2 | 2 | 8 |
+| handy@e82725567d30eacfdc910145801a182ca714646f (private) | 1 | 1 | 0 | 0 | 0 |
+| learning@22d3ea2b9265ad7b9dd2b11070a38574c819af46 | 6 | 2 | 2 | 0 | 2 |
+| marketplace@7ebc67b3c630e0ba2d474b724910c99c13ba0161 | 4 | 1 | 0 | 0 | 3 |
+| nvim@21779f5ae821842f1b06adaba1213714c513ada2 | 4 | 0 | 0 | 0 | 4 |
+| personal@18919f8400cf7fc206b62523738be3ce55042811 | 10 | 3 | 1 | 1 | 5 |
+| python@cd143949fb027ec30ed0267dfd37a76c5cc17910 | 19 | 18 | 0 | 0 | 1 |
+| react@3b3b7fa09f703a5711e9d5b53fd4a4733437ee53 | 25 | 0 | 0 | 24 | 1 |
+| renovate-config@b4877a0cdb07fc11bc32bfcf9878396ed8300d38 | 2 | 1 | 0 | 0 | 1 |
+| rust@69bbaff0eb9b1c8df948f3a843abd8ada8be2df4 | 21 | 18 | 0 | 2 | 1 |
+| template@a304090dbc92c8abd2eee3fcf10a8a878774f2c0 | 14 | 6 | 2 | 0 | 6 |
+| work@4a05cc53dd081d25c48f3e787b899f2979da65c4 (private) | 15 | 0 | 0 | 2 | 13 |
+| work-items@1e7579789d6ae80cc79851f8aeabc358592003da (private) | 6 | 3 | 0 | 0 | 3 |
+| .github@278a0f7f5711dc1db6694f9a9c52ac9c87be6052 | 3 | 1 | 0 | 0 | 2 |
 | **Total** | **405** | **126** | **18** | **136** | **125** |
+
+Other commits these pages name: `agent@9c018197c0a6eb421bdac7319d69252da6ed11e4`, `agent@fe0b3cbb82693e2b231f9cb0dbdc505db8ef32a9`, `cli@2e406f22ca56847df7c1a25e045e63475a91aa25`, `core@aaba9d02959eb26e329e5f5df8e2514b626a4617`, `docs@cdc67ed22a4eebd1ec1537431aea7910c4cee71d`, `personal@250dfd34ee07325873ce702d0e36304af3827032`.
 
 Seven repositories are private: `company`, `core`, `dotnet`, `github`, `handy`, `work` and `work-items`.
 
@@ -85,9 +87,9 @@ The [move-over list](https://claude.ai/artifact/QPxUzPUV6CWveFcvLcrv26) was read
 
 | Repository | Item | Recommendation | Why | Proposed home |
 | --- | --- | --- | --- | --- |
-| core@a687a37 (private), agent@475d4d5, cli@7d650f8, personal@18919f8, github@8bf21b7 (private), template@a304090, dotnet@8aadd89 (private), work-items@1e75797 (private), react@3b3b7fa, cpp@5b116c4 | 54 agent lessons that were found only in Claude's host memory and filed as one open issue per repository (core#656, agent#188, cli#134, personal#130, github#69, template#123, dotnet#122, work-items#10, react#57, cpp#64) | Question for Tommy | None of the 54 reached a standard. Examples: no markdown blockquotes in chat, answer a design question before editing, never rebuild a full commit SHA from a short one, delete a fixed debt entry instead of archiving it, no .NET analogies when teaching C++. Recommendation: keep the durable ones, one rule per skill in the publisher that owns the subject; where TJ can prevent the mistake (blockquotes, short SHAs, bare PR numbers), make it a TJ acceptance case instead of a rule; retire the rest. A 54-line triage list for Tommy to mark is the next step. | agent-standards (conduct), dev-standards, documentation-standards, learning-standards, or a TJ acceptance case |
+| core@a687a37 (private), agent@475d4d5, cli@7d650f8, personal@18919f8, github@8bf21b7 (private), template@a304090, dotnet@8aadd89 (private), work-items@1e75797 (private), react@3b3b7fa, cpp@5b116c4 | 54 agent lessons that were found only in Claude's host memory and filed as one open issue per repository (core#656, agent#188, cli#134, personal#130, github#69, template#123, dotnet#122, work-items#10, react#57, cpp#64) | Question for Tommy | None of the 54 reached a standard. Examples: no markdown blockquotes in chat, answer a design question before editing, never rebuild a full commit SHA from a short one, delete a fixed debt entry instead of archiving it, no .NET analogies when teaching C++. Recommendation: keep the durable ones, one rule per skill in the publisher that owns the subject; where TJ can prevent the mistake (blockquotes, short SHAs, bare PR numbers), make it a TJ acceptance case instead of a rule; retire the rest. The next step, once [#571](https://github.com/tjentic/tjentic/issues/571) has saved the issues, is a 54-line triage list for Tommy to mark. | agent-standards (conduct), dev-standards, documentation-standards, learning-standards, or a TJ acceptance case |
 | company@db2ceba (private) | 12 skills with no decision: `address-work-item`, `comments`, `communication-context`, `create-work-item`, `deployment`, `implement`, `logging`, `open-pr`, `ship`, `team-visibility`, `work-context`, `work-item`, plus the profile package (`employer.json`, `NATIVE_TYPES.md`, `evidence_log.py`). `design-first` and `feature-plan` are now recorded; `stacking` and `git-gate` are recorded as a later discussion. | Question for Tommy | `company` holds only what is specific to the current employer, and `work` holds generic work skills (Tommy, 30 November 2026). Recommendation: port the generic rules (default to no comments, log only abnormal events, link the work item in the PR, one PR does one thing) as one skill per rule to dev-standards or `work`, and leave the old employer's setup (deployment, team-visibility, communication-context, the profile package) out until the next employer's `company` plugin is written. | Generic rules: dev-standards or `work`. Employer-specific: a private `company` publisher, selected in the clone's personal layer |
-| work@4a05cc5 (private) | 12 skills: `ask` (4), `teams:message`, `confluence`, `delivery`, `draft-comment`, `pr-screenshots`, `re-review`, `respond-comments`, `review`. `design` and `plans` are now recorded. | Keep as skills (Tommy, 2026-11-30) | Drafting a message to a person, such as `ask`, needs judgement, so these stay skills, as tasks; `confluence` is needed for designs on Confluence. When each is ported, any deterministic step in it, such as posting or capturing a screenshot, goes to TJ. | `work` publisher; review replies to dev-standards |
+| work@4a05cc5 (private) | 12 skills: `ask` (4), `teams:message`, `confluence`, `delivery`, `draft-comment`, `pr-screenshots`, `re-review`, `respond-comments`, `review`. `design` and `plans` are now recorded. | Keep as skills (Tommy, 2026-11-30) | Drafting a message to a person, such as `ask`, needs judgement, so these stay skills, as tasks; `confluence` is needed for designs on Confluence. Port them from the copy [#571](https://github.com/tjentic/tjentic/issues/571) asks for. When each is ported, any deterministic step in it, such as posting or capturing a screenshot, goes to TJ. | `work` publisher; review replies to dev-standards |
 | company@db2ceba (plugins/company/skills/pr-scope/SKILL.md) | `pr-scope`: one PR does one thing; cleanup inside the files already changed is fine; UI changes need screenshots | Keep | A real, general rule that dev-standards `pull-requests` lacks. Written as one rule per skill, without the employer wording. | dev-standards |
 | core@a687a37 (.agents/workflows/pr_body.py), core@a687a37 (.agents/engineering/operation/open-pr/SKILL.md) | PR creation: body checked for non-empty Why and What before and after the write; no TJ tool creates a PR | Redesign | The description rules are carried (dev-standards `pull-requests`). Checking and writing the PR is something TJ can do, so it should not depend on an agent following the rule (lines up with the move-over list, C2). | A TJ `create_pull_request` tool; description contents stay in dev-standards |
 | dev-standards `github` and `github-actions` skills, from github-actions@9c5bd2d and github@8bf21b7 (.agents/github/utility/collaboration/SKILL.md) | Where GitHub rules live: 8 `github-actions` convention skills (build, domain-design, errors, libraries, security, structure, style, testing) are carried as one dev-standards skill; the collaboration rules as another | Question for Tommy | Proposal to confirm: a `github-standards` publisher with a `github` plugin (PR and issue conventions) and a `github-actions` plugin, then split each into one skill per rule. Generic review procedure and what a PR description contains stay in dev-standards. Creating, merging and watching PRs are TJ tools. Does not fit anywhere cleanly: the ruleset and settings items below. | New `github-standards` repository |
@@ -112,6 +114,6 @@ The [move-over list](https://claude.ai/artifact/QPxUzPUV6CWveFcvLcrv26) was read
 | azure@25dccc1 | 14 skills and a Terraform scaffold (app-service, container-apps, key-vault, postgres, service-bus and more) | Question for Tommy | The sources record only that the generator "has its own consumers". Azure is neither a language nor a framework, so the placement rule gives it a new repository. Recommendation: later, when a project selects it. | New `azure-standards` |
 | dotnet@8aadd89 (private) | `efcore` family (6 skills: concurrency, event-dispatch, multitenancy, persistence, query-building, specification) | Keep | The plan names a `dotnet-standards` repository with `aspire`, not `efcore`. Keep TJ Agents' framework split: `efcore` as a plugin inside `dotnet-standards`, like `diesel` and `seaorm` in rust-standards. | `dotnet-standards` `efcore` plugin |
 | core@a687a37 (private), agent@475d4d5, cli@7d650f8 (scripts and shell) | Small leftovers: `commit-all`, `agent:listen`, `cli:cd`, PowerShell profile and helpers, `hidden-bash`, tool receipts, layout and packaging docs (SOURCE_LAYOUT, PACKAGING, CAPABILITIES, SKILL_KINDS, PYTHON_STANDARDS_BASELINE) | Retire | Each is TJ Agents' own mechanics. The clients have native background waits, and git does what `commit-all` did (move-over list B14, B15, C6). | — |
-| core@a687a37 (private), docs@ee0b8a1, template@a304090, marketplace@7ebc67b | About 100 plan and goal files, 40 review notes, three design notes and the docs repository's eight uncited plan folders | Retire | Working documents about hooks, continuation and the old updater; they were kept at the pinned SHAs in the old organisation, which is being deleted, so they are gone unless a copy exists. | — |
-| core@a687a37 (private) (114), personal@18919f8 (22), agent@475d4d5 (23), cli@7d650f8 (18), template@a304090 (14), dotnet@8aadd89 (private) (13), github@8bf21b7 (private) (11), docs@ee0b8a1 (11), and 16 other repositories | About 320 open issues, 215 of them in core, personal, agent, cli, template, dotnet and github | Question for Tommy | Most are bugs in hooks, the bot identity and continuation, which no longer exist. Recommendation: close those as retired, and carry about 15 forward: core#654 explain shipped behaviour, core#574 isolate agent work, core#435 dependent handoffs, core#659 session names, agent#168 who owns each open PR, agent#174 recover preview, dotnet#115 concurrency standard, python#12 constants, work-items#9 item types. | TJentic Issues |
-| template@a304090 (32), core@a687a37 (private) (23), github-actions@9c5bd2d (20), personal@18919f8 (18), marketplace@7ebc67b (15), github@8bf21b7 (private) (15), dotnet@8aadd89 (private) (14), and 11 other repositories | 170 open draft PRs titled "Backup: unsaved work from work laptop" (stashes and checkouts, for example `Feature-DeterministicWorktrees`, `Feature-TrackerAwareSkills`, dotnet `Feature-AuthorizationContract` and `concurrency-standard`, github-actions `Feature-RenovateReplacement`) | Question for Tommy | This is unmerged work that no pinned HEAD contains. Closing the PR loses the pointer to it. Recommendation: keep each branch as an archive, review the roughly 20 feature branches for standards worth keeping, then close the PRs. | Depends on the review |
+| core@a687a37 (private), docs@ee0b8a1, template@a304090, marketplace@7ebc67b | About 100 plan and goal files, 40 review notes, three design notes and the docs repository's eight uncited plan folders | Retire | Working documents about hooks, continuation and the old updater; nothing here needs them, so they can go with the old organisation. | — |
+| core@a687a37 (private) (114), personal@18919f8 (22), agent@475d4d5 (23), cli@7d650f8 (18), template@a304090 (14), dotnet@8aadd89 (private) (13), github@8bf21b7 (private) (11), docs@ee0b8a1 (11), and 16 other repositories | About 320 open issues, 215 of them in core, personal, agent, cli, template, dotnet and github | Question for Tommy | Most are bugs in hooks, the bot identity and continuation, which no longer exist. Recommendation: save them all as [#571](https://github.com/tjentic/tjentic/issues/571) says, then carry about 15 forward and let the rest go with the organisation: core#654 explain shipped behaviour, core#574 isolate agent work, core#435 dependent handoffs, core#659 session names, agent#168 who owns each open PR, agent#174 recover preview, dotnet#115 concurrency standard, python#12 constants, work-items#9 item types. | TJentic Issues |
+| template@a304090 (32), core@a687a37 (private) (23), github-actions@9c5bd2d (20), personal@18919f8 (18), marketplace@7ebc67b (15), github@8bf21b7 (private) (15), dotnet@8aadd89 (private) (14), and 11 other repositories | 170 open draft PRs titled "Backup: unsaved work from work laptop" (stashes and checkouts, for example `Feature-DeterministicWorktrees`, `Feature-TrackerAwareSkills`, dotnet `Feature-AuthorizationContract` and `concurrency-standard`, github-actions `Feature-RenovateReplacement`) | Question for Tommy | This is unmerged work that no pinned HEAD contains. Deleting the organisation loses it. Recommendation: save every branch as [#571](https://github.com/tjentic/tjentic/issues/571) says, then review the roughly 20 feature branches for standards worth keeping. | Depends on the review |

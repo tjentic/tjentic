@@ -200,6 +200,8 @@ fn all_end(processes: &[Wrapper], within: Duration) {
 
 #[cfg(unix)]
 mod unix {
+    #[cfg(target_os = "linux")]
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::{
         ffi::OsString,
         os::unix::{fs::MetadataExt, process::CommandExt as _},
@@ -395,47 +397,97 @@ mod unix {
         );
     }
 
-    /// The variable giving [`process_out_of_file_handles`] the leader of the group it ends.
+    /// The variable giving [`process_short_of_file_handles`] the leader of the group it reads.
     #[cfg(target_os = "linux")]
     const LEADER: &str = "IT_LEADER";
 
-    /// End the group [`LEADER`] leads with no file handle left to read the process table with.
-    /// Not a case.
+    /// The conversation the leader's command line names, as a Codex client's does.
+    #[cfg(target_os = "linux")]
+    const CONVERSATION: uuid::Uuid = uuid::Uuid::from_u128(0x0436_0556);
+
+    /// Read the process table, and end the group [`LEADER`] leads, with no file handle left and
+    /// with a few, so some reads fail and others don't. Not a case.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "the process another case starts, not a case of its own"]
-    fn process_out_of_file_handles() {
+    fn process_short_of_file_handles() {
         let Ok(leader) = env::var(LEADER) else {
             return;
         };
         let leader = Wrapper::running(leader.parse().unwrap(), &Table)
             .unwrap()
             .unwrap();
-        let session =
-            nix::unistd::getsid(Some(Pid::from_raw(i32::try_from(leader.pid()).unwrap()))).unwrap();
+        let id = Pid::from_raw(i32::try_from(leader.pid()).unwrap());
+        let session = nix::unistd::getsid(Some(id)).unwrap();
         let group = Group::new(
             leader.pid(),
             leader.started_at(),
             Some(u32::try_from(session.as_raw()).unwrap()),
         );
         let booted = Table.booted_at().unwrap();
-        let mut handles = Vec::new();
+        let mut held = Vec::new();
         while let Ok(handle) = fs::File::open("/dev/null") {
-            handles.push(handle);
+            held.push(handle);
         }
-        let ended = Table.end(vec![group], booted);
-        drop(handles);
-        assert!(
-            matches!(ended[..], [Err(EndError::Table { .. })]),
-            "{ended:?}"
+        let mut wrong = Vec::new();
+        for left in 0..4 {
+            match Table.started_at(leader.pid()) {
+                Ok(Some(at)) if at == leader.started_at() => {}
+                Err(_) => {}
+                other => wrong.push(format!("{left} handles left, started at: {other:?}")),
+            }
+            match Table.booted_at() {
+                Ok(at) if at == booted => {}
+                Err(_) => {}
+                other => wrong.push(format!("{left} handles left, booted at: {other:?}")),
+            }
+            // With two the leader reads, so the group would end.
+            if left < 2 {
+                let ended = Table.end(vec![group], booted);
+                if !matches!(ended[..], [Err(EndError::Table { .. })]) {
+                    wrong.push(format!("{left} handles left, ended: {ended:?}"));
+                }
+            }
+            if left < 3 {
+                held.pop();
+            }
+        }
+        // Another thread takes and gives back the third, so part of the table can't be read.
+        let reading = AtomicBool::new(true);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while reading.load(Ordering::Relaxed) {
+                    let handle = fs::File::open("/dev/null");
+                    thread::sleep(Duration::from_micros(200));
+                    drop(handle);
+                    thread::sleep(Duration::from_micros(200));
+                }
+            });
+            for _ in 0..100 {
+                if let Ok(None) = Table.started_at(leader.pid()) {
+                    wrong.push("partly read, the leader isn't running".to_owned());
+                }
+                if let Ok(None) = Table.codex_holding(CONVERSATION) {
+                    wrong.push("partly read, nothing holds the conversation".to_owned());
+                }
+            }
+            reading.store(false, Ordering::Relaxed);
+        });
+        drop(held);
+        wrong.dedup();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(
+            Table.codex_holding(CONVERSATION).unwrap(),
+            Some(leader.pid())
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_recorded_group_is_not_reported_gone_when_the_process_table_cannot_be_read() {
-        let mut leader = Command::new("sleep")
-            .arg("600")
+    fn a_process_that_cannot_be_read_is_never_taken_as_gone() {
+        let mut leader = Command::new("sh")
+            .arg0("codex")
+            .args(["-c", "sleep 600; :", "sh", &CONVERSATION.to_string()])
             .process_group(0)
             .spawn()
             .unwrap();
@@ -444,7 +496,7 @@ mod unix {
             .arg(env::current_exe().unwrap())
             .args([
                 "--exact",
-                "processes::unix::process_out_of_file_handles",
+                "processes::unix::process_short_of_file_handles",
                 "--ignored",
                 "--test-threads=1",
             ])
@@ -452,7 +504,10 @@ mod unix {
             .output()
             .unwrap();
         let running = leader.try_wait().unwrap().is_none();
-        leader.kill().unwrap();
+        let _ = killpg(
+            Pid::from_raw(i32::try_from(leader.id()).unwrap()),
+            Signal::SIGKILL,
+        );
         leader.wait().unwrap();
         let printed = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{printed}");
@@ -836,6 +891,26 @@ fn killing_a_session_process_ends_its_client_and_grandchildren_through_its_job()
     tj.kill().unwrap();
     tj.wait().unwrap();
     all_end(&started, ENDED_WITHIN);
+}
+
+/// A leader that has exited stays listed while this case holds a handle to it (#526), and can't be
+/// killed again.
+#[cfg(windows)]
+#[test]
+fn a_recorded_leader_that_has_exited_is_gone_while_a_handle_keeps_it_listed() {
+    use tj::{domain::session::Group, processes::ending::Ended};
+
+    let mut leader = Command::new("ping")
+        .args(["-n", "600", "127.0.0.1"])
+        .stdout(process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Wrapper::running(leader.id(), &Table).unwrap().unwrap();
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    let group = Group::new(started.pid(), started.started_at(), None);
+    let ended = Table.end(vec![group], Table.booted_at().unwrap());
+    assert!(matches!(ended[..], [Ok(Ended::Gone)]), "{ended:?}");
 }
 
 /// The process table never opens the idle process, PID 0, which always runs, so it lists it with

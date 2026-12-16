@@ -195,18 +195,18 @@ mod imp {
             Ok(self.group.standing(started_at, booted_at))
         }
 
-        /// Whether a process of the group is in the session recorded with it. Every member of a
-        /// group is in its session, so a group with none there is gone, and its ID may be another
-        /// group's. A group recorded without a session is taken as this one.
+        /// Whether a process of the group runs in the session recorded with it, if one was. Every
+        /// member of a group is in its session, so a group with none there is gone, and its ID may
+        /// be another group's.
         fn has_member(&self) -> Result<bool, EndError> {
-            let Some(session) = self.group.session() else {
-                return Ok(true);
-            };
             let leader = self.group.leader();
             let system = Table::all().map_err(|source| self.unread(source))?;
             Ok(system.processes().values().any(|process| {
                 process.group() == Some(leader)
-                    && process.session_id().map(sysinfo::Pid::as_u32) == Some(session)
+                    && !process.has_exited()
+                    && self.group.session().is_none_or(|session| {
+                        process.session_id().map(sysinfo::Pid::as_u32) == Some(session)
+                    })
             }))
         }
 
@@ -217,6 +217,8 @@ mod imp {
             let standing = self.standing(table, booted_at);
             let remains = standing.and_then(|standing| match standing {
                 Standing::Led => Ok(true),
+                // Recorded without its session, it is taken as this one.
+                Standing::Leaderless if self.group.session().is_none() => Ok(true),
                 Standing::Leaderless => self.has_member(),
                 Standing::Reused => Ok(false),
             });
@@ -253,8 +255,17 @@ mod imp {
             }
             let mut seen = HashSet::new();
             while let Some(process) = next.pop() {
-                if !seen.insert(process.pid()) || process.is_runtime() {
+                if !seen.insert(process.pid()) {
                     continue;
+                }
+                match process.is_runtime() {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(source) => {
+                        let error = self.unread(source);
+                        self.state.fail(error);
+                        continue;
+                    }
                 }
                 match process.started_at() {
                     Ok(started) => {
@@ -270,7 +281,8 @@ mod imp {
             }
         }
 
-        /// Send `signal` to the group if it is still this one; `false` when it is gone.
+        /// Send `signal` to the group if it is still this one; `false` when it is gone, also when
+        /// the members left have all exited, which macOS answers with `EPERM`.
         fn signal(
             &mut self,
             signal: Option<Signal>,
@@ -283,6 +295,7 @@ mod imp {
             match killpg(self.id()?, signal) {
                 Ok(()) => Ok(true),
                 Err(Errno::ESRCH) => Ok(false),
+                Err(Errno::EPERM) if !self.has_member()? => Ok(false),
                 Err(errno) => Err(EndError::Signal {
                     group: self.group.leader(),
                     source: errno.into(),
@@ -363,11 +376,10 @@ mod imp {
             }
             for target in self.left() {
                 match target.signal(Some(Signal::SIGTERM), table, booted_at) {
-                    // A stopped member acts on `SIGTERM` only once it is continued.
+                    // A stopped member acts on `SIGTERM` only once it is continued. A failure here
+                    // changes nothing: `SIGKILL` follows for whatever is left.
                     Ok(true) => {
-                        if let Err(error) = target.signal(Some(Signal::SIGCONT), table, booted_at) {
-                            target.state.fail(error);
-                        }
+                        let _ = target.signal(Some(Signal::SIGCONT), table, booted_at);
                     }
                     Ok(false) => target.state.finish(Ok(Ended::Gone)),
                     Err(error) => target.state.fail(error),
@@ -455,12 +467,11 @@ mod imp {
     use std::io;
 
     use chrono::{DateTime, Utc};
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
     use super::{Child, EndError, Ended, Group, Table};
-    use crate::domain::session::{
-        Standing,
-        ports::{ProcessTableError, Processes as _},
+    use crate::{
+        domain::session::{Standing, ports::Processes as _},
+        processes::Entry,
     };
 
     pub(super) fn end_recorded(
@@ -485,18 +496,21 @@ mod imp {
             if group.standing(started_at, Some(booted_at)) != Standing::Led {
                 return Ok(Ended::Gone);
             }
-            let pid = Pid::from_u32(leader);
-            let mut system = System::new()
-                .map_err(|e| ProcessTableError(Box::new(e)))
-                .map_err(table_error)?;
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&[pid]),
-                true,
-                ProcessRefreshKind::nothing(),
-            );
-            match system.process(pid) {
+            let mut entry = Entry::new(leader).map_err(table_error)?;
+            match entry.read().map_err(table_error)? {
+                None => return Ok(Ended::Gone),
+                Some(process) if process.kill() => return Ok(Ended::Killed),
+                Some(_) => {}
+            }
+            // `taskkill` also fails for a leader that has just exited, which stays listed while
+            // anything holds a handle to it. sysinfo opens a process for its start time, and
+            // gives that handle up once the process has no thread left, so it can't count what
+            // the process has open.
+            match entry.read().map_err(table_error)? {
                 None => Ok(Ended::Gone),
-                Some(process) if process.kill() => Ok(Ended::Killed),
+                Some(process) if process.start_time() != 0 && process.open_files().is_none() => {
+                    Ok(Ended::Gone)
+                }
                 Some(_) => Err(EndError::Signal {
                     group: leader,
                     source: io::Error::other("taskkill did not end it"),

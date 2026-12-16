@@ -645,7 +645,7 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     assert!(table.contains("at main-worktree/HEAD"));
     assert!(notes.contains("git remote set-head"), "{notes}");
     assert!(
-        notes.contains("declare the marketplace in this clone's personal layer instead"),
+        notes.contains("`git remote rename <remote> origin`"),
         "{notes}"
     );
 

@@ -165,9 +165,23 @@ Each key is optional:
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
 
-The review runs two headless passes of the client on the lane you state, as above, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each TJ's own copy at its marketplace pin, as above, and returns the findings in TJ's own JSON shape. Only plugins at the pins of the [marketplace the base branch declares](../project-standards/README.md#project-selection) are applied, whatever the pull request says of it; your clone's personal layer names the marketplace only where the base branch uses none. The comment names any other plugin the repository selects as not reviewed against.
+The review runs two headless passes of the client on the lane you state, as above, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`.
 
-A plugin that only your clone's personal layer selects is named on your terminal, never in the comment or an issue TJ files. The comment only counts those applied, and a finding says it breaks a convention only your clone selects. The reviewer's own words could still quote one. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else of your machine: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Claude does add the signed-in account's email to every pass's context, and offers no setting to leave it out, so text in a pull request could steer the reviewer to repeat it in a finding; the [plan](../../plans/migration/PLAN.md) records that gap. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
+1. Claude Code's built-in reviewer, `/code-review`.
+2. A check of the change against the conventions of the plugins a session in your clone loads, each TJ's own copy at its marketplace pin, as above. It returns the findings in TJ's own JSON shape.
+
+**Which plugins the comment names:**
+
+- **Applied:** those at the pins of the [marketplace the base branch declares](../project-standards/README.md#project-selection), whatever the pull request says of it. Your clone's personal layer names the marketplace only where the base branch uses none.
+- **Not reviewed against:** any other plugin the repository selects.
+- **Never named:** one that only your clone's personal layer selects. It is named on your terminal, and the comment only counts those applied. A finding, or an issue TJ files, says only that the convention is one your clone selects, though the reviewer's own words could still quote it.
+
+**What a pass can reach:**
+
+- It sees the pull request's base and head and nothing else of your machine. Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ.
+- It keeps no transcript, loads neither your client settings nor the pull request's, and starts no MCP server.
+- It gets no GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
+- Claude adds the signed-in account's email to every pass's context and offers no setting to leave it out, so text in a pull request could steer the reviewer to repeat it in a finding. The [plan](../../plans/migration/PLAN.md) records that gap.
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 

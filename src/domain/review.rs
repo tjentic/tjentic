@@ -167,6 +167,8 @@ pub struct Finding {
     kind: Kind,
     severity: Severity,
     convention: Option<String>,
+    /// Whether only the reviewer's clone selects the convention's plugin, so nothing shows it.
+    withheld: bool,
     summary: String,
     consequence: String,
     native: Option<u32>,
@@ -202,6 +204,7 @@ impl Finding {
             kind,
             severity,
             convention,
+            withheld: false,
             summary,
             consequence,
             native,
@@ -231,7 +234,8 @@ impl Finding {
     /// What makes a later review's finding the same item: its file, the changed path when the
     /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
     /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
-    /// run, and may rate its kind afresh, so neither can.
+    /// run, and may rate its kind afresh, so neither can. A withheld convention is named here, to
+    /// tell it from others, so this is never shown, only hashed.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,
@@ -246,9 +250,8 @@ impl Finding {
             .convention
             .as_deref()
             .and_then(|convention| convention.split_once(':'));
-        if plugin.is_some_and(|(plugin, _)| own.iter().any(|own| own.as_str() == plugin)) {
-            self.convention = Some(OWN.to_owned());
-        }
+        self.withheld =
+            plugin.is_some_and(|(plugin, _)| own.iter().any(|own| own.as_str() == plugin));
         self
     }
 
@@ -279,8 +282,11 @@ impl Finding {
         self.severity
     }
 
-    /// The convention it breaks, as `<plugin>:<name>`.
+    /// The convention it breaks, as `<plugin>:<name>`, or what stands in for a withheld one.
     pub(crate) fn convention(&self) -> Option<&str> {
+        if self.withheld {
+            return Some(OWN);
+        }
         self.convention.as_deref()
     }
 
@@ -1235,6 +1241,12 @@ mod tests {
             finding(Some("sample:errors")).subject()
         );
         assert_eq!(finding(None).subject(), ("app.txt", ""));
+        // A withheld convention is shown by none of its name, and still told from another.
+        let own = [plugin::Name::parse("sample").unwrap()].into();
+        let [errors, names] = ["sample:errors", "sample:names"]
+            .map(|convention| finding(Some(convention)).withholding(&own));
+        assert_eq!(errors.convention(), Some(OWN));
+        assert_ne!(errors.subject(), names.subject());
     }
 
     #[test]

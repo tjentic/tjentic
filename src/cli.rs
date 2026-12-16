@@ -199,8 +199,9 @@ enum Action {
     /// to.
     ///
     /// The project is the Git worktree of the current folder. Its selection is read from
-    /// .claude/settings.json and .codex/config.toml, which must enable the same plugins: those of
-    /// the default branch, and those this branch adds, of the marketplace on GitHub that
+    /// .claude/settings.json and .codex/config.toml, which must enable the same plugins; without
+    /// a .codex/config.toml, Claude's list serves both clients. It takes those of the default
+    /// branch, and those this branch adds, of the marketplace on GitHub that
     /// .claude/settings.json declares under extraKnownMarketplaces. Plugins of other
     /// marketplaces are left out and named. The plugins listed in tjentic/config.toml in the
     /// repository's Git folder are added, and a marketplace declared there under [marketplaces]

@@ -42,7 +42,10 @@ impl Tree {
     ) -> Result<BTreeMap<&str, BTreeSet<String>>, LinksError> {
         let mut copied = BTreeMap::new();
         let mut count = 0;
-        self.place(folder, "", &mut Vec::new(), &mut copied, &mut count)?;
+        // The plugin's own folder, or one above it, may be a link too.
+        if let Some(folder) = self.follow(folder) {
+            self.place(&folder, "", &mut Vec::new(), &mut copied, &mut count)?;
+        }
         Ok(copied)
     }
 
@@ -197,6 +200,19 @@ mod tests {
                 ("x.md", "shared/x.md"),
             ])
         );
+    }
+
+    #[test]
+    fn a_plugin_whose_folder_is_a_link_is_what_the_link_points_to() {
+        let tree = tree(
+            &["shared/a/run.sh", "shared/a/b/x.md"],
+            &[("plugins/a", "../shared/a"), ("packages", "plugins")],
+        );
+        let expected = pairs(&[("b/x.md", "shared/a/b/x.md"), ("run.sh", "shared/a/run.sh")]);
+
+        assert_eq!(copied(&tree, "plugins/a"), expected);
+        assert_eq!(copied(&tree, "packages/a"), expected);
+        assert_eq!(copied(&tree, "plugins/gone"), []);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use diesel::{
     OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
     dsl::{case_when, exists, select},
     sql_types::{Nullable, Text},
+    sqlite::SqliteConnection,
     upsert::excluded,
 };
 use thiserror::Error;
@@ -56,6 +57,17 @@ pub enum BindError {
     Candidate,
 }
 
+/// An owner's pending review notices could not be claimed.
+#[derive(Debug, Error)]
+pub enum ClaimError {
+    /// The pending notices could not be read.
+    #[error("cannot read the session's pending review notices")]
+    Read(#[source] ReadError),
+    /// The claims could not be recorded.
+    #[error("cannot claim the session's pending review notices")]
+    Write(#[source] StorageError),
+}
+
 /// Finishing a native submission requires the same claim that authorised it.
 #[derive(Debug, Error)]
 pub enum FinishError {
@@ -86,6 +98,46 @@ pub struct Binding<'a> {
 pub struct Claim {
     id: Id<Notice>,
     token: String,
+}
+
+impl Claim {
+    /// Claim `notice` in the caller's transaction. `None` once it can't be delivered: it isn't
+    /// pending, or its wait isn't eligible at its generation for its owner.
+    fn take(tx: &mut SqliteConnection, notice: &Notice) -> Result<Option<Self>, StorageError> {
+        let owner = notice.owner();
+        let token: Option<Option<String>> = diesel::update(pr_decisions::table)
+            .filter(pr_decisions::id.eq(i64::try_from(notice.id().get())?))
+            .filter(pr_decisions::item.eq(notice.item_key().as_str()))
+            .filter(pr_decisions::pr.eq(notice.pr().as_str()))
+            .filter(pr_decisions::revision.eq(notice.revision().as_str()))
+            .filter(pr_decisions::host.eq(owner.client().as_str()))
+            .filter(pr_decisions::profile.eq(owner.profile_str()))
+            .filter(pr_decisions::thread.eq(owner.thread().to_string()))
+            .filter(pr_decisions::kind.eq("review"))
+            .filter(pr_decisions::delivery.eq("pending"))
+            .filter(exists(
+                pr_waits::table
+                    .filter(pr_waits::item.eq(pr_decisions::item))
+                    .filter(pr_waits::generation.eq(pr_decisions::generation))
+                    .filter(pr_waits::pr.eq(pr_decisions::pr))
+                    .filter(pr_waits::revision.eq(pr_decisions::revision))
+                    .filter(pr_waits::host.eq(pr_decisions::host))
+                    .filter(pr_waits::profile.eq(pr_decisions::profile))
+                    .filter(pr_waits::thread.eq(pr_decisions::thread))
+                    .filter(rows::eligible()),
+            ))
+            .set((
+                pr_decisions::delivery.eq("dispatching"),
+                pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
+            ))
+            .returning(pr_decisions::dispatch_token)
+            .get_result(tx)
+            .optional()?;
+        Ok(token.flatten().map(|token| Self {
+            id: notice.id(),
+            token,
+        }))
+    }
 }
 
 /// Whether the current binding still authorised this observation at commit time.
@@ -396,102 +448,32 @@ impl Store {
 
     /// Commit exclusive authorisation immediately before submitting outside `SQLite`.
     pub fn begin_submission(&mut self, notice: &Notice) -> Result<Option<Claim>, StorageError> {
-        let id = i64::try_from(notice.id().get())?;
-        let owner = notice.owner();
-        let token: Option<Option<String>> = self.connection.immediate_transaction(|tx| {
-            diesel::update(pr_decisions::table)
-                .filter(pr_decisions::id.eq(id))
-                .filter(pr_decisions::item.eq(notice.item_key().as_str()))
-                .filter(pr_decisions::pr.eq(notice.pr().as_str()))
-                .filter(pr_decisions::revision.eq(notice.revision().as_str()))
-                .filter(pr_decisions::host.eq(owner.client().as_str()))
-                .filter(pr_decisions::profile.eq(owner.profile_str()))
-                .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-                .filter(pr_decisions::kind.eq("review"))
-                .filter(pr_decisions::delivery.eq("pending"))
-                // Still deliverable: its wait is eligible, at its generation, for its owner.
-                .filter(exists(
-                    pr_waits::table
-                        .filter(pr_waits::item.eq(pr_decisions::item))
-                        .filter(pr_waits::generation.eq(pr_decisions::generation))
-                        .filter(pr_waits::pr.eq(pr_decisions::pr))
-                        .filter(pr_waits::revision.eq(pr_decisions::revision))
-                        .filter(pr_waits::host.eq(pr_decisions::host))
-                        .filter(pr_waits::profile.eq(pr_decisions::profile))
-                        .filter(pr_waits::thread.eq(pr_decisions::thread))
-                        .filter(rows::eligible()),
-                ))
-                .set((
-                    pr_decisions::delivery.eq("dispatching"),
-                    pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
-                ))
-                .returning(pr_decisions::dispatch_token)
-                .get_result(tx)
-                .optional()
-                .map_err(StorageError::from)
-        })?;
-        Ok(token.flatten().map(|token| Claim {
-            id: notice.id(),
-            token,
-        }))
+        self.connection
+            .write(StorageError::from, |tx| Claim::take(tx, notice))
     }
 
     /// Claim every review notice pending for `owner`, as [`Self::begin_submission`] claims one,
-    /// in one statement: either each is claimed or none is, so a failure leaves none of them
+    /// in one transaction: either each is claimed or none is, so a failure leaves none of them
     /// `dispatching`. Each notice comes with its claim; one another process claimed meanwhile
     /// is left out.
-    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ReadError> {
-        let notices = self.notices(owner.client(), Some(owner))?;
+    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ClaimError> {
+        let notices = self
+            .notices(owner.client(), Some(owner))
+            .map_err(ClaimError::Read)?;
         if notices.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = notices
-            .iter()
-            .map(|notice| i64::try_from(notice.id().get()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)?;
-        let claimed: Vec<(Option<i64>, Option<String>)> = diesel::update(pr_decisions::table)
-            .filter(pr_decisions::id.eq_any(ids))
-            .filter(pr_decisions::host.eq(owner.client().as_str()))
-            .filter(pr_decisions::profile.eq(owner.profile_str()))
-            .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-            .filter(pr_decisions::kind.eq("review"))
-            .filter(pr_decisions::delivery.eq("pending"))
-            // Still deliverable: its wait is eligible, at its generation, for its owner.
-            .filter(exists(
-                pr_waits::table
-                    .filter(pr_waits::item.eq(pr_decisions::item))
-                    .filter(pr_waits::generation.eq(pr_decisions::generation))
-                    .filter(pr_waits::pr.eq(pr_decisions::pr))
-                    .filter(pr_waits::revision.eq(pr_decisions::revision))
-                    .filter(pr_waits::host.eq(pr_decisions::host))
-                    .filter(pr_waits::profile.eq(pr_decisions::profile))
-                    .filter(pr_waits::thread.eq(pr_decisions::thread))
-                    .filter(rows::eligible()),
-            ))
-            .set((
-                pr_decisions::delivery.eq("dispatching"),
-                pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
-            ))
-            .returning((pr_decisions::id, pr_decisions::dispatch_token))
-            .get_results(&mut self.connection)
-            .map_err(StorageError::from)?;
-        Ok(notices
-            .into_iter()
-            .filter_map(|notice| {
-                let id = i64::try_from(notice.id().get()).ok()?;
-                let token = claimed
-                    .iter()
-                    .find(|(claimed, _)| *claimed == Some(id))?
-                    .1
-                    .clone()?;
-                let claim = Claim {
-                    id: notice.id(),
-                    token,
-                };
-                Some((notice, claim))
+        self.connection
+            .write(StorageError::from, |tx| {
+                let mut claimed = Vec::new();
+                for notice in notices {
+                    if let Some(claim) = Claim::take(tx, &notice)? {
+                        claimed.push((notice, claim));
+                    }
+                }
+                Ok(claimed)
             })
-            .collect())
+            .map_err(ClaimError::Write)
     }
 
     /// Record only what the native adapter knows, fenced to its exclusive claim.

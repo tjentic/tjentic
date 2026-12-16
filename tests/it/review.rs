@@ -1083,6 +1083,7 @@ fn a_design_critical_code_and_a_mix_get_their_lanes_and_the_comment_names_them()
 
     // Without `design-paths`, no folder holds designs, `designs/` included.
     forge.configure("[review]\ncritical-paths = [\"app.txt\"]\n");
+    forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
     let undesigned = forge.review(&[]);
 
     assert_eq!(code(&undesigned), 0, "{}", stderr(&undesigned));
@@ -1848,7 +1849,7 @@ fn a_held_file_named_as_the_brief_spells_it_is_read() {
     forge.publish(&[]);
     forge.answer(
         "findings.json",
-        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["mo＠ved.bin"]}"#,
+        r#"{"verdicts":{},"findings":[],"dismissed":[],"gaps":[],"unread":["mo＠ved.bin"]}"#,
     );
 
     let output = forge.review(&[]);
@@ -2635,7 +2636,7 @@ fn a_push_during_a_review_that_ends_in_error_is_said_in_its_comment() {
     fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
     forge.answer(
         "findings.json",
-        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["a.txt"]}"#,
+        r#"{"verdicts":{},"findings":[],"dismissed":[],"gaps":[],"unread":["a.txt"]}"#,
     );
 
     let output = forge.review(&[]);

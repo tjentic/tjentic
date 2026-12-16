@@ -174,15 +174,11 @@ impl Listener {
 
     /// Write the socket's path into the held lock file, where a session whose environment names
     /// another runtime folder finds it.
-    fn record(lock: &File, endpoint: &Endpoint) -> io::Result<()> {
-        if let Some(path) = endpoint.socket().as_path().to_str() {
-            let mut lock = lock;
-            // From the start, since a rebind writes again through the same handle.
-            lock.set_len(0)?;
-            lock.seek(SeekFrom::Start(0))?;
-            lock.write_all(path.as_bytes())?;
-        }
-        Ok(())
+    fn record(mut lock: &File, endpoint: &Endpoint) -> io::Result<()> {
+        // From the start, since a rebind writes again through the same handle.
+        lock.set_len(0)?;
+        lock.seek(SeekFrom::Start(0))?;
+        lock.write_all(endpoint.socket().as_bytes())
     }
 
     /// Why sessions can no longer reach this listener for its state folder, if they can't. On

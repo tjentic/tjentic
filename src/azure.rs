@@ -330,7 +330,8 @@ impl Boards {
         );
         let reply = self.get(&url).map_err(ReadError::Exchange)?;
         Ok(reply
-            .read::<States>()?
+            .read::<States>()
+            .map_err(ReadError::Reply)?
             .value
             .into_iter()
             .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
@@ -344,7 +345,8 @@ impl Boards {
             .call(Method::POST, url, Some((JSON, wiql)))
             .map_err(ReadError::Exchange)?;
         Ok(reply
-            .read::<WorkItemQueryResult>()?
+            .read::<WorkItemQueryResult>()
+            .map_err(ReadError::Reply)?
             .work_items
             .into_iter()
             .map(|entry| entry.id)
@@ -947,11 +949,11 @@ impl Reply {
     }
 
     /// What the request asked to read.
-    fn read<T: DeserializeOwned>(&self) -> Result<T, ReadError> {
+    fn read<T: DeserializeOwned>(&self) -> Result<T, ReplyError> {
         if self.succeeded() {
-            self.json().map_err(ReadError::Malformed)
+            self.json().map_err(ReplyError::Malformed)
         } else {
-            Err(ReadError::Rejected(self.rejection()))
+            Err(ReplyError::Rejected(self.rejection()))
         }
     }
 }
@@ -962,6 +964,14 @@ enum ReadError {
     /// The exchange brought back no reply.
     #[error(transparent)]
     Exchange(Failure),
+    /// The reply did not hold what was asked for.
+    #[error(transparent)]
+    Reply(ReplyError),
+}
+
+/// A reply did not hold what was asked for.
+#[derive(Debug, Error)]
+enum ReplyError {
     /// Azure DevOps did not do what was asked.
     #[error(transparent)]
     Rejected(Rejection),

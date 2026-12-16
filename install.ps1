@@ -37,6 +37,11 @@ function Quietly([scriptblock] $Command) {
     & $Command 2>$null
 }
 
+# Cargo would print a login in the URL and keep it in its record, so only an SSH user name may be
+# there.
+if ($Repository -match '^([^:/?#]+)://([^/?#]*)@' -and -not ($Matches[1] -in 'ssh', 'git+ssh' -and -not $Matches[2].Contains(':'))) {
+    Fail "the -Repository URL holds a credential; give the URL without it, and keep the login in a Git credential helper"
+}
 # Git fetches a commit only by its full ID.
 if ($Commit -and $Commit -notmatch '^[0-9a-f]{40}$') {
     Fail "-Commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone"

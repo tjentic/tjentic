@@ -6,11 +6,14 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::forge::{Oid, OidError};
+use crate::{
+    domain::forge::{Oid, OidError},
+    excerpt::StrExt,
+};
 
 use super::{
     Origin, PACKAGE, Reference, Source,
-    remote::{self, Url},
+    remote::{ParseError, Url},
 };
 
 /// The record's file in an install root.
@@ -26,25 +29,31 @@ pub enum ReadError {
     #[error("{FILE_NAME} is not Cargo's install record")]
     Json(#[source] serde_json::Error),
     /// The entry's source is not a URL.
-    #[error("{FILE_NAME} records tj's source as {id:?}, which isn't a URL")]
+    #[error("{FILE_NAME} records tj's source as {id}, which isn't a URL")]
     Url {
-        /// The source as recorded, without any credentials.
+        /// The source as recorded, quoted, unless it may hold a credential.
         id: String,
         /// Why it isn't a URL.
         #[source]
-        source: remote::ParseError,
+        source: ParseError,
     },
+    /// The followed source's URL holds a credential, which `cargo` would print.
+    #[error(
+        "the source's URL holds a credential. Install tj again from the URL without it, and keep \
+         the login in a Git credential helper"
+    )]
+    Credential,
     /// A Git source names no commit.
-    #[error("{FILE_NAME} records tj's source as {url}, with no commit")]
+    #[error("{FILE_NAME} records tj's source as {id}, with no commit")]
     Commit {
-        /// The source's URL.
-        url: Url,
+        /// As in [`Self::Url`].
+        id: String,
     },
     /// What a Git source names as its commit isn't a full one.
-    #[error("{FILE_NAME} records tj's source as {url}, without a full commit")]
+    #[error("{FILE_NAME} records tj's source as {id}, without a full commit")]
     Oid {
-        /// The source's URL.
-        url: Url,
+        /// As in [`Self::Url`].
+        id: String,
         /// Why it isn't a full commit.
         #[source]
         source: OidError,
@@ -93,31 +102,37 @@ impl Origin {
         let Some(git) = id.strip_prefix("git+") else {
             let source = id.split_once('+').map_or(id, |(_, rest)| rest);
             return Ok(Self::Untracked {
-                source: Url::parse(source)
-                    .map_or_else(|_| remote::redact(source), |url| url.to_string()),
+                source: source.without_userinfo(),
             });
+        };
+        let shown = || {
+            if id.contains('@') {
+                "text that may hold a credential".to_owned()
+            } else {
+                format!("{id:?}")
+            }
         };
         let (rest, commit) = git
             .rsplit_once('#')
-            .map_or((git, None), |(rest, commit)| (rest, Some(commit)));
-        let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let url = Url::parse(url).map_err(|source| ReadError::Url {
-            id: remote::redact(id),
+            .ok_or_else(|| ReadError::Commit { id: shown() })?;
+        let commit = Oid::parse(commit).map_err(|source| ReadError::Oid {
+            id: shown(),
             source,
         })?;
-        let Some(commit) = commit else {
-            return Err(ReadError::Commit { url });
-        };
-        let commit = match Oid::parse(commit) {
-            Ok(commit) => commit,
-            Err(source) => return Err(ReadError::Oid { url, source }),
-        };
+        let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
         let reference = match query.split_once('=') {
             Some(("rev", _)) => return Ok(Self::Pinned { commit }),
             Some(("branch", name)) => Reference::Branch(name.to_owned()),
             Some(("tag", name)) => Reference::Tag(name.to_owned()),
             _ => Reference::Head,
         };
+        let url = Url::parse(url).map_err(|source| match source {
+            ParseError::Credential => ReadError::Credential,
+            source => ReadError::Url {
+                id: shown(),
+                source,
+            },
+        })?;
         Ok(Self::Tracking {
             source: Source { url, reference },
             commit,

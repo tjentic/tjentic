@@ -369,61 +369,59 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
 
 #[cfg(unix)]
 #[test]
-fn a_source_urls_credentials_reach_git_and_cargo_and_are_never_printed() {
-    const TOKEN: &str = "s3cret-token";
+fn a_source_url_holding_a_credential_is_refused_and_reaches_neither_git_nor_cargo() {
     let install = Install::new(1);
     install.builds(0);
-    let log = install.path("cargo.log");
+    let log = install.path("git.log");
     install.stand_in(
-        "cargo",
-        &format!("echo \"$*\" >> '{}'; exit 101", log.display()),
+        "git",
+        &format!("echo \"$*\" >> '{}'; exit 1", log.display()),
     );
+    let credential =
+        "the source's URL holds a credential. Install tj again from the URL without it";
+    for (url, refusal) in [
+        ("https://me:s3cret@git.example/tj.git", credential),
+        ("https://s3cret@git.example/tj.git", credential),
+        ("ssh://me:s3cret@git.example/tj.git", credential),
+        (
+            "https://me:s3cret@git.example:port/tj.git",
+            "text that may hold a credential, which isn't a URL",
+        ),
+    ] {
+        install.record(&format!("git+{url}?branch=main#{BUILT}"));
+        let output = install.run(&REVIEW, &[]);
+
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains(refusal), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
+    }
+    let git = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!git.contains("git.example"), "{git}");
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_git_command_is_shown_without_a_credential_git_added() {
+    let install = Install::new(1);
+    install.record(&format!(
+        "git+ssh://me@git.example/tj.git?branch=main#{BUILT}"
+    ));
+    // As Git repeats an address the user's own settings rewrote.
     install.stand_in(
         "ssh",
-        "echo \"ssh $*: Permission denied (publickey).\" >&2; exit 255",
+        "echo \"could not read Password for 'https://s3cret@git.example'\" >&2\n\
+         echo 'Their offer: umac-64@openssh.com' >&2; exit 255",
     );
-    // Git reaches the scratch repository only when it gets the whole URL.
-    let url = format!("https://me:{TOKEN}@git.example/tj.git");
-    let config = install.path("gitconfig");
-    fs::write(
-        &config,
-        format!("[url \"{}\"]\n\tinsteadOf = {url}\n", install.url()),
-    )
-    .unwrap();
-    let said = |id: String| {
-        install.record(&id);
-        let environment = [
-            ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
-            ("GIT_SSH_COMMAND", "ssh"),
-        ];
-        stderr(&install.run(&REVIEW, &environment))
-    };
+    let output = install.run(&REVIEW, &[("GIT_SSH_COMMAND", "ssh")]);
 
-    let follows = format!("?branch=main#{BUILT}");
-    let behind = said(format!("git+{url}{follows}"));
-    let ssh = said(format!("git+ssh://me:{TOKEN}@git.example/tj.git{follows}"));
-    let malformed = said(format!(
-        "git+https://me:{TOKEN}@git.example:port/tj.git{follows}"
-    ));
-    let untracked = said(format!("registry+https://me:{TOKEN}@git.example/index"));
-
-    let cargo = install.builds_run().join("\n");
-    assert!(cargo.contains(&format!("--git {url} ")), "{cargo}");
-    let leaks: Vec<&String> = [&behind, &ssh, &malformed, &untracked]
-        .into_iter()
-        .filter(|said| said.contains(TOKEN))
-        .collect();
-    assert!(leaks.is_empty(), "{leaks:#?}");
-    for (said, expected) in [
-        (&behind, "is behind main at https://git.example/tj.git ("),
-        (&behind, "--git https://git.example/tj.git --rev "),
-        (
-            &ssh,
-            "git ls-remote -- ssh://me@git.example/tj.git refs/heads/main",
-        ),
-        (&ssh, "Permission denied (publickey)."),
-        (&malformed, "git+https://git.example:port/tj.git"),
-        (&untracked, "installed from https://git.example/index,"),
+    let said = stderr(&output);
+    assert!(!said.contains("s3cret"), "{said}");
+    for expected in [
+        "git ls-remote -- ssh://me@git.example/tj.git refs/heads/main",
+        "could not read Password for 'https://git.example'",
+        "Their offer: umac-64@openssh.com",
     ] {
         assert!(said.contains(expected), "{expected}: {said}");
     }
@@ -580,13 +578,14 @@ fn two_at_once_build_once() {
 #[test]
 fn builds_that_follow_no_branch_start_with_a_notice() {
     let install = Install::new(1);
+    // Neither `git` nor `cargo` gets these installs' URLs, so one holding a credential starts too.
     install.record(&format!(
-        "git+{}?rev={}#{}",
-        install.url(),
-        &BUILT[..7],
-        BUILT
+        "git+https://me:s3cret@git.example/tj.git?rev={}#{BUILT}",
+        &BUILT[..7]
     ));
     let pinned = stderr(&install.run(&REVIEW, &[]));
+    install.record("registry+https://me:s3cret@git.example/index");
+    let registry = stderr(&install.run(&REVIEW, &[]));
     install.record("path+file:///home/me/tjentic");
     let folder = stderr(&install.run(&REVIEW, &[]));
     fs::remove_file(install.path("root/.crates2.json")).unwrap();
@@ -605,9 +604,14 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
         ),
         "{folder}"
     );
+    assert!(
+        registry.starts_with("tj: this build was installed from https://git.example/index,"),
+        "{registry}"
+    );
     assert!(!unrecorded.starts_with("tj: this build"), "{unrecorded}");
-    for said in [pinned, folder, unrecorded] {
+    for said in [pinned, registry, folder, unrecorded] {
         assert!(!said.contains("Nothing started"), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
     }
 }
 

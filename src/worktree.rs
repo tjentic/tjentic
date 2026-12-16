@@ -7,6 +7,7 @@ use crate::{
             ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
         },
     },
+    excerpt::StrExt as _,
 };
 use easy_ext::ext;
 use file_id::FileId;
@@ -282,7 +283,7 @@ impl Answer {
                 command: self.command,
                 message: String::from_utf8_lossy(&self.output.stderr)
                     .trim_end()
-                    .to_owned(),
+                    .without_userinfo(),
             })
         }
     }

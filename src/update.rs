@@ -7,6 +7,8 @@ pub mod record;
 pub mod remote;
 
 use std::{
+    borrow::Cow,
+    ffi::OsStr,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
@@ -68,7 +70,7 @@ pub enum Origin {
     },
     /// Installed from a folder or anything else that has no branch to follow.
     Untracked {
-        /// Where it came from, as Cargo records it, without any credentials.
+        /// Where it came from, as Cargo records it, without any credential.
         source: String,
     },
 }
@@ -566,16 +568,17 @@ impl Install {
 
     /// The `cargo install` that installs `source` into this root, following it, or pinned to
     /// `commit`, with rustup's toolchain `channel` when there is one, quoted for the shell the
-    /// person runs it in. It leaves out the source's credentials.
+    /// person runs it in.
     fn command(&self, source: &Source, commit: Option<&Oid>, channel: Option<&str>) -> String {
         // `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another may come
         // first on `PATH`.
-        let mut words = channel.map_or_else(Vec::new, |channel| {
-            ["rustup", "run", channel].map(str::to_owned).to_vec()
-        });
-        words.push("cargo".to_owned());
+        let mut words: Vec<Cow<str>> = Vec::new();
+        if let Some(channel) = channel {
+            words.extend(["rustup".into(), "run".into(), channel.into()]);
+        }
+        words.push("cargo".into());
         let arguments = source.install_arguments(&self.root, commit);
-        words.extend(arguments.iter().map(ToString::to_string));
+        words.extend(arguments.into_iter().map(OsStr::to_string_lossy));
         if cfg!(windows) {
             // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
             let plain = |word: &str| {
@@ -588,7 +591,7 @@ impl Install {
                 .iter()
                 .map(|word| {
                     if plain(word) {
-                        word.clone()
+                        word.to_string()
                     } else {
                         format!("\"{word}\"")
                     }
@@ -596,7 +599,7 @@ impl Install {
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            shlex::try_join(words.iter().map(String::as_str))
+            shlex::try_join(words.iter().map(AsRef::as_ref))
                 .expect("a path, a Git name or a program's argument has no NUL byte")
         }
     }

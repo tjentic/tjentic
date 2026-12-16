@@ -27,9 +27,24 @@ while [ $# -gt 0 ]; do
         --path) folder=${2:?--path needs a folder}; shift 2 ;;
         --repository) repository=${2:?--repository needs a URL}; shift 2 ;;
         -h | --help) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 0 ;;
-        *) fail "unknown argument $1; see --help" ;;
+        *) fail "unknown argument ${1%%[=:]*}; see --help" ;;
     esac
 done
+# Cargo would print a login in the URL and keep it in its record, so only an SSH user name may be there.
+case $repository in
+    *://*)
+        address=${repository#*://}
+        address=${address%%[/?#]*}
+        case ${repository%%://*}://$address in
+            ssh://*:*@* | git+ssh://*:*@*) login=1 ;;
+            ssh://* | git+ssh://*) login= ;;
+            *@*) login=1 ;;
+            *) login= ;;
+        esac
+        [ -z "$login" ] ||
+            fail "the --repository URL holds a credential; give the URL without it, and keep the login in a Git credential helper"
+        ;;
+esac
 [ -n "${HOME:-}" ] || fail "HOME isn't set"
 # Git fetches a commit only by its full ID.
 case $commit in

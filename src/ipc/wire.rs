@@ -13,7 +13,7 @@ use crate::{
         plugin::{
             FolderError, Name, NameError, Pin, PinError, Plugin, Revision, Source,
             ports::HoldError,
-            replica::{Difference, Generation, GenerationError, Place, Replica},
+            replica::{Changes, Difference, Generation, GenerationError, Place, Replica},
         },
     },
     folders::{NotUnicodeError, PathExt as _},
@@ -71,6 +71,7 @@ pub(super) enum Refusal {
     Mismatch {
         plugin: String,
         pinned: String,
+        // All three are empty when the copy's folder is gone.
         changed: Vec<String>,
         missing: Vec<String>,
         added: Vec<String>,
@@ -246,13 +247,19 @@ impl Refusal {
                 plugin,
                 pinned,
                 found,
-            } => Self::Mismatch {
-                plugin: plugin.to_string(),
-                pinned: pinned.as_str().to_owned(),
-                changed: found.changed().to_vec(),
-                missing: found.missing().to_vec(),
-                added: found.added().to_vec(),
-            },
+            } => {
+                let [changed, missing, added] = match found {
+                    Difference::Gone => [&[][..]; 3],
+                    Difference::Files(files) => [files.changed(), files.missing(), files.added()],
+                };
+                Self::Mismatch {
+                    plugin: plugin.to_string(),
+                    pinned: pinned.as_str().to_owned(),
+                    changed: changed.to_vec(),
+                    missing: missing.to_vec(),
+                    added: added.to_vec(),
+                }
+            }
             HoldError::Download {
                 plugin,
                 pinned,
@@ -287,7 +294,8 @@ impl Refusal {
                 Ok((plugin, pinned)) => HoldError::Mismatch {
                     plugin,
                     pinned,
-                    found: Difference::new(changed, missing, added),
+                    found: Changes::new(changed, missing, added)
+                        .map_or(Difference::Gone, Difference::Files),
                 },
                 Err(cause) => HoldError::Unavailable(cause.into()),
             },

@@ -413,6 +413,40 @@ fn a_build_that_installs_nothing_new_refuses() {
 
 #[cfg(unix)]
 #[test]
+fn a_new_build_that_cannot_run_is_refused_with_the_cause() {
+    let install = Install::new(1);
+    install.builds(0);
+    let program = install.program();
+    let program = program.display();
+    let record = install.path("root/.crates2.json");
+    let record = record.display();
+    install.stand_in(
+        "cargo",
+        &format!(
+            "printf '#!/missing/interpreter\\n' > '{program}.new'\n\
+             chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
+             sed 's/{BUILT}/{}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'",
+            install.head()
+        ),
+    );
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
+    assert!(
+        said.contains(&format!(
+            "can't ask {program} for its --version: it couldn't be run: "
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("Install it again over this one with: "),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_refusal_in_a_session_tells_the_agent_to_report_it() {
     let install = Install::new(1);
     install.builds(0);

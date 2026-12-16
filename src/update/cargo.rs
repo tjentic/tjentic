@@ -1,6 +1,7 @@
 //! The rebuild: `cargo install` of the followed source into the running install's root.
 
 use std::{
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -12,11 +13,8 @@ use std::{
 
 use thiserror::Error;
 
-use super::{Reference, Source, git::Unattended};
+use super::{PACKAGE, Reference, Source, git::Environment};
 use crate::{domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
-
-/// The package the source builds.
-const PACKAGE: &str = "tj";
 
 /// The rebuild failed.
 #[derive(Debug, Error)]
@@ -24,6 +22,9 @@ pub enum BuildError {
     /// The build folder could not be made.
     #[error("cannot create {}", .0.display())]
     Folder(PathBuf, #[source] io::Error),
+    /// Ctrl-C couldn't be handled, so it would end `tj` halfway.
+    #[error("cannot handle Ctrl-C")]
+    Signals(#[source] ctrlc::Error),
     /// `cargo` isn't on `PATH`.
     #[error("cargo isn't on PATH")]
     Missing,
@@ -89,7 +90,7 @@ impl Build<'_> {
     /// reinstalls only when the followed branch's commit moved. The build reuses its folder,
     /// so later builds compile only what changed, and its temporary files stay out of a small
     /// `/tmp`. Ctrl-C reaches Cargo too, and stops it.
-    pub(super) fn run(&self, unattended: &Unattended) -> Result<(), BuildError> {
+    pub(super) fn run(&self, environment: &Environment) -> Result<(), BuildError> {
         let target = self.folder.join("target");
         let temporary = self.folder.join("tmp");
         for folder in [&target, &temporary] {
@@ -100,7 +101,8 @@ impl Build<'_> {
         // The first handler in this process, since the check runs before its command's own;
         // without it Ctrl-C would end `tj` before it could say the update stopped.
         let flag = Arc::clone(&stopped);
-        let _ = ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst));
+        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+            .map_err(BuildError::Signals)?;
         let command = |program: &str| {
             let mut command = Command::new(program);
             command
@@ -114,7 +116,7 @@ impl Build<'_> {
             for variable in REPOSITORY_VARIABLES {
                 command.env_remove(variable);
             }
-            unattended.apply(&mut command);
+            environment.apply(&mut command);
             command
         };
         if let Some(channel) = self.channel {
@@ -149,16 +151,8 @@ impl Build<'_> {
             }
             None => ("cargo", command("cargo")),
         };
-        cargo
-            .args(["install", "--locked", "--root"])
-            .arg(self.root)
-            .args(["--git", &self.source.url]);
-        match &self.source.reference {
-            Reference::Branch(name) => cargo.args(["--branch", name]),
-            Reference::Tag(name) => cargo.args(["--tag", name]),
-            Reference::Head => &mut cargo,
-        };
-        let status = cargo.arg(PACKAGE).status().map_err(|source| {
+        cargo.args(self.source.install_arguments(self.root, None));
+        let status = cargo.status().map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound && program == "cargo" {
                 BuildError::Missing
             } else {
@@ -173,5 +167,35 @@ impl Build<'_> {
         } else {
             Err(BuildError::Failed(status))
         }
+    }
+}
+
+impl Source {
+    /// The arguments with which `cargo` installs this source into `root`, following it, or pinned
+    /// to `commit`.
+    pub(super) fn install_arguments<'a>(
+        &'a self,
+        root: &'a Path,
+        commit: Option<&'a Oid>,
+    ) -> Vec<&'a OsStr> {
+        let mut arguments = vec![
+            OsStr::new("install"),
+            OsStr::new("--locked"),
+            OsStr::new("--root"),
+            root.as_os_str(),
+            OsStr::new("--git"),
+            OsStr::new(&self.url),
+        ];
+        let named = match (commit, &self.reference) {
+            (Some(commit), _) => Some(("--rev", commit.as_str())),
+            (None, Reference::Branch(name)) => Some(("--branch", name.as_str())),
+            (None, Reference::Tag(name)) => Some(("--tag", name.as_str())),
+            (None, Reference::Head) => None,
+        };
+        if let Some((flag, name)) = named {
+            arguments.extend([OsStr::new(flag), OsStr::new(name)]);
+        }
+        arguments.push(OsStr::new(PACKAGE));
+        arguments
     }
 }

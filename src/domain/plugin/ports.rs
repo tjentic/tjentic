@@ -26,7 +26,7 @@ pub enum PinsError {
     /// Neither GitHub nor the store gave a marketplace.
     #[error("cannot read the marketplace, and TJ has never read it")]
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
-    /// GitHub gave a manifest TJ refuses, such as one naming a source outside GitHub. The last
+    /// GitHub gave a manifest TJ refuses, such as one whose pin is no full commit. The last
     /// read isn't used instead, so a refused pin is never passed over in silence.
     #[error("TJ refuses the marketplace's manifest")]
     Refused(#[source] Box<dyn Error + Send + Sync>),
@@ -40,13 +40,13 @@ pub enum PinsError {
     Stopped,
 }
 
-/// The marketplace's pins: its default branch's commit, or the one last read.
+/// The marketplace's pins: at its current commit, or the one last read.
 #[expect(
     async_fn_in_trait,
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
 )]
 pub trait Pins {
-    /// `origin` at its default branch's commit now, or as last read when that can't be had.
+    /// `origin` at its reference's commit now, or as last read when that can't be had.
     async fn read(&self, origin: &Origin) -> Result<Reading, PinsError>;
 }
 

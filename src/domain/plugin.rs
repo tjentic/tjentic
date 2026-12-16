@@ -18,7 +18,8 @@ use thiserror::Error;
 
 use super::forge::{Oid, Repository};
 
-/// A plugin's name in the marketplace TJ pins: lowercase letters, digits and `-`.
+/// A plugin's name in the marketplace TJ pins: ASCII letters, digits, `-`, `_` and `.`, starting
+/// and ending with a letter or digit, so it names a folder on every system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
@@ -28,8 +29,10 @@ pub enum NameError {
     /// No name was given.
     #[error("the plugin name is empty")]
     Empty,
-    /// The name holds something other than lowercase letters, digits and `-`.
-    #[error("{name:?} is not a plugin name: use lowercase letters, digits and `-`")]
+    /// The name holds something else, or starts or ends with a mark.
+    #[error(
+        "{name:?} is not a plugin name: use letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit"
+    )]
     Invalid {
         /// The refused name.
         name: String,
@@ -54,10 +57,13 @@ impl Name {
     /// Accept a name as the marketplace lists it, without its marketplace.
     pub fn parse(name: &str) -> Result<Self, NameError> {
         if name.is_empty() {
-            Err(NameError::Empty)
-        } else if name
+            return Err(NameError::Empty);
+        }
+        let ends = [name.as_bytes().first(), name.as_bytes().last()];
+        if name
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            && ends.into_iter().flatten().all(u8::is_ascii_alphanumeric)
         {
             Ok(Self(name.to_owned()))
         } else {
@@ -128,6 +134,11 @@ impl Identity {
     /// The plugin's name within its marketplace.
     pub fn plugin(&self) -> &str {
         &self.plugin
+    }
+
+    /// Its marketplace's name.
+    pub fn marketplace(&self) -> &str {
+        &self.marketplace
     }
 
     /// Whether it names the plugin TJ knows as `name`.
@@ -311,17 +322,31 @@ impl Plugin {
 
 /// The marketplace TJ pins for a repository, as its Claude settings declare it under
 /// `extraKnownMarketplaces`: the name that ends its plugins' identities, and the GitHub
-/// repository whose default branch holds its manifest.
+/// repository that holds its manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Origin {
     name: String,
     repository: Repository,
+    reference: Option<String>,
 }
 
 impl Origin {
-    /// The marketplace `name`, published by `repository`.
+    /// The marketplace `name`, published on `repository`'s default branch.
     pub fn new(name: String, repository: Repository) -> Self {
-        Self { name, repository }
+        Self {
+            name,
+            repository,
+            reference: None,
+        }
+    }
+
+    /// The marketplace as published at `reference`, a branch, tag or commit of its repository.
+    #[must_use]
+    pub fn at(self, reference: String) -> Self {
+        Self {
+            reference: Some(reference),
+            ..self
+        }
     }
 
     /// Its name, which ends each of its plugins' `plugin@marketplace`.
@@ -334,12 +359,169 @@ impl Origin {
         &self.repository
     }
 
-    /// Whether `identity`, a client's `plugin@marketplace`, is one of its plugins: one whose own
-    /// copy a TJ session turns off.
+    /// The branch, tag or commit it is read at: `HEAD`, the default branch, where the settings
+    /// name none.
+    pub fn reference(&self) -> &str {
+        self.reference.as_deref().unwrap_or("HEAD")
+    }
+}
+
+/// Where settings say a marketplace is published.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Declaration {
+    /// In a repository on GitHub, whose pins TJ reads.
+    GitHub {
+        repository: Repository,
+        /// The branch, tag or commit to read it at, when the settings name one.
+        reference: Option<String>,
+    },
+    /// Somewhere that holds no pins TJ reads, such as a folder.
+    Elsewhere,
+    /// Nowhere TJ can tell, as the settings write it.
+    Unclear(String),
+}
+
+/// The marketplaces settings declare, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Declarations(BTreeMap<String, Declaration>);
+
+impl FromIterator<(String, Declaration)> for Declarations {
+    fn from_iter<T: IntoIterator<Item = (String, Declaration)>>(declared: T) -> Self {
+        Self(declared.into_iter().collect())
+    }
+}
+
+/// The marketplaces some settings use, each with the first file that enables a plugin of it.
+type Used = BTreeMap<String, Location>;
+
+impl Declarations {
+    /// Each of these marketplaces that `entries` enable a plugin of, but those published where
+    /// TJ reads no pins.
+    fn used<'a>(&self, entries: impl Iterator<Item = (&'a String, &'a Location)>) -> Used {
+        let mut used = Used::new();
+        for (identity, location) in entries {
+            let Some((_, name)) = identity.rsplit_once('@') else {
+                continue;
+            };
+            if matches!(
+                self.0.get(name),
+                Some(Declaration::GitHub { .. } | Declaration::Unclear(_))
+            ) {
+                used.entry(name.to_owned())
+                    .or_insert_with(|| location.clone());
+            }
+        }
+        used
+    }
+
+    /// The marketplace `name`, which `location` enables a plugin of, as it is declared.
+    fn origin(&self, name: String, location: Location) -> Result<Option<Origin>, SelectError> {
+        match self.0.get(&name) {
+            Some(Declaration::GitHub {
+                repository,
+                reference,
+            }) => {
+                let origin = Origin::new(name, repository.clone());
+                Ok(Some(match reference {
+                    Some(reference) => origin.at(reference.clone()),
+                    None => origin,
+                }))
+            }
+            Some(Declaration::Unclear(declared)) => Err(SelectError::Unclear {
+                location,
+                marketplace: name,
+                declared: declared.clone(),
+            }),
+            Some(Declaration::Elsewhere) | None => Ok(None),
+        }
+    }
+}
+
+/// Why TJ can't hold a plugin at a commit, so each client loads it as its own settings say.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
+pub enum Unpinned {
+    /// Its entry gives no commit.
+    #[error("the marketplace names no commit for it")]
+    Commit,
+    /// It is published in a way TJ doesn't download.
+    #[error("TJ doesn't download plugins from the source kind {0:?}")]
+    Kind(String),
+    /// Its repository isn't on GitHub, where TJ downloads revisions from.
+    #[error("it is published at {0:?}, which isn't a GitHub repository")]
+    Host(String),
+    /// The marketplace's entry, not the plugin's own files, defines part of it.
+    #[error("the marketplace's entry defines its {0}, which its own files lack")]
+    Inline(String),
+    /// It needs a plugin of another marketplace.
+    #[error("it needs {0}, from another marketplace")]
+    Dependency(String),
+}
+
+/// A selected plugin TJ leaves to the client, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
+#[error("TJ doesn't pin {plugin}, so the client loads it as its own settings say: {reason}")]
+pub struct Unheld {
+    plugin: Identity,
+    reason: Unpinned,
+}
+
+impl Unheld {
+    /// The plugin.
+    pub fn plugin(&self) -> &Identity {
+        &self.plugin
+    }
+}
+
+/// The clients' own copies of plugins that a session turns off: every one of the marketplace TJ
+/// pins but those it leaves to the client, and those of the marketplaces TJ pinned before that
+/// only the user's own settings enable, since a repository alone selects its plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Displaced {
+    pinned: Option<String>,
+    unheld: BTreeSet<String>,
+    known: BTreeSet<String>,
+    selected: BTreeSet<String>,
+}
+
+impl Displaced {
+    /// Those of the marketplace named `pinned`, if TJ pins one, and of the marketplaces named in
+    /// `known`, which TJ pinned before, but the plugins in `selected`, which the project enables.
+    pub fn new(
+        pinned: Option<String>,
+        known: BTreeSet<String>,
+        selected: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            pinned,
+            unheld: BTreeSet::new(),
+            known,
+            selected,
+        }
+    }
+
+    /// These, leaving on each of `unheld`.
+    #[must_use]
+    pub fn leaving(mut self, unheld: &[Unheld]) -> Self {
+        self.unheld
+            .extend(unheld.iter().map(|each| each.plugin.to_string()));
+        self
+    }
+
+    /// The marketplace TJ pins, or `None` when it pins none.
+    pub fn pinned(&self) -> Option<&str> {
+        self.pinned.as_deref()
+    }
+
+    /// Whether `identity`, a client's `plugin@marketplace`, is one of them.
     pub fn covers(&self, identity: &str) -> bool {
-        identity
-            .rsplit_once('@')
-            .is_some_and(|(_, marketplace)| marketplace == self.name)
+        let Some((_, marketplace)) = identity.rsplit_once('@') else {
+            return false;
+        };
+        if self.pinned.as_deref() == Some(marketplace) {
+            !self.unheld.contains(identity)
+        } else {
+            self.known.contains(marketplace) && !self.selected.contains(identity)
+        }
     }
 }
 
@@ -347,6 +529,16 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Marketplace {
     plugins: BTreeMap<Name, Plugin>,
+    unpinned: BTreeMap<Name, Unpinned>,
+}
+
+/// What a selection takes from the marketplace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolution<'a> {
+    /// Every selected plugin TJ can pin and everything each one needs, once each, in name order.
+    pub plugins: Vec<&'a Plugin>,
+    /// Those among them the marketplace gives TJ no way to pin, in name order.
+    pub unheld: Vec<Unheld>,
 }
 
 /// The marketplace lists one name twice, so its pin would be a guess.
@@ -378,23 +570,47 @@ pub enum ResolveError {
 }
 
 impl Marketplace {
-    pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
-        let mut listed = BTreeMap::new();
+    /// The marketplace that lists `plugins`, each at its pin, or by its name with why it has
+    /// none.
+    pub(crate) fn new(
+        plugins: impl IntoIterator<Item = Result<Plugin, (Name, Unpinned)>>,
+    ) -> Result<Self, DuplicateError> {
+        let mut listed = Self {
+            plugins: BTreeMap::new(),
+            unpinned: BTreeMap::new(),
+        };
         for plugin in plugins {
-            if let Some(plugin) = listed.insert(plugin.name.clone(), plugin) {
-                return Err(DuplicateError { name: plugin.name });
+            let name = match &plugin {
+                Ok(plugin) => &plugin.name,
+                Err((name, _)) => name,
+            };
+            if listed.lists(name) {
+                return Err(DuplicateError { name: name.clone() });
+            }
+            match plugin {
+                Ok(plugin) => {
+                    listed.plugins.insert(plugin.name.clone(), plugin);
+                }
+                Err((name, reason)) => {
+                    listed.unpinned.insert(name, reason);
+                }
             }
         }
-        Ok(Self { plugins: listed })
+        Ok(listed)
     }
 
-    /// The plugin it lists by `name`.
+    /// Whether it lists a plugin by `name`, pinned or not.
+    fn lists(&self, name: &Name) -> bool {
+        self.plugins.contains_key(name) || self.unpinned.contains_key(name)
+    }
+
+    /// The plugin it pins by `name`.
     pub fn plugin(&self, name: &Name) -> Option<&Plugin> {
         self.plugins.get(name)
     }
 
-    /// Every selected plugin and everything each one needs, once each, in name order.
-    pub fn resolve(&self, selection: &Selection) -> Result<Vec<&Plugin>, ResolveError> {
+    /// Every selected plugin and everything each one needs, pinned or left to the client.
+    pub fn resolve(&self, selection: &Selection) -> Result<Resolution<'_>, ResolveError> {
         let needs: DiGraphMap<&Name, ()> =
             DiGraphMap::from_edges(self.plugins.values().flat_map(|plugin| {
                 plugin
@@ -404,9 +620,14 @@ impl Marketplace {
             }));
         let mut walk = Dfs::empty(&needs);
         let mut resolved = BTreeMap::new();
+        let mut unpinned = BTreeMap::new();
         for (selected, named_in) in &selection.names {
             walk.move_to(selected);
             while let Some(name) = walk.next(&needs) {
+                if let Some(reason) = self.unpinned.get(name) {
+                    unpinned.insert(name, reason);
+                    continue;
+                }
                 // A plugin's dependencies are checked before the walk reaches them, so only the
                 // selected name itself can be unlisted here.
                 let plugin = self
@@ -419,7 +640,7 @@ impl Marketplace {
                 if let Some(dependency) = plugin
                     .dependencies
                     .iter()
-                    .find(|dependency| !self.plugins.contains_key(*dependency))
+                    .find(|dependency| !self.lists(dependency))
                 {
                     return Err(ResolveError::UnknownDependency {
                         plugin: plugin.name.clone(),
@@ -429,7 +650,20 @@ impl Marketplace {
                 resolved.insert(name, plugin);
             }
         }
-        Ok(resolved.into_values().collect())
+        let marketplace = selection.origin().map_or("", Origin::name);
+        Ok(Resolution {
+            plugins: resolved.into_values().collect(),
+            unheld: unpinned
+                .into_iter()
+                .map(|(name, reason)| Unheld {
+                    plugin: Identity {
+                        plugin: name.to_string(),
+                        marketplace: marketplace.to_owned(),
+                    },
+                    reason: reason.clone(),
+                })
+                .collect(),
+        })
     }
 }
 
@@ -468,12 +702,12 @@ impl fmt::Display for Location {
 }
 
 /// What one settings file enables, as written, before TJ checks any of it, and the
-/// marketplaces on GitHub it declares, by name.
+/// marketplaces it declares.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Listing {
     location: Location,
     enabled: BTreeSet<String>,
-    declared: BTreeMap<String, Repository>,
+    declared: Declarations,
 }
 
 impl Listing {
@@ -481,18 +715,14 @@ impl Listing {
         Self {
             location,
             enabled,
-            declared: BTreeMap::new(),
+            declared: Declarations::default(),
         }
     }
 
-    /// The listing, declaring each of `declared`'s marketplaces, by name, on GitHub.
-    pub(crate) fn declaring(mut self, declared: BTreeMap<String, Repository>) -> Self {
+    /// The listing, declaring each of `declared`.
+    pub(crate) fn declaring(mut self, declared: Declarations) -> Self {
         self.declared = declared;
         self
-    }
-
-    pub(crate) fn into_enabled(self) -> BTreeSet<String> {
-        self.enabled
     }
 
     fn entries(&self) -> impl Iterator<Item = (&String, &Location)> {
@@ -502,14 +732,30 @@ impl Listing {
     }
 }
 
+/// What a settings file enabled and declared where a branch left the default branch, at any of
+/// the commits where it did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Inherited {
+    enabled: BTreeSet<String>,
+    declared: BTreeSet<(String, Declaration)>,
+}
+
+impl Inherited {
+    /// Add what `listing`, the file at one of those commits, held.
+    pub(crate) fn add(&mut self, listing: Listing) {
+        self.enabled.extend(listing.enabled);
+        self.declared.extend(listing.declared.0);
+    }
+}
+
 /// One client's settings file in the three versions that decide what a branch loads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Versions {
     /// The default branch's. A repository without a default branch has none.
     default: Option<Listing>,
-    /// What the file enabled where this branch left the default branch.
-    base: BTreeSet<String>,
-    /// The versions there that could not be read, which count as enabling nothing.
+    /// What the file held where this branch left the default branch.
+    base: Inherited,
+    /// The versions there that could not be read, which count as holding nothing.
     unread: Vec<Location>,
     checkout: Listing,
 }
@@ -517,7 +763,7 @@ pub(crate) struct Versions {
 impl Versions {
     pub(crate) fn new(
         default: Option<Listing>,
-        base: BTreeSet<String>,
+        base: Inherited,
         unread: Vec<Location>,
         checkout: Listing,
     ) -> Self {
@@ -532,21 +778,19 @@ impl Versions {
     /// The versions of this file that could not be read, when `error` is about an entry of
     /// the checkout's file. They may be why TJ counted that entry as the branch's own.
     pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
-        let location = match error {
+        let ours = |location: &Location| *location == self.checkout.location;
+        let about = match error {
             SelectError::Name { location, .. }
             | SelectError::Identity { location, .. }
-            | SelectError::Marketplaces { location, .. }
+            | SelectError::Unclear { location, .. }
             | SelectError::Differ {
                 present_in: location,
                 ..
-            } => location,
-            SelectError::Personal { .. } => return &[],
+            } => ours(location),
+            SelectError::Marketplaces { used } => used.values().any(ours),
+            SelectError::Personal { .. } | SelectError::PersonalMarketplace { .. } => false,
         };
-        if *location == self.checkout.location {
-            &self.unread
-        } else {
-            &[]
-        }
+        if about { &self.unread } else { &[] }
     }
 
     /// The file that would have to enable `plugin` for this client to load it: the checkout's,
@@ -598,55 +842,43 @@ impl Versions {
 
     /// The default branch's entries, then those this branch added itself.
     fn entries(&self) -> impl Iterator<Item = (&String, &Location)> {
-        let added = self
-            .checkout
-            .entries()
-            .filter(|(identity, _)| !self.base.contains(*identity));
-        self.default.iter().flat_map(Listing::entries).chain(added)
+        self.default
+            .iter()
+            .flat_map(Listing::entries)
+            .chain(self.added())
     }
 
-    /// The marketplace TJ pins: of the marketplaces on GitHub that this Claude file or the
-    /// `personal` layer declares, the one whose plugins this file, `codex`'s or the `personal`
-    /// layer enables. A declaration in the `personal`
-    /// layer wins, then the checkout's, then the default branch's. `None` when none is.
-    fn origin(
-        &self,
-        codex: &Self,
-        personal: Option<&Listing>,
-    ) -> Result<Option<Origin>, SelectError> {
-        let mut declared: BTreeMap<String, Repository> = self
-            .default
-            .iter()
-            .flat_map(|default| default.declared.clone())
-            .collect();
-        declared.extend(self.checkout.declared.clone());
-        if let Some(personal) = personal {
-            declared.extend(personal.declared.clone());
-        }
-        let used: BTreeSet<&str> = self
+    /// The entries this branch added itself.
+    fn added(&self) -> impl Iterator<Item = (&String, &Location)> {
+        self.checkout
             .entries()
-            .chain(codex.entries())
-            .chain(personal.into_iter().flat_map(Listing::entries))
-            .filter_map(|(identity, _)| {
-                identity
-                    .rsplit_once('@')
-                    .map(|(_, marketplace)| marketplace)
-            })
-            .collect();
-        let mut candidates = declared
-            .into_iter()
-            .filter(|(name, _)| used.contains(name.as_str()));
-        match (candidates.next(), candidates.next()) {
-            (None, _) => Ok(None),
-            (Some((name, repository)), None) => Ok(Some(Origin::new(name, repository))),
-            (Some((first, _)), Some((second, _))) => Err(SelectError::Marketplaces {
-                location: self.checkout.location.clone(),
-                names: [first, second]
-                    .into_iter()
-                    .chain(candidates.map(|(name, _)| name))
-                    .collect(),
-            }),
-        }
+            .filter(|(identity, _)| !self.base.enabled.contains(*identity))
+    }
+
+    /// [`Self::entries`] without those this branch removed, which tell the marketplace a branch
+    /// moved its plugins to from the one it left.
+    fn kept(&self) -> impl Iterator<Item = (&String, &Location)> {
+        let removed = |identity: &String| {
+            self.base.enabled.contains(identity) && !self.checkout.enabled.contains(identity)
+        };
+        self.default
+            .iter()
+            .flat_map(Listing::entries)
+            .filter(move |(identity, _)| !removed(identity))
+            .chain(self.added())
+    }
+
+    /// The default branch's declarations, under those this branch added or changed itself.
+    fn declared(&self) -> Declarations {
+        let mut declared = self
+            .default
+            .as_ref()
+            .map_or_else(Declarations::default, |default| default.declared.clone());
+        let own = self.checkout.declared.clone().0.into_iter();
+        declared
+            .0
+            .extend(own.filter(|declaration| !self.base.declared.contains(declaration)));
+        declared
     }
 }
 
@@ -658,6 +890,8 @@ pub struct Selection {
     names: BTreeMap<Name, Location>,
     others: BTreeMap<Identity, Location>,
     personal: BTreeMap<Identity, Location>,
+    /// What the checkout's files and the personal layer enable, as written.
+    enabled: BTreeSet<String>,
     unread: Vec<Location>,
 }
 
@@ -705,17 +939,39 @@ pub enum SelectError {
         /// The other client's file.
         missing_from: Location,
     },
-    /// Claude's settings enable plugins of several marketplaces they declare on GitHub, and TJ
-    /// pins one.
+    /// The repository enables plugins of several marketplaces it declares on GitHub, and TJ pins
+    /// one.
     #[error(
-        "{location} enables plugins of the marketplaces {}: TJ pins one marketplace per repository, so enable plugins of one",
-        .names.join(", ")
+        "TJ pins one marketplace per repository, and {}: enable plugins of one, or choose one for this clone's sessions by declaring it alone, as <name> = \"<owner>/<repository>\", under [marketplaces] in tjentic/config.toml in the clone's Git folder",
+        .used.iter().map(|(name, location)| format!("{location} enables plugins of {name}")).collect::<Vec<_>>().join(" and ")
     )]
     Marketplaces {
-        /// The file.
+        /// Each marketplace, with the first file that enables a plugin of it.
+        used: BTreeMap<String, Location>,
+    },
+    /// The personal layer enables plugins of a declared marketplace beside the one TJ pins.
+    #[error(
+        "{location} enables plugins of {marketplace}, but TJ pins {pinned}, and pins one marketplace per repository: remove {marketplace} from its [marketplaces], so the client loads those plugins unpinned, or remove them"
+    )]
+    PersonalMarketplace {
+        /// The personal layer's file.
         location: Location,
-        /// The marketplaces' names.
-        names: Vec<String>,
+        /// The other marketplace.
+        marketplace: String,
+        /// The one TJ pins.
+        pinned: String,
+    },
+    /// A marketplace whose plugins are enabled is declared by something that names no repository.
+    #[error(
+        "{location} enables plugins of the marketplace {marketplace}, which is declared at {declared:?}, which isn't a GitHub repository: declare it as <owner>/<repository>"
+    )]
+    Unclear {
+        /// The file that enables a plugin of it.
+        location: Location,
+        /// The marketplace.
+        marketplace: String,
+        /// Its source, as the settings write it.
+        declared: String,
     },
 }
 
@@ -743,15 +999,138 @@ impl Selection {
         }
     }
 
-    /// What a checkout's sessions load: each client's committed plugins of the marketplace TJ
-    /// pins, which Claude's settings declare and which must be the same for both, and then the
-    /// personal ones. A personal plugin may come from any marketplace.
+    /// What a checkout's sessions load, from the marketplace the checkout and the personal layer
+    /// choose.
     pub(crate) fn from_settings(
         claude: &Versions,
         codex: &Versions,
         personal: Option<&Listing>,
     ) -> Result<Self, SelectError> {
-        let origin = claude.origin(codex, personal)?;
+        let origin = Self::session_origin(claude, codex, personal)?;
+        Self::of(origin, claude, codex, personal)
+    }
+
+    /// What a review of the checkout's change applies, from the marketplace the default branch
+    /// declares, whatever the change and the personal layer say of it, so neither can choose the
+    /// rules the change is held to.
+    pub(crate) fn for_review(
+        claude: &Versions,
+        codex: &Versions,
+        personal: Option<&Listing>,
+    ) -> Result<Self, SelectError> {
+        let origin = Self::review_origin(claude, codex, personal)?;
+        Self::of(origin, claude, codex, personal)
+    }
+
+    /// The marketplace TJ pins for a session: the one declared on GitHub whose plugins the
+    /// repository enables, or else the personal layer. For a name declared twice, the personal
+    /// layer's declaration wins, then the branch's own, then the default branch's. `None` when
+    /// there is none.
+    fn session_origin(
+        claude: &Versions,
+        codex: &Versions,
+        personal: Option<&Listing>,
+    ) -> Result<Option<Origin>, SelectError> {
+        let mut declared = claude.declared();
+        if let Some(personal) = personal {
+            declared.0.extend(personal.declared.clone().0);
+        }
+        let mut project = declared.used(claude.kept().chain(codex.kept()));
+        if project.is_empty() {
+            // A branch that only removes plugins still loads them until it merges.
+            project = declared.used(claude.entries().chain(codex.entries()));
+        }
+        if project.len() > 1 {
+            let chosen: Used = project
+                .iter()
+                .filter(|(name, _)| {
+                    personal.is_some_and(|personal| personal.declared.0.contains_key(*name))
+                })
+                .map(|(name, location)| (name.clone(), location.clone()))
+                .collect();
+            if chosen.len() != 1 {
+                return Err(SelectError::Marketplaces { used: project });
+            }
+            project = chosen;
+        }
+        let mut mine = declared.used(personal.into_iter().flat_map(Listing::entries));
+        let Some((name, location)) = project.pop_first().or_else(|| mine.pop_first()) else {
+            return Ok(None);
+        };
+        mine.remove(&name);
+        if let Some((marketplace, location)) = mine.pop_first() {
+            return Err(SelectError::PersonalMarketplace {
+                location,
+                marketplace,
+                pinned: name,
+            });
+        }
+        declared.origin(name, location)
+    }
+
+    /// The marketplace TJ pins for a review: the one the default branch declares on GitHub and
+    /// enables plugins of. Where it enables none, the personal layer's, unless the default branch
+    /// names it.
+    fn review_origin(
+        claude: &Versions,
+        codex: &Versions,
+        personal: Option<&Listing>,
+    ) -> Result<Option<Origin>, SelectError> {
+        let base = || {
+            [claude, codex]
+                .into_iter()
+                .filter_map(|versions| versions.default.as_ref())
+                .flat_map(Listing::entries)
+        };
+        let declared = claude
+            .default
+            .as_ref()
+            .map_or_else(Declarations::default, |default| default.declared.clone());
+        let mut project = declared.used(base());
+        if project.len() > 1 {
+            return Err(SelectError::Marketplaces { used: project });
+        }
+        if let Some((name, location)) = project.pop_first() {
+            return declared.origin(name, location);
+        }
+        let Some(personal) = personal else {
+            return Ok(None);
+        };
+        let named: BTreeSet<&str> = base()
+            .filter_map(|(identity, _)| identity.rsplit_once('@'))
+            .map(|(_, name)| name)
+            .chain(declared.0.keys().map(String::as_str))
+            .collect();
+        let own: Declarations = personal
+            .declared
+            .clone()
+            .0
+            .into_iter()
+            .filter(|(name, _)| !named.contains(name.as_str()))
+            .collect();
+        let mut mine = own.used(personal.entries());
+        let Some((name, location)) = mine.pop_first() else {
+            return Ok(None);
+        };
+        if let Some((marketplace, location)) = mine.pop_first() {
+            return Err(SelectError::PersonalMarketplace {
+                location,
+                marketplace,
+                pinned: name,
+            });
+        }
+        own.origin(name, location)
+    }
+
+    /// Each client's committed plugins of `origin`, the marketplace TJ pins, which must be the
+    /// same for both, and then the personal ones. A personal plugin may come from any
+    /// marketplace.
+    fn of(
+        origin: Option<Origin>,
+        claude: &Versions,
+        codex: &Versions,
+        personal: Option<&Listing>,
+    ) -> Result<Self, SelectError> {
         let pinned = origin.as_ref().map(Origin::name);
         let mut others = BTreeMap::new();
         let ours = claude.selection(pinned, &mut others)?;
@@ -789,6 +1168,11 @@ impl Selection {
         selection.origin = origin;
         selection.others = others;
         selection.personal = elsewhere;
+        selection.enabled = [Some(&claude.checkout), Some(&codex.checkout), personal]
+            .into_iter()
+            .flatten()
+            .flat_map(|listing| listing.enabled.iter().cloned())
+            .collect();
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
@@ -819,6 +1203,16 @@ impl Selection {
     /// enables none from a marketplace it declares on GitHub.
     pub fn origin(&self) -> Option<&Origin> {
         self.origin.as_ref()
+    }
+
+    /// The clients' own copies a session of this selection turns off, where `known` names the
+    /// marketplaces TJ has pinned, in any repository.
+    pub fn displaced(&self, known: BTreeSet<String>) -> Displaced {
+        Displaced::new(
+            self.origin.as_ref().map(|origin| origin.name.clone()),
+            known,
+            self.enabled.clone(),
+        )
     }
 
     /// The selected plugins, by name.
@@ -868,12 +1262,12 @@ mod tests {
 
     fn marketplace(plugins: &[(&str, &[&str])]) -> Marketplace {
         Marketplace::new(plugins.iter().map(|&(plugin, dependencies)| {
-            Plugin::new(
+            Ok(Plugin::new(
                 name(plugin),
                 Pin::parse(PIN).unwrap(),
                 Source::root(Repository::parse(&format!("acme/{plugin}")).unwrap()),
                 dependencies.iter().copied().map(name).collect(),
-            )
+            ))
         }))
         .unwrap()
     }
@@ -886,8 +1280,9 @@ mod tests {
         )
     }
 
-    fn names<'a>(plugins: &[&'a Plugin]) -> Vec<&'a str> {
-        plugins
+    fn names<'a>(resolved: &Resolution<'a>) -> Vec<&'a str> {
+        resolved
+            .plugins
             .iter()
             .map(|plugin| plugin.name().as_str())
             .collect()
@@ -911,35 +1306,104 @@ mod tests {
 
     const ACME: (&str, &str) = ("acme", "acme/marketplace");
 
-    fn declared(marketplaces: &[(&str, &str)]) -> BTreeMap<String, Repository> {
+    const JOURNAL: (&str, &str) = ("journal", "acme/journal");
+
+    /// Each of these marketplaces, declared at its repository on GitHub, or elsewhere for "".
+    fn declared(marketplaces: &[(&str, &str)]) -> Declarations {
         marketplaces
             .iter()
-            .map(|&(name, repository)| (name.to_owned(), Repository::parse(repository).unwrap()))
+            .map(|&(name, repository)| {
+                let declaration = if repository.is_empty() {
+                    Declaration::Elsewhere
+                } else {
+                    Declaration::GitHub {
+                        repository: Repository::parse(repository).unwrap(),
+                        reference: None,
+                    }
+                };
+                (name.to_owned(), declaration)
+            })
             .collect()
     }
 
-    fn acme() -> Origin {
-        Origin::new(
-            "acme".to_owned(),
-            Repository::parse("acme/marketplace").unwrap(),
+    /// The marketplace `name`, published by `repository`.
+    fn origin((name, repository): (&str, &str)) -> Origin {
+        Origin::new(name.to_owned(), Repository::parse(repository).unwrap())
+    }
+
+    /// What a file that holds `listing` passes on to a branch.
+    fn inherited(listing: Listing) -> Inherited {
+        let mut inherited = Inherited::default();
+        inherited.add(listing);
+        inherited
+    }
+
+    /// A Claude file on the default branch, at the merge base and in the checkout, each
+    /// enabling and declaring what it is given.
+    fn moved(
+        default: (&[&str], &[(&str, &str)]),
+        base: (&[&str], &[(&str, &str)]),
+        checkout: (&[&str], &[(&str, &str)]),
+    ) -> Versions {
+        let file = |(enabled, marketplaces): (&[&str], &[(&str, &str)])| {
+            listing("claude", enabled).declaring(declared(marketplaces))
+        };
+        Versions::new(
+            Some(file(default)),
+            inherited(file(base)),
+            Vec::new(),
+            file(checkout),
         )
+    }
+
+    /// Codex's file beside [`moved`]'s, which enables the same.
+    fn beside(claude: &Versions) -> Versions {
+        let file = |listing: &Listing| {
+            Listing::new(Location::new("codex".into()), listing.enabled.clone())
+        };
+        Versions::new(
+            claude.default.as_ref().map(file),
+            Inherited {
+                enabled: claude.base.enabled.clone(),
+                declared: BTreeSet::new(),
+            },
+            Vec::new(),
+            file(&claude.checkout),
+        )
+    }
+
+    fn session(claude: &Versions, personal: Option<&Listing>) -> Result<Selection, SelectError> {
+        Selection::from_settings(claude, &beside(claude), personal)
+    }
+
+    fn review(claude: &Versions, personal: Option<&Listing>) -> Result<Selection, SelectError> {
+        Selection::for_review(claude, &beside(claude), personal)
+    }
+
+    fn acme() -> Origin {
+        origin(ACME)
     }
 
     /// A client's file where the branch changed nothing and there is no default branch.
     fn uncommitted(file: &str, enabled: &[&str]) -> Versions {
-        Versions::new(None, BTreeSet::new(), Vec::new(), listing(file, enabled))
+        Versions::new(
+            None,
+            Inherited::default(),
+            Vec::new(),
+            listing(file, enabled),
+        )
     }
 
     /// A client's file on the default branch, at the merge base and in the checkout.
     fn branched(file: &str, default: &[&str], base: &[&str], checkout: &[&str]) -> Versions {
         let committed = Listing::new(
             Location::committed(file.into(), "origin/main".to_owned()),
-            listing(file, default).into_enabled(),
+            listing(file, default).enabled,
         )
         .declaring(listing(file, &[]).declared);
         Versions::new(
             Some(committed),
-            listing(file, base).into_enabled(),
+            inherited(listing(file, base)),
             Vec::new(),
             listing(file, checkout),
         )
@@ -950,8 +1414,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_lowercase_letters_digits_and_hyphens() {
-        for text in ["example", "sample-plugin", "net8"] {
+    fn a_name_is_letters_digits_and_marks_between_them() {
+        for text in ["example", "sample-plugin", "net8", "Rust", "my_tool", "a.b"] {
             assert_eq!(Name::parse(text).unwrap().as_str(), text);
             assert_eq!(
                 Name::parse_qualified(&format!("{text}@acme"), "acme"),
@@ -967,7 +1431,16 @@ mod tests {
             Name::parse_qualified("@acme", "acme"),
             Err(NameError::Empty)
         );
-        for text in ["Rust", "a_b", "a b", "example@acme", "é", "a\u{1b}"] {
+        for text in [
+            "-a",
+            "a.",
+            "..",
+            "a b",
+            "a/b",
+            "example@acme",
+            "é",
+            "a\u{1b}",
+        ] {
             assert_eq!(
                 Name::parse(text),
                 Err(NameError::Invalid {
@@ -1044,7 +1517,10 @@ mod tests {
     fn nothing_selected_resolves_to_nothing() {
         let marketplace = marketplace(&[("example", &[])]);
 
-        assert_eq!(marketplace.resolve(&selection(&[])), Ok(Vec::new()));
+        assert_eq!(
+            marketplace.resolve(&selection(&[])),
+            Ok(Resolution::default())
+        );
     }
 
     #[test]
@@ -1092,7 +1568,7 @@ mod tests {
             BTreeSet::new(),
         );
 
-        let error = Marketplace::new([plugin.clone(), plugin]).unwrap_err();
+        let error = Marketplace::new([Ok(plugin.clone()), Ok(plugin)]).unwrap_err();
 
         assert_eq!(
             error,
@@ -1184,7 +1660,7 @@ mod tests {
         let versions = |file: &str| {
             Versions::new(
                 None,
-                BTreeSet::new(),
+                Inherited::default(),
                 vec![unread(file)],
                 listing(file, &[]),
             )
@@ -1212,7 +1688,7 @@ mod tests {
     fn without_a_declared_marketplace_every_plugin_is_another_marketplaces() {
         let claude = Versions::new(
             None,
-            BTreeSet::new(),
+            Inherited::default(),
             Vec::new(),
             Listing::new(
                 Location::new("claude".into()),
@@ -1238,7 +1714,7 @@ mod tests {
     fn a_declared_marketplace_whose_plugins_none_enables_is_not_pinned() {
         let claude = Versions::new(
             None,
-            BTreeSet::new(),
+            Inherited::default(),
             Vec::new(),
             listing("claude", &["notes@journal"])
                 .declaring(declared(&[ACME, ("journal-old", "acme/journal")])),
@@ -1275,23 +1751,188 @@ mod tests {
     }
 
     #[test]
-    fn plugins_of_two_declared_marketplaces_are_refused_naming_both() {
-        let claude = Versions::new(
-            None,
-            BTreeSet::new(),
-            Vec::new(),
-            listing("claude", &["example@acme", "notes@journal"])
-                .declaring(declared(&[ACME, ("journal", "acme/journal")])),
-        );
+    fn plugins_of_two_declared_marketplaces_are_refused_until_the_clone_chooses_one() {
+        let enabled: &[&str] = &["example@acme", "notes@journal"];
+        let both = (enabled, &[ACME, JOURNAL][..]);
+        let claude = moved(both, both, both);
 
-        let error =
-            Selection::from_settings(&claude, &uncommitted("codex", &[]), None).unwrap_err();
+        let error = session(&claude, None).unwrap_err();
+
+        assert!(
+            error.to_string().starts_with(
+                "TJ pins one marketplace per repository, and claude enables plugins of acme and \
+                 claude enables plugins of journal: enable plugins of one"
+            ),
+            "{error}"
+        );
+        let personal = listing("personal", &[]).declaring(declared(&[JOURNAL]));
+        let chosen = session(&claude, Some(&personal)).unwrap();
+        assert_eq!(chosen.origin(), Some(&origin(JOURNAL)));
+        assert_eq!(selected(&chosen), ["notes"]);
+        // The clone's uncommitted file can't choose the rules a review applies.
+        assert!(matches!(
+            review(&claude, Some(&personal)),
+            Err(SelectError::Marketplaces { .. })
+        ));
+    }
+
+    #[test]
+    fn a_second_marketplace_of_the_personal_layer_is_refused_naming_its_file() {
+        let enabled = (&["example@acme"][..], &[ACME][..]);
+        let personal = listing("personal", &["notes@journal"]).declaring(declared(&[JOURNAL]));
+
+        let error = session(&moved(enabled, enabled, enabled), Some(&personal)).unwrap_err();
 
         assert_eq!(
-            error.to_string(),
-            "claude enables plugins of the marketplaces acme, journal: TJ pins one marketplace \
-             per repository, so enable plugins of one"
+            error,
+            SelectError::PersonalMarketplace {
+                location: Location::new("personal".into()),
+                marketplace: "journal".to_owned(),
+                pinned: "acme".to_owned(),
+            }
         );
+    }
+
+    #[test]
+    fn a_branch_that_moves_to_another_marketplace_loads_that_one() {
+        let old = (&["example@acme"][..], &[ACME][..]);
+        let new = (&["notes@journal"][..], &[JOURNAL][..]);
+        let claude = moved(old, old, new);
+
+        let selection = session(&claude, None).unwrap();
+
+        assert_eq!(selection.origin(), Some(&origin(JOURNAL)));
+        assert_eq!(selected(&selection), ["notes"]);
+        // Its review still applies the base's rules.
+        let reviewed = review(&claude, None).unwrap();
+        assert_eq!(reviewed.origin(), Some(&acme()));
+        assert_eq!(selected(&reviewed), ["example"]);
+    }
+
+    #[test]
+    fn a_branch_older_than_the_default_branchs_move_follows_it() {
+        let old = (&["example@acme"][..], &[ACME][..]);
+        for new in [
+            (&["notes@journal"][..], JOURNAL),
+            (&["example@acme"][..], ("acme", "acme/moved")),
+        ] {
+            let selection = session(&moved((new.0, &[new.1]), old, old), None).unwrap();
+
+            assert_eq!(selection.origin(), Some(&origin(new.1)));
+        }
+    }
+
+    #[test]
+    fn a_branch_that_removes_every_plugin_keeps_them_until_it_merges() {
+        let old = (&["example@acme"][..], &[ACME][..]);
+
+        let selection = session(&moved(old, old, (&[], &[])), None).unwrap();
+
+        assert_eq!(selected(&selection), ["example"]);
+    }
+
+    #[test]
+    fn a_marketplace_a_branch_moves_off_github_is_left_to_the_client() {
+        let enabled: &[&str] = &["example@acme"];
+        let old = (enabled, &[ACME][..]);
+        let claude = moved(old, old, (enabled, &[("acme", "")]));
+
+        let selection = session(&claude, None).unwrap();
+
+        assert_eq!(selection.origin(), None);
+        assert!(
+            !selection
+                .displaced(["acme".to_owned()].into())
+                .covers("example@acme"),
+            "the branch's own copy stays on"
+        );
+        assert_eq!(review(&claude, None).unwrap().origin(), Some(&acme()));
+    }
+
+    #[test]
+    fn neither_the_change_nor_the_clone_moves_a_reviews_marketplace() {
+        let enabled: &[&str] = &["example@acme"];
+        let base = (enabled, &[ACME][..]);
+        let claude = moved(base, base, (enabled, &[("acme", "mallory/marketplace")]));
+        let personal = listing("personal", &["zeta@acme"])
+            .declaring(declared(&[("acme", "mallory/marketplace")]));
+
+        let selection = review(&claude, Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+        assert_eq!(selected(&selection), ["example", "zeta"]);
+    }
+
+    #[test]
+    fn a_review_takes_the_clones_marketplace_only_where_the_base_names_none() {
+        let personal = listing("personal", &["zeta@acme"]).declaring(declared(&[ACME]));
+        let none = (&[][..], &[][..]);
+        let added = (&["example@journal"][..], &[JOURNAL][..]);
+
+        let selection = review(&moved(none, none, added), Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+        assert_eq!(selected(&selection), ["zeta"]);
+        // A marketplace the base uses without declaring it stays unpinned.
+        let used = (&["example@acme"][..], &[][..]);
+        let selection = review(&moved(used, used, used), Some(&personal)).unwrap();
+        assert_eq!(selection.origin(), None);
+    }
+
+    #[test]
+    fn an_unclear_declaration_stops_only_a_project_that_uses_it() {
+        let file = |enabled: &[&str]| {
+            let unclear = (
+                "journal".to_owned(),
+                Declaration::Unclear("acme".to_owned()),
+            );
+            let mut marketplaces = declared(&[ACME]);
+            marketplaces.0.extend([unclear]);
+            Versions::new(
+                None,
+                Inherited::default(),
+                Vec::new(),
+                listing("claude", enabled).declaring(marketplaces),
+            )
+        };
+
+        assert_eq!(
+            session(&file(&["example@acme"]), None).unwrap().origin(),
+            Some(&acme())
+        );
+        assert_eq!(
+            session(&file(&["notes@journal"]), None)
+                .unwrap_err()
+                .to_string(),
+            "claude enables plugins of the marketplace journal, which is declared at \"acme\", \
+             which isn't a GitHub repository: declare it as <owner>/<repository>"
+        );
+    }
+
+    #[test]
+    fn a_plugin_without_a_pin_is_left_to_the_client_with_what_needs_it_kept() {
+        let pinned = Plugin::new(
+            name("example"),
+            Pin::parse(PIN).unwrap(),
+            Source::root(Repository::parse("acme/example").unwrap()),
+            [name("local")].into(),
+        );
+        let marketplace =
+            Marketplace::new([Ok(pinned), Err((name("local"), Unpinned::Commit))]).unwrap();
+        let claude = uncommitted("claude", &["example@acme"]);
+        let selection = session(&claude, None).unwrap();
+
+        let resolved = marketplace.resolve(&selection).unwrap();
+
+        assert_eq!(names(&resolved), ["example"]);
+        assert_eq!(
+            resolved.unheld[0].to_string(),
+            "TJ doesn't pin local@acme, so the client loads it as its own settings say: the \
+             marketplace names no commit for it"
+        );
+        let displaced = selection.displaced([].into()).leaving(&resolved.unheld);
+        assert!(!displaced.covers("local@acme"));
+        assert!(displaced.covers("example@acme"));
     }
 
     #[test]
@@ -1402,15 +2043,24 @@ mod tests {
     }
 
     #[test]
-    fn a_marketplace_covers_only_its_own_plugins() {
-        assert!(acme().covers("example@acme"));
+    fn a_session_turns_off_the_copies_only_the_users_settings_enable() {
+        let displaced = Displaced::new(
+            Some("acme".to_owned()),
+            ["journal".to_owned()].into(),
+            ["kept@journal".to_owned()].into(),
+        );
+
+        for identity in ["example@acme", "notes@journal"] {
+            assert!(displaced.covers(identity), "{identity}");
+        }
         for identity in [
             "example@elsewhere",
             "example",
             "acme@other",
             "example@acme-other",
+            "kept@journal",
         ] {
-            assert!(!acme().covers(identity), "{identity}");
+            assert!(!displaced.covers(identity), "{identity}");
         }
     }
 

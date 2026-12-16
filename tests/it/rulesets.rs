@@ -1,6 +1,6 @@
 //! Rulesets hold: every public tjentic repository's default branch, and that of each marketplace
-//! this repository's `.claude/settings.json` declares, keeps the rules each pull
-//! request passes through. Its rulesets require a pull request, forbid force pushes and
+//! this repository's `.claude/settings.json` declares and of each publisher it pins, keeps the
+//! rules each pull request passes through. Its rulesets require a pull request, forbid force pushes and
 //! deletion, and require the `review` status and checks that ran on the branch's latest merged
 //! pull request, so a required check that never runs can't lock the repository. `review` is left
 //! out of that last rule, because a Renovate pin pull request merges through the Renovate app's
@@ -25,6 +25,7 @@
 use std::{collections::BTreeSet, fmt, fs, io, path::PathBuf, process::Command};
 
 use serde_json::{Map, Value, json};
+use tj::domain::forge::Repository;
 
 const ORGANIZATION: &str = "tjentic";
 /// This repository, whose rulesets `.github/rulesets/` defines.
@@ -268,16 +269,51 @@ fn read_branch(repository: &str, name: &str) -> (Branch, Vec<Value>) {
 }
 
 /// The GitHub repository of each marketplace this repository's `.claude/settings.json`
-/// declares, as `owner/name`: sessions here load the plugins its pins name.
-fn declared_marketplaces() -> Vec<String> {
+/// declares, and of each publisher one pins, as `owner/name`: sessions here load the plugins its
+/// pins name, from those repositories.
+fn plugin_repositories() -> BTreeSet<String> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".claude/settings.json");
     let settings: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     settings["extraKnownMarketplaces"]
         .as_object()
         .into_iter()
         .flat_map(Map::values)
-        .filter(|declared| declared["source"]["source"] == "github")
-        .filter_map(|declared| declared["source"]["repo"].as_str().map(str::to_owned))
+        .filter_map(|declared| {
+            let source = &declared["source"];
+            let repository = match source["source"].as_str()? {
+                "github" => Repository::parse(source["repo"].as_str()?),
+                "git" => Repository::parse_url(source["url"].as_str()?),
+                _ => return None,
+            };
+            repository.ok()
+        })
+        .flat_map(|marketplace| {
+            let manifest = gh(&[
+                "--header",
+                "Accept: application/vnd.github.raw+json",
+                &format!("repos/{marketplace}/contents/.claude-plugin/marketplace.json"),
+            ]);
+            publishers(&manifest)
+                .into_iter()
+                .chain([marketplace.to_string()])
+        })
+        .collect()
+}
+
+/// The GitHub repositories the marketplace `manifest` publishes plugins from, beside its own.
+fn publishers(manifest: &Value) -> BTreeSet<String> {
+    manifest["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|plugin| {
+            let source = &plugin["source"];
+            let repository = match source["repo"].as_str() {
+                Some(repository) => Repository::parse(repository),
+                None => Repository::parse_url(source["url"].as_str()?),
+            };
+            Some(repository.ok()?.to_string())
+        })
         .collect()
 }
 
@@ -308,7 +344,8 @@ fn every_public_tjentic_repository_keeps_its_rules() {
         .iter()
         .filter(|repo| repo["archived"] != true)
         .map(|repo| repo["full_name"].as_str().unwrap().to_owned())
-        .chain(declared_marketplaces());
+        .chain(plugin_repositories())
+        .collect::<BTreeSet<_>>();
     for name in checked {
         let default = api(&format!("repos/{name}"))["default_branch"]
             .as_str()
@@ -371,6 +408,22 @@ fn every_public_tjentic_repository_keeps_its_rules() {
     }
 
     assert!(failed.is_empty(), "rules don't hold for {failed:?}");
+}
+
+#[test]
+fn a_marketplaces_publishers_are_the_github_repositories_it_lists() {
+    let manifest = json!({"plugins": [
+        {"name": "a", "source": {"source": "url", "url": "https://github.com/acme/a.git"}},
+        {"name": "b", "source": {"source": "git-subdir", "url": "https://github.com/acme/a"}},
+        {"name": "c", "source": {"source": "github", "repo": "acme/c"}},
+        {"name": "d", "source": "./plugins/d"},
+        {"name": "e", "source": {"source": "npm", "package": "e"}},
+    ]});
+
+    assert_eq!(
+        publishers(&manifest).into_iter().collect::<Vec<_>>(),
+        ["acme/a", "acme/c"]
+    );
 }
 
 /// The rules of a branch whose one ruleset requires `checks`.

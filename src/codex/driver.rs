@@ -375,7 +375,7 @@ impl Driver {
         let first = Loading::new(
             self.trust.clone(),
             &start.plugins,
-            start.marketplace.as_ref(),
+            &start.displaced,
             &BTreeMap::new(),
         );
         if let Conversation::Resume(handle) = start.conversation {
@@ -411,7 +411,7 @@ impl Driver {
         let mut loading = Loading::new(
             self.trust.clone(),
             &start.plugins,
-            start.marketplace.as_ref(),
+            &start.displaced,
             &config.config.plugins,
         );
         loading.trust_hooks(&hooks);

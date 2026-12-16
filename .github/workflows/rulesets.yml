@@ -1,7 +1,8 @@
 name: Rulesets
 
 # Not a gate of CI's required check: it reads every public tjentic repository's live rules, and those
-# of the marketplace this repository declares, so another repository's ruleset could fail it.
+# of the marketplace this repository declares and the publishers it pins, so another repository's
+# ruleset could fail it.
 on:
   pull_request:
   push:

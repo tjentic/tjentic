@@ -3,7 +3,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Identity, Name, Plugin, ResolveError, Revision, Selection,
+    Identity, Name, Plugin, ResolveError, Revision, Selection, Unheld,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -79,6 +79,8 @@ fn settle(
 pub struct Prepared {
     /// One copy of each plugin the session loads, in name order.
     pub replicas: Vec<Replica>,
+    /// The selected plugins the marketplace gives TJ no way to pin, left to the client.
+    pub unheld: Vec<Unheld>,
     /// The marketplace as read before, when GitHub couldn't be asked.
     pub stale: Option<Stale>,
 }
@@ -143,7 +145,7 @@ pub async fn prepare(
         let _ = ports.reports.record(&failure).await;
     };
     let pinned = selection.origin().filter(|_| !selection.is_empty());
-    let (plugins, stale) = if let Some(origin) = pinned {
+    let (plugins, unheld, stale) = if let Some(origin) = pinned {
         let reading = match ports.pins.read(origin).await {
             Ok(reading) => reading,
             // A stop is no failure, so it has nothing to record.
@@ -167,20 +169,24 @@ pub async fn prepare(
             ))
             .await;
         }
-        let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
-            Ok(plugins) => plugins.into_iter().cloned().collect(),
+        let (plugins, unheld): (Vec<Plugin>, _) = match reading.marketplace.resolve(&selection) {
+            Ok(found) => (found.plugins.into_iter().cloned().collect(), found.unheld),
             Err(error) => {
                 report(error.display_full().to_string()).await;
                 return Err(PrepareError::Resolve(error));
             }
         };
-        (plugins, stale)
+        (plugins, unheld, stale)
     } else {
-        (Vec::new(), None)
+        (Vec::new(), Vec::new(), None)
     };
     // Held even when empty, so the copies no session needs are cleared as usual.
     match ports.revisions.hold(place, &plugins).await {
-        Ok(replicas) => Ok(Prepared { replicas, stale }),
+        Ok(replicas) => Ok(Prepared {
+            replicas,
+            unheld,
+            stale,
+        }),
         Err(error) => {
             report(error.display_full().to_string()).await;
             Err(PrepareError::Hold(error))
@@ -191,18 +197,18 @@ pub async fn prepare(
 /// Why a plugin's task can't be read from the plugins TJ applies.
 #[derive(Debug, Error)]
 pub enum ApplyError {
-    /// The plugin comes from another marketplace, whose pins TJ doesn't hold.
+    /// TJ doesn't pin the plugin: it comes from another marketplace, or its own gives no pin.
     #[error(
-        "the {0} plugin comes from another marketplace, and TJ applies only the plugins of the marketplace it pins"
+        "TJ doesn't pin the {0} plugin, and applies only plugins at the pins of the marketplace the base branch declares"
     )]
-    OtherMarketplace(Name),
+    Unpinned(Name),
     /// The repository doesn't select the plugin.
     #[error("this repository doesn't select the {0} plugin")]
     NotSelected(Name),
 }
 
 /// Which of the `applied` revisions is `plugin`'s, whose task TJ reads from its copy. Refused
-/// for a plugin of the other marketplaces the selection enables, `others`, or one not selected.
+/// for a plugin the selection enables but TJ doesn't pin, one of `others`, or one not selected.
 pub fn applied<'a>(
     applied: impl IntoIterator<Item = &'a Revision>,
     others: &[Identity],
@@ -215,7 +221,7 @@ pub fn applied<'a>(
         return Ok(revision);
     }
     if others.iter().any(|identity| identity.is(plugin)) {
-        Err(ApplyError::OtherMarketplace(plugin.clone()))
+        Err(ApplyError::Unpinned(plugin.clone()))
     } else {
         Err(ApplyError::NotSelected(plugin.clone()))
     }
@@ -423,7 +429,7 @@ mod tests {
         fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Ok(Reading {
                 commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
-                marketplace: Marketplace::new(self.1.clone()).unwrap(),
+                marketplace: Marketplace::new(self.1.iter().cloned().map(Ok)).unwrap(),
                 stale: self.0.clone(),
             }))
         }

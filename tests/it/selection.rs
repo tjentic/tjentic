@@ -371,6 +371,77 @@ fn the_marketplace_the_repository_declares_is_the_one_read() {
 }
 
 #[test]
+fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_head() {
+    let profile = Profile::new();
+    let released = "e".repeat(40);
+    profile.github.manifest(
+        &released,
+        &Profile::manifest().replace(&"6".repeat(40), &"9".repeat(40)),
+    );
+    {
+        let mut state = profile.github.state();
+        state.release = Some(released);
+        state.head = MARKETPLACE.to_owned();
+    }
+    let head = profile.repository("head");
+    head.enable(&["example@acme"]);
+    let root = profile.repository("released");
+    root.enable(&["example@acme"]);
+    let settings = root.join(".claude").join("settings.json");
+    let text = fs::read_to_string(&settings).unwrap();
+    settings.put(&text.replace(
+        r#""repo": "acme/marketplace""#,
+        r#""repo": "acme/marketplace", "ref": "release/v1""#,
+    ));
+
+    for _ in 0..2 {
+        assert!(profile.printed(&root).0.contains(&"9".repeat(40)));
+        assert!(profile.printed(&head).0.contains(&"6".repeat(40)));
+        // Offline, each still has its own last read.
+        profile.github.state().down = true;
+    }
+}
+
+#[test]
+fn a_plugin_the_marketplace_gives_no_pin_is_named_and_the_rest_are_pinned() {
+    let profile = Profile::new();
+    let manifest = Profile::manifest().replacen(
+        '[',
+        r#"[{"name": "Loose", "source": {"source": "github", "repo": "acme/loose"}},
+            {"name": "local", "source": "./plugins/local"},"#,
+        1,
+    );
+    profile.github.manifest(MARKETPLACE, &manifest);
+    let root = profile.repository("project");
+    root.enable(&["Loose@acme", "local@acme"]);
+
+    let (table, notes) = profile.printed(&root);
+
+    assert!(table.contains(MARKETPLACE), "{table}");
+    assert!(!table.contains("Loose"), "{table}");
+    assert!(
+        notes.contains("TJ doesn't pin Loose@acme") && notes.contains("names no commit for it"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_branch_that_moves_to_a_new_marketplace_name_pins_from_it() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.enable(&["example@old"]);
+    let settings = root.join(".claude").join("settings.json");
+    let text = fs::read_to_string(&settings).unwrap();
+    settings.put(&text.replace(r#""acme": {"#, r#""old": {"#));
+    profile.commit(&root);
+    let moved = profile.worktree(&root, "moved");
+
+    moved.enable(&["alpha@acme"]);
+
+    assert_eq!(profile.selected(&moved), ["alpha"]);
+}
+
+#[test]
 fn without_a_declared_marketplace_no_plugin_is_pinned() {
     let profile = Profile::new();
     let root = profile.repository("project");

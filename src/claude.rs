@@ -80,7 +80,8 @@ pub enum StartError {
     Installs(#[from] installs::ReadError),
     /// Claude has no install of a personal plugin for this repository, so it won't load it.
     #[error(
-        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository: run `claude plugin install {plugin} --scope local` in it, or remove it from the personal layer"
+        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository, and TJ pins none of its marketplace's plugins here. For TJ to load it at its pin, declare its marketplace in the personal layer: {} = \"<owner>/<repository>\" under [marketplaces]. To load it unpinned, run `claude plugin install {plugin} --scope local` in the repository. Or remove it from the personal layer",
+        .plugin.marketplace()
     )]
     NotInstalled {
         /// The plugin.
@@ -141,10 +142,9 @@ impl Driver {
         }
     }
 
-    /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the marketplace TJ pins that the profile's settings or a project's
-    /// settings enable, in the folder or above it up to its repository's root. TJ's copies load
-    /// through `--plugin-dir` as `<plugin>@inline` (R4).
+    /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and each
+    /// [displaced](crate::domain::plugin::Displaced) one that the profile's settings or a project's settings enable, in
+    /// the folder or above it up to its repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     /// It also gives Claude's skill list room for `listing` characters with every description,
     /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
@@ -164,11 +164,10 @@ impl Driver {
             );
         }
         let mut off = BTreeMap::new();
-        let marketplace = start.marketplace.as_ref();
-        if let Some(marketplace) = marketplace {
+        if let Some(marketplace) = start.displaced.pinned() {
             for plugin in &start.plugins {
                 off.insert(
-                    format!("{}@{}", plugin.revision().plugin(), marketplace.name()),
+                    format!("{}@{marketplace}", plugin.revision().plugin()),
                     false,
                 );
             }
@@ -178,7 +177,7 @@ impl Driver {
             let settings = file.read()?;
             let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
             for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
-                if marketplace.is_some_and(|marketplace| marketplace.covers(identity)) {
+                if start.displaced.covers(identity) {
                     off.insert(identity.clone(), false);
                 }
             }
@@ -257,7 +256,8 @@ impl ports::Driver for Driver {
         Place::Own
     }
 
-    /// Claude asks nothing before loading a repository's plugins.
+    /// Claude asks whether you trust the folder on its own screen, and runs no plugin's hooks,
+    /// those of `--plugin-dir` included, before you say yes, so TJ asks nothing.
     fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
         std::future::ready(Ok(true))
     }
@@ -401,15 +401,16 @@ impl SettingsFile {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use newtype_uuid::TypedUuid;
 
     use super::*;
     use crate::domain::{
         client::{Effort, Family},
-        forge::Repository,
         lane::Setting,
         plugin::{
-            Name, Origin, Pin, Revision,
+            Displaced, Name, Pin, Revision,
             replica::{Generation, Replica},
         },
         session::Title,
@@ -453,10 +454,11 @@ mod tests {
                     self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
-                marketplace: Some(Origin::new(
-                    "acme".to_owned(),
-                    Repository::parse("acme/marketplace").unwrap(),
-                )),
+                displaced: Displaced::new(
+                    Some("acme".to_owned()),
+                    ["journal".to_owned()].into(),
+                    BTreeSet::new(),
+                ),
                 always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),
@@ -500,7 +502,9 @@ mod tests {
 
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
-        let rig = Rig::new(r#""example@acme": true, "old@acme": true, "own@elsewhere": true"#);
+        let rig = Rig::new(
+            r#""example@acme": true, "old@acme": true, "notes@journal": true, "own@elsewhere": true"#,
+        );
 
         let screen = rig.screen(&rig.start(Conversation::New));
 
@@ -522,7 +526,9 @@ mod tests {
         assert_eq!(
             settings,
             json!({
-                "enabledPlugins": {"example@acme": false, "old@acme": false},
+                "enabledPlugins": {
+                    "example@acme": false, "notes@journal": false, "old@acme": false
+                },
                 // Claude's default 1%, and room for the 12,000 characters the start's skills
                 // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,

@@ -603,9 +603,8 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
         state.head = SECOND.to_owned();
         state.manifests.insert(
             SECOND.to_owned(),
-            format!(
-                r#"{{"name": "acme", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/acme/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
-            ),
+            r#"{"name": "acme", "plugins": [{"name": "example", "source": {"source": "url", "url": "https://github.com/acme/example-standards.git", "sha": "main"}}]}"#
+                .to_owned(),
         );
     }
 

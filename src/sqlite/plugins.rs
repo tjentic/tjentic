@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -15,7 +18,7 @@ use super::{
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        Name, Pin, Plugin, Revision, Source,
+        Name, Origin, Pin, Plugin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
     session::Wrapper,
@@ -111,13 +114,10 @@ fn number(generation: Generation) -> Result<i64, StorageError> {
 }
 
 impl Store {
-    /// The marketplace `repository` holds, as TJ last read it, if it ever has.
-    pub fn marketplace(
-        &mut self,
-        repository: &Repository,
-    ) -> Result<Option<MarketplaceRead>, ReadError> {
+    /// The marketplace `origin` as TJ last read it, if it ever has.
+    pub fn marketplace(&mut self, origin: &Origin) -> Result<Option<MarketplaceRead>, ReadError> {
         let row: Option<(String, Option<String>, String)> = marketplaces::table
-            .find(repository.to_string())
+            .find((origin.repository().to_string(), origin.reference()))
             .select((
                 marketplaces::revision,
                 marketplaces::etag,
@@ -135,24 +135,36 @@ impl Store {
         .transpose()
     }
 
-    /// Keep `read` as the marketplace `repository` holds, as TJ read it last, at `at`.
+    /// The name of every marketplace TJ has read.
+    pub fn marketplace_names(&mut self) -> Result<BTreeSet<String>, ReadError> {
+        Ok(marketplaces::table
+            .select(marketplaces::name)
+            .load::<String>(&mut self.connection)?
+            .into_iter()
+            .collect())
+    }
+
+    /// Keep `read` as the marketplace `origin`, as TJ read it last, at `at`.
     pub fn record_marketplace(
         &mut self,
-        repository: &Repository,
+        origin: &Origin,
         read: &MarketplaceRead,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
         diesel::insert_into(marketplaces::table)
             .values((
-                marketplaces::repository.eq(repository.to_string()),
+                marketplaces::repository.eq(origin.repository().to_string()),
+                marketplaces::reference.eq(origin.reference()),
+                marketplaces::name.eq(origin.name()),
                 marketplaces::revision.eq(read.commit.as_str()),
                 marketplaces::etag.eq(read.etag.as_deref()),
                 marketplaces::manifest.eq(&read.manifest),
                 marketplaces::read_at.eq(at.stamp()),
             ))
-            .on_conflict(marketplaces::repository)
+            .on_conflict((marketplaces::repository, marketplaces::reference))
             .do_update()
             .set((
+                marketplaces::name.eq(excluded(marketplaces::name)),
                 marketplaces::revision.eq(excluded(marketplaces::revision)),
                 marketplaces::etag.eq(excluded(marketplaces::etag)),
                 marketplaces::manifest.eq(excluded(marketplaces::manifest)),

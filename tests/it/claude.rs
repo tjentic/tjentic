@@ -911,6 +911,32 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_claude_i
 }
 
 #[test]
+fn a_plugin_only_the_profile_enables_is_off_everywhere_once_tj_has_pinned_its_marketplace() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let profile = rig.path("claude");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"enabledPlugins": {"example@acme": true, "own@elsewhere": true}}"#,
+    )
+    .unwrap();
+    let other = rig.path("other");
+    git(&other, &["init", "--quiet"]);
+    let off = || {
+        rig.claude(&other, None);
+        let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+        settings["enabledPlugins"].clone()
+    };
+    assert_eq!(off(), serde_json::json!({}));
+
+    // The project's start reads the marketplace.
+    rig.claude(&rig.project, None);
+
+    assert_eq!(off(), serde_json::json!({"example@acme": false}));
+}
+
+#[test]
 fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -928,7 +954,8 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     assert_ne!(output.status.code(), Some(EXIT));
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
-        errors.contains("run `claude plugin install notes@journal --scope local`"),
+        errors.contains("run `claude plugin install notes@journal --scope local`")
+            && errors.contains("journal = \"<owner>/<repository>\" under [marketplaces]"),
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started");

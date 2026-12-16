@@ -50,6 +50,7 @@ use tj::{
 use super::{
     Invocation,
     plugins::{self, GitHubApi, Upstream},
+    selection,
 };
 
 #[derive(Args)]
@@ -358,8 +359,6 @@ impl Plugins {
             .others()
             .map(|(identity, _)| identity.clone())
             .collect();
-        others.sort();
-        others.dedup();
         let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
@@ -376,6 +375,10 @@ impl Plugins {
                 .for_terminal()
             );
         }
+        selection::print_unheld(&prepared.unheld)?;
+        others.extend(prepared.unheld.iter().map(|each| each.plugin().clone()));
+        others.sort();
+        others.dedup();
         let trees = prepared
             .replicas
             .iter()

@@ -21,6 +21,8 @@ use url::Url;
 pub(crate) struct State {
     /// The marketplace's default branch.
     pub(crate) head: String,
+    /// Its branch `release/v1`, if it has one.
+    pub(crate) release: Option<String>,
     /// Each marketplace commit's manifest.
     pub(crate) manifests: BTreeMap<String, String>,
     /// Each `owner/name/commit`'s gzipped tarball.
@@ -39,8 +41,6 @@ pub(crate) struct State {
     pub(crate) seen: Vec<(String, u16)>,
 }
 
-/// A local GitHub REST API: the marketplace's default branch and manifests, and publishers'
-/// tarballs.
 /// The marketplace the local GitHub publishes, as a repository's settings declare it.
 pub(crate) const DECLARATION: &str = r#""extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}}"#;
 
@@ -52,6 +52,8 @@ pub(crate) fn origin() -> tj::domain::plugin::Origin {
     )
 }
 
+/// A local GitHub REST API: the marketplace's default branch, its branch `release/v1` and its
+/// manifests, and publishers' tarballs.
 pub(crate) struct GitHub {
     port: u16,
     state: Arc<Mutex<State>>,
@@ -244,15 +246,21 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
     let mut state = state.lock().unwrap();
     let (status, headers, body, cut) = if state.down {
         (503, String::new(), b"down".to_vec(), false)
-    } else if target == "/repos/acme/marketplace/commits/HEAD" {
-        let current = format!("\"{}\"", state.head);
+    } else if let Some(reference) = target.strip_prefix("/repos/acme/marketplace/commits/")
+        && let Some(commit) = match reference {
+            "HEAD" => Some(state.head.clone()),
+            "release%2Fv1" => state.release.clone(),
+            _ => None,
+        }
+    {
+        let current = format!("\"{commit}\"");
         if etag.as_deref() == Some(current.as_str()) {
             (304, format!("ETag: {current}\r\n"), Vec::new(), false)
         } else {
             (
                 200,
                 format!("ETag: {current}\r\n"),
-                state.head.clone().into_bytes(),
+                commit.into_bytes(),
                 false,
             )
         }

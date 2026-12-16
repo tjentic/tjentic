@@ -145,7 +145,7 @@ impl<'a> Comment<'a> {
                 .map(|identity| self.inline(&identity.to_string()))
                 .collect();
             lines.push(format!(
-                "Not reviewed against, being from another marketplace: {}.",
+                "Not reviewed against, since TJ doesn't pin them: {}.",
                 skipped.join(", ")
             ));
         }

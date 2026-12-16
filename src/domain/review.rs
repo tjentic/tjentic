@@ -1403,7 +1403,7 @@ mod tests {
             assert!(Skill::parse(text).is_err(), "{text}");
         }
         assert!(matches!(
-            Skill::parse("Dev:review"),
+            Skill::parse("-dev:review"),
             Err(SkillError::Plugin { .. })
         ));
     }

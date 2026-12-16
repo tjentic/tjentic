@@ -9,7 +9,10 @@ use std::{
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use tj::{
-    domain::plugin::Selection, escape::StrExt, project::selection::Checkout, worktree::Worktree,
+    domain::plugin::{Plugin, Selection, Unheld},
+    escape::StrExt,
+    project::selection::Checkout,
+    worktree::Worktree,
 };
 
 use super::{
@@ -31,7 +34,7 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
     let pinned = selection.origin().filter(|_| !selection.is_empty());
-    let plugins = if let Some(origin) = pinned {
+    let plugins: Vec<Plugin> = if let Some(origin) = pinned {
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
         let upstream = api.upstream(&selection, &Arc::new(AtomicBool::new(false)))?;
         let reading = plugins::pins(invocation.folders.state()?, &upstream, origin)?;
@@ -48,12 +51,9 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
             )
             .context("cannot print a note")?;
         }
-        reading
-            .marketplace
-            .resolve(&selection)?
-            .into_iter()
-            .cloned()
-            .collect()
+        let found = reading.marketplace.resolve(&selection)?;
+        print_unheld(&found.unheld)?;
+        found.plugins.into_iter().cloned().collect()
     } else {
         Vec::new()
     };
@@ -108,6 +108,15 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
     let mut errors = std::io::stderr().lock();
     for note in unread.chain(others).chain(personal) {
         writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
+    }
+    Ok(())
+}
+
+/// Print to standard error a note for each selected plugin TJ leaves to the client.
+pub(super) fn print_unheld(unheld: &[Unheld]) -> Result<()> {
+    let mut errors = std::io::stderr().lock();
+    for plugin in unheld {
+        writeln!(errors, "{}", plugin.to_string().for_terminal()).context("cannot print a note")?;
     }
     Ok(())
 }

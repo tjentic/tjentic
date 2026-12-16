@@ -11,7 +11,8 @@ use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 
 use super::StorageError;
 
-/// The migrations under `migrations/`: one baseline while the schema is in development.
+/// The migrations under `migrations/`: a baseline, then each change that must keep what stores
+/// hold.
 pub(super) const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
 
 /// A migration's version, as Diesel records it once applied.

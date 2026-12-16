@@ -99,8 +99,10 @@ diesel::table! {
 }
 
 diesel::table! {
-    marketplaces (repository) {
+    marketplaces (repository, reference) {
         repository -> Text,
+        reference -> Text,
+        name -> Text,
         revision -> Text,
         etag -> Nullable<Text>,
         manifest -> Text,

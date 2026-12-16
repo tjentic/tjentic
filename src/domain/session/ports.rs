@@ -18,10 +18,9 @@ pub trait Processes {
 }
 
 /// What TJ needs from a client: core's driver port, which `claude::Driver` and `codex::Driver`
-/// implement. A launch has only the client's own screen, so it has one operation: what starts
-/// that screen. The session service starts it in the foreground, in a process group of its own,
-/// and records the launch around it. Delivering a notice joins it with the stage that builds
-/// notices.
+/// implement. The session service starts the client's own screen in the foreground, in a process
+/// group of its own, and records the launch around it.
+// TODO(#53): deliver a notice.
 #[expect(
     async_fn_in_trait,
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"

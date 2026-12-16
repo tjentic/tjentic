@@ -3,9 +3,9 @@
 use std::{
     fs::{File, OpenOptions, TryLockError},
     io::{self, Seek, SeekFrom, Write},
+    path::PathBuf,
 };
 
-use display_full_error::DisplayFullErrorExt as _;
 use interprocess::local_socket::{
     GenericFilePath, ListenerOptions, ToFsName,
     tokio::{Listener as Socket, Stream, prelude::*},
@@ -17,7 +17,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::Endpoint,
-    wire::{Down, Frames, Held, Refusal, Sink, Up},
+    wire::{Down, Frames, Held, PluginError, Refusal, Sink, Up},
 };
 use crate::{
     domain::{
@@ -52,7 +52,7 @@ pub struct Listener {
     path: super::endpoint::SocketPath,
     lock: File,
     #[cfg(unix)]
-    lock_path: std::path::PathBuf,
+    lock_path: PathBuf,
 }
 
 impl Drop for Listener {
@@ -174,15 +174,11 @@ impl Listener {
 
     /// Write the socket's path into the held lock file, where a session whose environment names
     /// another runtime folder finds it.
-    fn record(lock: &File, endpoint: &Endpoint) -> io::Result<()> {
-        if let Some(path) = endpoint.socket().as_path().to_str() {
-            let mut lock = lock;
-            // From the start, since a rebind writes again through the same handle.
-            lock.set_len(0)?;
-            lock.seek(SeekFrom::Start(0))?;
-            lock.write_all(path.as_bytes())?;
-        }
-        Ok(())
+    fn record(mut lock: &File, endpoint: &Endpoint) -> io::Result<()> {
+        // From the start, since a rebind writes again through the same handle.
+        lock.set_len(0)?;
+        lock.seek(SeekFrom::Start(0))?;
+        lock.write_all(endpoint.socket().as_bytes())
     }
 
     /// Why sessions can no longer reach this listener for its state folder, if they can't. On
@@ -254,8 +250,8 @@ pub enum GreetingError {
     /// The frame couldn't be read.
     #[error(transparent)]
     Frame(FrameError),
-    /// The session sent a receipt before its greeting.
-    #[error("the session sent a receipt before its greeting")]
+    /// The session sent a request before its greeting.
+    #[error("the session sent a request before its greeting")]
     OutOfOrder,
     /// The session named its conversation in a form TJ doesn't read.
     #[error("the session named its conversation as {session:?}")]
@@ -267,9 +263,9 @@ pub enum GreetingError {
     },
 }
 
-/// A session's receipt couldn't be read.
+/// A session's request couldn't be read.
 #[derive(Debug, Error)]
-pub enum ReceiptError {
+pub enum RequestError {
     /// The session closed the connection.
     #[error("the session closed the connection")]
     Closed,
@@ -287,11 +283,17 @@ pub enum ReceiptError {
         /// Why it isn't one.
         source: newtype_uuid::ParseError,
     },
-    /// A hold named something that isn't a plugin at a pin, or an address that isn't one.
-    #[error("the session asked to hold a plugin TJ can't read: {reason}")]
-    Hold {
-        /// Why.
-        reason: String,
+    /// A hold named a download address that isn't a URL.
+    #[error("the session asked to download plugins from an address that isn't a URL")]
+    Address(#[source] url::ParseError),
+    /// A hold named something that isn't a plugin at a pin.
+    #[error("the session asked to hold a plugin TJ can't read")]
+    Plugin(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A hold named a Codex profile by a relative path, which the runtime's folder would resolve.
+    #[error("the session's Codex profile {} isn't an absolute path", path.display())]
+    Profile {
+        /// What it sent.
+        path: PathBuf,
     },
 }
 
@@ -374,14 +376,14 @@ impl Peer {
     }
 
     /// The session's next request: a message it has, or plugins to hold. Cancel-safe.
-    pub async fn request(&mut self) -> Result<Request, ReceiptError> {
+    pub async fn request(&mut self) -> Result<Request, RequestError> {
         match self.frames.next::<Up>().await {
-            None => Err(ReceiptError::Closed),
-            Some(Err(error)) => Err(ReceiptError::Frame(error)),
+            None => Err(RequestError::Closed),
+            Some(Err(error)) => Err(RequestError::Frame(error)),
             Some(Ok(Up::Received { id })) => id
                 .parse()
                 .map(Request::Received)
-                .map_err(|source| ReceiptError::Id { id, source }),
+                .map_err(|source| RequestError::Id { id, source }),
             Some(Ok(Up::Hold {
                 process,
                 codex_home,
@@ -389,22 +391,16 @@ impl Peer {
                 token,
                 plugins,
             })) => {
-                let invalid = |reason: String| ReceiptError::Hold { reason };
-                let api = url::Url::parse(&api).map_err(|error| invalid(error.to_string()))?;
+                let api = url::Url::parse(&api).map_err(RequestError::Address)?;
                 let plugins = plugins
                     .into_iter()
                     .map(Plugin::try_from)
                     .collect::<Result<_, _>>()
-                    .map_err(|error| invalid(error.display_full().to_string()))?;
-                let place = match codex_home.map(std::path::PathBuf::from) {
+                    .map_err(|error: PluginError| RequestError::Plugin(error.into()))?;
+                let place = match codex_home.map(PathBuf::from) {
                     None => Place::Own,
                     Some(home) if home.is_absolute() => Place::Codex(home),
-                    Some(home) => {
-                        return Err(invalid(format!(
-                            "the Codex profile {} isn't an absolute path",
-                            home.display()
-                        )));
-                    }
+                    Some(path) => return Err(RequestError::Profile { path }),
                 };
                 Ok(Request::Hold(Box::new(Holding {
                     process,
@@ -413,7 +409,7 @@ impl Peer {
                     plugins,
                 })))
             }
-            Some(Ok(Up::Hello { .. })) => Err(ReceiptError::OutOfOrder),
+            Some(Ok(Up::Hello { .. })) => Err(RequestError::OutOfOrder),
         }
     }
 

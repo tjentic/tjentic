@@ -598,28 +598,35 @@ fn a_session_s_notices_are_claimed_together_or_left_pending() {
     let root = &super::state(tmp.path());
     std::fs::create_dir_all(root).unwrap();
     let mut db = with_wait(root);
-    db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
-        .unwrap();
-    let delivery = |db: &mut SqliteConnection| -> String {
+    add_preview_wait(&mut db, "two", ISSUE);
+    db.batch_execute(
+        "INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
+         SELECT 'two',pr,revision,host,profile,thread,generation,kind,reason,delivery
+         FROM pr_decisions;
+         UPDATE pr_decisions SET delivery='pending'",
+    )
+    .unwrap();
+    let deliveries = |db: &mut SqliteConnection| -> Vec<String> {
         dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
-            .get_result(db)
+            .load(db)
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
     let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
-    // A store that fails the claim leaves the notice pending, not dispatching.
+    // Only the second claim is refused, and it takes the first back with it.
     db.batch_execute(
         "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \
+         WHEN EXISTS(SELECT 1 FROM pr_decisions WHERE delivery='dispatching') \
          BEGIN SELECT RAISE(ABORT, 'the store is busy'); END",
     )
     .unwrap();
     store.claim_all(&owner).unwrap_err();
-    assert_eq!(delivery(&mut db), "pending");
+    assert_eq!(deliveries(&mut db), ["pending", "pending"]);
     db.batch_execute("DROP TRIGGER refuse_claim").unwrap();
 
     let claimed = store.claim_all(&owner).unwrap();
 
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(delivery(&mut db), "dispatching");
+    assert_eq!(claimed.len(), 2);
+    assert_eq!(deliveries(&mut db), ["dispatching", "dispatching"]);
     assert!(store.claim_all(&owner).unwrap().is_empty());
 }

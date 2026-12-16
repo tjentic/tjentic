@@ -777,12 +777,67 @@ pub enum FetchError {
     Open(#[source] DiscoverError),
 }
 
+/// The folder of the review's repository, where Git runs none of the hooks or settings that
+/// could act on the pull request's files.
+#[derive(Debug)]
+struct Isolated {
+    folder: PathBuf,
+}
+
+impl Isolated {
+    /// Git in the folder and nowhere else, running no hook and no file monitor: the checkout
+    /// holds the pull request's files, and a hook such as one that installs dependencies
+    /// would run them.
+    fn command(&self) -> Command {
+        let mut git = Command::new("git");
+        git.arg("-C")
+            .arg(&self.folder)
+            .args(["-c", "core.fsmonitor=false", "-c"])
+            .arg(format!("core.hooksPath={}", self.hooks().display()));
+        git
+    }
+
+    /// Git in the folder without the developer's global, system or environment settings,
+    /// whose filters, such as Git LFS's, would run on the pull request's files. Only the
+    /// fetch, in [`Self::network`], uses them, for credentials and address rewrites. It runs
+    /// under [`LOCAL_TIMEOUT`] and stops once `interrupted` is set.
+    fn run(&self, arguments: &[&str], interrupted: &AtomicBool) -> Result<Answer, GitError> {
+        let mut git = self.command();
+        git.env("GIT_CONFIG_GLOBAL", self.settings())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
+        Answer::ask(git, arguments, LOCAL_TIMEOUT, Some(interrupted))
+    }
+
+    /// Git in the folder asking another repository, under a deadline, stopped once `interrupted`
+    /// is set, and without asking for a password.
+    fn network(&self, arguments: &[&str], interrupted: &AtomicBool) -> Result<Answer, GitError> {
+        let mut git = self.command();
+        git.env("GIT_TERMINAL_PROMPT", "0");
+        Answer::ask(git, arguments, NETWORK_TIMEOUT, Some(interrupted))
+    }
+
+    /// A hooks folder that doesn't exist, beside the repository's.
+    fn hooks(&self) -> PathBuf {
+        self.folder.with_file_name("no-hooks")
+    }
+
+    /// An empty settings file, beside the repository's folder.
+    fn settings(&self) -> PathBuf {
+        self.folder.with_file_name("no-settings")
+    }
+}
+
 /// The review's checkout: a new repository holding only a pull request's head and its base
 /// branch's head, fetched from GitHub and checked out at the head. A reviewer that reads it
 /// finds nothing of the developer's clone: no other branch, stash or unpushed commit.
 #[derive(Debug)]
 pub struct Detached {
     repository: Worktree,
+    git: Isolated,
     head: Oid,
     /// What `git status` printed before any pass ran.
     baseline: Vec<u8>,
@@ -812,7 +867,10 @@ impl Detached {
             folder: folder.to_owned(),
             source,
         })?;
-        let settings = Self::settings(folder);
+        let git = Isolated {
+            folder: folder.to_owned(),
+        };
+        let settings = git.settings();
         fs::write(&settings, "").map_err(|source| FetchError::Folder {
             folder: settings,
             source,
@@ -825,7 +883,7 @@ impl Detached {
             }
         };
         let init = |arguments: &[&str]| {
-            Self::run(folder, arguments, interrupted)
+            git.run(arguments, interrupted)
                 .and_then(Answer::printed)
                 .map_err(|source| stopped(FetchError::Init(source)))
         };
@@ -840,7 +898,7 @@ impl Detached {
         // target, so nothing in the checkout leads outside it.
         init(&["config", "core.symlinks", "false"])?;
         // Your own attributes file could mark the pull request's files binary in its diff.
-        let settings = Self::settings(folder);
+        let settings = git.settings();
         init(&["config", "core.attributesFile", &settings.to_string_lossy()])?;
         // Your own `core.longpaths` doesn't reach the checkout, and without it Windows refuses
         // a path longer than 260 characters.
@@ -848,7 +906,8 @@ impl Detached {
             init(&["config", "core.longpaths", "true"])?;
         }
         let pull_head = format!("refs/pull/{}/head", pull.number());
-        let listed = Self::network(folder, &["ls-remote", "--", url, &pull_head], interrupted)
+        let listed = git
+            .network(&["ls-remote", "--", url, &pull_head], interrupted)
             .and_then(Answer::printed)
             .map_err(|source| {
                 stopped(FetchError::List {
@@ -878,8 +937,7 @@ impl Detached {
                 },
             });
         }
-        Self::network(
-            folder,
+        git.network(
             &[
                 "fetch",
                 "--quiet",
@@ -899,22 +957,18 @@ impl Detached {
                 source,
             })
         })?;
-        let found = Self::run(
-            folder,
-            &["merge-base", base.as_str(), head.as_str()],
-            interrupted,
-        )
-        .and_then(Answer::found)
-        .map_err(|source| stopped(FetchError::MergeBase(QueryError::Git(source))))?
-        .ok_or_else(|| FetchError::Unrelated {
-            head: head.as_str().to_owned(),
-            base: base.as_str().to_owned(),
-        })?;
+        let found = git
+            .run(&["merge-base", base.as_str(), head.as_str()], interrupted)
+            .and_then(Answer::found)
+            .map_err(|source| stopped(FetchError::MergeBase(QueryError::Git(source))))?
+            .ok_or_else(|| FetchError::Unrelated {
+                head: head.as_str().to_owned(),
+                base: base.as_str().to_owned(),
+            })?;
         let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
             .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
         let candidate = Candidate::new(merge_base, head.clone());
-        Self::run(
-            folder,
+        git.run(
             &["checkout", "--quiet", "--detach", head.as_str()],
             interrupted,
         )
@@ -929,28 +983,28 @@ impl Detached {
         // can't mark its own changes binary and hide them from the diff. A path of other than
         // ASCII is named as it is, not in octal; Git still quotes one with a quote, a
         // backslash or a control character.
-        let printed = Self::run(
-            folder,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "--attr-source",
-                candidate.merge_base().as_str(),
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=none",
-                &candidate.range(),
-            ],
-            interrupted,
-        )
-        .and_then(Answer::printed)
-        .map_err(|source| {
-            stopped(FetchError::Diff {
-                range: candidate.range(),
-                source,
-            })
-        })?;
+        let printed = git
+            .run(
+                &[
+                    "-c",
+                    "core.quotePath=false",
+                    "--attr-source",
+                    candidate.merge_base().as_str(),
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=none",
+                    &candidate.range(),
+                ],
+                interrupted,
+            )
+            .and_then(Answer::printed)
+            .map_err(|source| {
+                stopped(FetchError::Diff {
+                    range: candidate.range(),
+                    source,
+                })
+            })?;
         let written = folder.join(diff);
         fs::write(&written, printed).map_err(|source| FetchError::Folder {
             folder: written,
@@ -959,6 +1013,7 @@ impl Detached {
         let mut detached = Self {
             repository: Worktree::discover_until(folder, Arc::clone(interrupted))
                 .map_err(|source| stopped(FetchError::Open(source)))?,
+            git,
             head: head.clone(),
             baseline: Vec::new(),
             interrupted: Arc::clone(interrupted),
@@ -986,23 +1041,24 @@ impl Detached {
     pub fn change(&self, candidate: &Candidate) -> Result<Change, ChangeError> {
         // Attributes come from the merge base, as for the review's diff, so the pull request
         // can't choose which of its files read as binary.
-        let listed = Self::run(
-            self.root(),
-            &[
-                "--attr-source",
-                candidate.merge_base().as_str(),
-                "diff",
-                "--numstat",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "-z",
-                candidate.merge_base().as_str(),
-                candidate.head().as_str(),
-            ],
-            &self.interrupted,
-        )
-        .and_then(Answer::printed)
-        .map_err(ChangeError::Git)?;
+        let listed = self
+            .git
+            .run(
+                &[
+                    "--attr-source",
+                    candidate.merge_base().as_str(),
+                    "diff",
+                    "--numstat",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "-z",
+                    candidate.merge_base().as_str(),
+                    candidate.head().as_str(),
+                ],
+                &self.interrupted,
+            )
+            .and_then(Answer::printed)
+            .map_err(ChangeError::Git)?;
         let mut paths = Vec::new();
         let mut binary = Vec::new();
         // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
@@ -1056,19 +1112,20 @@ impl Detached {
             return Ok(change);
         }
         // Content the base already holds, as a moved file's is, was reviewed when it got there.
-        let held = Self::run(
-            root,
-            &[
-                "ls-tree",
-                "-r",
-                "-z",
-                "--format=%(objectname) %(path)",
-                candidate.merge_base().as_str(),
-            ],
-            &self.interrupted,
-        )
-        .and_then(Answer::printed)
-        .map_err(failed)?;
+        let held = self
+            .git
+            .run(
+                &[
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--format=%(objectname) %(path)",
+                    candidate.merge_base().as_str(),
+                ],
+                &self.interrupted,
+            )
+            .and_then(Answer::printed)
+            .map_err(failed)?;
         // `<object> <path>`, the first path holding each object.
         let mut holders: HashMap<&[u8], String> = HashMap::new();
         for entry in held.split(|&byte| byte == 0) {
@@ -1080,22 +1137,23 @@ impl Detached {
         }
         let mut held = Vec::new();
         // Files are read by object, since a name that isn't UTF-8 reaches TJ altered.
-        let raw = Self::run(
-            root,
-            &[
-                "diff",
-                "--raw",
-                "--no-abbrev",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "-z",
-                candidate.merge_base().as_str(),
-                candidate.head().as_str(),
-            ],
-            &self.interrupted,
-        )
-        .and_then(Answer::printed)
-        .map_err(failed)?;
+        let raw = self
+            .git
+            .run(
+                &[
+                    "diff",
+                    "--raw",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "-z",
+                    candidate.merge_base().as_str(),
+                    candidate.head().as_str(),
+                ],
+                &self.interrupted,
+            )
+            .and_then(Answer::printed)
+            .map_err(failed)?;
         let binary: HashSet<&str> = change.binary().iter().map(String::as_str).collect();
         // Each record is `:<old mode> <new mode> <old object> <new object> <status>` and its
         // path, as two NUL-ended fields.
@@ -1118,7 +1176,9 @@ impl Detached {
                 held.push(Held::new(path, from.clone()));
                 continue;
             }
-            let size = Self::run(root, &["cat-file", "-s", object], &self.interrupted)
+            let size = self
+                .git
+                .run(&["cat-file", "-s", object], &self.interrupted)
                 .and_then(Answer::line)
                 .map_err(failed)?;
             let size: u64 = size.parse().map_err(|source| RenderError::Size {
@@ -1129,7 +1189,9 @@ impl Detached {
                 oversized.push(path);
                 continue;
             }
-            let bytes = Self::run(root, &["cat-file", "blob", object], &self.interrupted)
+            let bytes = self
+                .git
+                .run(&["cat-file", "blob", object], &self.interrupted)
                 .and_then(Answer::printed)
                 .map_err(failed)?;
             let file = format!("{RENDERINGS}/{}.txt", renderings.len());
@@ -1146,72 +1208,19 @@ impl Detached {
             .with_held(held))
     }
 
-    /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout
-    /// holds the pull request's files, and a hook such as one that installs dependencies
-    /// would run them.
-    fn command(folder: &Path) -> Command {
-        let mut git = Command::new("git");
-        git.arg("-C")
-            .arg(folder)
-            .args(["-c", "core.fsmonitor=false", "-c"])
-            .arg(format!("core.hooksPath={}", Self::hooks(folder).display()));
-        git
-    }
-
-    /// Git in `folder` without the developer's global, system or environment settings,
-    /// whose filters, such as Git LFS's, would run on the pull request's files. Only the
-    /// fetch, in [`Self::network`], uses them, for credentials and address rewrites. It runs
-    /// under [`LOCAL_TIMEOUT`] and stops once `interrupted` is set.
-    fn run(
-        folder: &Path,
-        arguments: &[&str],
-        interrupted: &AtomicBool,
-    ) -> Result<Answer, GitError> {
-        let mut git = Self::command(folder);
-        git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .env_remove("GIT_CONFIG")
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove("GIT_CONFIG_PARAMETERS");
-        Answer::ask(git, arguments, LOCAL_TIMEOUT, Some(interrupted))
-    }
-
-    /// Git in `folder` asking another repository, under a deadline, stopped once `interrupted`
-    /// is set, and without asking for a password.
-    fn network(
-        folder: &Path,
-        arguments: &[&str],
-        interrupted: &AtomicBool,
-    ) -> Result<Answer, GitError> {
-        let mut git = Self::command(folder);
-        git.env("GIT_TERMINAL_PROMPT", "0");
-        Answer::ask(git, arguments, NETWORK_TIMEOUT, Some(interrupted))
-    }
-
     /// Every changed, added and ignored file, stopped once `stop` is set.
     fn status(&self, stop: &AtomicBool) -> Result<Vec<u8>, GitError> {
-        Self::run(
-            self.root(),
-            &[
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignored",
-            ],
-            stop,
-        )
-        .and_then(Answer::printed)
-    }
-
-    /// A hooks folder that doesn't exist, beside `folder`.
-    fn hooks(folder: &Path) -> PathBuf {
-        folder.with_file_name("no-hooks")
-    }
-
-    /// An empty settings file, beside `folder`.
-    fn settings(folder: &Path) -> PathBuf {
-        folder.with_file_name("no-settings")
+        self.git
+            .run(
+                &[
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignored",
+                ],
+                stop,
+            )
+            .and_then(Answer::printed)
     }
 }
 
@@ -1231,7 +1240,9 @@ impl Checkout for Detached {
             Stage::First => &*self.interrupted,
             Stage::Last => &never,
         };
-        let head = Self::run(self.root(), &["rev-parse", "HEAD"], stop)
+        let head = self
+            .git
+            .run(&["rev-parse", "HEAD"], stop)
             .and_then(Answer::line)
             .map_err(unread)?;
         let status = self.status(stop).map_err(unread)?;
@@ -1352,6 +1363,9 @@ mod tests {
         let never = Arc::new(AtomicBool::new(false));
         let mut detached = Detached {
             repository: Worktree::discover_until(folder.path(), Arc::clone(&never)).unwrap(),
+            git: Isolated {
+                folder: folder.path().to_owned(),
+            },
             head: Oid::parse(git(&["rev-parse", "HEAD"]).trim()).unwrap(),
             baseline: Vec::new(),
             interrupted: Arc::new(AtomicBool::new(true)),

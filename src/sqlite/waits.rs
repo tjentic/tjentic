@@ -21,11 +21,14 @@ use super::{
 use crate::{
     domain::{
         client::Client,
-        delivery::{Failure, Notice, Submission},
+        delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
         owner::Owner,
-        wait::{Candidate, Event, ItemName, ReplaceError, Wait},
+        wait::{
+            Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError, State,
+            Wait,
+        },
     },
     worktree::Worktree,
 };
@@ -113,8 +116,8 @@ impl Claim {
             .filter(pr_decisions::host.eq(owner.client().as_str()))
             .filter(pr_decisions::profile.eq(owner.profile_str()))
             .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-            .filter(pr_decisions::kind.eq("review"))
-            .filter(pr_decisions::delivery.eq("pending"))
+            .filter(pr_decisions::kind.eq(DecisionKind::Review.as_str()))
+            .filter(pr_decisions::delivery.eq(delivery::State::Pending.as_str()))
             .filter(exists(
                 pr_waits::table
                     .filter(pr_waits::item.eq(pr_decisions::item))
@@ -127,7 +130,7 @@ impl Claim {
                     .filter(rows::eligible()),
             ))
             .set((
-                pr_decisions::delivery.eq("dispatching"),
+                pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()),
                 pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
             ))
             .returning(pr_decisions::dispatch_token)
@@ -230,8 +233,8 @@ impl Store {
                         pr_waits::profile.eq(excluded(pr_waits::profile)),
                         pr_waits::thread.eq(excluded(pr_waits::thread)),
                         pr_waits::state.eq(case_when(
-                            pr_waits::state.eq("rebind"),
-                            "pending".into_sql::<Text>(),
+                            pr_waits::state.eq(State::Rebind.as_str()),
+                            State::Pending.as_str().into_sql::<Text>(),
                         )
                         .otherwise(pr_waits::state)),
                         pr_waits::last_error.eq(None::<String>),
@@ -241,10 +244,10 @@ impl Store {
                 let changed = diesel::query_dsl::methods::FilterDsl::filter(
                     upsert,
                     pr_waits::condition
-                        .eq("merged")
+                        .eq(Condition::Merged.as_str())
                         .and(pr_waits::issue.eq(excluded(pr_waits::issue)))
                         .and(
-                            pr_waits::state.eq("rebind").or(pr_waits::host
+                            pr_waits::state.eq(State::Rebind.as_str()).or(pr_waits::host
                                 .eq(excluded(pr_waits::host))
                                 .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
                                 .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
@@ -273,7 +276,7 @@ impl Store {
                         .filter(exists(
                             schema::items::table
                                 .filter(schema::items::id.eq(&key))
-                                .filter(schema::items::state.eq("open")),
+                                .filter(schema::items::state.eq(ItemState::Open.as_str())),
                         ))
                         .set((
                             pr_waits::pr.eq(wait.pr().as_str()),
@@ -299,7 +302,7 @@ impl Store {
                 .filter(pr_decisions::item.eq(wait.item().as_str()))
                 .filter(pr_decisions::pr.eq(wait.pr().as_str()))
                 .filter(pr_decisions::revision.eq(wait.revision().as_str()))
-                .filter(pr_decisions::kind.eq("closeout")),
+                .filter(pr_decisions::kind.eq(DecisionKind::Closeout.as_str())),
         ))
         .get_result(&mut self.connection)
         .map_err(StorageError::from)
@@ -344,8 +347,8 @@ impl Store {
             .filter(pr_waits::pr.eq(wait.pr().as_str()))
             .filter(pr_waits::revision.eq(wait.revision().as_str()))
             .filter(pr_waits::generation.eq(i64::try_from(wait.generation())?))
-            .filter(pr_waits::state.eq("pending"))
-            .filter(pr_waits::condition.eq("merged"))
+            .filter(pr_waits::state.eq(State::Pending.as_str()))
+            .filter(pr_waits::condition.eq(Condition::Merged.as_str()))
             .set(pr_waits::last_error.eq(error))
             .execute(&mut self.connection)?;
         Ok(())
@@ -374,12 +377,17 @@ impl Store {
                 .execute(tx)?;
             for event in wait.events() {
                 let (kind, reason, merge, delivery) = match event {
-                    Event::Review(reason) => ("review", reason.as_str(), None, "pending"),
+                    Event::Review(reason) => (
+                        DecisionKind::Review,
+                        reason.as_str(),
+                        None,
+                        delivery::State::Pending,
+                    ),
                     Event::Closeout(oid) => (
-                        "closeout",
+                        DecisionKind::Closeout,
                         "The accepted revision merged.",
                         Some(oid.as_str()),
-                        "recorded",
+                        delivery::State::Recorded,
                     ),
                 };
                 diesel::insert_into(pr_decisions::table)
@@ -392,9 +400,9 @@ impl Store {
                         pr_waits::profile,
                         pr_waits::thread,
                         pr_waits::generation,
-                        kind.into_sql::<Text>(),
+                        kind.as_str().into_sql::<Text>(),
                         reason.into_sql::<Text>(),
-                        delivery.into_sql::<Text>(),
+                        delivery.as_str().into_sql::<Text>(),
                     )))
                     .into_columns((
                         pr_decisions::item,
@@ -414,11 +422,11 @@ impl Store {
                 if merge.is_some() {
                     diesel::update(pr_waits::table)
                         .filter(pr_waits::item.eq(item))
-                        .set(pr_waits::state.eq("decided"))
+                        .set(pr_waits::state.eq(State::Decided.as_str()))
                         .execute(tx)?;
                     diesel::update(schema::items::table)
                         .filter(schema::items::id.eq(item))
-                        .set(schema::items::state.eq("closed"))
+                        .set(schema::items::state.eq(ItemState::Closed.as_str()))
                         .execute(tx)?;
                 }
             }
@@ -480,16 +488,16 @@ impl Store {
     pub fn finish<E>(&mut self, claim: Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
         let Claim { id, token } = claim;
         let delivery = match outcome {
-            Ok(receipt) => receipt.as_str(),
-            Err(Failure::Unsubmitted(_)) => "pending",
-            Err(Failure::Uncertain(_)) => "uncertain",
+            Ok(receipt) => delivery::State::Submitted(*receipt),
+            Err(Failure::Unsubmitted(_)) => delivery::State::Pending,
+            Err(Failure::Uncertain(_)) => delivery::State::Uncertain,
         };
         let changed = diesel::update(pr_decisions::table)
             .filter(pr_decisions::id.eq(i64::try_from(id.get()).map_err(StorageError::from)?))
             .filter(pr_decisions::dispatch_token.eq(token))
-            .filter(pr_decisions::delivery.eq("dispatching"))
+            .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()))
             .set((
-                pr_decisions::delivery.eq(delivery),
+                pr_decisions::delivery.eq(delivery.as_str()),
                 pr_decisions::dispatch_token.eq(None::<String>),
             ))
             .execute(&mut self.connection)

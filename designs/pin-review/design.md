@@ -2,13 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 5 Dec 2026 |
+| Status | Proposed, 16 Dec 2026 |
 | Level | Full, as the [requirements](requirements.md#6-blast-radius-and-proposed-level) propose |
-| Requirements | [requirements.md](requirements.md), Proposed. Tommy accepts them first. This page is written ahead, and changes if an answer does. |
+| Requirements | [requirements.md](requirements.md) |
 | Item | [#376](https://github.com/tjentic/tjentic/issues/376) |
-| Follows | The [review gate](../review-gate/design.md)'s fetch (§2.1) and its comment and status (§2.5); the [Rust-only design](../rust-only/design.md)'s `[review]` table (§2.9) |
-| Departs from | The review gate's [requirement 5](../review-gate/requirements.md#1-requirements), [Renovate exemption and API merge](../review-gate/design.md#26-the-rulesets-and-renovate), [D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, its requirements 1 and 2, [checkout of the head](../review-gate/design.md#21-the-range-and-the-checkout), [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure), `pending` status and [status set with your login](../review-gate/design.md#25-the-comment-and-the-status). For `tj review --pins`, the Rust-only design's [update check](../rust-only/design.md#27-install-and-self-update). |
-| Code read | `main` at `4c53d3d` and `rust-only` at `7655285`, 5 Dec 2026 |
 
 ### In 30 seconds
 
@@ -47,12 +44,11 @@ The base branch's `.tjentic/config.toml` names the publishers, beside the other 
 
 ```toml
 [review]
-pin-publishers = ["tjentic/*", "acme/build-tools"]
+pin-publishers = ["tommystandards/*", "acme/build-tools"]
 ```
 
 - Each entry is `owner/repo`, or `owner/*` for every repository of an owner, compared without case. With none, no pull request passes by code.
 - An invalid entry is an error naming `review.pin-publishers`, and the gate fails closed. So `tj review` without `--pins` first reads the head's value, and posts a failure for a pull request that makes it invalid. The job doesn't run for that file.
-- Its final name follows the Rust-only design's [configuration convention](../rust-only/design.md#3-decisions).
 
 A pin is a full 40-character commit ID in one of these forms, naming a listed publisher:
 
@@ -131,13 +127,13 @@ jobs:
 
 - **Merging at once:** once its pin job works, each repository's own Renovate config sets `platformAutomerge` for the pin group, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, and its ruleset requires its CI checks, since auto-merge waits for no other.
 - **No exemption:** each ruleset loses its Renovate bypass, which skipped every rule, not only `review`. A repository that requires a linked item gives Renovate's pull requests one: its `renovate.json` sets `prBodyNotes` to `Refs #N`, a standing issue for updates.
-- **The check that keeps it:** from step 5, "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`. It reads the latest merge by `merged_at`.
+- **The check that keeps it:** once every repository has lost its bypass, "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`. It reads the latest merge by `merged_at`.
 
 ---
 
 ## 3. Decisions
 
-All are undecided until Tommy accepts.
+All are undecided until Tommy accepts this design.
 
 | # | Question | Chosen | Rejected because | Given up |
 | --- | --- | --- | --- | --- |
@@ -202,12 +198,13 @@ Rollback: the script restores step 4's named save; each repository's `pin-publis
 
 ## 7. Delivery
 
-| Step | Builds, with its [tests](#5-tests) | State |
-| --- | --- | --- |
-| 1 | These requirements and this design, [#377](https://github.com/tjentic/tjentic/pull/377) | Proposed |
-| 2 | The check in `tj review`, `--pins` and their docs; done when 1 and 2 | After the Rust-only switch, so it isn't built twice while `main` is frozen |
-| 3 | The action and this repository's workflow; done when 3 and 4 | After step 2 |
-| 4 | The rulesets script and check, [running it](#6-running-it), and notes in each page this departs from; done when 5 | After step 3 |
+One pull request from `main`, built in this order. [Running it](#6-running-it) then takes each repository over.
+
+| Part | Builds, with its [tests](#5-tests) |
+| --- | --- |
+| 1 | The check in `tj review`, `--pins` and their docs: done when 1 and 2 |
+| 2 | The action and this repository's workflow: done when 3 and 4 |
+| 3 | The rulesets script and check, and the review's page under `docs/`: done when 5 |
 
 ---
 
@@ -229,8 +226,6 @@ Rollback: the script restores step 4's named save; each repository's `pin-publis
 - **Tests:** as [the tests](#5-tests). Unit tests sit beside the code, and `tests/it` gains a `pins` module.
 - **Toolchain:** no change, and no `unsafe`.
 
-**`python:design-checklist`:** doesn't apply: the change adds no Python.
-
 ---
 
 ## 9. Open questions
@@ -239,17 +234,8 @@ Rollback: the script restores step 4's named save; each repository's `pin-publis
 
 ---
 
-## 10. Status and change log
+## 10. Status
 
-Proposed 5 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `prBodyNotes` satisfying the linked-item check, `git merge-tree` on Windows, the build's time on a runner, and a composite action building from its own commit's files.
+Proposed, 16 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `prBodyNotes` satisfying the linked-item check, `git merge-tree` on Windows, the build's time on a runner, and a composite action building from its own commit's files.
 
-<details>
-<summary>Change log</summary>
-
-| Date | Change |
-| --- | --- |
-| 5 Dec 2026 | The check with no session moved from a watcher in TJ's runtime to an Actions job. Four reviews kept finding faults in the watcher. |
-
-</details>
-
-Sources, read 5 Dec 2026: the pages linked above, `tj/src/cli/review.rs`, `tj/src/domain/review/`, `.github/workflows/item.yml`, [marketplace#25](https://github.com/tjentic/marketplace/pull/25), `renovate-config`'s `default.json`, and this repository's and `marketplace`'s rulesets.
+Sources, read 5 Dec 2026: the pages linked above, [marketplace#25](https://github.com/tjentic/marketplace/pull/25), `renovate-config`'s `default.json`, and this repository's and `marketplace`'s rulesets. The code was read on 16 Dec 2026.

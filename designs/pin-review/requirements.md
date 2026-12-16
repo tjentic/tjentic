@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 5 Dec 2026 |
+| Status | Proposed, 16 Dec 2026 |
 | Level | Full, as the [blast radius](#6-blast-radius-and-proposed-level) shows |
 | Item | [#376](https://github.com/tjentic/tjentic/issues/376) |
-| Design | [design.md](design.md), Proposed with these requirements |
+| Design | [design.md](design.md) |
 
 ### In 30 seconds
 
@@ -58,7 +58,7 @@ The first row that matches decides:
 
 - Nothing in the pull request can change the result: what counts as a pin, and the code that checks it, come from outside it.
 - A repository loses Renovate's exemption only once its pin pull requests get their check.
-- It ships in the Rust `tj`, on Linux and Windows.
+- It works on Linux and Windows.
 
 ---
 
@@ -75,7 +75,7 @@ The first row that matches decides:
 ## 6. Blast radius and proposed level
 
 **Full**:
-- **B5 Control:** it changes what passes the review gate, and the [vision](../../VISION.md#5-how-work-happens) puts a gate change at least full.
+- **B5 Control:** it changes what passes the review gate.
 - **B4 Reach:** a marketplace pin reaches every session with no person looking.
 - **B2 Dependents:** every repository's ruleset, the scripts that write and check them, and the Renovate preset.
 - **B1 Reversibility:** `git revert` doesn't undo a ruleset change.
@@ -84,9 +84,8 @@ The first row that matches decides:
 
 ## 7. Links
 
-- Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes requirement 1's checkout of the head, [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure): neither the built-in review nor the conventions pass runs.
-- Serves the [vision](../../VISION.md)'s "nothing is kept current by hand" and "deterministic work is TJ's code".
-- Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)).
+- It serves the [vision](../../VISION.md#3-principles)'s "nothing is kept current by hand" and its rule that deterministic work is TJ's code.
+- It changes the [review gate](../review-gate/requirements.md)'s rule that every pull request gets a model review, and ends Renovate's exemption.
 
 ---
 
@@ -94,6 +93,5 @@ The first row that matches decides:
 
 - [ ] Must TJ keep running on your machine with no session open? (owner: Tommy) *Recommendation:* no: the check runs on GitHub's own runners for each new head, so no machine has to be on.
 - [ ] Does the author matter? (owner: Tommy) *Recommendation:* yes: only Renovate and accounts with write access pass by code.
-- [ ] When does it ship? (owner: Tommy) *Recommendation:* after the Rust-only switch, so it isn't built twice.
 
 Sources: [#376](https://github.com/tjentic/tjentic/issues/376), [marketplace#25](https://github.com/tjentic/marketplace/pull/25) with its diff and timeline, and the Renovate preset, read 4 Dec 2026.

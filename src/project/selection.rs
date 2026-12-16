@@ -202,9 +202,12 @@ struct Place {
     /// The branch, tag or commit to read it at, rather than the default branch.
     #[serde(rename = "ref")]
     reference: Option<String>,
-    /// Its manifest, where it isn't `.claude-plugin/marketplace.json`, the one TJ reads.
-    path: Option<IgnoredAny>,
+    /// Its manifest, where it isn't [`MANIFEST`].
+    path: Option<String>,
 }
+
+/// The manifest TJ reads, and Claude by default, in a marketplace's repository.
+const MANIFEST: &str = ".claude-plugin/marketplace.json";
 
 impl From<MarketplaceSource> for Declaration {
     fn from(source: MarketplaceSource) -> Self {
@@ -220,7 +223,12 @@ impl From<MarketplaceSource> for Declaration {
             MarketplaceSource::Git { .. } | MarketplaceSource::Elsewhere => return Self::Elsewhere,
         };
         match (repository, place) {
-            (_, Place { path: Some(_), .. }) => Self::Elsewhere,
+            (
+                _,
+                Place {
+                    path: Some(path), ..
+                },
+            ) if path.trim_start_matches("./") != MANIFEST => Self::Elsewhere,
             (Ok(repository), Place { reference, .. }) => Self::GitHub {
                 repository,
                 reference,
@@ -460,15 +468,16 @@ impl Checkout {
         if let Some(link) = [&folder, &path].into_iter().find(|path| path.is_symlink()) {
             return Err(ReadError::Linked { path: link.clone() });
         }
-        let text = path
-            .read_if_present()
-            .map_err(|source| ReadError::File {
-                path: path.clone(),
-                source,
-            })?
-            .unwrap_or_default();
-        // An absent file reads as an empty one, which each client takes as no settings.
-        let checkout = file.listing(&text, Location::new(path))?;
+        let text = path.read_if_present().map_err(|source| ReadError::File {
+            path: path.clone(),
+            source,
+        })?;
+        // An absent file enables nothing, as each client takes it.
+        let location = Location::new(path);
+        let checkout = match text {
+            Some(text) => file.listing(&text, location)?,
+            None => Listing::missing(location),
+        };
         Ok(Versions::new(default, base, unread, checkout))
     }
 
@@ -545,7 +554,8 @@ fn committed(
     let tracked = file.tracked();
     let location = Location::committed(PathBuf::from(&tracked), revision.to_owned());
     let bytes = match worktree.file_at(commit, &tracked) {
-        Ok(bytes) => bytes.unwrap_or_default(),
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(Listing::missing(location)),
         Err(source) => return Err(ReadError::Committed { location, source }),
     };
     match String::from_utf8(bytes) {

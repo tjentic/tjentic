@@ -1,18 +1,21 @@
 //! The manifest of the marketplace TJ pins.
 //!
-//! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
-//! marketplace's own checks hold both clients' manifests to the same pins.
+//! TJ reads Claude Code's manifest only, and its pins hold for both clients: Codex's manifest
+//! records no plugin's dependencies, and a second list of pins could disagree with the first.
 
 /// The marketplace on GitHub, read at each launch.
 pub mod remote;
 
+use std::collections::BTreeSet;
+
+use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        DuplicateError, FolderError, Marketplace, Name, NameError, Origin, Pin, PinError, Plugin,
+        Entry as Listed, FolderError, Marketplace, Name, NameError, Origin, Pin, PinError, Plugin,
         Source as Published, Unpinned,
     },
 };
@@ -28,47 +31,23 @@ pub enum ManifestError {
         /// The name the settings declare.
         expected: String,
     },
-    /// One of its plugins is refused.
-    #[error("invalid plugin entry")]
-    Entry(#[source] EntryError),
-    /// Two entries have one name.
-    #[error("a plugin is listed twice")]
-    Duplicate(#[source] DuplicateError),
 }
 
-/// Why one plugin's entry is refused.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum EntryError {
-    /// The entry's name is not a plugin name.
-    #[error("invalid plugin name")]
-    Name(#[source] NameError),
+/// Why one plugin's entry is refused, where a project selects it.
+#[derive(Debug, Error)]
+enum EntryError {
+    /// The entry isn't one, such as a source with no kind.
+    #[error("not a plugin's entry")]
+    Form(#[source] serde_json::Error),
     /// The entry's commit is not a full one.
-    #[error("invalid pin for {plugin}")]
-    Pin {
-        /// The entry.
-        plugin: Name,
-        /// Why.
-        #[source]
-        source: PinError,
-    },
+    #[error("invalid pin")]
+    Pin(#[source] PinError),
     /// The source's folder is not one inside its repository.
-    #[error("invalid folder for {plugin}")]
-    Folder {
-        /// The entry.
-        plugin: Name,
-        /// Why.
-        #[source]
-        source: FolderError,
-    },
+    #[error("invalid folder")]
+    Folder(#[source] FolderError),
     /// A dependency is not a plugin name.
-    #[error("invalid dependency of {plugin}")]
-    Dependency {
-        /// The entry.
-        plugin: Name,
-        /// Why.
-        #[source]
-        source: NameError,
-    },
+    #[error("invalid dependency")]
+    Dependency(#[source] NameError),
 }
 
 /// The parts of the manifest read here.
@@ -77,7 +56,8 @@ struct Manifest {
     name: String,
     #[serde(default)]
     metadata: Metadata,
-    plugins: Vec<Entry>,
+    /// Each read on its own, so one malformed entry leaves the others usable.
+    plugins: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -89,7 +69,6 @@ struct Metadata {
 
 #[derive(Deserialize)]
 struct Entry {
-    name: String,
     source: Source,
     #[serde(default)]
     dependencies: Vec<Dependency>,
@@ -132,28 +111,35 @@ enum Dependency {
     },
 }
 
-/// The components an entry can define beside the plugin's own files, where a copy of those files
-/// lacks them.
-const COMPONENTS: [&str; 6] = [
+/// What an entry can define beside the plugin's own files, where a copy of those files lacks it.
+const COMPONENTS: [&str; 14] = [
     "agents",
+    "channels",
     "commands",
+    "experimental",
     "hooks",
     "lspServers",
     "mcpServers",
+    "monitors",
+    "outputStyles",
+    "settings",
     "skills",
+    "themes",
+    "userConfig",
+    "workflows",
 ];
 
 impl Entry {
-    /// The plugin, as `origin`, read at `commit`, lists it: at its pin, or why it has none.
-    /// Relative paths start in the folder `root`. What gives a commit but names no revision TJ
-    /// could hold is refused.
+    /// The plugin `name`, as `origin`, read at `commit`, lists it: at its pin, or why it has
+    /// none. Relative paths start in the folder `root`. What gives a commit but names no
+    /// revision TJ could hold is refused.
     fn listed(
         self,
+        name: &Name,
         origin: &Origin,
         commit: &Oid,
         root: &str,
-    ) -> Result<Result<Plugin, (Name, Unpinned)>, EntryError> {
-        let name = Name::parse(&self.name).map_err(EntryError::Name)?;
+    ) -> Result<Listed, EntryError> {
         let inline = if self.strict == Some(false) {
             Some("components")
         } else {
@@ -161,10 +147,8 @@ impl Entry {
                 .into_iter()
                 .find(|&component| self.rest.contains_key(component))
         };
-        if let Some(inline) = inline {
-            return Ok(Err((name, Unpinned::Inline(inline.to_owned()))));
-        }
-        let mut dependencies = Vec::new();
+        let mut dependencies = BTreeSet::new();
+        let mut foreign = None;
         for dependency in self.dependencies {
             let (needed, elsewhere) = match dependency {
                 Dependency::Name(text) => match text.split_once('@') {
@@ -176,84 +160,83 @@ impl Entry {
                 Dependency::Detailed { name, marketplace } => (name, marketplace),
             };
             if let Some(elsewhere) = elsewhere.filter(|elsewhere| elsewhere != origin.name()) {
-                let needed = format!("{needed}@{elsewhere}");
-                return Ok(Err((name, Unpinned::Dependency(needed))));
-            }
-            match Name::parse(&needed) {
-                Ok(needed) => dependencies.push(needed),
-                Err(source) => {
-                    return Err(EntryError::Dependency {
-                        plugin: name,
-                        source,
-                    });
-                }
+                foreign.get_or_insert(format!("{needed}@{elsewhere}"));
+            } else {
+                dependencies.insert(Name::parse(&needed).map_err(EntryError::Dependency)?);
             }
         }
-        let (published, sha, folder) = match self.source {
-            Source::Folder(path) => {
-                let folder: Vec<&str> = root
-                    .split('/')
-                    .chain(path.split('/'))
-                    .filter(|part| !matches!(*part, "" | "."))
-                    .collect();
-                (
-                    Ok(origin.repository().clone()),
-                    Some(commit.as_str().to_owned()),
-                    Some(folder.join("/")).filter(|folder| !folder.is_empty()),
-                )
+        let source = match (inline, foreign) {
+            (Some(inline), _) => Err(Unpinned::Inline(inline.to_owned())),
+            (None, Some(needed)) => Err(Unpinned::Dependency(needed)),
+            (None, None) => self.source.published(origin, commit, root)?,
+        };
+        Ok(match source {
+            Ok((pin, source)) => {
+                Listed::Pinned(Plugin::new(name.clone(), pin, source, dependencies))
             }
-            Source::Published {
+            Err(reason) => Listed::Unpinned {
+                reason,
+                dependencies,
+            },
+        })
+    }
+}
+
+impl Source {
+    /// The commit and place it names, or why TJ can't hold a plugin there. Relative paths start
+    /// in the folder `root` of `origin`'s repository, read at `commit`.
+    fn published(
+        self,
+        origin: &Origin,
+        commit: &Oid,
+        root: &str,
+    ) -> Result<Result<(Pin, Published), Unpinned>, EntryError> {
+        let (address, sha, folder) = match self {
+            Self::Folder(path) => {
+                let source = match inside(&format!("{root}/{path}")) {
+                    folder if folder.is_empty() => Published::root(origin.repository().clone()),
+                    folder => Published::folder(origin.repository().clone(), &folder)
+                        .map_err(EntryError::Folder)?,
+                };
+                let pin = Pin::parse(commit.as_str()).map_err(EntryError::Pin)?;
+                return Ok(Ok((pin, source)));
+            }
+            Self::Published {
                 kind,
                 url,
                 repo,
                 path,
                 sha,
             } => match kind.as_str() {
-                "github" => (Repository::parse(&repo).map_err(|_| repo), sha, None),
-                "url" => (Repository::parse_url(&url).map_err(|_| url), sha, None),
-                "git-subdir" => (
-                    Repository::parse_url(&url).map_err(|_| url),
-                    sha,
-                    Some(path),
-                ),
-                _ => return Ok(Err((name, Unpinned::Kind(kind)))),
+                "github" => (repo, sha, None),
+                "url" => (url, sha, None),
+                // An absolute path is refused below, not read as one in the repository.
+                "git-subdir" if path.starts_with('/') => (url, sha, Some(path)),
+                "git-subdir" => (url, sha, Some(inside(&path))),
+                _ => return Ok(Err(Unpinned::Kind(kind))),
             },
         };
-        let repository = match published {
-            Ok(repository) => repository,
-            Err(address) => return Ok(Err((name, Unpinned::Host(address)))),
+        let Ok(repository) = Repository::parse_address(&address) else {
+            return Ok(Err(Unpinned::Host(address)));
         };
         let Some(sha) = sha else {
-            return Ok(Err((name, Unpinned::Commit)));
+            return Ok(Err(Unpinned::Commit));
         };
-        let pin = match Pin::parse(&sha) {
-            Ok(pin) => pin,
-            Err(source) => {
-                return Err(EntryError::Pin {
-                    plugin: name,
-                    source,
-                });
-            }
-        };
+        let pin = Pin::parse(&sha).map_err(EntryError::Pin)?;
         let source = match folder {
             None => Published::root(repository),
-            Some(folder) => match Published::folder(repository, &folder) {
-                Ok(source) => source,
-                Err(source) => {
-                    return Err(EntryError::Folder {
-                        plugin: name,
-                        source,
-                    });
-                }
-            },
+            Some(folder) => Published::folder(repository, &folder).map_err(EntryError::Folder)?,
         };
-        Ok(Ok(Plugin::new(
-            name,
-            pin,
-            source,
-            dependencies.into_iter().collect(),
-        )))
+        Ok(Ok((pin, source)))
     }
+}
+
+/// The relative `path` without its empty and `.` parts, such as a leading `./`.
+fn inside(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 impl Manifest {
@@ -266,20 +249,21 @@ impl Manifest {
                 expected: origin.name().to_owned(),
             });
         }
-        let plugins = self
-            .plugins
-            .into_iter()
-            .map(|entry| entry.listed(origin, commit, &self.metadata.root))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(ManifestError::Entry)?;
-        Marketplace::new(plugins).map_err(ManifestError::Duplicate)
+        // An entry whose name no settings file could select is as good as not there.
+        let entries = self.plugins.into_iter().filter_map(|entry| {
+            let name = Name::parse(entry.get("name")?.as_str()?).ok()?;
+            let listed = serde_json::from_value::<Entry>(entry)
+                .map_err(EntryError::Form)
+                .and_then(|entry| entry.listed(&name, origin, commit, &self.metadata.root))
+                .unwrap_or_else(|refused| Listed::Refused(refused.display_full().to_string()));
+            Some((name, listed))
+        });
+        Ok(Marketplace::new(entries))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
 
     const PIN: &str = "263f0415132214dea3b9444e835e6e10d102e045";
@@ -294,21 +278,9 @@ mod tests {
             .into_marketplace(&origin(), &Oid::parse(COMMIT).unwrap())
     }
 
-    /// Why the one plugin a manifest lists, `example`, has no pin.
-    fn unpinned(entry: &str) -> Unpinned {
-        let marketplace = read(entry).unwrap();
-        let expected = |reason| Marketplace::new([Err((name("example"), reason))]).unwrap();
-        [
-            Unpinned::Commit,
-            Unpinned::Kind("npm".to_owned()),
-            Unpinned::Host("https://example/acme/example.git".to_owned()),
-            Unpinned::Inline("components".to_owned()),
-            Unpinned::Inline("hooks".to_owned()),
-            Unpinned::Dependency("alpha@other".to_owned()),
-        ]
-        .into_iter()
-        .find(|reason| marketplace == expected(reason.clone()))
-        .unwrap_or_else(|| panic!("{marketplace:?}"))
+    /// A marketplace that lists `example` alone.
+    fn only(listed: Listed) -> Marketplace {
+        Marketplace::new([(name("example"), listed)])
     }
 
     fn origin() -> Origin {
@@ -342,20 +314,25 @@ mod tests {
 
         let repository = Repository::parse("acme/example-standards").unwrap();
         let expected = Marketplace::new([
-            Ok(Plugin::new(
+            (
                 name("example"),
-                Pin::parse(PIN).unwrap(),
-                Published::root(repository.clone()),
-                BTreeSet::new(),
-            )),
-            Ok(Plugin::new(
+                Listed::Pinned(Plugin::new(
+                    name("example"),
+                    Pin::parse(PIN).unwrap(),
+                    Published::root(repository.clone()),
+                    BTreeSet::new(),
+                )),
+            ),
+            (
                 name("beta"),
-                Pin::parse(PIN).unwrap(),
-                Published::folder(repository, "plugins/beta").unwrap(),
-                BTreeSet::from([name("example")]),
-            )),
-        ])
-        .unwrap();
+                Listed::Pinned(Plugin::new(
+                    name("beta"),
+                    Pin::parse(PIN).unwrap(),
+                    Published::folder(repository, "plugins/beta").unwrap(),
+                    BTreeSet::from([name("example")]),
+                )),
+            ),
+        ]);
         assert_eq!(marketplace, expected);
     }
 
@@ -434,6 +411,10 @@ mod tests {
             ),
             (with(r#""hooks": {}"#), Unpinned::Inline("hooks".to_owned())),
             (
+                with(r#""outputStyles": "./styles""#),
+                Unpinned::Inline("outputStyles".to_owned()),
+            ),
+            (
                 with(r#""dependencies": ["alpha@other"]"#),
                 Unpinned::Dependency("alpha@other".to_owned()),
             ),
@@ -442,39 +423,87 @@ mod tests {
                 Unpinned::Dependency("alpha@other".to_owned()),
             ),
         ] {
-            assert_eq!(unpinned(&entry), reason, "{entry}");
+            let expected = only(Listed::Unpinned {
+                reason,
+                dependencies: BTreeSet::new(),
+            });
+            assert_eq!(read(&entry).unwrap(), expected, "{entry}");
         }
     }
 
     #[test]
-    fn a_folder_outside_its_repository_is_refused() {
-        for path in ["../up", "/root", "", "a/../b", r"a\\b"] {
-            let outside = format!(
+    fn a_malformed_entry_is_refused_with_why_and_the_others_stay_usable() {
+        let example = entry("example", "url", PIN);
+        let folder = |path: &str| {
+            format!(
                 r#"{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/acme/r", "path": "{path}", "sha": "{PIN}"}}}}"#
-            );
-            assert!(
-                matches!(
-                    read(&outside),
-                    Err(ManifestError::Entry(EntryError::Folder { .. }))
+            )
+        };
+        for (entry, why) in [
+            (folder("../up"), "invalid folder"),
+            (folder("/root"), "invalid folder"),
+            (folder(""), "invalid folder"),
+            (folder("a/../b"), "invalid folder"),
+            (folder(r"a\\b"), "invalid folder"),
+            (
+                r#"{"name": "example", "source": "../up"}"#.to_owned(),
+                "invalid folder",
+            ),
+            (entry("example", "url", "263f041"), "invalid pin"),
+            (
+                example.replace(
+                    r#""name": "example","#,
+                    r#""name": "example", "dependencies": ["a b"],"#,
                 ),
-                "{path}"
-            );
+                "invalid dependency",
+            ),
+            (
+                r#"{"name": "example", "source": 3}"#.to_owned(),
+                "not a plugin's entry",
+            ),
+        ] {
+            let marketplace = read(&format!("{entry}, {}", self::entry("beta", "url", PIN)));
+
+            let marketplace = marketplace.unwrap();
+            let shown = format!("{marketplace:?}");
+            assert!(shown.contains(why), "{entry}: {shown}");
+            assert_eq!(marketplace.plugin(&name("example")), None, "{entry}");
+            assert!(marketplace.plugin(&name("beta")).is_some(), "{entry}");
         }
-        assert!(matches!(
-            read(r#"{"name": "example", "source": "../up"}"#),
-            Err(ManifestError::Entry(EntryError::Folder { .. }))
-        ));
     }
 
     #[test]
-    fn a_pin_that_is_no_full_commit_is_refused() {
-        assert_eq!(
-            read(&entry("example", "url", "263f041")).unwrap_err(),
-            ManifestError::Entry(EntryError::Pin {
-                plugin: name("example"),
-                source: Pin::parse("263f041").unwrap_err()
-            })
+    fn an_entry_with_no_plugin_name_is_passed_over() {
+        let text = format!(
+            r#"{}, {{"source": "./x"}}, {}"#,
+            entry("a b", "url", PIN),
+            entry("example", "url", PIN)
         );
+
+        let marketplace = read(&text).unwrap();
+
+        assert!(marketplace.plugin(&name("example")).is_some());
+    }
+
+    #[test]
+    fn a_plugin_on_github_is_pinned_however_its_address_is_written() {
+        for (kind, address) in [
+            ("url", "https://github.com/acme/r.git"),
+            ("url", "git@github.com:acme/r.git"),
+            ("git-subdir", "acme/r"),
+            ("git-subdir", "ssh://git@github.com/acme/r.git"),
+        ] {
+            let text = format!(
+                r#"{{"name": "example", "source": {{"source": "{kind}", "url": "{address}", "path": "./plugins/x", "sha": "{PIN}"}}}}"#
+            );
+
+            let marketplace = read(&text).unwrap();
+
+            let source = marketplace.plugin(&name("example")).unwrap().source();
+            assert_eq!(source.repository().to_string(), "acme/r", "{address}");
+            let folder = (kind == "git-subdir").then_some("plugins/x");
+            assert_eq!(source.subfolder(), folder, "{address}");
+        }
     }
 
     #[test]
@@ -493,31 +522,5 @@ mod tests {
                 expected: "acme".to_owned()
             }
         );
-    }
-
-    #[test]
-    fn a_bad_name_dependency_or_duplicate_is_refused() {
-        let example = entry("example", "url", PIN);
-
-        assert_eq!(
-            read(&entry("a b", "url", PIN)),
-            Err(ManifestError::Entry(EntryError::Name(
-                Name::parse("a b").unwrap_err()
-            )))
-        );
-        assert_eq!(
-            read(&example.replace(
-                r#""name": "example","#,
-                r#""name": "example", "dependencies": ["a b"],"#
-            )),
-            Err(ManifestError::Entry(EntryError::Dependency {
-                plugin: name("example"),
-                source: Name::parse("a b").unwrap_err()
-            }))
-        );
-        assert!(matches!(
-            read(&format!("{example}, {example}")),
-            Err(ManifestError::Duplicate(_))
-        ));
     }
 }

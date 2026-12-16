@@ -257,7 +257,8 @@ impl ports::Driver for Driver {
     }
 
     /// Claude asks whether you trust the folder on its own screen, and runs no plugin's hooks,
-    /// those of `--plugin-dir` included, before you say yes, so TJ asks nothing.
+    /// those of `--plugin-dir` included, before you say yes, on a resume too (checked on
+    /// 2.1.348), so TJ asks nothing.
     fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
         std::future::ready(Ok(true))
     }
@@ -401,8 +402,6 @@ impl SettingsFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use newtype_uuid::TypedUuid;
 
     use super::*;
@@ -456,9 +455,9 @@ mod tests {
                 )],
                 displaced: Displaced::new(
                     Some("acme".to_owned()),
-                    ["journal".to_owned()].into(),
-                    BTreeSet::new(),
+                    ["notes@journal".to_owned()].into(),
                 ),
+                vouched: true,
                 always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),

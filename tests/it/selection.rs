@@ -337,6 +337,15 @@ fn client_lists_that_differ_are_refused_naming_the_plugin_and_both_files() {
 }
 
 #[test]
+fn a_repository_with_no_codex_settings_selects_what_claudes_enable() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.enable_claude(&["alpha@acme"]);
+
+    assert_eq!(profile.selected(&root), ["alpha"]);
+}
+
+#[test]
 fn an_unlisted_plugin_is_refused_naming_it_and_the_file() {
     let profile = Profile::new();
     let root = profile.repository("project");

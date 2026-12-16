@@ -314,6 +314,31 @@ fn a_changed_folder_is_replaced_from_the_pin_and_the_old_one_stays_for_its_sessi
 }
 
 #[test]
+fn plugins_of_one_name_from_two_publishers_each_keep_their_newest_copy() {
+    let rig = Rig::new();
+    let first = rig.hold(&Place::Own, me()).unwrap();
+    rig.github.publish(
+        "other",
+        MOVED,
+        &[("skills/conventions/naming/SKILL.md", "# Other\n")],
+        &[],
+    );
+    rig.github.manifest(
+        SECOND,
+        &format!(
+            r#"{{"name": "acme", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/acme/other-standards.git", "path": "plugins/other", "sha": "{MOVED}"}}}}]}}"#
+        ),
+    );
+    let second = rig.hold(&Place::Own, me()).unwrap();
+    rig.store().release_holds(me()).unwrap();
+
+    rig.sweep(&[]);
+
+    assert!(first[0].folder().is_dir());
+    assert!(second[0].folder().is_dir());
+}
+
+#[test]
 fn an_added_file_or_a_removed_one_is_found_too() {
     let rig = Rig::new();
     let first = rig.hold(&Place::Own, me()).unwrap();
@@ -603,8 +628,7 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
         state.head = SECOND.to_owned();
         state.manifests.insert(
             SECOND.to_owned(),
-            r#"{"name": "acme", "plugins": [{"name": "example", "source": {"source": "url", "url": "https://github.com/acme/example-standards.git", "sha": "main"}}]}"#
-                .to_owned(),
+            r#"{"name": "other", "plugins": []}"#.to_owned(),
         );
     }
 
@@ -615,7 +639,7 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
 
     assert!(matches!(refused, PinsError::Refused(_)), "{refused:?}");
     let why = refused.display_full().to_string();
-    assert!(why.contains("example") && why.contains(SECOND), "{why}");
+    assert!(why.contains("other") && why.contains(SECOND), "{why}");
 }
 
 #[test]

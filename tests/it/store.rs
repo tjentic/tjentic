@@ -174,6 +174,41 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
 }
 
 #[test]
+fn a_store_the_baseline_alone_built_gains_the_marketplaces_table_and_keeps_its_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = sql(root);
+    db.batch_execute(
+        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO __diesel_schema_migrations(version) VALUES('20261205000000');",
+    )
+    .unwrap();
+    db.batch_execute(include_str!(
+        "../../migrations/2026-12-05-000000_baseline/up.sql"
+    ))
+    .unwrap();
+    db.batch_execute(
+        "INSERT INTO reports(recorded_at,tj_version,command,output) VALUES('2026-12-06T00:00:00Z','0.1.0','tj','kept');
+         INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('claude','11111111-1111-4111-8111-111111111111','/work','2026-12-06T00:00:00Z');
+         INSERT INTO marketplace VALUES(1,'aaaa',NULL,'{}','2026-12-06T00:00:00Z');",
+    )
+    .unwrap();
+    drop(db);
+
+    drop(Store::open(root).unwrap());
+
+    assert_eq!(copies(root), [PathBuf::new(); 0], "it was reset");
+    let mut db = read_only(&root.join("store.sqlite3"));
+    assert_eq!(tables(&mut db), TABLES);
+    assert_eq!(versions(&mut db), current());
+    for (table, kept) in [("reports", 1), ("sessions", 1), ("marketplaces", 0)] {
+        let rows = count(&mut db, &format!("SELECT count(*) FROM {table}"));
+        assert_eq!(rows, kept, "{table}");
+    }
+}
+
+#[test]
 fn an_older_store_is_reset_with_a_consistent_copy_and_a_report() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());

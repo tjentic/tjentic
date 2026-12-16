@@ -225,9 +225,10 @@ impl Finding {
         self.exposes || self.severity.blocks()
     }
 
-    /// What makes a later review's finding the same item: its file as the reviewer named it,
-    /// and the convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding
-    /// afresh each run, and may rate its kind afresh, so neither can.
+    /// What makes a later review's finding the same item: its file, the changed path when the
+    /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
+    /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
+    /// run, and may rate its kind afresh, so neither can.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,
@@ -363,14 +364,22 @@ impl Findings {
         self
     }
 
-    /// These findings, with each unread entry that `real` knows as another spelling of a path
-    /// given as that path.
-    pub(crate) fn unread_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
-        for entry in &mut self.unread {
-            if let Some(path) = real(entry) {
-                *entry = path;
+    /// These findings, with each finding's file and each unread entry that `real` knows as
+    /// another spelling of a path given as that path, and each unread path once.
+    pub(crate) fn spelled_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
+        for finding in &mut self.kept {
+            if let Some(path) = real(&finding.location.file) {
+                finding.location.file = path;
             }
         }
+        let mut unread: Vec<String> = Vec::with_capacity(self.unread.len());
+        for entry in self.unread {
+            let path = real(&entry).unwrap_or(entry);
+            if !unread.contains(&path) {
+                unread.push(path);
+            }
+        }
+        self.unread = unread;
         self
     }
 
@@ -1000,6 +1009,11 @@ impl<'a> Report<'a> {
             Outcome::Incomplete(_) => Status::Error,
         }
     }
+
+    /// Whether the user stopped the review before it had a result.
+    pub(crate) fn is_stopped(&self) -> bool {
+        matches!(self.outcome, Outcome::Incomplete(unfinished) if unfinished.is_stop())
+    }
 }
 
 /// The verdict on one line, as the status and the command show it.
@@ -1454,5 +1468,14 @@ mod tests {
             Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
             None
         );
+    }
+
+    #[test]
+    fn a_path_spelled_otherwise_is_its_path_and_unread_once() {
+        let findings = Findings::new(vec![outside("a＠b", "one")], Vec::new(), Vec::new())
+            .also_unread(&["a＠b".to_owned(), "a@b".to_owned(), "c".to_owned()])
+            .spelled_as(|entry| (entry == "a＠b").then(|| "a@b".to_owned()));
+        assert_eq!(findings.unread(), ["a@b", "c"]);
+        assert_eq!(findings.kept[0].location.file, "a@b");
     }
 }

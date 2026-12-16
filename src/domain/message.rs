@@ -35,11 +35,7 @@ impl Body {
 
 /// What TJ knows of a message it gave to its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Receipt {
-    /// A driver took it to deliver.
-    Claimed,
-    /// It may have reached the session.
-    Uncertain,
+pub(crate) enum Receipt {
     /// It reached the session.
     Delivered,
 }
@@ -48,8 +44,6 @@ impl Receipt {
     /// The name the store keeps it under.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Claimed => "claimed",
-            Self::Uncertain => "uncertain",
             Self::Delivered => "delivered",
         }
     }

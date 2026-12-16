@@ -46,7 +46,7 @@ impl ItemName {
 
 /// Whether an item's work is still under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ItemState {
+pub(crate) enum ItemState {
     /// Its owner still works on it.
     Open,
     /// Its wait's pull request merged.
@@ -65,7 +65,7 @@ impl ItemState {
 
 /// What a wait waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Condition {
+pub(crate) enum Condition {
     /// The accepted pull request merges at its accepted revision.
     Merged,
 }
@@ -81,7 +81,7 @@ impl Condition {
 
 /// A wait's own recorded state, apart from the decisions recorded for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum State {
+pub(crate) enum State {
     /// Its pull request is observed.
     Pending,
     /// It waits for its item's new owner to register again.
@@ -134,7 +134,7 @@ pub enum Event {
 
 /// Which [`Event`] a recorded decision came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DecisionKind {
+pub(crate) enum DecisionKind {
     /// The item closed against its merge commit.
     Closeout,
     /// The owner was asked to review the candidate.

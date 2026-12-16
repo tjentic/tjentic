@@ -110,7 +110,7 @@ impl Receipt {
 
 /// Where a decision's delivery to its owner stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum State {
+pub(crate) enum State {
     /// Waiting to be submitted.
     Pending,
     /// Claimed for one submission, whose outcome isn't recorded yet.

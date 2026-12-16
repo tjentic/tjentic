@@ -26,7 +26,7 @@ use crate::{
         id::Id,
         owner::Owner,
         wait::{
-            Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError, State,
+            self, Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError,
             Wait,
         },
     },
@@ -233,8 +233,8 @@ impl Store {
                         pr_waits::profile.eq(excluded(pr_waits::profile)),
                         pr_waits::thread.eq(excluded(pr_waits::thread)),
                         pr_waits::state.eq(case_when(
-                            pr_waits::state.eq(State::Rebind.as_str()),
-                            State::Pending.as_str().into_sql::<Text>(),
+                            pr_waits::state.eq(wait::State::Rebind.as_str()),
+                            wait::State::Pending.as_str().into_sql::<Text>(),
                         )
                         .otherwise(pr_waits::state)),
                         pr_waits::last_error.eq(None::<String>),
@@ -247,10 +247,12 @@ impl Store {
                         .eq(Condition::Merged.as_str())
                         .and(pr_waits::issue.eq(excluded(pr_waits::issue)))
                         .and(
-                            pr_waits::state.eq(State::Rebind.as_str()).or(pr_waits::host
-                                .eq(excluded(pr_waits::host))
-                                .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
-                                .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
+                            pr_waits::state
+                                .eq(wait::State::Rebind.as_str())
+                                .or(pr_waits::host
+                                    .eq(excluded(pr_waits::host))
+                                    .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
+                                    .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
                         ),
                 )
                 .execute(tx)
@@ -347,7 +349,7 @@ impl Store {
             .filter(pr_waits::pr.eq(wait.pr().as_str()))
             .filter(pr_waits::revision.eq(wait.revision().as_str()))
             .filter(pr_waits::generation.eq(i64::try_from(wait.generation())?))
-            .filter(pr_waits::state.eq(State::Pending.as_str()))
+            .filter(pr_waits::state.eq(wait::State::Pending.as_str()))
             .filter(pr_waits::condition.eq(Condition::Merged.as_str()))
             .set(pr_waits::last_error.eq(error))
             .execute(&mut self.connection)?;
@@ -422,7 +424,7 @@ impl Store {
                 if merge.is_some() {
                     diesel::update(pr_waits::table)
                         .filter(pr_waits::item.eq(item))
-                        .set(pr_waits::state.eq(State::Decided.as_str()))
+                        .set(pr_waits::state.eq(wait::State::Decided.as_str()))
                         .execute(tx)?;
                     diesel::update(schema::items::table)
                         .filter(schema::items::id.eq(item))

@@ -22,11 +22,11 @@ use crate::domain::{
     forge::{IssueRef, Oid, PullRef},
     id::Id,
     item::handoff,
-    message::Receipt,
+    message,
     owner::Owner,
     tracker::Reference,
     wait::{
-        Candidate, Condition, DecisionKind, ItemKey, ItemName, ItemState, Progress, State, Wait,
+        self, Candidate, Condition, DecisionKind, ItemKey, ItemName, ItemState, Progress, Wait,
     },
 };
 
@@ -153,7 +153,7 @@ fn owned() -> _ {
 fn handing_off() -> _ {
     let offered: String = handoff::State::Offered.to_string();
     let accepted: String = handoff::State::Accepted.to_string();
-    let delivered: &'static str = Receipt::Delivered.as_str();
+    let delivered: &'static str = message::Receipt::Delivered.as_str();
     exists(
         transfers::table
             .filter(transfers::item.eq(pr_waits::item))
@@ -174,7 +174,7 @@ fn handing_off() -> _ {
 /// handoff of the item under way.
 #[dsl::auto_type]
 pub(super) fn eligible() -> _ {
-    let pending: &'static str = State::Pending.as_str();
+    let pending: &'static str = wait::State::Pending.as_str();
     let merged: &'static str = Condition::Merged.as_str();
     pr_waits::state
         .eq(pending)
@@ -231,13 +231,13 @@ impl TryFrom<WaitRow> for Wait {
             return Err(ReadError::Condition(condition));
         }
         let progress = match merge_oid {
-            Some(merge) if state == State::Decided.as_str() => Progress::Closed(
+            Some(merge) if state == wait::State::Decided.as_str() => Progress::Closed(
                 Oid::parse(&merge).map_err(|e| ReadError::invalid("merge_oid", e))?,
             ),
-            None if state == State::Pending.as_str() && review_requested => {
+            None if state == wait::State::Pending.as_str() && review_requested => {
                 Progress::ReviewRequested
             }
-            None if state == State::Pending.as_str() => Progress::Pending,
+            None if state == wait::State::Pending.as_str() => Progress::Pending,
             _ => return Err(ReadError::Lifecycle),
         };
         Wait::restore(
@@ -381,7 +381,7 @@ impl Scan {
                     )
                     .and(eligible())),
             )
-            .filter(pr_waits::state.eq(State::Pending.as_str()))
+            .filter(pr_waits::state.eq(wait::State::Pending.as_str()))
             .select(ScanRow::as_select())
             .into_boxed();
         if let Some(host) = host {

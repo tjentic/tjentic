@@ -800,26 +800,40 @@ mod tests {
         )
     }
 
+    fn sending(request: &mut Request) -> Sending<'_> {
+        match request.step(now()) {
+            Step::Send(sending) => sending,
+            step => panic!("expected to send, got {step:?}"),
+        }
+    }
+
+    fn linking(request: &mut Request) -> Linking<'_> {
+        match request.step(now()) {
+            Step::Link(linking) => linking,
+            step => panic!("expected to link, got {step:?}"),
+        }
+    }
+
     #[test]
     fn an_attempt_is_recorded_before_its_outcome_and_a_refusal_allows_another() {
         let mut request = request(None);
-        request.attempt(now()).unwrap();
-        assert!(request.attempt(now()).is_err());
-        request.refused("HTTP 403").unwrap();
+        sending(&mut request).refused("HTTP 403");
         assert_eq!(
             request.progress(),
             &Progress::Requested {
                 refusal: Some("HTTP 403".to_owned())
             }
         );
-        request.attempt(now()).unwrap();
-        request.interrupted("connection reset").unwrap();
+        let started = sending(&mut request);
         assert!(matches!(
-            request.progress(),
-            Progress::Attempted {
-                detail: Some(_),
-                ..
-            }
+            started.request().progress(),
+            Progress::Attempted { detail: None, .. }
+        ));
+        started.interrupted("connection reset");
+        // It may have reached the tracker, so it is searched for, not sent again.
+        assert!(matches!(
+            request.step(now()),
+            Step::Search { at, detail: Some(detail) } if at == now() && detail == "connection reset"
         ));
         request.created(item("7")).unwrap();
         assert_eq!(request.progress().item(), Some(&item("7")));
@@ -835,18 +849,18 @@ mod tests {
     #[test]
     fn a_parent_keeps_the_request_open_until_it_is_linked() {
         let mut request = request(Some("github:github.com/paper/widget:1"));
-        request.attempt(now()).unwrap();
-        request.created(item("9")).unwrap();
-        request.stalled("HTTP 502").unwrap();
-        assert!(matches!(
+        sending(&mut request).created(item("9")).unwrap();
+        linking(&mut request).stalled("HTTP 502");
+        assert_eq!(
             request.progress(),
-            Progress::Created {
-                pending: Some(_),
-                ..
+            &Progress::Created {
+                item: item("9"),
+                pending: Some("HTTP 502".to_owned()),
             }
-        ));
-        request.complete().unwrap();
-        assert!(matches!(request.progress(), Progress::Complete { .. }));
+        );
+        linking(&mut request).linked();
+        assert_eq!(request.progress(), &Progress::Complete { item: item("9") });
+        assert!(matches!(request.step(now()), Step::Done));
     }
 
     #[test]

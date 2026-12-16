@@ -12,7 +12,7 @@
 - TJ is two programs: Python starts every session, and Rust is a helper that can't. About a quarter of the Rust core was shaped around the Python it was meant to replace.
 - Tommy, 4 Dec 2026: TJ becomes Rust only now, in one switch, and nothing like this happens again.
 - Done when no Python remains, both clients start on exactly the pinned plugins, and every command works from both clients.
-- Out: the later core steps and new features, except review lanes by kind.
+- Out: the later core steps and new features, except stated review lanes and a procedure for each kind of change.
 
 ---
 
@@ -40,7 +40,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 4. Every session starts on exactly the pinned plugins, or refuses and names the plugin.
 5. Every command first resolves its session (client, conversation, worktree), then runs that client's side. A command means the same from both clients, finds its own folders and prints one way.
 6. One switch: the change that makes Rust start sessions deletes the Python.
-7. TJ picks each review's lane and procedure from what the pull request changes: a design, critical code, other code or documents. A project names a procedure for each in one nested review section.
+7. The caller of a review states its lane and the reason, as for any delegated work. TJ picks each review's procedure from what the pull request changes: a design, critical code, other code or documents. A project names a procedure for each in one nested review section.
 
 ---
 
@@ -49,7 +49,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 - Core steps 3 to 7 and 9. The launchers start the clients and stop there.
 - Keeping TJ's data: Rust starts fresh, and Python's data stays untouched for a rollback.
 - The task loop `tj workflow` began, redesigned for both clients as [#334](https://github.com/tjentic/tjentic/issues/334).
-- New features, except review lanes by kind.
+- New features, except stated review lanes and a procedure for each kind of change.
 
 ---
 
@@ -72,7 +72,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 7. No command takes a state or settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
 9. Every command but `tj claude` and `tj codex` runs, and is tested, from both clients.
-10. Designs are reviewed on L1 with the design procedure, or TJ's default until one exists, critical code on L2, other code and documents on L4; a mix gets its most capable lane, and the review names the kind and lane.
+10. A review runs on the lane its caller states, and one without a lane and a reason is refused. Each kind of change follows its own procedure, or TJ's default where the project names none, and the review names the kinds, the lane and the reason.
 
 ---
 
@@ -97,7 +97,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - `tj workflow` goes, and #334 replaces it. [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed; [#151](https://github.com/tjentic/tjentic/pull/151) stays open. `main` is frozen until the switch.
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
-- Review lanes by kind join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
+- Stated review lanes join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
 - `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17); #151's other L13 forms come after the switch.
 

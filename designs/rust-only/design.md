@@ -15,7 +15,7 @@
 - **One branch, fourteen stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built, with [two exceptions](#10-change-log), for #435 and #456, which the switch carries over (§2.3).
 - **Rust has its own database and folders.** It never opens Python's. Your Python data stays where it is, untouched, for a rollback.
 - **Every command starts the same way.** `main` works out once which client and conversation is calling. The command then runs that client's side through core's `Driver` port. Every session loads exactly the pinned plugins, from TJ's own copies, or refuses to start and names the plugin.
-- **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it. *Reversed on 14 Dec 2026 (Tommy): the caller of `tj review` states the lane and its reason, as for any delegated work. See the change log.*
+- **A review's lane is stated, like any delegated work's.** The caller gives the lane and its reason, TJ chooses the model and effort, and the review's comment shows all of it.
 - **The installers and self-update use `cargo`.**
 
 ---
@@ -28,7 +28,7 @@
   - the store;
   - plugin copies and the pin check (step 2h and #331);
   - process groups and the terminal's foreground (step 2g);
-  - review lanes by kind;
+  - stated review lanes, and a review procedure for each kind of change;
   - `install.sh` and `install.ps1`;
   - CI, and the native and ruleset checks rewritten without Python.
 - **What gets deleted:** `src/tjentic`, every Python test and script, `pyproject.toml`, `uv.lock`, `MANIFEST.in`, `.python-version`, the `python3` step in `require-item.yml`, and the name `tj-listener`.
@@ -364,38 +364,30 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 
 ### 2.9 Review lanes
 
-- **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` and the fixed rules that give TJ's own work its lane. Python's `lanes.py` goes.
-- **`domain::review::Subject` is what a pull request changes.** `Subject::lane()` is fixed, and a pull request takes the most capable lane of its subjects, L1 before L2 before L4: *Reversed on 14 Dec 2026 (Tommy): the caller of `tj review` states the lane and its reason, as for any delegated work. See the change log.*
-
-  | Subject | Lane | From `agent:lanes` |
-  | --- | --- | --- |
-  | `Design` | L1 | An independent evaluation of a consequential design |
-  | `CriticalCode` | L2 | High-stakes review |
-  | `Code` | L4 | Ordinary review |
-  | `Documents` | L4 | Ordinary review |
-
-- **Each changed path gets a subject:** under `designs/` is `Design`; one of the `critical-paths` patterns is `CriticalCode`; `.md` is `Documents`; anything else is `Code`. The rules are read at the base branch's head. *Reversed on 12 Dec 2026 (Tommy): a path is a design only where a `[review] design-paths` pattern matches, with none by default. See the change log and the [workflow docs](../../docs/workflows/README.md).*
+- **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` and `Decision`: a stated lane, the setting the ladder gives it and the reason. Python's `lanes.py` goes.
+- **The caller states the lane.** `tj review` takes `--lane` and `--reason`, as `tj handoff` does, because a review is delegated work like any other. TJ refuses a review without both before anything is fetched or posted, and turns the lane into the model and effort.
+- **`domain::review::Subject` is what a pull request changes:** `Design`, `CriticalCode`, `Code` or `Documents`. A subject chooses the procedure for its paths, and never the lane.
+- **Each changed path gets a subject:** one a `[review] design-paths` pattern matches is `Design`; one a `critical-paths` pattern matches is `CriticalCode`; `.md` is `Documents`; anything else is `Code`. Neither list has a default, and both are read at the base branch's head. The [workflow docs](../../docs/workflows/README.md) state the pattern rules.
 - **The settings are one table**, and the old `review` and `review-documents` keys are refused with an error naming it:
 
   ```toml
   [review]
   code = "dev:review"
   documents = "documentation:review"
-  critical-paths = ["src/**", "migrations/**"]
   ```
 
-  This repository's file is the only one with the old keys, checked on 4 Dec 2026. It changes in stage 10, not stage 9, because until the switch every pull request is reviewed by the installed `tj review`, which reads the old keys. Each subject has its own procedure key: `code`, `critical`, `documents` and `design`. A missing `critical` uses `code`'s procedure, because critical code is code. Any other missing key gets TJ's default procedure, never another subject's, so a design is never reviewed as code. The final names and nesting follow the configuration convention (R10).
-- **`design:review` would be a design-standards task skill.** Until it exists, this repository sets no `design` key, and designs get TJ's default procedure on L1.
+  This repository's file is the only one with the old keys, checked on 4 Dec 2026. It changes in stage 10, not stage 9, because until the switch every pull request is reviewed by the installed `tj review`, which reads the old keys. Each subject has its own procedure key: `code`, `critical`, `documents` and `design`. A missing `code` or `documents` key gets TJ's default procedure, never another subject's, so a design is never reviewed as code. `design-paths` without `design`, or `critical-paths` without `critical`, is refused, because the paths only say what that procedure reviews. The final names and nesting follow the configuration convention (R10).
+- **`design:review` would be a design-standards task skill.** Until it exists, this repository sets no `design` key, and its designs follow the `documents` procedure.
 - **Conventions and procedures come from the same revisions as a session's.** `tj review` reads the plugin selection as the review gate's requirement 2 and §2.3 say: the default branch's selection plus what the pull request's branch adds, so a pull request can't drop a plugin to escape its rules. It reads the procedure settings at the base head. It asks the runtime to make sure each pinned revision is on disk ([plugins at their pins](#24-plugins-at-their-pins)), keeps them from being deleted while it reads, and runs the launch's plugin check, refusing on a mismatch. This replaces `review --plugin`, through which Python passed its installs.
-- **A mixed pull request:** the second pass follows each present subject's procedure, on that most capable lane.
-- **The comment names the subject, lane, model and effort.**
+- **A mixed pull request:** the second pass follows each present subject's procedure, all on the stated lane.
+- **The comment names the lane, its reason, the model and effort, and each subject.**
 
 **How stage 9 built it** ([#363](https://github.com/tjentic/tjentic/issues/363)):
 
-- **Subjects.** `domain::review::subject::Subject` is a closed enum, ordered `Design`, `CriticalCode`, `Code`, `Documents`, whose `of(path, critical)` applies the rules above in that order, so a Markdown file a critical pattern matches is critical code, and only the root's `designs/` holds designs. `Subjects` keeps each subject's paths; its `lead()` is the subject with the most capable lane, and `Lane` is ordered so the least lane is the most capable. Every path a change touches counts, a rename's old path included, so moving critical code out of its folder is still reviewed as critical code.
+- **Subjects.** `domain::review::subject::Subject` is a closed enum, ordered `Design`, `CriticalCode`, `Code`, `Documents`, whose `of(path, critical)` applies the rules above in that order, so a Markdown file a critical pattern matches is critical code. `Subjects` keeps each subject's paths. Every path a change touches counts, a rename's old path included, so moving critical code out of its folder is still reviewed as critical code.
 - **Critical paths.** `subject::CriticalPaths` compiles each pattern with the `glob` crate (0.3.4, rust-lang's own, no dependencies, chosen over `globset`, which would add four crates for alternation the convention doesn't need), matched case-sensitively with `*` never crossing a `/`, as the configuration convention says. A pattern `glob` can't read is refused by name. Without the key, no path is critical: the convention's strictest default, every path, would make every Markdown file critical code and leave `documents` unreachable.
-- **The settings.** `project::review::settings(worktree, base head)` reads `.tjentic/config.toml` at the base head into `Settings { procedures, critical }`. The `[review]` table is parsed strictly: an unknown key or a wrong type is `ProceduresError::Table`, naming the table's line and that a newer TJ may know the key. `review` as a string and `review-documents` anywhere are `ProceduresError::OldKey { key, replacement, line }`, printed as `.tjentic/config.toml:2: review was replaced by review.code`. A file without the table, or an empty one, is the defaults. `Procedures::of(subject)` gives a subject its own procedure, critical code the code's when it has none, and any other subject none, which is TJ's default.
-- **One pass per review, a procedure per part.** `Standards` holds a `Part` for each subject, with its paths and its procedure. The brief lists each part, its paths and which procedure it follows, then each procedure's text once. The comment's header says `Reviewer: claude, \`opus\` at \`xhigh\` (lane L1, for its design).` and `Procedures: design (1 path, lane L1): TJ's default; code (2 paths, lane L4): dev:review.`
+- **The settings.** `project::review::settings(worktree, base head)` reads `.tjentic/config.toml` at the base head into `Settings { procedures, critical }`. The `[review]` table is parsed strictly: an unknown key or a wrong type is `ProceduresError::Table`, naming the table's line and that a newer TJ may know the key. `review` as a string and `review-documents` anywhere are `ProceduresError::OldKey { key, replacement, line }`, printed as `.tjentic/config.toml:2: review was replaced by review.code`. A file without the table, or an empty one, is the defaults. `Procedures::of(subject)` gives a subject its own procedure, or none, which is TJ's default.
+- **One pass per review, a procedure per part.** `Standards` holds a `Part` for each subject, with its paths and its procedure. The brief lists each part, its paths and which procedure it follows, then each procedure's text once. The comment's header says `Reviewer: claude, \`opus\` at \`xhigh\` (lane L1: Evaluation of a consequential design).` and `Procedures: documents (1 path): documentation:review; code (2 paths): dev:review.`
 - **The selection at the head.** `project::selection::Checkout::proposed` reads both clients' settings in the review's own repository: the base head's as the default branch's, the merge base's as where the branch left, and the head's as the checkout's, then adds the personal layer of the clone `tj review` runs from, as a session there would. The base is the pull request's base branch, which for a stage is `rust-only`, not the repository's default branch, since that is what the pull request merges into.
 - **The copies.** `cli::plugins::prepare` calls `plugin::service::prepare` with `Followed` pins, `ipc::link::Copies` through the state folder's runtime and the store's reports, at `Place::Own`, so the review's process holds every copy until it exits. A copy that fails its check is replaced once and then refused, which is the launch's plugin check. The review reads conventions and procedures from the copies' folders with `revisions::Tree`. A Ctrl-C while it waits stops the review before any status. `installs.rs`, `marketplace::Folder` and Claude's registered marketplace go: the marketplace check's trust in the clone's `HEAD`, its git calls without a deadline, `installs::Claude::holds` ignoring scope, and the need for both clients' settings in the clone ([#389](https://github.com/tjentic/tjentic/issues/389)) go with them, and so does every plugin listing that could time out under load ([#405](https://github.com/tjentic/tjentic/issues/405)).
 - **GitHub.** `github::token` asks `gh auth token` for the token, with a 30-second limit, and sends none when `gh` has none. A hidden `--github-api` on `review` and `selection` points both at a local API for the tests; only a development build takes it, so an installed `tj` can't be pointed at other pins. `tj selection` reads the pins the same way, from GitHub or as last read, and needs no marketplace for a project that selects nothing.
@@ -551,7 +543,7 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | R6 | `cargo install`, through the installers | Decided | **Release binaries from CI:** faster updates, but they need publishing and signing ([question 3](#9-open-questions)) |
 | R7 | The crate becomes `tj` at the repository root in stage 1, before any parallel stage | Decided | **Moving it at the switch:** rejected, because every stage would build on paths that change at the end |
 | R8 | `ureq` stays | Decided | **`reqwest` now:** nothing here needs asynchronous HTTP. It waits for step 4a. |
-| R9 | A review's lane comes from its subject, by fixed rules. *Reversed on 14 Dec 2026 (Tommy): the caller states it.* | Decided by Tommy, 4 Dec 2026 | **A flag:** rejected for D6's reason. **L4 always:** a typo and a core change got the same review. **The design's Level row:** that means parsing prose. |
+| R9 | The caller of `tj review` states the review's lane and its reason, as for any delegated work | Decided by Tommy, 14 Dec 2026: "It should use lanes like everything else" | **The lane from what changed:** a one-line edit to a design needs the most capable model, and waits for days when that model hits its spending limit ([#535](https://github.com/tjentic/tjentic/pull/535)). **L4 always:** a typo and a core change get the same review. Given up: the agent whose work is reviewed can state the lane, so the comment shows the lane and its reason to everyone. |
 | R10 | Every TJ setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), written before stages 3 and 9. Each repository's `.tjentic/` files change once, at the switch. | Decided by Tommy, 4 Dec 2026 | **Only `[review]` now, the rest later:** every repository's settings would change twice, and stages 3 and 9 would be reshaped. Given up: stages 3 and 9 wait for the convention. |
 | R11 | The Python leaves the branch in stage 1. Stages read it on `main` as a reference. | Decided | **Delete it at the end:** every stage would have to keep it building and tested, which shapes the Rust around it, the exact failure this fixes |
 | R12 | The `codex` adapter hand-writes wire types for the app-server calls Python makes today: `initialize`, `config/read`, `model/list`, `skills/list`, `hooks/list`, `plugin/installed`, `thread/list`, `thread/read`, `thread/turns/list`, `thread/start`, `thread/resume`, `thread/name/set`, `thread/inject_items` and `turn/start`, in `codex::wire` | Decided | **Generated types (core's `typify` question):** they belong with step 3's full protocol, which core leaves open. Given up: fourteen calls written by hand, replaced at step 3. |
@@ -592,7 +584,7 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | 7 | Every flag in [what goes](#210-what-goes) is rejected as unknown | Integration |
 | 8 | Each removal in [what goes](#210-what-goes) is listed in the switch's pull request with its commit | Review |
 | 9 | Each command runs with Claude's real markers and with Codex's, plus each nested case, and gives that client's documented result | Integration, per command |
-| 10 | Pull requests changing a design, critical code, other code, documents, and a mix get L1, L2, L4, L4 and the mix's most capable lane. The old keys are refused. | Unit, integration |
+| 10 | A review runs on the stated lane, whatever it changes, and one without a lane and a reason is refused before any status. A design, critical code, other code, documents and a mix each get their procedures. The old keys, and paths without their procedure, are refused. | Unit, integration |
 
 Core step 8's "Standards discovery" case applies: the first request's instructions hold each selected publisher's conventions ([starting a session](#23-starting-a-session)). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
 
@@ -702,12 +694,12 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
   - `tests/it/native` holds the tests that need the real clients.
 - **Values:**
   - `Caller`'s constructor fails with `CallerError::BothClients`.
-  - `Subject` is a closed enum with `lane()`.
+  - `Subject` is a closed enum. `Decision` holds a lane, its setting and its reason.
   - `Pin`, `Revision` and `Generation` are as step 2h has them.
 - **Entities:** `Transfer` has a `TypedUuid<Transfer>`, assigned before it is stored. `Launch` keeps its ID.
 - **Aggregates:** `Item` is the root over its owner and transfers. `accept`, `cancel` and `retry` are methods on it, so an item has one owner.
 - **State:** a transfer goes from `Offered` to `Accepted` or `Cancelled`. `accept` returns `Result<_, TransferError>`.
-- **Behaviour:** client-specific work belongs to `Driver` implementations, the pin comparison to `plugin::Selection`, and a subject's lane to `Subject`.
+- **Behaviour:** client-specific work belongs to `Driver` implementations, the pin comparison to `plugin::Selection`, and a path's subject to `Subject`.
 - **Events:** no new ones. Notices are message rows with receipts.
 - **Ports:**
   - `Driver`, with two real adapters;
@@ -762,7 +754,6 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 <details>
 <summary>Change log</summary>
 
-- 14 Dec 2026: a review's lane is stated, not derived (Tommy, 14 Dec 2026: "It should use lanes like everything else"), which reverses R9 and §2.9's lanes by subject. A one-line change-log entry in a design sent [#535](https://github.com/tjentic/tjentic/pull/535)'s review to L1, whose model hit its spending limit and blocked the review for days. `tj review` takes `--lane` and `--reason` and refuses a review without both, as `tj handoff` does, and the comment names the lane and reason. Subjects now choose only each part's procedure, so TJ refuses `design-paths` without `design` and `critical-paths` without `critical`, naming `tj review --lane`, and critical code no longer falls back to code's procedure. The rules are in the [workflow docs](../../docs/workflows/README.md); the [review gate](../review-gate/design.md)'s change log has the same row. Awaiting Tommy's acceptance with the pull request.
 - 12 Dec 2026: TJ and the standards are separate (Tommy, 12 Dec 2026, [#500](https://github.com/tjentic/tjentic/pull/500)), which reverses parts of §2.3, §2.4 and §2.9, each marked where it stands. TJ adds no `design` or `personal` to a selection and requires no plugin, so an empty selection reads no marketplace, and a folder not admitted loads none. A review's `Design` subject is a path a `[review] design-paths` pattern matches, none by default, in place of the fixed `designs/` folder, and a `design` or `critical` procedure without its paths is refused. The rules are in the [workflow docs](../../docs/workflows/README.md) and the [project-standards docs](../../docs/project-standards/README.md); the [review gate](../review-gate/design.md)'s change log has the same row. Awaiting Tommy's acceptance with the pull request.
 - 10 Dec 2026: the marketplace read stops when the launch is asked to end, [#479](https://github.com/tjentic/tjentic/issues/479): its request gives up at once, not at its 20-second timeout, and a stopped read is an error of its own that uses no last read and records no `Report` (§2.4).
 - 10 Dec 2026: only a handoff recipient's first conversation takes the item, [#483](https://github.com/tjentic/tjentic/issues/483): a subagent, a fork or a later `/new` thread, and a claim whose lock is gone, take nothing (§2.5).

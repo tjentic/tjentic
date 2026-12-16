@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use easy_ext::ext;
 use thiserror::Error;
 
-/// The most links one path is followed through, as Linux allows.
+/// The most links one path is followed through, as Linux allows, and the most folders links may
+/// lead on to from inside one another.
 const HOPS: usize = 40;
 /// The most files a plugin's links may add up to, so links to links can't multiply for ever.
 const FILES: usize = 20_000;
@@ -16,9 +17,11 @@ pub(super) struct Tree {
     links: BTreeMap<String, String>,
 }
 
-/// A plugin's links name more files than a plugin holds.
+/// A plugin's links name more files, or go deeper, than a plugin's would.
 #[derive(Debug, Error)]
-#[error("its symbolic links add up to more than {FILES} files")]
+#[error(
+    "its symbolic links add up to more than {FILES} files, or lead on to one another more than {HOPS} deep"
+)]
 pub(super) struct LinksError;
 
 impl Tree {
@@ -80,7 +83,8 @@ impl Tree {
                 continue;
             }
             *count += 1;
-            if *count > FILES {
+            // Each level is a call, so an endless chain would overflow the runtime's stack.
+            if *count > FILES || within.len() >= HOPS {
                 return Err(LinksError);
             }
             within.push(target.clone());
@@ -264,6 +268,21 @@ mod tests {
         }
 
         assert_eq!(copied(&tree, "p").len(), FILES + 2);
+    }
+
+    #[test]
+    fn links_that_lead_on_without_end_are_refused_before_the_stack_is_spent() {
+        let chain = |length: usize| {
+            let mut tree = tree(&[], &[]);
+            tree.file(format!("d{length}/a.md"));
+            for level in 0..length {
+                tree.link(format!("d{level}/on"), format!("../d{}", level + 1));
+            }
+            tree
+        };
+
+        assert!(chain(HOPS).copied("d0").is_ok());
+        assert!(chain(15_000).copied("d0").is_err());
     }
 
     #[test]

@@ -300,6 +300,7 @@ pub(super) fn open<D: Driver>(
             prepared = prepare(
                 selection,
                 &place,
+                D::CLIENT.into(),
                 Ports {
                     pins: &pins,
                     revisions: &copies,

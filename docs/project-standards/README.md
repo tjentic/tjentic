@@ -56,7 +56,7 @@ Run `tj selection` in a checkout to see its selection. It downloads the pinned p
 | A path in the marketplace's own repository, under the manifest's `metadata.pluginRoot` if it has one | The marketplace commit TJ read |
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 
-An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. Nor has a plugin whose own `.claude-plugin/plugin.json` doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder.
+An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. In Claude, nor has a plugin whose own `.claude-plugin/plugin.json` needs a plugin of another marketplace or doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder. Codex and `tj review` still use that plugin at its pin.
 
 TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too. The client loads it as its own settings say, so TJ adds none of its always-on skills.
 

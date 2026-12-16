@@ -275,8 +275,8 @@ impl ports::Driver for Driver {
     }
 
     /// Claude asks whether you trust the folder on its own screen, and runs no plugin's hooks,
-    /// those of `--plugin-dir` included, before you say yes, on a resume too (checked on
-    /// 2.1.348), so TJ asks nothing.
+    /// those of `--plugin-dir` included, before you say yes, on a resume too, so TJ asks nothing.
+    /// A native case checks this on the version `clients.toml` pins.
     fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
         std::future::ready(Ok(true))
     }

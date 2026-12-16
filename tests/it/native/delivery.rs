@@ -10,6 +10,9 @@ use serde_json::Value;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;
+/// Claude's question before a plugin's hooks run.
+#[cfg(unix)]
+mod trust;
 
 use super::{client::Client, model::Model, profile::Profile};
 

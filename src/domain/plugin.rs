@@ -16,7 +16,10 @@ use std::{
 use petgraph::{graphmap::DiGraphMap, visit::Dfs};
 use thiserror::Error;
 
-use super::forge::{Oid, Repository};
+use super::{
+    client::Client,
+    forge::{Oid, Repository},
+};
 
 /// A plugin's name in the marketplace TJ pins: ASCII letters, digits, `-`, `_` and `.`, starting
 /// and ending with a letter or digit, so it names a folder on every system. Both clients load a
@@ -493,6 +496,27 @@ pub enum Unpinned {
     Unread(String),
 }
 
+/// What reads TJ's copies of a selection's plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Loader {
+    /// Claude, through `--plugin-dir`, which names a copy by its own manifest and turns off one
+    /// that needs a plugin of another marketplace.
+    Claude,
+    /// Codex, which loads a copy by the name TJ enables it under, whatever its manifest says.
+    Codex,
+    /// A review, for which TJ reads the conventions itself.
+    Review,
+}
+
+impl From<Client> for Loader {
+    fn from(client: Client) -> Self {
+        match client {
+            Client::Claude => Self::Claude,
+            Client::Codex => Self::Codex,
+        }
+    }
+}
+
 /// What a plugin's own manifest says that its marketplace entry may not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declared {
@@ -678,10 +702,16 @@ impl Marketplace {
     }
 
     /// Take in what `plugin`'s own manifest, in a copy at its pin, says beyond its entry in this
-    /// marketplace, which the settings name `marketplace`. One that doesn't name itself as its
-    /// entry does, or needs another marketplace's plugin, is left to the client. Returns whether
-    /// anything changed.
-    pub(crate) fn amend(&mut self, plugin: &Name, declared: &Declared, marketplace: &str) -> bool {
+    /// marketplace, which the settings name `marketplace`. For `Loader::Claude`, one that doesn't
+    /// name itself as its entry does, or needs another marketplace's plugin, is left to the
+    /// client. Returns whether anything changed.
+    pub(crate) fn amend(
+        &mut self,
+        plugin: &Name,
+        declared: &Declared,
+        marketplace: &str,
+        loader: Loader,
+    ) -> bool {
         let Some(entry) = self.entries.get_mut(plugin) else {
             return false;
         };
@@ -689,6 +719,7 @@ impl Marketplace {
             return false;
         };
         let mut dependencies = pinned.dependencies.clone();
+        let claude = loader == Loader::Claude;
         let mut reason = declared.fault.clone().map(Unpinned::Unread).or_else(|| {
             (declared.name.as_deref() != Some(plugin.as_str()))
                 .then(|| Unpinned::Unnamed(plugin.clone()))
@@ -712,7 +743,7 @@ impl Marketplace {
                 }
             }
         }
-        if let Some(reason) = reason {
+        if let Some(reason) = reason.filter(|_| claude) {
             *entry = Entry::Unpinned {
                 reason,
                 dependencies,
@@ -1426,9 +1457,8 @@ impl Selection {
         }
         let mut project = declared.used(base());
         if project.len() > 1 {
-            let kept = claude
-                .declared()
-                .used(claude.checkout.entries().chain(codex.checkout.entries()));
+            // As the merge would leave them: a branch older than a plugin didn't remove it.
+            let kept = claude.declared().used(claude.kept().chain(codex.kept()));
             let settled: Used = project
                 .iter()
                 .filter(|(name, _)| kept.contains_key(*name))
@@ -2629,6 +2659,16 @@ mod tests {
         // Moving one off GitHub settles it too.
         let folder = moved(both, both, (both.0, &[ACME, ("journal", "")]));
         assert_eq!(review(&folder, None).unwrap().origin(), Some(&acme()));
+        // A branch older than one of them didn't remove it, so it settles nothing.
+        let older = moved(
+            both,
+            (&["example@acme"], &[ACME]),
+            (&["example@acme"], &[ACME]),
+        );
+        assert!(matches!(
+            review(&older, None),
+            Err(SelectError::Marketplaces { .. })
+        ));
         // One that leaves both pins neither, and names each plugin as not applied.
         let elsewhere = moved(both, both, (&["x@mallory"], &[("mallory", "mallory/m")]));
         let selection = review(&elsewhere, None).unwrap();

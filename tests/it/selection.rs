@@ -798,7 +798,10 @@ fn a_remote_named_by_its_url_is_passed_over() {
     let upstream = profile.repository("upstream");
     upstream.enable(&["example@acme"]);
     profile.commit(&upstream);
-    profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
+    profile.git(
+        profile.home.path(),
+        &["clone", "-q", "-o", "company", "upstream", "clone"],
+    );
     let clone = profile.path("clone");
     // Git lists a remote for any setting under its name, such as one a partial fetch from a
     // URL writes.
@@ -811,9 +814,11 @@ fn a_remote_named_by_its_url_is_passed_over() {
         ],
     );
 
-    let (table, _) = profile.printed(&clone);
+    let (table, notes) = profile.printed(&clone);
 
     assert!(table.contains("at main\n"), "{table}");
+    // So `company` is still the only remote, whose default branch is known.
+    assert!(!notes.contains("default branch"), "{notes}");
 }
 
 #[test]

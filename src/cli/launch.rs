@@ -369,7 +369,7 @@ pub(super) fn open<D: Driver>(
             conversation: opening.conversation,
             folder: opening.folder,
             plugins: prepared.replicas,
-            displaced: displaced.leaving(&prepared.unheld),
+            displaced: displaced.leaving(&prepared.left),
             vouched,
             always_on,
             listing,

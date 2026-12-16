@@ -56,9 +56,9 @@ Run `tj selection` in a checkout to see its selection. It downloads the pinned p
 | A path in the marketplace's own repository, under the manifest's `metadata.pluginRoot` if it has one | The marketplace commit TJ read |
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 
-An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. In Claude, nor has a plugin whose own `.claude-plugin/plugin.json` needs a plugin of another marketplace or doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder. Codex and `tj review` still use that plugin at its pin.
+An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. In Claude, nor has a plugin whose own `.claude-plugin/plugin.json` needs a plugin of another marketplace or doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder. Codex and `tj review` still use that plugin at its pin. A `plugin.json` that can't be read leaves the plugin to the client in Claude, and stops a Codex start or a review, since what the plugin needs would go missing.
 
-TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too: TJ's copy of that one then serves both. The client loads it as its own settings say, so TJ adds none of its always-on skills.
+TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too: TJ's copy of that one then serves both. The client loads it as its own settings say, so TJ adds none of its always-on skills. TJ doesn't download such a plugin, so it knows only the needs its marketplace entry lists. If its own `plugin.json` needs another plugin of the marketplace, select that one too: otherwise TJ turns it off with the rest of the marketplace, and Claude refuses the plugin that needs it.
 
 TJ copies a symbolic link in a plugin as what it points to, anywhere in the plugin's repository, and leaves out one that points outside it, as Claude does when it installs a plugin. A plugin whose copy would hold more than 1 GiB is refused.
 
@@ -79,8 +79,8 @@ A session loads the plugins selected on the project's default branch, plus any t
 
 - The default branch is the one a remote's `HEAD` names (`origin`'s where several do) as last fetched, or the local branch when it already contains that commit. A repository without such a remote uses its main worktree's commit. A remote `HEAD` that names a missing branch is refused with the commands that repair it. TJ ignores the Git variables a hook or alias sets to name a repository, such as `GIT_DIR`, so the directory decides.
 - A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
-- A marketplace declaration that a branch adds or changes applies on that branch, one that moves it off GitHub included, and one the branch only inherited follows the default branch. A branch that moves its plugins to another marketplace loads that one's.
-- `tj review` takes the marketplace from the base branch instead, so a pull request can't choose the rules it is reviewed against. Your clone's personal layer names it only where the base branch uses none. A plugin that the pull request or your clone takes from another repository under the same marketplace name isn't applied.
+- A marketplace declaration that a branch adds or changes applies on that branch, one that moves it off GitHub included, and one the branch only inherited follows the default branch. A branch that moves its plugins to another marketplace it declares loads that one's. A marketplace only your personal plugins use is never taken from a declaration the branch added or changed.
+- `tj review` takes the marketplace from the base branch instead, so a pull request can't choose the rules it is reviewed against. Where the base branch uses none, your clone's personal layer names it, or else the marketplace the base branch declares and the change first uses applies. A plugin that the pull request or your clone takes from another repository under the same marketplace name isn't applied.
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names, and every marketplace it declares counts as the branch's own.
 
 Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
@@ -90,7 +90,7 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 
 Claude gets each plugin from TJ's copy with `--plugin-dir`, and Codex from the copies TJ holds under its plugin cache. So that an install of yours never takes the place of a pin, TJ turns off these in both clients, for that session only:
 
-- Every plugin of the marketplace the repository pins, wherever your settings enable it, `.claude/settings.local.json` included, but those the marketplace gives no pin. The repository and your clone's personal layer alone select that marketplace's plugins.
+- Every plugin of the marketplace the repository pins, wherever your settings enable it, `.claude/settings.local.json` included. Those the marketplace gives no pin, and what their entries need, stay on. The repository and your clone's personal layer alone select that marketplace's plugins.
 - A plugin an old branch still enables after the default branch dropped it, unless your own settings enable it too.
 
 Plugins of every other marketplace stay as your own settings have them, in every repository.

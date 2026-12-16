@@ -77,7 +77,19 @@ fn main() {
         let result = match method {
             "initialize" => "{}".to_owned(),
             "config/read" => r#"{"config":{}}"#.to_owned(),
-            "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // One hook of TJ's copy of `example`, where the arguments enable it.
+            "hooks/list" => {
+                let copy = args.iter().find_map(|arg| {
+                    let named = &arg[arg.find("\"example@tj-")? + 1..];
+                    named.split('"').next()
+                });
+                let hook = copy.map_or_else(String::new, |copy| {
+                    format!(
+                        r#"{{"key":"{copy}:hooks/hooks.json:session_start:0:0","currentHash":"sha256:ab/cd","pluginId":"{copy}"}}"#
+                    )
+                });
+                format!(r#"{{"data":[{{"hooks":[{hook}]}}]}}"#)
+            }
             // The skills a test says Codex loads, or none.
             "skills/list" => fs::read_to_string(directory.join("skills.json"))
                 .unwrap_or_else(|_| r#"{"data":[{"cwd":"","errors":[],"skills":[]}]}"#.to_owned()),

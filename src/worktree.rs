@@ -446,39 +446,43 @@ impl Worktree {
     /// the default one, so the commit the primary worktree has checked out stands for it, or one
     /// of several remotes does that isn't `origin`, and may be anyone's fork.
     pub(crate) fn default_is_guessed(&self) -> Result<bool, QueryError> {
-        let remotes = self.remotes()?.lines().count();
+        let remotes = self.remotes()?.len();
         Ok(match self.remote_head()? {
             Some(head) => head.remote != "origin" && remotes > 1,
             None => remotes > 0,
         })
     }
 
-    /// The names of the repository's remotes, one a line.
-    fn remotes(&self) -> Result<String, QueryError> {
-        let remotes = self
+    /// The names of the repository's remotes that can have branches here. A remote can be named
+    /// by a URL, as a partial fetch from one writes it. No ref is under such a name, and asking
+    /// for one is an error.
+    fn remotes(&self) -> Result<Vec<String>, QueryError> {
+        let listed = self
             .git(&["remote"])
             .and_then(Answer::printed)
             .map_err(QueryError::Git)?;
-        String::from_utf8(remotes).map_err(|source| QueryError::Git(GitError::Encoding(source)))
+        let listed = String::from_utf8(listed)
+            .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        let mut remotes = Vec::new();
+        for remote in listed.lines() {
+            let head = format!("refs/remotes/{remote}/HEAD");
+            let named = self
+                .git(&["check-ref-format", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?;
+            if named.is_some() {
+                remotes.push(remote.to_owned());
+            }
+        }
+        Ok(remotes)
     }
 
     /// The `HEAD` that names the default branch: `origin`'s, or else the only one recorded. A
     /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
     fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
-        let remotes = self.remotes()?;
         let mut heads = Vec::new();
-        for remote in remotes.lines() {
+        for remote in self.remotes()? {
             let head = format!("refs/remotes/{remote}/HEAD");
-            // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
-            // under such a name, and asking for one is an error.
-            if self
-                .git(&["check-ref-format", &head])
-                .and_then(Answer::found)
-                .map_err(QueryError::Git)?
-                .is_none()
-            {
-                continue;
-            }
             // `for-each-ref` would leave out a `HEAD` whose branch is gone.
             let Some(target) = self
                 .git(&["symbolic-ref", "--quiet", &head])
@@ -488,10 +492,10 @@ impl Worktree {
                 continue;
             };
             let head = RemoteHead {
-                remote: remote.to_owned(),
+                remote,
                 target: String::from_utf8_lossy(&target).trim_end().to_owned(),
             };
-            if remote == "origin" {
+            if head.remote == "origin" {
                 return Ok(Some(head));
             }
             heads.push(head);

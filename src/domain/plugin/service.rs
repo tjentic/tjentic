@@ -88,6 +88,8 @@ pub struct Prepared {
     pub private: BTreeSet<Name>,
     /// The selected plugins the marketplace gives TJ no way to pin, left to the client.
     pub unheld: Vec<Unheld>,
+    /// Every plugin left to the client should its own settings enable it, selected or not.
+    pub left: BTreeSet<Identity>,
     /// The marketplace as read before, when GitHub couldn't be asked.
     pub stale: Option<Stale>,
 }
@@ -185,6 +187,7 @@ pub async fn prepare(
                 plugins,
                 private,
                 unheld,
+                left,
             } = match reading.marketplace.resolve(&selection) {
                 Ok(found) => found,
                 Err(error) => {
@@ -211,6 +214,7 @@ pub async fn prepare(
                         plugins,
                         private,
                         unheld,
+                        left,
                         stale,
                     };
                 }
@@ -229,6 +233,7 @@ pub async fn prepare(
                 plugins: Vec::new(),
                 private: BTreeSet::new(),
                 unheld: Vec::new(),
+                left: BTreeSet::new(),
                 stale: None,
             },
             Err(error) => {

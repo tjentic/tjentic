@@ -7,16 +7,17 @@ A survey, on 5 December 2026, of products and projects that do any part of what 
 | Date | 5 December 2026 |
 | Question | Does anything already do what TJentic does, and is the concept worth building? |
 | Method | Web research of vendor docs, repositories and press, plus TJentic's own designs |
-| Status | Snapshot: replace it with a newer survey rather than editing it |
+| Status | Snapshot, part of the [migration plan](PLAN.md) and deleted with it. Replace it with a newer survey rather than editing its facts |
+| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so this page no longer counts refusing code before a design is accepted as TJ's work |
 
 ## In 30 seconds
 
 - **Nothing does all of it.** Most pieces exist separately, and the vendors are absorbing several of them.
-- **TJentic's real difference:** refusals in code (lane, design stage, merge grant) that work the same in Claude Code and Codex, from one pinned source of standards.
+- **TJentic's real difference:** refusals in code (lane, merge grant) that work the same in Claude Code and Codex, from one pinned source of standards.
 - **The risk:** rebuilding parts of the clients that the vendors ship themselves, such as Claude's interface.
 - **Recommended core:** a standards resolver, one policy engine with thin adapters per client, and gates as GitHub required checks. Defer the rest.
 
-**Key:** **O** = observed in the linked source; **I** = inference.
+**Key:** **O** = observed, in the linked source where there is one; **I** = inference. An observed claim with no link needs its source found again before you rely on it.
 
 ---
 
@@ -24,9 +25,9 @@ A survey, on 5 December 2026, of products and projects that do any part of what 
 
 The four pieces: **1** versioned standards chosen per repository; **2** deterministic harness; **3** design-first workflow; **4** both clients, on Linux and Windows.
 
-| Tool | Covers | Lacks | Maturity, date checked |
+| Tool | Covers | Lacks | Maturity when checked, 5 Dec 2026 |
 | --- | --- | --- | --- |
-| Claude Code plugins, marketplaces, managed settings | 1 for Claude only: a repository's `.claude/settings.json` enables plugins; a plugin's version is a commit; `/reload-plugins` loads updates **O** ([loading](https://code.claude.com/docs/en/plugins/loading.md), [org](https://code.claude.com/docs/en/plugins/org.md)) | Codex; a manual install per clone; auto-update off for third-party marketplaces | GA, 5 Dec 2026 |
+| Claude Code plugins, marketplaces, managed settings | 1 for Claude only: a repository's `.claude/settings.json` enables plugins; a plugin's version is a commit; `/reload-plugins` loads updates **O** ([loading](https://code.claude.com/docs/en/plugins/loading.md), [org](https://code.claude.com/docs/en/plugins/org.md)) | Codex; a manual install per clone; auto-update off for third-party marketplaces | GA |
 | Claude Code subagents, channels, Remote Control | 2, partly: a subagent file can fix model and effort; channels push events into a running session **O** ([subagents](https://code.claude.com/docs/en/subagents), [channels](https://code.claude.com/docs/en/channels.md)) | Nothing refuses a delegation without a lane | Mixed; channels in preview |
 | Claude Ship (Code Review, PR Steward, Approvals) | 2: reviews, fixes failing checks, approves under a policy file **O** ([docs](https://code.claude.com/docs/en/approvals.md)) | Team and Enterprise plans; github.com only | Code Review GA; the rest beta since 23 Nov 2026 |
 | Codex CLI (AGENTS.md, skills, plugins, app-server) | 1 for Codex only: a repository marketplace; an app-server built for outside programs **O** ([plugins](https://developers.openai.com/codex/plugins/build.md), [app-server](https://developers.openai.com/codex/app-server)) | Claude; no lane rules | GA |
@@ -48,7 +49,7 @@ A later check, on the same day, found more native Claude Code features that over
 
 ## 2. The closest match
 
-No single product. The nearest is a stack of four **I**: APM for standards, Omnigent for wrapping both clients, Superpowers or Spec Kit for the design-first workflow, and Claude Ship for review and merge. None refuses a delegation without a lane, or code before the design is accepted, across both clients.
+No single product. The nearest is a stack of four **I**: APM for standards, Omnigent for wrapping both clients, Superpowers or Spec Kit for the design-first workflow, and Claude Ship for review and merge. None refuses a delegation without a lane across both clients.
 
 ## 3. Verdict
 
@@ -56,20 +57,20 @@ No single product. The nearest is a stack of four **I**: APM for standards, Omni
 
 **Against it:**
 
-- **The vendors are absorbing the outer layers:** per-repository pinned plugins with reload are native in Claude Code; Codex has repository marketplaces; Anthropic launched review, fix and approve in November 2026 **O**. Expect model routing and design gates to become native within about a year **I**.
+- **The vendors are absorbing the outer layers:** per-repository pinned plugins with reload are native in Claude Code; Codex has repository marketplaces; Anthropic launched review, fix and approve in November 2026 **O**. Expect model routing to become native within about a year **I**.
 - **Wrapping two clients you don't control is the costliest part:** the core design pins Claude's stream types and uses Codex's experimental API, and both clients ship almost weekly **I**.
 - **The no-hooks principle forces rebuilding parts of Claude.** Claude Code now offers supported extension points (hooks, managed and parent settings, self-reloading plugins, channels, the Agent SDK's permission callback): vendor contracts, not workarounds **O**.
-- **The cost shows:** the core is still in step 2, and none of the client drivers (steps 3 to 9) exists yet **O**.
+- **The cost shows:** the core is still in step 2, and none of the client drivers (steps 3, 6, 7 and 9) exists yet **O**.
 
-**What is genuinely TJentic's:** refusals in code that work the same in both clients; one pin source with drift checks; design levels tied to a tracked item.
+**What is genuinely TJentic's:** refusals in code that work the same in both clients; one pin source with drift checks.
 
 ## 4. The narrow core
 
 1. **A standards resolver,** not marketplace infrastructure. Try APM first; contribute what it lacks, or build a thin resolver that writes each client's own files and checks the pins.
-2. **One policy engine with two thin adapters:** lane to model and effort, refusal without a lane, refusal before the design is accepted. Codex through its app-server; Claude through headless mode or the SDK's permission callback. Weigh Claude's official hooks and parent settings before rebuilding its interface **I**.
-3. **Gates at the pull request, as GitHub required checks:** design accepted, standards checked, merge grant present. They work with any client and without TJ running; GitHub's auto-merge does the merging.
+2. **One policy engine with two thin adapters:** lane to model and effort, refusal without a lane. Codex through its app-server; Claude through headless mode or the SDK's permission callback. Weigh Claude's official hooks and parent settings before rebuilding its interface **I**.
+3. **Gates at the pull request, as GitHub required checks:** standards checked, merge grant present. They work with any client and without TJ running; GitHub's auto-merge does the merging.
 4. **Defer or drop:** TJ's own Claude view (step 9), relaying Codex's terminal, opening tabs, and a review bot of its own.
 
 ## Next step
 
-Check each planned TJ capability against what Claude Code and Codex offer today, item by item, and record keep, drop or use the vendor's for each, as a newer research page.
+Check each planned TJ capability against what Claude Code and Codex offer today, item by item, and record keep, drop or use the vendor's for each, in a newer survey. [#545](https://github.com/tjentic/tjentic/issues/545) asks this of T3 Code.

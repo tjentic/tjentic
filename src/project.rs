@@ -24,6 +24,7 @@ use crate::{
     domain::{
         forge::{Oid, Repository, RepositoryError},
         item::{FieldError, FieldName},
+        plugin::Location,
     },
     worktree::{self, DiscoverError, Worktree},
 };
@@ -110,18 +111,17 @@ pub enum SelectError {
     },
     /// The worktree has no selection.
     #[error(
-        "this project selects no tracker: add {} naming a GitHub repository or an Azure Boards project and `create = \"allow\"`",
-        .file.display()
+        "this project selects no tracker: add {file} naming a GitHub repository or an Azure Boards project and `create = \"allow\"`"
     )]
     Missing {
         /// The expected file.
-        file: PathBuf,
+        file: Location,
     },
     /// The selection could not be read.
-    #[error("cannot read {}", .file.display())]
+    #[error("cannot read {file}")]
     Read {
         /// The project's tracker selection file.
-        file: PathBuf,
+        file: Location,
         /// Why.
         #[source]
         source: io::Error,
@@ -136,27 +136,27 @@ pub enum SelectError {
         source: ReadAtError,
     },
     /// The selection is not a TOML table of trackers.
-    #[error("{} is not a valid tracker selection", .file.display())]
+    #[error("{file} is not a valid tracker selection")]
     Syntax {
         /// The project's tracker selection file.
-        file: PathBuf,
+        file: Location,
         /// Why.
         #[source]
         source: toml::de::Error,
     },
     /// The default names no listed tracker.
-    #[error("the default tracker `{name}` is not listed in {}", .file.display())]
+    #[error("the default tracker `{name}` is not listed in {file}")]
     Default {
         /// The project's tracker selection file.
-        file: PathBuf,
+        file: Location,
         /// The name the file gives as its default.
         name: String,
     },
     /// The chosen tracker's settings are not valid.
-    #[error("tracker `{name}` in {} is not valid", .file.display())]
+    #[error("tracker `{name}` in {file} is not valid")]
     Entry {
         /// The project's tracker selection file.
-        file: PathBuf,
+        file: Location,
         /// The project's name for the destination.
         name: String,
         /// What is wrong.
@@ -298,8 +298,10 @@ impl Destination {
             directory: directory.to_path_buf(),
             source,
         })?;
-        let file = tree.root().join(FILE);
-        let text = match fs::read_to_string(&file) {
+        let path = tree.root().join(FILE);
+        let read = fs::read_to_string(&path);
+        let file = Location::new(path);
+        let text = match read {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(SelectError::Missing { file });
@@ -321,7 +323,7 @@ impl Destination {
             commit: commit.as_str().to_owned(),
             source,
         };
-        let file = PathBuf::from(format!("{FILE} at {}", commit.as_str()));
+        let file = Location::committed(FILE.into(), commit.as_str().to_owned());
         let Some(bytes) = worktree
             .file_at(commit, FILE)
             .map_err(|source| failed(ReadAtError::Git(source)))?
@@ -334,7 +336,7 @@ impl Destination {
     }
 
     /// The destination `text`, the selection read from `file`, gives for `name`.
-    fn parse(text: &str, file: PathBuf, name: Option<&str>) -> Result<Self, SelectError> {
+    fn parse(text: &str, file: Location, name: Option<&str>) -> Result<Self, SelectError> {
         let document: Document = match toml::from_str(text) {
             Ok(document) => document,
             Err(source) => return Err(SelectError::Syntax { file, source }),

@@ -17,7 +17,7 @@ use super::{
 use crate::domain::{
     client::Client,
     message::{
-        Message,
+        Message, Receipt,
         ports::{Messages, PendingError, RecordReceiptError, SendError},
     },
     session::Handle,
@@ -139,10 +139,13 @@ impl Store {
                 }
                 // A delivery confirms a claim, or an outcome that was uncertain.
                 insert_into(receipts::table)
-                    .values((receipts::message.eq(&key), receipts::state.eq("delivered")))
+                    .values((
+                        receipts::message.eq(&key),
+                        receipts::state.eq(Receipt::Delivered.as_str()),
+                    ))
                     .on_conflict(receipts::message)
                     .do_update()
-                    .set(receipts::state.eq("delivered"))
+                    .set(receipts::state.eq(Receipt::Delivered.as_str()))
                     .execute(tx)
                     .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
                 Ok(())

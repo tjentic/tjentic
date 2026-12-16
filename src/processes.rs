@@ -8,14 +8,23 @@ pub mod foreground;
 /// The signals that ask a session process to end.
 pub mod signals;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ffi::OsString};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use easy_ext::ext;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+#[cfg(unix)]
+use nix::unistd::getpgid;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, ThreadKind, UpdateKind};
 use uuid::Uuid;
 
+#[cfg(unix)]
+use crate::domain::session::Group;
 use crate::domain::session::ports::{ProcessTableError, Processes};
+
+/// The first year a time from sysinfo can be in. On Linux it counts every process's start from the
+/// boot time, and takes the machine's uptime for that when it can't read `/proc/stat`, as when
+/// this process is out of file handles, which gives times just after 1970.
+const EARLIEST_YEAR: i32 = 2000;
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.
@@ -35,6 +44,7 @@ impl StartTime {
         i64::try_from(self.0)
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .filter(|at| at.year() >= EARLIEST_YEAR)
             .ok_or_else(unknown)
     }
 }
@@ -58,10 +68,67 @@ impl sysinfo::Process {
 
     /// Whether it is a TJ runtime, `tj runtime`, which every session of a state folder shares: a
     /// client's `tj` command may have started it, but ending that session never ends it. Its
-    /// command line must have been read.
+    /// command line must have been asked for.
     #[cfg(unix)]
-    fn is_runtime(&self) -> bool {
-        matches!(self.cmd(), [_, command] if command == "runtime")
+    fn is_runtime(&self) -> Result<bool, ProcessTableError> {
+        Ok(matches!(&self.command()?[..], [_, command] if command == "runtime"))
+    }
+
+    /// Its command line, which must have been asked for. sysinfo leaves one it couldn't read
+    /// empty, as a kernel thread's is, so on Linux an empty one is read again.
+    fn command(&self) -> Result<Vec<OsString>, ProcessTableError> {
+        #[cfg(target_os = "linux")]
+        if self.cmd().is_empty() {
+            use std::os::unix::ffi::OsStringExt as _;
+
+            let text = proc_file(self.pid(), "cmdline")
+                .map_err(|e| ProcessTableError(Box::new(e)))?
+                .unwrap_or_default();
+            return Ok(text
+                .split(|byte| *byte == 0)
+                .filter(|argument| !argument.is_empty())
+                .map(|argument| OsString::from_vec(argument.to_vec()))
+                .collect());
+        }
+        Ok(self.cmd().to_vec())
+    }
+
+    /// The ID of its process group, or `None` once it has gone.
+    #[cfg(unix)]
+    fn group(&self) -> Option<u32> {
+        let pid = i32::try_from(self.pid().as_u32()).ok()?;
+        let group = getpgid(Some(nix::unistd::Pid::from_raw(pid))).ok()?;
+        u32::try_from(group.as_raw()).ok()
+    }
+}
+
+/// The file `name` of the process `pid` in Linux's `/proc`, or `None` when no process has the ID,
+/// or only another user's, which `/proc` can be mounted to hide (`hidepid`).
+#[cfg(target_os = "linux")]
+fn proc_file(pid: Pid, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(format!("/proc/{pid}/{name}")) {
+        Ok(text) => Ok(Some(text)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            )
+                // It ended between the opening and the reading.
+                || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The group's ID as the system calls take it.
+#[cfg(unix)]
+impl TryFrom<Group> for nix::unistd::Pid {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(group: Group) -> Result<Self, Self::Error> {
+        i32::try_from(group.leader()).map(Self::from_raw)
     }
 }
 
@@ -72,8 +139,8 @@ pub struct Table;
 impl Processes for Table {
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
         let mut entry = Entry::new(pid)?;
-        let first = entry.read();
-        started_at_from(first, || entry.read())
+        let first = entry.start_time()?;
+        started_at_from(first, || entry.start_time())
     }
 }
 
@@ -91,21 +158,50 @@ impl Entry {
         })
     }
 
-    /// The start time of the process that now has the PID, or `None` when none runs: the table
-    /// no longer lists the PID, or its process has exited.
-    fn read(&mut self) -> Option<StartTime> {
+    /// What the table says of the process that now has the PID, or `None` when it was read and
+    /// doesn't list the PID.
+    fn read(&mut self) -> Result<Option<&sysinfo::Process>, ProcessTableError> {
+        let me = Pid::from_u32(std::process::id());
         // Asked to remove dead processes, sysinfo drops a PID no longer listed from `system`, so
         // a later read sees it go.
         self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[self.pid]),
+            ProcessesToUpdate::Some(&[self.pid, me]),
             true,
             ProcessRefreshKind::nothing(),
         );
-        self.system
+        // sysinfo leaves out what it can't read and doesn't say so. This process, which runs,
+        // shows whether there was a table to read; on Linux, where each process is a read of its
+        // own, only reading this one again shows why it is missing.
+        if self.system.process(self.pid).is_none() {
+            self.system.process(me).ok_or_else(unread)?;
+            #[cfg(target_os = "linux")]
+            if proc_file(self.pid, "stat")
+                .map_err(|e| ProcessTableError(Box::new(e)))?
+                .is_some()
+            {
+                return Err(unread());
+            }
+        }
+        // Asked for an ID, sysinfo also gives a thread that has it, with the thread's start time.
+        Ok(self
+            .system
             .process(self.pid)
-            .filter(|process| !process.has_exited())
-            .map(|process| StartTime(process.start_time()))
+            .filter(|process| process.thread_kind() != Some(ThreadKind::Userland)))
     }
+
+    /// The start time of the process that now has the PID, or `None` when none runs: the table
+    /// no longer lists the PID, or its process has exited.
+    fn start_time(&mut self) -> Result<Option<StartTime>, ProcessTableError> {
+        Ok(self
+            .read()?
+            .filter(|process| !process.has_exited())
+            .map(|process| StartTime(process.start_time())))
+    }
+}
+
+/// sysinfo left out a process that runs.
+fn unread() -> ProcessTableError {
+    ProcessTableError("a running process is missing from it".into())
 }
 
 /// When a process started, from `first`, its start time in a read of the table, or `None` when
@@ -115,32 +211,67 @@ impl Entry {
 /// once more: a process no longer listed has gone, and one still listed is unknown.
 fn started_at_from(
     first: Option<StartTime>,
-    again: impl FnOnce() -> Option<StartTime>,
+    again: impl FnOnce() -> Result<Option<StartTime>, ProcessTableError>,
 ) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
     match first {
-        Some(StartTime(0)) => again().map(StartTime::time).transpose(),
+        Some(StartTime(0)) => again()?.map(StartTime::time).transpose(),
         start => start.map(StartTime::time).transpose(),
     }
 }
 
 impl Table {
-    /// When the machine last booted, as the process table gives it, or `None` when it can't.
-    pub fn booted_at(&self) -> Option<DateTime<Utc>> {
-        System::boot_time()
-            .ok()
-            .and_then(|seconds| StartTime(seconds).time().ok())
+    /// When the machine last booted, as the process table gives it.
+    pub fn booted_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
+        let seconds = System::boot_time().map_err(|e| ProcessTableError(Box::new(e)))?;
+        StartTime(seconds).time()
+    }
+
+    /// Every process that could be read, with its command line, which [`ProcessExt::command`]
+    /// gives, and the first failure when one that runs couldn't be. One that Linux's `/proc` is
+    /// mounted to hide (`hidepid`) isn't a failure, nor is one on macOS, where sysinfo doesn't
+    /// tell it from one that has ended.
+    fn all() -> Result<(System, Result<(), ProcessTableError>), ProcessTableError> {
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        // Listed first, so that each of them sysinfo then leaves out has ended or wasn't read. The
+        // entries would each keep the folder open, so only the IDs are kept.
+        #[cfg(target_os = "linux")]
+        let running = std::fs::read_dir("/proc").and_then(|entries| {
+            entries
+                .filter_map(|entry| match entry {
+                    Ok(entry) => entry.file_name().to_str()?.parse().ok().map(Ok),
+                    Err(error) => Some(Err(error)),
+                })
+                .collect::<std::io::Result<Vec<Pid>>>()
+        });
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        let complete = system
+            .process(Pid::from_u32(std::process::id()))
+            .map(|_| ())
+            .ok_or_else(unread);
+        #[cfg(target_os = "linux")]
+        let complete = complete.and_then(|()| {
+            running
+                .map_err(|e| ProcessTableError(Box::new(e)))?
+                .into_iter()
+                .filter(|pid| system.process(*pid).is_none())
+                .try_for_each(|pid| match proc_file(pid, "stat") {
+                    Ok(None) => Ok(()),
+                    Ok(Some(_)) => Err(unread()),
+                    Err(error) => Err(ProcessTableError(Box::new(error))),
+                })
+        });
+        Ok((system, complete))
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
     /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
     /// not count.
     pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
-        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-        );
+        let (system, mut complete) = Self::all()?;
         let mut ours = HashSet::new();
         let mut next = Some(Pid::from_u32(std::process::id()));
         while let Some(pid) = next {
@@ -154,22 +285,23 @@ impl Table {
             if ours.contains(pid) || process.has_exited() {
                 continue;
             }
+            let command = match process.command() {
+                Ok(command) => command,
+                Err(error) => {
+                    complete = complete.and(Err(error));
+                    continue;
+                }
+            };
             let codex = process.name().to_string_lossy().contains("codex")
-                || process
-                    .cmd()
+                || command
                     .iter()
                     .take(2)
                     .any(|arg| arg.to_string_lossy().contains("codex"));
-            if codex
-                && process
-                    .cmd()
-                    .iter()
-                    .any(|arg| arg.to_string_lossy() == session)
-            {
+            if codex && command.iter().any(|arg| arg.to_string_lossy() == session) {
                 return Ok(Some(pid.as_u32()));
             }
         }
-        Ok(None)
+        complete.map(|()| None)
     }
 }
 
@@ -247,6 +379,8 @@ mod tests {
     #[test]
     fn an_uninspectable_process_is_unknown_not_stopped() {
         assert!(StartTime(0).time().is_err());
+        // Two weeks of uptime, as sysinfo gives for the boot time it couldn't read.
+        assert!(StartTime(1_209_600).time().is_err());
         assert!(StartTime(1_800_000_000).time().is_ok());
     }
 
@@ -265,7 +399,7 @@ mod tests {
             (Some(unread), Some(unread), None),
         ] {
             assert_eq!(
-                started_at_from(first, || again).ok(),
+                started_at_from(first, || Ok(again)).ok(),
                 expected,
                 "{first:?} then {again:?}"
             );
@@ -283,9 +417,9 @@ mod tests {
             .spawn()
             .unwrap();
         let mut entry = Entry::new(child.id()).unwrap();
-        assert!(entry.read().is_some());
+        assert!(entry.read().unwrap().is_some());
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(entry.read(), None);
+        assert!(entry.read().unwrap().is_none());
     }
 }

@@ -13,9 +13,9 @@ use std::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{command::Group, domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
+use crate::{command::Group, domain::forge::Oid, excerpt::StrExt, worktree::REPOSITORY_VARIABLES};
 
-use super::{Reference, Source};
+use super::{Reference, Source, remote::Url};
 
 /// How long `git ls-remote` may take: it took 0.5 to 0.7 seconds here.
 const LIST: Duration = Duration::from_secs(30);
@@ -57,7 +57,7 @@ pub enum HeadError {
     #[error("{url} has no {reference}")]
     Missing {
         /// The source's URL.
-        url: String,
+        url: Url,
         /// What the install follows.
         reference: Reference,
     },
@@ -85,9 +85,9 @@ pub enum ToolchainError {
 
 /// The variables that keep `git`, and Cargo's own fetch, from waiting for a person: no password
 /// prompt, and SSH in batch mode unless you chose an SSH command yourself.
-pub(super) struct Unattended(Vec<(&'static str, OsString)>);
+pub(super) struct Environment(Vec<(&'static str, OsString)>);
 
-impl Unattended {
+impl Environment {
     /// Read your SSH command from the environment and from Git's configuration, as seen from
     /// `folder`, which isn't a repository.
     pub(super) fn new(folder: &Path) -> Self {
@@ -157,7 +157,7 @@ impl Unattended {
         } else {
             Err(CommandError::Failed {
                 command,
-                message: String::from_utf8_lossy(&stderr).trim().to_owned(),
+                message: String::from_utf8_lossy(&stderr).trim().without_userinfo(),
             })
         }
     }
@@ -179,13 +179,13 @@ impl Source {
     /// `folder`. Only the full name matches, since `ls-remote` would also match a branch
     /// `x/main` for `main`, and a tag gives the commit it points to, which `ls-remote` lists
     /// only when asked for its `^{}` name.
-    pub(super) fn head(&self, folder: &Path, unattended: &Unattended) -> Result<Oid, HeadError> {
+    pub(super) fn head(&self, folder: &Path, environment: &Environment) -> Result<Oid, HeadError> {
         let wanted = self.reference.full_name();
         let peeled = format!("{wanted}^{{}}");
-        let listed = unattended
+        let listed = environment
             .run(
                 folder,
-                &["ls-remote", "--", &self.url, &wanted, &peeled],
+                &["ls-remote", "--", self.url.as_str(), &wanted, &peeled],
                 LIST,
             )
             .map_err(HeadError::Git)?;
@@ -211,7 +211,7 @@ impl Source {
     pub(super) fn toolchain(
         &self,
         folder: &Path,
-        unattended: &Unattended,
+        environment: &Environment,
     ) -> Result<Option<String>, ToolchainError> {
         std::fs::create_dir_all(folder)
             .map_err(|error| ToolchainError::Folder(folder.to_owned(), error))?;
@@ -226,7 +226,7 @@ impl Source {
         let git = |arguments: &[&str], limit| {
             let mut named = vec![git_dir.as_str()];
             named.extend(arguments);
-            unattended
+            environment
                 .run(repository.path(), &named, limit)
                 .map_err(ToolchainError::Git)
         };
@@ -239,7 +239,7 @@ impl Source {
                 "--depth=1",
                 "--no-tags",
                 "--",
-                &self.url,
+                self.url.as_str(),
                 &wanted,
             ],
             FETCH,
@@ -288,7 +288,7 @@ mod tests {
 
     /// Run `git` in `folder` with a fixed identity, panicking on failure.
     fn git(folder: &Path, arguments: &[&str]) -> String {
-        let output = Unattended::git(folder)
+        let output = Environment::git(folder)
             .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
             .args(arguments)
             .output()
@@ -319,7 +319,7 @@ mod tests {
 
     fn source(folder: &Path, reference: Reference) -> Source {
         Source {
-            url: url::Url::from_directory_path(folder).unwrap().into(),
+            url: Url::parse(url::Url::from_directory_path(folder).unwrap().as_str()).unwrap(),
             reference,
         }
     }
@@ -328,10 +328,10 @@ mod tests {
     fn only_the_exact_branch_or_tag_matches() {
         let folder = tempfile::tempdir().unwrap();
         let (main, _) = repository(folder.path());
-        let unattended = Unattended::new(folder.path());
+        let environment = Environment::new(folder.path());
         let head = |reference| {
             source(folder.path(), reference)
-                .head(folder.path(), &unattended)
+                .head(folder.path(), &environment)
                 .map(|commit| commit.as_str().to_owned())
         };
         assert_eq!(head(Reference::Branch("main".to_owned())).unwrap(), main);
@@ -346,10 +346,10 @@ mod tests {
     #[test]
     fn an_unreachable_source_fails() {
         let folder = tempfile::tempdir().unwrap();
-        let unattended = Unattended::new(folder.path());
+        let environment = Environment::new(folder.path());
         let missing = source(&folder.path().join("missing"), Reference::Head);
         assert!(matches!(
-            missing.head(folder.path(), &unattended),
+            missing.head(folder.path(), &environment),
             Err(HeadError::Git(CommandError::Failed { .. }))
         ));
     }
@@ -359,16 +359,16 @@ mod tests {
         let origin = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         repository(origin.path());
-        let unattended = Unattended::new(cache.path());
+        let environment = Environment::new(cache.path());
         let main = source(origin.path(), Reference::Branch("main".to_owned()));
         assert_eq!(
-            main.toolchain(cache.path(), &unattended).unwrap(),
+            main.toolchain(cache.path(), &environment).unwrap(),
             Some("1.95.0".to_owned())
         );
         git(origin.path(), &["rm", "--quiet", "rust-toolchain.toml"]);
         git(origin.path(), &["commit", "--quiet", "-m", "C"]);
         let branch = source(origin.path(), Reference::Branch("x/main".to_owned()));
-        assert_eq!(branch.toolchain(cache.path(), &unattended).unwrap(), None);
+        assert_eq!(branch.toolchain(cache.path(), &environment).unwrap(), None);
         // Each read fetches into a repository of its own and removes it.
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
     }

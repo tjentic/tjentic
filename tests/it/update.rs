@@ -369,6 +369,66 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_source_url_holding_a_credential_is_refused_and_reaches_neither_git_nor_cargo() {
+    let install = Install::new(1);
+    install.builds(0);
+    let log = install.path("git.log");
+    install.stand_in(
+        "git",
+        &format!("echo \"$*\" >> '{}'; exit 1", log.display()),
+    );
+    let credential =
+        "the source's URL holds a credential. Install tj again from the URL without it";
+    for (url, refusal) in [
+        ("https://me:s3cret@git.example/tj.git", credential),
+        ("https://s3cret@git.example/tj.git", credential),
+        ("ssh://me:s3cret@git.example/tj.git", credential),
+        (
+            "https://me:s3cret@git.example:port/tj.git",
+            "text that may hold a credential, which isn't a URL",
+        ),
+    ] {
+        install.record(&format!("git+{url}?branch=main#{BUILT}"));
+        let output = install.run(&REVIEW, &[]);
+
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains(refusal), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
+    }
+    let git = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!git.contains("git.example"), "{git}");
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_git_command_is_shown_without_a_credential_git_added() {
+    let install = Install::new(1);
+    install.record(&format!(
+        "git+ssh://me@git.example/tj.git?branch=main#{BUILT}"
+    ));
+    // As Git repeats an address the user's own settings rewrote.
+    install.stand_in(
+        "ssh",
+        "echo \"could not read Password for 'https://s3cret@git.example'\" >&2\n\
+         echo 'Their offer: umac-64@openssh.com' >&2; exit 255",
+    );
+    let output = install.run(&REVIEW, &[("GIT_SSH_COMMAND", "ssh")]);
+
+    let said = stderr(&output);
+    assert!(!said.contains("s3cret"), "{said}");
+    for expected in [
+        "git ls-remote -- ssh://me@git.example/tj.git refs/heads/main",
+        "could not read Password for 'https://git.example'",
+        "Their offer: umac-64@openssh.com",
+    ] {
+        assert!(said.contains(expected), "{expected}: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_build_refuses_naming_the_pinned_install() {
     let install = Install::new(1);
     install.builds(0);
@@ -408,6 +468,40 @@ fn a_build_that_installs_nothing_new_refuses() {
         stderr(&output).contains("cargo finished, but tj is still at"),
         "{}",
         stderr(&output)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_build_that_cannot_run_is_refused_with_the_cause() {
+    let install = Install::new(1);
+    install.builds(0);
+    let program = install.program();
+    let program = program.display();
+    let record = install.path("root/.crates2.json");
+    let record = record.display();
+    install.stand_in(
+        "cargo",
+        &format!(
+            "printf '#!/missing/interpreter\\n' > '{program}.new'\n\
+             chmod +x '{program}.new' && mv '{program}.new' '{program}'\n\
+             sed 's/{BUILT}/{}/' '{record}' > '{record}.new' && mv '{record}.new' '{record}'",
+            install.head()
+        ),
+    );
+    let output = install.run(&REVIEW, &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let said = stderr(&output);
+    assert!(
+        said.contains(&format!(
+            "can't ask {program} for its --version: it couldn't be run: "
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("Install it again over this one with: "),
+        "{said}"
     );
 }
 
@@ -484,13 +578,14 @@ fn two_at_once_build_once() {
 #[test]
 fn builds_that_follow_no_branch_start_with_a_notice() {
     let install = Install::new(1);
+    // Neither `git` nor `cargo` gets these installs' URLs, so one holding a credential starts too.
     install.record(&format!(
-        "git+{}?rev={}#{}",
-        install.url(),
-        &BUILT[..7],
-        BUILT
+        "git+https://me:s3cret@git.example/tj.git?rev={}#{BUILT}",
+        &BUILT[..7]
     ));
     let pinned = stderr(&install.run(&REVIEW, &[]));
+    install.record("registry+https://me:s3cret@git.example/index");
+    let registry = stderr(&install.run(&REVIEW, &[]));
     install.record("path+file:///home/me/tjentic");
     let folder = stderr(&install.run(&REVIEW, &[]));
     fs::remove_file(install.path("root/.crates2.json")).unwrap();
@@ -509,9 +604,14 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
         ),
         "{folder}"
     );
+    assert!(
+        registry.starts_with("tj: this build was installed from https://git.example/index,"),
+        "{registry}"
+    );
     assert!(!unrecorded.starts_with("tj: this build"), "{unrecorded}");
-    for said in [pinned, folder, unrecorded] {
+    for said in [pinned, registry, folder, unrecorded] {
         assert!(!said.contains("Nothing started"), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
     }
 }
 

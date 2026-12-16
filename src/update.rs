@@ -4,8 +4,11 @@
 pub mod cargo;
 pub mod git;
 pub mod record;
+pub mod remote;
 
 use std::{
+    borrow::Cow,
+    ffi::OsStr,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
@@ -35,8 +38,11 @@ const REPOSITORY: &str = "https://github.com/tjentic/tjentic.git";
 /// The lock, beside Cargo's record, that every `tj` updating one install takes.
 const LOCK: &str = ".tj-update.lock";
 
+/// The package `tj` is built from and installed as.
+const PACKAGE: &str = "tj";
+
 /// How long the new build gets to name its commit.
-const VERSION: Duration = Duration::from_secs(30);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The commit this build was built from, which `build.rs` reads from Git.
 const COMMIT: &str = env!("TJ_COMMIT");
@@ -47,8 +53,8 @@ const TOOLCHAIN: Option<&str> = option_env!("TJ_TOOLCHAIN");
 /// How `tj` was installed, from Cargo's record in the folder above its `bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// No record lists this program: it runs where it was built, as `cargo run` and the
-    /// tests run it, and is never checked.
+    /// No record lists this program, or it isn't in a `bin`: it runs where it was built, as
+    /// `cargo run` and the tests run it, and is never checked.
     InPlace,
     /// Installed from a Git branch or tag, which it follows.
     Tracking {
@@ -64,7 +70,7 @@ pub enum Origin {
     },
     /// Installed from a folder or anything else that has no branch to follow.
     Untracked {
-        /// Where it came from, as Cargo records it.
+        /// Where it came from, as Cargo records it, without any credential.
         source: String,
     },
 }
@@ -72,7 +78,7 @@ pub enum Origin {
 /// The Git repository and branch or tag an install follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    url: String,
+    url: remote::Url,
     reference: Reference,
 }
 
@@ -185,8 +191,8 @@ pub enum CheckError {
         command: String,
     },
     /// The update lock can't be taken.
-    #[error("can't lock {}", .0.display())]
-    Lock(PathBuf, #[source] io::Error),
+    #[error(transparent)]
+    Lock(LockError),
     /// The store can't be copied, so the update has no restore point.
     #[error("can't copy TJ's store before updating, so it is as this build left it")]
     Copy(#[source] CopyError),
@@ -220,6 +226,17 @@ pub enum CheckError {
         /// The source's commit.
         head: Oid,
     },
+    /// The installed program can't be asked which commit it was built from.
+    #[error("can't ask {} for its --version", program.display())]
+    Unanswered {
+        /// The new program.
+        program: PathBuf,
+        /// As in [`Self::Version`].
+        reinstall: String,
+        /// Why.
+        #[source]
+        source: VersionError,
+    },
     /// The installed program doesn't name the commit Cargo recorded.
     #[error("{} doesn't name {} in its --version", program.display(), commit.as_str())]
     Version {
@@ -246,7 +263,10 @@ impl CheckError {
                 build must not run. Check the network, then run the command again.\nclaude and \
                 codex still run on their own."
                 .to_owned(),
-            (Audience::Person, Self::Version { reinstall, .. }) => format!(
+            (
+                Audience::Person,
+                Self::Version { reinstall, .. } | Self::Unanswered { reinstall, .. },
+            ) => format!(
                 "Nothing started. Install it again over this one with: {reinstall}\nclaude and \
                  codex still run on their own."
             ),
@@ -279,18 +299,23 @@ impl Check<'_> {
     /// `tj` updating this install takes turns; the store is copied; the source is rebuilt into
     /// this install with the toolchain it pins; and the new build must name the new commit.
     pub fn require_current(&self, messages: &mut impl Write) -> Result<Next, CheckError> {
-        let install = match (Install::find(self.program), Install::place(self.program)) {
-            // Cargo rewrites its record as another `tj`'s update ends: read it again once that
-            // update is done.
-            (Err(CheckError::Record(_)), Some((_, root, _))) => {
-                drop(Install::lock_root(&root, messages)?);
-                Install::find(self.program)?
+        let install = Install::find(self.program);
+        let origin = match &install {
+            None => Origin::InPlace,
+            Some(install) => {
+                if let Ok(origin) = install.origin() {
+                    origin
+                } else {
+                    // Cargo rewrites its record as another `tj`'s update ends: read it again once
+                    // that update is done.
+                    drop(install.lock(messages).map_err(CheckError::Lock)?);
+                    install.origin().map_err(CheckError::Record)?
+                }
             }
-            (found, _) => found?,
         };
-        let (source, build) = match install.origin.clone() {
-            Origin::InPlace => return Ok(Next::Start),
-            Origin::Pinned { commit } => {
+        let (install, source, build) = match (install, origin) {
+            (None, _) | (_, Origin::InPlace) => return Ok(Next::Start),
+            (_, Origin::Pinned { commit }) => {
                 messages.say(&format!(
                     "tj: this build is pinned to {}, so it isn't updated. Install it from a \
                          branch to follow it again.",
@@ -298,22 +323,22 @@ impl Check<'_> {
                 ));
                 return Ok(Next::Start);
             }
-            Origin::Untracked { source } => {
+            (_, Origin::Untracked { source }) => {
                 messages.say(&format!(
                     "tj: this build was installed from {source}, so it isn't kept up to date. \
                          Install it from {REPOSITORY} to keep it current."
                 ));
                 return Ok(Next::Start);
             }
-            Origin::Tracking { source, commit } => (source, commit),
+            (Some(install), Origin::Tracking { source, commit }) => (install, source, commit),
         };
         let cache = self.cache.ok_or(CheckError::CacheUnknown)?;
         cache
             .create_private()
             .map_err(|error| CheckError::Cache(cache.to_owned(), error))?;
-        let unattended = git::Unattended::new(cache);
+        let environment = git::Environment::new(cache);
         let head = source
-            .head(cache, &unattended)
+            .head(cache, &environment)
             .map_err(|error| match error {
                 HeadError::Git(source) => CheckError::Unreachable {
                     build: build.clone(),
@@ -330,8 +355,9 @@ impl Check<'_> {
             if COMMIT != head.as_str() {
                 // Another `tj` may just have updated this install: once it is done, start the
                 // program it installed if that names the commit.
-                let lock = install.lock(messages)?;
-                if install.names(&head) {
+                let lock = install.lock(messages).map_err(CheckError::Lock)?;
+                let named = install.names(&head);
+                if matches!(named, Ok(true)) {
                     drop(lock);
                     messages.say(&format!(
                         "tj: another tj updated this install to {}. Starting {}.",
@@ -343,10 +369,19 @@ impl Check<'_> {
                 let channel = cargo::Build::has_rustup(cache)
                     .then_some(TOOLCHAIN)
                     .flatten();
-                return Err(CheckError::Version {
-                    program: self.program.to_owned(),
-                    commit: head,
-                    reinstall: install.reinstall(&source, channel),
+                let program = self.program.to_owned();
+                let reinstall = install.reinstall(&source, channel);
+                return Err(match named {
+                    Ok(_) => CheckError::Version {
+                        program,
+                        commit: head,
+                        reinstall,
+                    },
+                    Err(source) => CheckError::Unanswered {
+                        program,
+                        reinstall,
+                        source,
+                    },
                 });
             }
             return Ok(Next::Start);
@@ -355,7 +390,7 @@ impl Check<'_> {
             // The toolchain the source pins, for the command; without it, Cargo's default builds.
             let channel = if cargo::Build::has_rustup(cache) {
                 source
-                    .toolchain(&cache.join("build"), &unattended)
+                    .toolchain(&cache.join("build"), &environment)
                     .ok()
                     .flatten()
             } else {
@@ -376,9 +411,9 @@ impl Check<'_> {
             head.short(),
             self.command
         ));
-        let lock = install.lock(messages)?;
+        let lock = install.lock(messages).map_err(CheckError::Lock)?;
         // Another `tj` may have updated this install while this one waited.
-        if let Origin::Tracking { commit, .. } = Install::find(self.program)?.origin
+        if let Origin::Tracking { commit, .. } = install.origin().map_err(CheckError::Record)?
             && commit != build
         {
             messages.say(&format!(
@@ -394,7 +429,7 @@ impl Check<'_> {
         let folder = cache.join("build");
         let channel = if cargo::Build::has_rustup(cache) {
             source
-                .toolchain(&folder, &unattended)
+                .toolchain(&folder, &environment)
                 .map_err(|error| CheckError::Toolchain {
                     head: head.clone(),
                     source: error,
@@ -409,7 +444,7 @@ impl Check<'_> {
             channel: channel.as_deref(),
             folder: &folder,
         }
-        .run(&unattended)
+        .run(&environment)
         .map_err(|error| CheckError::Build {
             // The running build's own toolchain, through rustup as the update used it.
             pin: install.command(&source, Some(&build), channel.as_ref().and(TOOLCHAIN)),
@@ -417,11 +452,18 @@ impl Check<'_> {
             head: head.clone(),
             source: error,
         })?;
-        let installed = match Install::find(self.program)?.origin {
+        let installed = match install.origin().map_err(CheckError::Record)? {
             Origin::Tracking { commit, .. } if commit != build => commit,
             _ => return Err(CheckError::Unchanged { build, head }),
         };
-        if !install.names(&installed) {
+        let named = install
+            .names(&installed)
+            .map_err(|error| CheckError::Unanswered {
+                program: self.program.to_owned(),
+                reinstall: install.reinstall(&source, channel.as_deref()),
+                source: error,
+            })?;
+        if !named {
             return Err(CheckError::Version {
                 program: self.program.to_owned(),
                 commit: installed,
@@ -438,33 +480,41 @@ impl Check<'_> {
     }
 }
 
-/// An installed program and where Cargo's record says it came from.
+/// The lock every `tj` updating one install takes couldn't be taken.
+#[derive(Debug, Error)]
+#[error("can't lock {}", file.display())]
+pub struct LockError {
+    /// The lock's file.
+    file: PathBuf,
+    /// Why.
+    #[source]
+    source: io::Error,
+}
+
+/// A program couldn't be asked which commit it was built from.
+#[derive(Debug, Error)]
+pub enum VersionError {
+    /// It couldn't be run.
+    #[error("it couldn't be run")]
+    Execute(#[source] io::Error),
+    /// It didn't answer in time and was stopped.
+    #[error("it didn't answer within {} seconds", VERSION_TIMEOUT.as_secs())]
+    Timeout,
+}
+
+/// A program in an install root's `bin`.
 struct Install {
-    /// The program.
+    /// The program, where any link to it leads.
     program: PathBuf,
     /// The install root, the folder above the program's `bin`.
     root: PathBuf,
-    origin: Origin,
+    /// The program's name in the `bin`.
+    name: String,
 }
 
 impl Install {
-    /// The install of `program`, from the record in the folder above its `bin`. A program in
-    /// any other folder runs in place.
-    fn find(program: &Path) -> Result<Self, CheckError> {
-        let Some((program, root, name)) = Self::place(program) else {
-            return Ok(Self::in_place(program));
-        };
-        let origin = Origin::read(&root, &name).map_err(CheckError::Record)?;
-        Ok(Self {
-            program,
-            root,
-            origin,
-        })
-    }
-
-    /// Where `program` is installed: the program a link to it leads to, the root above its
-    /// `bin`, and its name; or `None` when it isn't in a `bin`.
-    fn place(program: &Path) -> Option<(PathBuf, PathBuf, String)> {
+    /// The install `program` is in, or `None` when it isn't in a `bin`.
+    fn find(program: &Path) -> Option<Self> {
         // A link, such as one in `/usr/local/bin`, names no install; the program it leads to does.
         let linked = fs::symlink_metadata(program)
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
@@ -478,28 +528,27 @@ impl Install {
             .filter(|bin| *bin == "bin")
             .and(folder.parent())?
             .to_owned();
-        Some((program, root, name))
+        Some(Self {
+            program,
+            root,
+            name,
+        })
     }
 
-    fn in_place(program: &Path) -> Self {
-        Self {
-            program: program.to_owned(),
-            root: PathBuf::new(),
-            origin: Origin::InPlace,
-        }
+    /// Where Cargo's record says the program came from now.
+    fn origin(&self) -> Result<Origin, ReadError> {
+        Origin::read(&self.root, &self.name)
     }
 
     /// Take the lock every `tj` updating this install takes, saying so when another holds it,
     /// and wait for it. The operating system releases it when its holder ends, even on a
     /// crash.
-    fn lock(&self, messages: &mut impl Write) -> Result<File, CheckError> {
-        Self::lock_root(&self.root, messages)
-    }
-
-    /// [`Self::lock`] for the install in `root`.
-    fn lock_root(root: &Path, messages: &mut impl Write) -> Result<File, CheckError> {
-        let path = root.join(LOCK);
-        let failed = |error| CheckError::Lock(path.clone(), error);
+    fn lock(&self, messages: &mut impl Write) -> Result<File, LockError> {
+        let path = self.root.join(LOCK);
+        let failed = |source| LockError {
+            file: path.clone(),
+            source,
+        };
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -521,19 +570,15 @@ impl Install {
     /// `commit`, with rustup's toolchain `channel` when there is one, quoted for the shell the
     /// person runs it in.
     fn command(&self, source: &Source, commit: Option<&Oid>, channel: Option<&str>) -> String {
-        let root = self.root.to_string_lossy();
         // `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another may come
         // first on `PATH`.
-        let mut words = channel.map_or_else(Vec::new, |channel| vec!["rustup", "run", channel]);
-        words.push("cargo");
-        words.extend(["install", "--locked", "--root", &root, "--git", &source.url]);
-        match (commit, &source.reference) {
-            (Some(commit), _) => words.extend(["--rev", commit.as_str()]),
-            (None, Reference::Branch(name)) => words.extend(["--branch", name]),
-            (None, Reference::Tag(name)) => words.extend(["--tag", name]),
-            (None, Reference::Head) => {}
+        let mut words: Vec<Cow<str>> = Vec::new();
+        if let Some(channel) = channel {
+            words.extend(["rustup".into(), "run".into(), channel.into()]);
         }
-        words.push("tj");
+        words.push("cargo".into());
+        let arguments = source.install_arguments(&self.root, commit);
+        words.extend(arguments.into_iter().map(OsStr::to_string_lossy));
         if cfg!(windows) {
             // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
             let plain = |word: &str| {
@@ -546,7 +591,7 @@ impl Install {
                 .iter()
                 .map(|word| {
                     if plain(word) {
-                        (*word).to_owned()
+                        word.to_string()
                     } else {
                         format!("\"{word}\"")
                     }
@@ -554,7 +599,8 @@ impl Install {
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            shlex::try_join(words).unwrap_or_default()
+            shlex::try_join(words.iter().map(AsRef::as_ref))
+                .expect("a path, a Git name or a program's argument has no NUL byte")
         }
     }
 
@@ -564,7 +610,7 @@ impl Install {
     }
 
     /// Whether the program, run with `--version`, names `commit`.
-    fn names(&self, commit: &Oid) -> bool {
+    fn names(&self, commit: &Oid) -> Result<bool, VersionError> {
         let mut command = Command::new(&self.program);
         command
             .arg("--version")
@@ -572,16 +618,14 @@ impl Install {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let never = AtomicBool::new(false);
-        Group::new(command)
+        let output = Group::new(command)
             .spawn()
-            .and_then(|mut child| child.output_until(VERSION, &never))
-            .ok()
-            .flatten()
-            .is_some_and(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .split_whitespace()
-                    .any(|word| word == commit.as_str())
-            })
+            .and_then(|mut child| child.output_until(VERSION_TIMEOUT, &never))
+            .map_err(VersionError::Execute)?
+            .ok_or(VersionError::Timeout)?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|word| word == commit.as_str()))
     }
 }
 

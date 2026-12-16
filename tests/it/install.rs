@@ -1,4 +1,4 @@
-//! `install.sh`'s PATH step, through the real script with a stand-in `cargo` that installs a
+//! `install.sh`'s PATH step and the source URL it takes, through the real script with a stand-in `cargo` that installs a
 //! stand-in `tj`, so no test builds, reaches the network or touches a real profile: each run's
 //! `HOME` is a scratch folder, and a login shell is started there to see what a new terminal sees.
 
@@ -107,6 +107,16 @@ impl Machine {
     /// the stand-in `cargo` and the system folders, and whose environment has nothing else of
     /// the developer's, `root` being where it sets `CARGO_INSTALL_ROOT`, if anywhere.
     fn install(&self, caller: &[&Path], root: Option<&Path>) -> Output {
+        let mut command = self.script(caller);
+        command.arg("--path").arg(self.path("checkout"));
+        if let Some(root) = root {
+            command.env("CARGO_INSTALL_ROOT", root);
+        }
+        command.output().unwrap()
+    }
+
+    /// `install.sh`, in the environment [`Self::install`] says.
+    fn script(&self, caller: &[&Path]) -> Command {
         let stand_in = self.path("stand-in");
         let path = std::env::join_paths(
             caller
@@ -119,15 +129,10 @@ impl Machine {
         let mut command = Command::new("sh");
         command
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh"))
-            .arg("--path")
-            .arg(self.path("checkout"))
             .env_clear()
             .env("HOME", self.home())
             .env("PATH", path);
-        if let Some(root) = root {
-            command.env("CARGO_INSTALL_ROOT", root);
-        }
-        command.output().unwrap()
+        command
     }
 
     /// What a new terminal finds as `tj`: a login `bash` on this home, as a user opens one.
@@ -305,4 +310,47 @@ fn a_profile_that_cannot_be_written_is_reported_and_the_install_goes_on() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("can't write"), "{said}");
     assert!(said.contains(&line(&machine.cargo_bin())), "{said}");
+}
+
+#[test]
+fn a_repository_url_holding_a_credential_is_refused_before_anything_runs() {
+    let machine = Machine::new();
+    let git = machine.path("stand-in/git");
+    let log = machine.path("git.log");
+    // It fetches nothing, so an accepted URL ends at the fetch.
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$*\" >>'{}'\n[ \"$1\" = init ]\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    git.make_executable();
+    for (url, accepted) in [
+        ("https://git.example/@a/tj.git", true),
+        ("ssh://git@git.example/tj.git", true),
+        ("git+ssh://git@git.example:22/tj.git", true),
+        ("https://s3cret@git.example/tj.git", false),
+        ("https://me:s3cret@git.example/tj.git", false),
+        ("ssh://git:s3cret@git.example/tj.git", false),
+    ] {
+        let output = machine
+            .script(&[])
+            .args(["--repository", url])
+            .output()
+            .unwrap();
+
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{url}");
+        assert_eq!(output.stdout, b"", "{url}");
+        assert_eq!(log.exists(), accepted, "{url}: {said}");
+        if accepted {
+            assert!(said.contains(&format!("from {url}")), "{url}: {said}");
+            fs::remove_file(&log).unwrap();
+        } else {
+            assert!(said.contains("holds a credential"), "{url}: {said}");
+            assert!(!said.contains("s3cret"), "{said}");
+        }
+    }
 }

@@ -167,7 +167,7 @@ The review runs two headless passes of the client on its subjects' lane, as abov
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character in a path that could hide or reorder text is shown escaped, such as `\u{202e}`:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location and in the list of unread paths:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |

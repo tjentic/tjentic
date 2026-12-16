@@ -10,7 +10,6 @@ use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
     record::{Ledger, Record, Settled, Settlement, Tracked},
 };
-use crate::escape::StrExt as _;
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -109,6 +108,12 @@ impl<'a> Comment<'a> {
         self.1.apply(text).inline()
     }
 
+    /// `path`, which the pull request names, as the comment shows it: as [`Self::inline`] does,
+    /// with each character that could hide or reorder text escaped.
+    fn path(&self, path: &str) -> String {
+        self.1.path(path).inline()
+    }
+
     fn heading(&self) -> Vec<String> {
         let report = &self.0;
         let reviewer = report.reviewer();
@@ -178,7 +183,7 @@ impl<'a> Comment<'a> {
             };
             let row = format!(
                 "{id}| {} | {} | {} | {} | {} |",
-                cell(&finding.location().to_string().visible()),
+                self.1.path(&finding.location().to_string()).cell(),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
@@ -322,7 +327,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", self.inline(&path.visible()))),
+                    .map(|path| format!("- {}", self.path(path))),
             );
             lines.extend([
                 String::new(),
@@ -525,7 +530,7 @@ impl Shown<'_> {
         let wording = tracked.wording();
         format!(
             "{} {}",
-            self.cell(&wording.location().to_string()),
+            self.1.path(&wording.location().to_string()).cell(),
             self.cell(wording.summary())
         )
     }
@@ -626,7 +631,7 @@ impl Shown<'_> {
             format!(
                 "| {} | {} | {} | {} |",
                 tracked.id(),
-                self.cell(&wording.location().to_string()),
+                self.1.path(&wording.location().to_string()).cell(),
                 self.cell(wording.label()),
                 self.cell(&format!(
                     "{exposes}{} {}",

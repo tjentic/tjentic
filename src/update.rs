@@ -4,10 +4,9 @@
 pub mod cargo;
 pub mod git;
 pub mod record;
+pub mod remote;
 
 use std::{
-    borrow::Cow,
-    ffi::OsStr,
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
@@ -52,6 +51,9 @@ const TOOLCHAIN: Option<&str> = option_env!("TJ_TOOLCHAIN");
 /// How `tj` was installed, from Cargo's record in the folder above its `bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
+    /// No record lists this program, or it isn't in a `bin`: it runs where it was built, as
+    /// `cargo run` and the tests run it, and is never checked.
+    InPlace,
     /// Installed from a Git branch or tag, which it follows.
     Tracking {
         /// What it follows.
@@ -66,7 +68,7 @@ pub enum Origin {
     },
     /// Installed from a folder or anything else that has no branch to follow.
     Untracked {
-        /// Where it came from, as Cargo records it.
+        /// Where it came from, as Cargo records it, without any credentials.
         source: String,
     },
 }
@@ -74,7 +76,7 @@ pub enum Origin {
 /// The Git repository and branch or tag an install follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    url: String,
+    url: remote::Url,
     reference: Reference,
 }
 
@@ -289,28 +291,29 @@ impl Check<'_> {
     /// Check that this build is current before the command starts, and update it first when
     /// its branch has moved. Progress and notices go to `messages`.
     ///
-    /// A build no record lists runs where it was built, as `cargo run` and the tests run it, and
-    /// starts as it is. One installed from a folder or a commit starts with a notice, since it
-    /// follows no branch. One that follows a branch or tag is compared with the commit it names
-    /// now, with `git ls-remote`. When it is behind, every `tj` updating this install takes turns;
-    /// the store is copied; the source is rebuilt into this install with the toolchain it pins; and
-    /// the new build must name the new commit.
+    /// A build that runs in place starts as it is, and one installed from a folder or a commit
+    /// starts with a notice, since none follows a branch. One that follows a branch or tag is
+    /// compared with the commit it names now, with `git ls-remote`. When it is behind, every
+    /// `tj` updating this install takes turns; the store is copied; the source is rebuilt into
+    /// this install with the toolchain it pins; and the new build must name the new commit.
     pub fn require_current(&self, messages: &mut impl Write) -> Result<Next, CheckError> {
-        let Some(install) = Install::find(self.program) else {
-            return Ok(Next::Start);
-        };
-        let origin = match install.origin() {
-            // Cargo rewrites its record as another `tj`'s update ends: read it again once that
-            // update is done.
-            Err(_) => {
-                drop(install.lock(messages).map_err(CheckError::Lock)?);
-                install.origin().map_err(CheckError::Record)?
+        let install = Install::find(self.program);
+        let origin = match &install {
+            None => Origin::InPlace,
+            Some(install) => {
+                if let Ok(origin) = install.origin() {
+                    origin
+                } else {
+                    // Cargo rewrites its record as another `tj`'s update ends: read it again once
+                    // that update is done.
+                    drop(install.lock(messages).map_err(CheckError::Lock)?);
+                    install.origin().map_err(CheckError::Record)?
+                }
             }
-            Ok(origin) => origin,
         };
-        let (source, build) = match origin {
-            None => return Ok(Next::Start),
-            Some(Origin::Pinned { commit }) => {
+        let (install, source, build) = match (install, origin) {
+            (None, _) | (_, Origin::InPlace) => return Ok(Next::Start),
+            (_, Origin::Pinned { commit }) => {
                 messages.say(&format!(
                     "tj: this build is pinned to {}, so it isn't updated. Install it from a \
                          branch to follow it again.",
@@ -318,14 +321,14 @@ impl Check<'_> {
                 ));
                 return Ok(Next::Start);
             }
-            Some(Origin::Untracked { source }) => {
+            (_, Origin::Untracked { source }) => {
                 messages.say(&format!(
                     "tj: this build was installed from {source}, so it isn't kept up to date. \
                          Install it from {REPOSITORY} to keep it current."
                 ));
                 return Ok(Next::Start);
             }
-            Some(Origin::Tracking { source, commit }) => (source, commit),
+            (Some(install), Origin::Tracking { source, commit }) => (install, source, commit),
         };
         let cache = self.cache.ok_or(CheckError::CacheUnknown)?;
         cache
@@ -408,8 +411,7 @@ impl Check<'_> {
         ));
         let lock = install.lock(messages).map_err(CheckError::Lock)?;
         // Another `tj` may have updated this install while this one waited.
-        if let Some(Origin::Tracking { commit, .. }) =
-            install.origin().map_err(CheckError::Record)?
+        if let Origin::Tracking { commit, .. } = install.origin().map_err(CheckError::Record)?
             && commit != build
         {
             messages.say(&format!(
@@ -449,7 +451,7 @@ impl Check<'_> {
             source: error,
         })?;
         let installed = match install.origin().map_err(CheckError::Record)? {
-            Some(Origin::Tracking { commit, .. }) if commit != build => commit,
+            Origin::Tracking { commit, .. } if commit != build => commit,
             _ => return Err(CheckError::Unchanged { build, head }),
         };
         let named = install
@@ -509,7 +511,7 @@ struct Install {
 }
 
 impl Install {
-    /// The install `program` is in, or `None` when it isn't in a `bin`, so it runs in place.
+    /// The install `program` is in, or `None` when it isn't in a `bin`.
     fn find(program: &Path) -> Option<Self> {
         // A link, such as one in `/usr/local/bin`, names no install; the program it leads to does.
         let linked = fs::symlink_metadata(program)
@@ -531,9 +533,8 @@ impl Install {
         })
     }
 
-    /// Where Cargo's record says the program came from now, or `None` when it lists no such
-    /// program, so it runs in place.
-    fn origin(&self) -> Result<Option<Origin>, ReadError> {
+    /// Where Cargo's record says the program came from now.
+    fn origin(&self) -> Result<Origin, ReadError> {
         Origin::read(&self.root, &self.name)
     }
 
@@ -565,17 +566,16 @@ impl Install {
 
     /// The `cargo install` that installs `source` into this root, following it, or pinned to
     /// `commit`, with rustup's toolchain `channel` when there is one, quoted for the shell the
-    /// person runs it in.
+    /// person runs it in. It leaves out the source's credentials.
     fn command(&self, source: &Source, commit: Option<&Oid>, channel: Option<&str>) -> String {
         // `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another may come
         // first on `PATH`.
-        let mut words: Vec<Cow<str>> = Vec::new();
-        if let Some(channel) = channel {
-            words.extend(["rustup".into(), "run".into(), channel.into()]);
-        }
-        words.push("cargo".into());
+        let mut words = channel.map_or_else(Vec::new, |channel| {
+            ["rustup", "run", channel].map(str::to_owned).to_vec()
+        });
+        words.push("cargo".to_owned());
         let arguments = source.install_arguments(&self.root, commit);
-        words.extend(arguments.into_iter().map(OsStr::to_string_lossy));
+        words.extend(arguments.iter().map(ToString::to_string));
         if cfg!(windows) {
             // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
             let plain = |word: &str| {
@@ -588,7 +588,7 @@ impl Install {
                 .iter()
                 .map(|word| {
                     if plain(word) {
-                        word.to_string()
+                        word.clone()
                     } else {
                         format!("\"{word}\"")
                     }
@@ -596,7 +596,7 @@ impl Install {
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            shlex::try_join(words.iter().map(AsRef::as_ref))
+            shlex::try_join(words.iter().map(String::as_str))
                 .expect("a path, a Git name or a program's argument has no NUL byte")
         }
     }

@@ -1,7 +1,6 @@
 //! The rebuild: `cargo install` of the followed source into the running install's root.
 
 use std::{
-    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -13,7 +12,7 @@ use std::{
 
 use thiserror::Error;
 
-use super::{PACKAGE, Reference, Source, git::Environment};
+use super::{PACKAGE, Reference, Source, git::Environment, remote::Argument};
 use crate::{domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
 
 /// The rebuild failed.
@@ -151,7 +150,8 @@ impl Build<'_> {
             }
             None => ("cargo", command("cargo")),
         };
-        cargo.args(self.source.install_arguments(self.root, None));
+        let arguments = self.source.install_arguments(self.root, None);
+        cargo.args(arguments.into_iter().map(Argument::expose));
         let status = cargo.status().map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound && program == "cargo" {
                 BuildError::Missing
@@ -177,14 +177,14 @@ impl Source {
         &'a self,
         root: &'a Path,
         commit: Option<&'a Oid>,
-    ) -> Vec<&'a OsStr> {
+    ) -> Vec<Argument<'a>> {
         let mut arguments = vec![
-            OsStr::new("install"),
-            OsStr::new("--locked"),
-            OsStr::new("--root"),
-            root.as_os_str(),
-            OsStr::new("--git"),
-            OsStr::new(&self.url),
+            Argument::plain("install"),
+            Argument::plain("--locked"),
+            Argument::plain("--root"),
+            Argument::plain(root),
+            Argument::plain("--git"),
+            Argument::Url(&self.url),
         ];
         let named = match (commit, &self.reference) {
             (Some(commit), _) => Some(("--rev", commit.as_str())),
@@ -193,9 +193,9 @@ impl Source {
             (None, Reference::Head) => None,
         };
         if let Some((flag, name)) = named {
-            arguments.extend([OsStr::new(flag), OsStr::new(name)]);
+            arguments.extend([Argument::plain(flag), Argument::plain(name)]);
         }
-        arguments.push(OsStr::new(PACKAGE));
+        arguments.push(Argument::plain(PACKAGE));
         arguments
     }
 }

@@ -5,11 +5,13 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::Deserialize;
 use thiserror::Error;
-use url::Url;
 
 use crate::domain::forge::{Oid, OidError};
 
-use super::{Origin, PACKAGE, Reference, Source};
+use super::{
+    Origin, PACKAGE, Reference, Source,
+    remote::{self, Url},
+};
 
 /// The record's file in an install root.
 pub(super) const FILE_NAME: &str = ".crates2.json";
@@ -26,23 +28,23 @@ pub enum ReadError {
     /// The entry's source is not a URL.
     #[error("{FILE_NAME} records tj's source as {id:?}, which isn't a URL")]
     Url {
-        /// The source as recorded.
+        /// The source as recorded, without any credentials.
         id: String,
         /// Why it isn't a URL.
         #[source]
-        source: url::ParseError,
+        source: remote::ParseError,
     },
     /// A Git source names no commit.
-    #[error("{FILE_NAME} records tj's source as {id:?}, with no commit")]
+    #[error("{FILE_NAME} records tj's source as {url}, with no commit")]
     Commit {
-        /// The source as recorded.
-        id: String,
+        /// The source's URL.
+        url: Url,
     },
     /// What a Git source names as its commit isn't a full one.
-    #[error("{FILE_NAME} records tj's source as {id:?}, which doesn't end in a full commit")]
+    #[error("{FILE_NAME} records tj's source as {url}, without a full commit")]
     Oid {
-        /// The source as recorded.
-        id: String,
+        /// The source's URL.
+        url: Url,
         /// Why it isn't a full commit.
         #[source]
         source: OidError,
@@ -63,11 +65,11 @@ struct Entry {
 
 impl Origin {
     /// Where the record in the install root `root` says the program named `program` came from, or
-    /// `None` when no record lists it there, so it runs in place.
-    pub(super) fn read(root: &Path, program: &str) -> Result<Option<Self>, ReadError> {
+    /// [`Origin::InPlace`] when no record lists it there.
+    pub(super) fn read(root: &Path, program: &str) -> Result<Self, ReadError> {
         let text = match fs::read_to_string(root.join(FILE_NAME)) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::InPlace),
             Err(error) => return Err(ReadError::Read(error)),
         };
         let record: Crates2 = serde_json::from_str(&text).map_err(ReadError::Json)?;
@@ -78,9 +80,9 @@ impl Origin {
                 .then(|| source.strip_suffix(')'))
                 .flatten()
         }) else {
-            return Ok(None);
+            return Ok(Self::InPlace);
         };
-        Self::parse(id).map(Some)
+        Self::parse(id)
     }
 
     /// The origin a Cargo source ID names: `git+<url>?branch=<name>#<commit>`, with `tag=` or `rev=`
@@ -89,22 +91,27 @@ impl Origin {
     /// `a&b#c%d=e`. So the commit is what follows the last `#`, and the name all after `=`.
     fn parse(id: &str) -> Result<Self, ReadError> {
         let Some(git) = id.strip_prefix("git+") else {
+            let source = id.split_once('+').map_or(id, |(_, rest)| rest);
             return Ok(Self::Untracked {
-                source: id.split_once('+').map_or(id, |(_, rest)| rest).to_owned(),
+                source: Url::parse(source)
+                    .map_or_else(|_| remote::redact(source), |url| url.to_string()),
             });
         };
         let (rest, commit) = git
             .rsplit_once('#')
-            .ok_or_else(|| ReadError::Commit { id: id.to_owned() })?;
-        let commit = Oid::parse(commit).map_err(|source| ReadError::Oid {
-            id: id.to_owned(),
-            source,
-        })?;
+            .map_or((git, None), |(rest, commit)| (rest, Some(commit)));
         let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
         let url = Url::parse(url).map_err(|source| ReadError::Url {
-            id: id.to_owned(),
+            id: remote::redact(id),
             source,
         })?;
+        let Some(commit) = commit else {
+            return Err(ReadError::Commit { url });
+        };
+        let commit = match Oid::parse(commit) {
+            Ok(commit) => commit,
+            Err(source) => return Err(ReadError::Oid { url, source }),
+        };
         let reference = match query.split_once('=') {
             Some(("rev", _)) => return Ok(Self::Pinned { commit }),
             Some(("branch", name)) => Reference::Branch(name.to_owned()),
@@ -112,10 +119,7 @@ impl Origin {
             _ => Reference::Head,
         };
         Ok(Self::Tracking {
-            source: Source {
-                url: url.into(),
-                reference,
-            },
+            source: Source { url, reference },
             commit,
         })
     }
@@ -146,7 +150,7 @@ mod tests {
     fn origin_of(id: &str) -> Origin {
         let root = tempfile::tempdir().unwrap();
         record(root.path(), id, &["tj"]);
-        Origin::read(root.path(), "tj").unwrap().unwrap()
+        Origin::read(root.path(), "tj").unwrap()
     }
 
     #[test]
@@ -159,7 +163,7 @@ mod tests {
             origin,
             Origin::Tracking {
                 source: Source {
-                    url: "https://github.com/tjentic/tjentic.git".to_owned(),
+                    url: Url::parse("https://github.com/tjentic/tjentic.git").unwrap(),
                     reference: Reference::Branch("feature/a+b&c#d%e=f".to_owned()),
                 },
                 commit: Oid::parse(COMMIT).unwrap(),
@@ -179,7 +183,7 @@ mod tests {
         assert!(matches!(
             head,
             Origin::Tracking { source: Source { reference: Reference::Head, url }, .. }
-                if url == "file:///srv/tj.git"
+                if url.to_string() == "file:///srv/tj.git"
         ));
     }
 
@@ -204,9 +208,9 @@ mod tests {
     #[test]
     fn a_program_no_record_lists_runs_in_place() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(Origin::read(root.path(), "tj").unwrap(), None);
+        assert_eq!(Origin::read(root.path(), "tj").unwrap(), Origin::InPlace);
         record(root.path(), "path+file:///home/me/tjentic", &["tj-other"]);
-        assert_eq!(Origin::read(root.path(), "tj").unwrap(), None);
+        assert_eq!(Origin::read(root.path(), "tj").unwrap(), Origin::InPlace);
     }
 
     #[test]

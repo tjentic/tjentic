@@ -369,6 +369,68 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_source_urls_credentials_reach_git_and_cargo_and_are_never_printed() {
+    const TOKEN: &str = "s3cret-token";
+    let install = Install::new(1);
+    install.builds(0);
+    let log = install.path("cargo.log");
+    install.stand_in(
+        "cargo",
+        &format!("echo \"$*\" >> '{}'; exit 101", log.display()),
+    );
+    install.stand_in(
+        "ssh",
+        "echo \"ssh $*: Permission denied (publickey).\" >&2; exit 255",
+    );
+    // Git reaches the scratch repository only when it gets the whole URL.
+    let url = format!("https://me:{TOKEN}@git.example/tj.git");
+    let config = install.path("gitconfig");
+    fs::write(
+        &config,
+        format!("[url \"{}\"]\n\tinsteadOf = {url}\n", install.url()),
+    )
+    .unwrap();
+    let said = |id: String| {
+        install.record(&id);
+        let environment = [
+            ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
+            ("GIT_SSH_COMMAND", "ssh"),
+        ];
+        stderr(&install.run(&REVIEW, &environment))
+    };
+
+    let follows = format!("?branch=main#{BUILT}");
+    let behind = said(format!("git+{url}{follows}"));
+    let ssh = said(format!("git+ssh://me:{TOKEN}@git.example/tj.git{follows}"));
+    let malformed = said(format!(
+        "git+https://me:{TOKEN}@git.example:port/tj.git{follows}"
+    ));
+    let untracked = said(format!("registry+https://me:{TOKEN}@git.example/index"));
+
+    let cargo = install.builds_run().join("\n");
+    assert!(cargo.contains(&format!("--git {url} ")), "{cargo}");
+    let leaks: Vec<&String> = [&behind, &ssh, &malformed, &untracked]
+        .into_iter()
+        .filter(|said| said.contains(TOKEN))
+        .collect();
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    for (said, expected) in [
+        (&behind, "is behind main at https://git.example/tj.git ("),
+        (&behind, "--git https://git.example/tj.git --rev "),
+        (
+            &ssh,
+            "git ls-remote -- ssh://git.example/tj.git refs/heads/main",
+        ),
+        (&ssh, "Permission denied (publickey)."),
+        (&malformed, "git+https://git.example:port/tj.git"),
+        (&untracked, "installed from https://git.example/index,"),
+    ] {
+        assert!(said.contains(expected), "{expected}: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_build_refuses_naming_the_pinned_install() {
     let install = Install::new(1);
     install.builds(0);

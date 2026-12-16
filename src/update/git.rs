@@ -15,7 +15,10 @@ use thiserror::Error;
 
 use crate::{command::Group, domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
 
-use super::{Reference, Source};
+use super::{
+    Reference, Source,
+    remote::{self, Argument, Url},
+};
 
 /// How long `git ls-remote` may take: it took 0.5 to 0.7 seconds here.
 const LIST: Duration = Duration::from_secs(30);
@@ -57,7 +60,7 @@ pub enum HeadError {
     #[error("{url} has no {reference}")]
     Missing {
         /// The source's URL.
-        url: String,
+        url: Box<Url>,
         /// What the install follows.
         reference: Reference,
     },
@@ -129,13 +132,17 @@ impl Environment {
     fn run(
         &self,
         folder: &Path,
-        arguments: &[&str],
+        arguments: &[Argument<'_>],
         limit: Duration,
     ) -> Result<Vec<u8>, CommandError> {
-        let command = arguments.join(" ");
+        let command = arguments
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
         let mut git = Self::git(folder);
         self.apply(&mut git);
-        git.args(arguments)
+        git.args(arguments.iter().map(|argument| argument.expose()))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -157,7 +164,7 @@ impl Environment {
         } else {
             Err(CommandError::Failed {
                 command,
-                message: String::from_utf8_lossy(&stderr).trim().to_owned(),
+                message: remote::redact(String::from_utf8_lossy(&stderr).trim()),
             })
         }
     }
@@ -185,7 +192,13 @@ impl Source {
         let listed = environment
             .run(
                 folder,
-                &["ls-remote", "--", &self.url, &wanted, &peeled],
+                &[
+                    Argument::plain("ls-remote"),
+                    Argument::plain("--"),
+                    Argument::Url(&self.url),
+                    Argument::plain(&wanted),
+                    Argument::plain(&peeled),
+                ],
                 LIST,
             )
             .map_err(HeadError::Git)?;
@@ -199,7 +212,7 @@ impl Source {
         commit(&peeled)
             .or_else(|| commit(&wanted))
             .ok_or_else(|| HeadError::Missing {
-                url: self.url.clone(),
+                url: Box::new(self.url.clone()),
                 reference: self.reference.clone(),
             })
     }
@@ -223,43 +236,53 @@ impl Source {
         // Named with `--git-dir`, since `safe.bareRepository=explicit` refuses to find a bare
         // repository from the folder it runs in.
         let git_dir = format!("--git-dir={}", repository.path().display());
-        let git = |arguments: &[&str], limit| {
-            let mut named = vec![git_dir.as_str()];
+        let git = |arguments: &[Argument<'_>], limit| {
+            let mut named = vec![Argument::plain(&git_dir)];
             named.extend(arguments);
             environment
                 .run(repository.path(), &named, limit)
                 .map_err(ToolchainError::Git)
         };
-        git(&["init", "--quiet", "--bare", "--template="], LIST)?;
+        git(
+            &["init", "--quiet", "--bare", "--template="].map(Argument::plain),
+            LIST,
+        )?;
         let wanted = self.reference.full_name();
         git(
             &[
-                "fetch",
-                "--quiet",
-                "--depth=1",
-                "--no-tags",
-                "--",
-                &self.url,
-                &wanted,
+                Argument::plain("fetch"),
+                Argument::plain("--quiet"),
+                Argument::plain("--depth=1"),
+                Argument::plain("--no-tags"),
+                Argument::plain("--"),
+                Argument::Url(&self.url),
+                Argument::plain(&wanted),
             ],
             FETCH,
         )?;
-        let commit = String::from_utf8_lossy(&git(&["rev-parse", "FETCH_HEAD"], LIST)?)
-            .trim()
-            .to_owned();
+        let commit = String::from_utf8_lossy(&git(
+            &["rev-parse", "FETCH_HEAD"].map(Argument::plain),
+            LIST,
+        )?)
+        .trim()
+        .to_owned();
         let names = git(
             &[
                 "ls-tree",
                 "--name-only",
                 "FETCH_HEAD",
                 "rust-toolchain.toml",
-            ],
+            ]
+            .map(Argument::plain),
             LIST,
         )?;
         if names.is_empty() {
             return Ok(None);
         }
-        let text = git(&["show", "FETCH_HEAD:rust-toolchain.toml"], LIST)?;
+        let text = git(
+            &["show", "FETCH_HEAD:rust-toolchain.toml"].map(Argument::plain),
+            LIST,
+        )?;
         let file: ToolchainFile =
             toml::from_str(&String::from_utf8_lossy(&text)).map_err(|source| {
                 ToolchainError::Parse {
@@ -319,7 +342,7 @@ mod tests {
 
     fn source(folder: &Path, reference: Reference) -> Source {
         Source {
-            url: url::Url::from_directory_path(folder).unwrap().into(),
+            url: Url::parse(url::Url::from_directory_path(folder).unwrap().as_str()).unwrap(),
             reference,
         }
     }

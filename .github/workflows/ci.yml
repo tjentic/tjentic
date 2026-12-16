@@ -122,7 +122,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: runner.os == 'Linux'
         with:
-          version: "0.13.13"
+          version: "0.13.15"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
         run: uv tool run --from "git+https://github.com/tommystandards/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .

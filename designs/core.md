@@ -49,7 +49,7 @@ flowchart TB
         Driver[Codex driver<br>and relay]:::inside
         Harness[Harness<br>sessions, runtime,<br>messaging, TJ's tools]:::inside
     end
-    Marketplace[Plugin marketplace<br>tjentic/marketplace]:::outside
+    Marketplace[Plugin marketplace<br>tommystandards/marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
     Repos[(Your repositories<br>and worktrees)]:::outside
 
@@ -76,7 +76,7 @@ flowchart TB
 | 2 | The terminal talks to the app-server only through TJ's relay, which adds TJ's tools and standards ([relay decision](#41-relay-codexs-terminal)). |
 | 3 | The Codex driver controls the app-server over its JSON-RPC protocol, typed from the pinned version ([Codex driver](#32-codex-driver)). |
 | 4 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
-| 5 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). TJ will open one pin update there for each publisher merge, and it merges there. Today nothing opens it: a pin moves only when someone regenerates the manifests by hand ([the pin gap](#34-live-updates-and-pins)). No project holds a pin. |
+| 5 | The background runtime asks GitHub, every few seconds, whether the pins in `tommystandards/marketplace` moved ([live updates](#34-live-updates-and-pins)). TJ will open one pin update there for each publisher merge, and it merges there. Today nothing opens it: a pin moves only when someone regenerates the manifests by hand ([the pin gap](#34-live-updates-and-pins)). No project holds a pin. |
 | 6 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 7 | Codex works in your repository's worktrees, as it does without TJ. |
 
@@ -97,7 +97,7 @@ flowchart TB
         Driver[Claude driver]:::inside
         Harness[Harness<br>sessions, runtime,<br>messaging, TJ's tools]:::inside
     end
-    Marketplace[Plugin marketplace<br>tjentic/marketplace]:::outside
+    Marketplace[Plugin marketplace<br>tommystandards/marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
     Repos[(Your repositories<br>and worktrees)]:::outside
 
@@ -126,7 +126,7 @@ flowchart TB
 | 3 | The Claude driver controls a headless Claude Code for each subagent with stream-json control messages ([Claude driver](#33-claude-driver)). Your main conversation moves to headless too once TJ's own view is ready. |
 | 4 | The screen calls TJ's tools through `tj mcp`, which forwards each call to the session. |
 | 5 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
-| 6 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). TJ will open one pin update there for each publisher merge, and it merges there. Today nothing opens it: a pin moves only when someone regenerates the manifests by hand ([the pin gap](#34-live-updates-and-pins)). No project holds a pin. |
+| 6 | The background runtime asks GitHub, every few seconds, whether the pins in `tommystandards/marketplace` moved ([live updates](#34-live-updates-and-pins)). TJ will open one pin update there for each publisher merge, and it merges there. Today nothing opens it: a pin moves only when someone regenerates the manifests by hand ([the pin gap](#34-live-updates-and-pins)). No project holds a pin. |
 | 7 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 8 | Headless Claude Code works in your repository's worktrees, as it does without TJ. |
 
@@ -246,11 +246,11 @@ The vision says TJ decides when work is delegated, and the plan requires the des
 
 | Option | What it means |
 | --- | --- |
-| **Install Renovate on the marketplace (recommended)** | Tommy installs the Renovate GitHub App for `tjentic/marketplace` in the browser; no one else can. The preset in `tjentic/renovate-config` already finds each `url` and `sha` pair in both manifests and opens one pull request per publisher, the marketplace's `check` and `verify` jobs gate it, and Renovate merges it under its own automerge setting, not `.tjentic/config.toml`. Pins then move without a person, on Renovate's schedule (minutes to hours, not TJ's 10 seconds). It is a hosted bot rather than TJ, but it acts on the marketplace only and uses no agent identity, and the design already names it as the fallback when no TJ runs. |
+| **Install Renovate on the marketplace (recommended)** | Tommy installs the Renovate GitHub App for `tommystandards/marketplace` in the browser; no one else can. The preset in `tjentic/renovate-config` already finds each `url` and `sha` pair in both manifests and opens one pull request per publisher, the marketplace's `check` and `verify` jobs gate it, and Renovate merges it under its own automerge setting, not `.tjentic/config.toml`. Pins then move without a person, on Renovate's schedule (minutes to hours, not TJ's 10 seconds). It is a hosted bot rather than TJ, but it acts on the marketplace only and uses no agent identity, and the design already names it as the fallback when no TJ runs. |
 | A scheduled workflow in the marketplace | A GitHub Actions job runs `marketplace generate` and opens the pull request. A pull request opened with the workflow's own token starts no checks, so it would need an app or personal token: a second bot identity. |
 | Nothing until step 4 | Pins move only when a person runs `marketplace generate`. Every publisher merge until then reaches no session until someone remembers, which is the failure of 29 Nov 2026. |
 
-Renovate checks the marketplace about every four hours, and GitHub's auto-merge merges a pin pull request as soon as the required checks pass ([marketplace#9](https://github.com/tjentic/marketplace/pull/9)). It stays the fallback after step 4, which reuses its pull requests rather than opening duplicates.
+Renovate checks the marketplace about every four hours, and GitHub's auto-merge merges a pin pull request as soon as the required checks pass ([marketplace#9](https://github.com/tommystandards/marketplace/pull/9)). It stays the fallback after step 4, which reuses its pull requests rather than opening duplicates.
 
 </details>
 
@@ -291,7 +291,7 @@ flowchart TB
         Runtime[tj runtime]:::inside
         Others[Your other tj sessions,<br>in other tabs]:::inside
     end
-    GitHub[GitHub<br>tjentic/marketplace]:::outside
+    GitHub[GitHub<br>tommystandards/marketplace]:::outside
 
     Terminal -->|1 WebSocket on<br>TJ's socket| Relay
     Relay -->|2 forwards, adds TJ's<br>tools and standards| AppServer
@@ -315,7 +315,7 @@ flowchart TB
 | 2 | The relay passes every message through. The exceptions: it adds TJ's tools and standards to the terminal's `thread/start`, and it answers TJ's own tool calls itself ✔. |
 | 3 | The driver keeps its own connection for reloads, subagent threads and delivering messages ✔. |
 | 4 | A **local socket** is an address on your machine that two processes use to talk, like a phone line that never leaves the house: a Unix socket on Linux, a named pipe on Windows. Every session registers here, whichever client it runs, and receives new revisions and messages. |
-| 5 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
+| 5 | The runtime asks GitHub whether `tommystandards/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
 
 ### TJ's processes with Claude
 
@@ -335,7 +335,7 @@ flowchart TB
         Runtime[tj runtime]:::inside
         Others[Your other tj sessions,<br>in other tabs]:::inside
     end
-    GitHub[GitHub<br>tjentic/marketplace]:::outside
+    GitHub[GitHub<br>tommystandards/marketplace]:::outside
 
     ClaudeDriver -->|1 stdin, stdout,<br>or launch flags| Claude
     ClaudeTab <-->|2 local socket| Runtime
@@ -355,7 +355,7 @@ flowchart TB
 | --- | --- |
 | 1 | Headless, Claude reads stream-json on stdin and writes it on stdout. While Claude's own screen is shown, TJ sets it up only through launch flags. |
 | 2 | The **local socket** from the Codex diagram: this session registers with the same runtime and receives new revisions and messages. |
-| 3 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
+| 3 | The runtime asks GitHub whether `tommystandards/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
 
 Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)). *After the [Rust-only design](rust-only/design.md)'s switch, Rust's own `store.sqlite3`.*
 
@@ -990,12 +990,12 @@ Decided ([D4](#decisions-before-building), Tommy, 30 Nov 2026): TJ's pull-reques
 
 A publisher's merge reaches every open session that has a control point, without a restart and without a person. The marketplace's pin, not the publisher's branch, decides what a session loads, so a running session and a fresh clone agree.
 
-**Agreed 29 Nov 2026 by Tommy:** there is one marketplace, and no project holds a pin. One publisher merge means one pin pull request, in the marketplace, and TJ watches that one repository. It never needs to know which projects exist, so every project and every worktree gets the update.
+**Agreed 29 Nov 2026 by Tommy:** each project has one marketplace, and no project holds a pin. One publisher merge means one pin pull request, in the marketplace, and TJ watches that one repository. It never needs to know which projects exist, so every project and every worktree gets the update. **Decided 12 and 13 Dec 2026 by Tommy:** the marketplace is the one the project declares, from any owner, and TJ names none of its own ([vision](../VISION.md#8-open-questions)). This section shows Tommy's, `tommystandards/marketplace`, as the example.
 
 ```mermaid
 sequenceDiagram
     participant P as Publisher on GitHub
-    participant M as tjentic/marketplace on GitHub
+    participant M as tommystandards/marketplace on GitHub
     participant R as tj runtime
     participant S as Session process
     participant C as Claude or Codex
@@ -1015,16 +1015,16 @@ sequenceDiagram
 
 | Part | Design |
 | --- | --- |
-| The marketplace | `tjentic/marketplace` is named `tjentic` in both the Claude and Codex manifests, so every plugin is `<plugin>@tjentic`, such as `rust@tjentic`. It holds the one list of every plugin: its source, its dependencies, the file-match selection rules that move from plugin-template's `catalog.toml`, and the pinned commit of each. It provides both manifests from that list. A separate build creates it; this page states what TJ does with it. |
+| The marketplace | The one the project's `.claude/settings.json` declares, or the clone's personal layer. Tommy's, `tommystandards/marketplace`, is named `tjentic` in both the Claude and Codex manifests, so its plugins are `<plugin>@tjentic`, such as `rust@tjentic`. It holds the one list of every plugin: its source, its dependencies, the file-match selection rules that move from plugin-template's `catalog.toml`, and the pinned commit of each. It provides both manifests from that list. A separate build creates it; this page states what TJ does with it. |
 | Projects name plugins | A project names plugins and nothing else: committed in the clients' own settings files, as [decision D3](#decisions-before-building) decided, or personally in `.git/tjentic/config.toml`. No layer holds a pin, so every project uses the versions the marketplace pins. |
 | Names are checked | At launch and at each reload, TJ checks that every plugin a project names, and each plugin's dependencies, exists in the marketplace. If one doesn't, the launch or reload fails with an error naming the plugin and the file that named it, and nothing is skipped silently. |
-| Port | `plugin::ports::Feed`, one trait for "the followed branch moved". The runtime builds one for the marketplace's default branch, so it polls one repository whatever the number of sessions or projects. |
-| First adapter | `github::Feed` sends `GET /repos/tjentic/marketplace/commits/{branch}` with the last `ETag` in `If-None-Match`. Three 304 answers left `x-ratelimit-remaining` unchanged (checked 29 Nov 2026). The token comes from `gh auth token`, so it is yours. |
+| Port | `plugin::ports::Feed`, one trait for "the followed branch moved". The runtime builds one for each marketplace its running sessions use, at the branch its declaration names or the default one, so it polls one repository for each marketplace, whatever the number of sessions or projects. |
+| First adapter | `github::Feed` sends `GET /repos/{owner}/{marketplace}/commits/{branch}` with the last `ETag` in `If-None-Match`. Three 304 answers left `x-ratelimit-remaining` unchanged (checked 29 Nov 2026). The token comes from `gh auth token`, so it is yours. |
 | Back-off | A 401 reads the token again. A 403 or 429 waits for `retry-after` or `x-ratelimit-reset`. A network failure keeps the last known state, retries with back-off and records one `Report`, not one per poll. |
 | Later adapter | A hosted webhook relay implements the same `Feed`. Nothing else changes. |
 | One pin pull request | Each publisher merge gets one pull request in the marketplace that moves that plugin's pin. TJ commits the new `sha` through GitHub's API, opens the pull request with your `gh` so the checks run, and never touches a local checkout. It learns of a publisher's merge through one more `Feed`, built for each publisher's default branch that the marketplace lists. An open pin pull request for the same merge, from a person or from Renovate, is reused, not duplicated. |
 | Merging | Once TJ merges, it merges the exact head only when both hold: the marketplace's committed `.tjentic/config.toml` sets `merge = "agents"`, and its ruleset requires at least one check that has passed. Otherwise it leaves the pull request open and `tj status` shows it. A repository with no required checks is never merged automatically. The marketplace's file is added in [step 4](#64-step-4-live-updates-and-pins), not before. |
-| Today: Renovate | **Renovate moves the pins until TJ does** ([decision D7](#decisions-before-building), installed 30 Nov 2026). The organisation preset in [tjentic/renovate-config](https://github.com/tjentic/renovate-config) moves every tjentic publisher's pin in both manifests in one pull request on Renovate's next run, about every four hours, and GitHub's auto-merge merges it once the required checks pass ([marketplace#9](https://github.com/tjentic/marketplace/pull/9)). Before that, pins moved only when someone deleted both manifests and ran `marketplace generate` by hand ([marketplace#6](https://github.com/tjentic/marketplace/pull/6)). What remains is speed: hours, not TJ's 10 seconds. |
+| Today: Renovate | **Renovate moves the pins until TJ does** ([decision D7](#decisions-before-building), installed 30 Nov 2026). The organisation preset in [tjentic/renovate-config](https://github.com/tjentic/renovate-config) moves every tjentic publisher's pin in both manifests in one pull request on Renovate's next run, about every four hours, and GitHub's auto-merge merges it once the required checks pass ([marketplace#9](https://github.com/tommystandards/marketplace/pull/9)). Before that, pins moved only when someone deleted both manifests and ran `marketplace generate` by hand ([marketplace#6](https://github.com/tommystandards/marketplace/pull/6)). What remains is speed: hours, not TJ's 10 seconds. |
 | Fallback | Renovate, once TJ opens pin pull requests: it makes the same pull request when no TJ is running. |
 | Reload | When the marketplace's default branch moves, the runtime reads its pins, downloads each changed plugin's revision and tells every running session, in every project, whose plugins changed. |
 | What a session loads | Each plugin its project selects, at the commit the marketplace pins on its default branch, whatever branch or worktree the session is in ([loading ahead of the pin](#7-open-questions)). The project's selection is read from its own default branch, plus what the checked-out branch adds ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)). |
@@ -1273,7 +1273,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 | Write the pinned tree directly | [agent#197 at `9c01819`](https://github.com/tj-agents/agent/commit/9c018197c0a6eb421bdac7319d69252da6ed11e4) | **Kept** in `revisions` |
 | One message route with explicit outcomes and no fallback | [message.rs@7d650f8](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/message.rs) | **Kept** in `message` |
 | Codex `--remote`: same terminal, draft kept, next turn sees the new skill | [cli#172 at `2e406f2`](https://github.com/tj-agents/cli/commit/2e406f22ca56847df7c1a25e045e63475a91aa25) | **Kept** as an acceptance case |
-| One central marketplace for every plugin, projected into both clients' manifests | [tj-agents/marketplace@7ebc67b](https://github.com/tj-agents/marketplace/tree/7ebc67b3c630e0ba2d474b724910c99c13ba0161) | **Taken**: `tjentic/marketplace`, named `tjentic` in both manifests |
+| One central marketplace for every plugin, projected into both clients' manifests | [tj-agents/marketplace@7ebc67b](https://github.com/tj-agents/marketplace/tree/7ebc67b3c630e0ba2d474b724910c99c13ba0161) | **Taken**: `tommystandards/marketplace`, named `tjentic` in both manifests |
 | Pin updates by Renovate | [renovate-config@b4877a0](https://github.com/tj-agents/renovate-config/blob/b4877a0cdb07fc11bc32bfcf9878396ed8300d38/default.json) | **Kept as the interim**: the preset moved to `tjentic/renovate-config`, and the Renovate app was installed for the marketplace on 30 Nov 2026 ([decision D7](#decisions-before-building)). |
 | SessionStart binding, `TJ_*` variables, procedural hooks, typing `/reload-plugins` into the composer, reload through a shared daemon, polling relays, the bot identity | [Why TJ Agents broke](../plans/migration/PLAN.md#full-control-of-claude-and-codex) | **Dropped** |
 
@@ -1281,7 +1281,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 | Idea | Source | Decision |
 | --- | --- | --- |
-| The one list of plugins, their sources, dependencies and file-match selection rules | [`catalog.toml` at `a150d4f`](https://github.com/tjentic/plugin-template/blob/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards/catalog.toml) | **Moved** into `tjentic/marketplace` |
+| The one list of plugins, their sources, dependencies and file-match selection rules | [`catalog.toml` at `a150d4f`](https://github.com/tjentic/plugin-template/blob/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards/catalog.toml) | **Moved** into `tommystandards/marketplace` |
 | `repo-standards`' writer of a project's host settings | [`src/repo_standards` at `a150d4f`](https://github.com/tjentic/plugin-template/tree/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards) | **Dropped**: it and `tj plugins` both wrote host settings, so a plugin had two identities (`python@tjentic-python` and `python@tjentic-project`). TJ is the one reader of a project's names. |
 
 ---
@@ -1700,7 +1700,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 | JSON-RPC | A way for two programs to send each other requests and replies as JSON messages |
 | Lane | A capability rung that sets a subagent's model and effort: L1 for consequential design, down to L6 for clerical work |
 | Loopback model | A small local web server standing in for the AI model in tests, which logs every request |
-| Marketplace | A list of plugins and where to get them. TJentic has one, `tjentic/marketplace`, named `tjentic` in both clients' manifests, which lists every plugin with its source, dependencies, selection rules and pinned commit |
+| Marketplace | A list of plugins and where to get them, with each one's source, dependencies, selection rules and pinned commit. A project declares the one it uses; Tommy's is `tommystandards/marketplace`, named `tjentic` in both clients' manifests |
 | MCP | Model Context Protocol, through which a client calls tools a separate server provides |
 | Model family | A client's line of models, such as `opus` or `sol`, of which TJ runs the newest release |
 | Pin | The exact publisher commit the marketplace holds for a plugin; every project uses it |

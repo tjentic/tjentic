@@ -6,12 +6,12 @@
 | Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
 | Scope | Every failure hit while developing TJentic with agents, found by 5 Dec 2026, and one from 15 Dec. Failures between the two weren't collected |
 | Updated | 16 Dec 2026 |
-| Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step or a design owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. Words after a status say what the rest waits for. |
+| Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, or a design or requirements page, even one still to be written or accepted, owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. Words after a status say what the rest waits for. |
 
 ### In 30 seconds
 
 - TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([vision principles](../../VISION.md#3-principles)).
-- 50 incidents. 20 have [no planned prevention](#1-gaps-no-planned-prevention), 22 are [planned or partly prevented](#2-planned), 8 are [prevented now](#3-prevented-now).
+- 49 incidents. 19 have [no planned prevention](#1-gaps-no-planned-prevention), 23 are [planned or partly prevented](#2-planned), 7 are [prevented now](#3-prevented-now).
 - The costliest: the publishers' hooks went before their replacement existed (G2), so from 30 Nov to 8 Dec sessions loaded no standards unless the agent opened a skill (P1).
 - Most of what is planned waits for core steps 3 to 9, or for Tommy to accept a design.
 - A new failure gets a row here and an acceptance case in the step that prevents it.
@@ -24,7 +24,7 @@
 | --- | --- | --- | --- | --- | --- |
 | G1 | 29 Nov | Tommy said TJ must control the clients without reaching into hooks. An agent wrote that publishers' SessionStart hooks "go" ([cb7d04c], [PR #26]), dropping the old plan's order of removing them last, and [55705af] tagged the bullet "(Tommy, 29 November 2026)". | Agent error; harness gap | Nothing records Tommy's decisions outside text agents write. [#406] records asks and answers; [#497] has him confirm a change's level himself. | No plan yet |
 | G2 | 30 Nov | Another agent deleted the hooks across the publishers ([python-standards#12], [rust-standards 57c10c8]) before TJ's replacement existed. | Agent error; harness gap | Nothing refuses removing a capability before its replacement ships. This replacement shipped on 8 Dec with [#356]. | No plan yet |
-| G3 | 29 Nov | Agents proposed TJ Agents' config file, drafted a vendor report, didn't delegate and treated plugin selection as global, all against the vision. | Harness gap | Case: every session starts with the vision ([core rebuild](PLAN.md#core-rebuild)). How TJ delivers it is an [open question](../../VISION.md#8-open-questions). | No plan yet |
+| G3 | 29 Nov | A session worked without reading the vision, and treated plugin selection as global against it. The same day's other failures are N1, P4 and P18. | Harness gap | Case: every session starts with the vision ([core rebuild](PLAN.md#core-rebuild)). How TJ delivers it is an [open question](../../VISION.md#8-open-questions). | No plan yet |
 | G4 | 1 Dec | A session rated a check L4, then sent it with `SendMessage` to a running L1 subagent, so the lane's model was never used. | Agent error | Case in the [delegation list](PLAN.md#core-rebuild); no step owns it | No plan yet |
 | G5 | 1 Dec | A subagent started its own reviewer with `claude -p` from its shell: a delegation with no lane. | Agent error | Case: a client started from an agent's shell is refused ([core rebuild](PLAN.md#core-rebuild)); no step owns it | No plan yet |
 | G6 | 1, 4 and 5 Dec | Sessions edited a repository whose plugins they hadn't loaded. A subagent's `dev:review` reviewed the parent's checkout. The handoff for dev-standards#38 ran in tjentic. On 5 Dec the handoff for documentation-standards#31 ran in tjentic's `core-step-2a`. | Harness gap | [#341]. [#265] refuses writes outside the item's worktree, not the wrong selection. | No plan yet |
@@ -40,8 +40,7 @@
 | G16 | 4 and 5 Dec | Design pages grew with every review round: review-gate from 5,056 to 13,373 words, rust-only from 4,192 to 8,165. | Harness gap | [#390]: a length check | No plan yet |
 | G17 | 5 Dec | A process killed mid-write left plugin-cache markers that blocked every `tj review` until removed by hand. | Harness gap | [#419] | No plan yet |
 | G18 | 5 Dec | A session changed three documentation skills and loaded `template:update-skill`, then skipped its last step: the package checker and loading each changed skill in Claude Code and Codex. Tommy caught it; the check then passed. Checking a plugin, the agent then loaded it profile-wide instead of through a repository's selection. | Agent error; harness gap | [#442]: sessions get only the repository's selection, and a command checks a plugin change per repository | No plan yet |
-| G19 | By 2 Dec | learning-standards wrote and revised a design in a repository that selected no design rule. | Harness gap | None. Each repository selects its own plugins, and since 12 Dec TJ requires none ([PR #500]). | No plan yet |
-| G20 | By 15 Dec | 28 pull requests were open in this repository, and nothing picked up one whose session had ended or told Tommy. | Harness gap | [#542] | No plan yet |
+| G19 | By 15 Dec | 28 pull requests were open in this repository, and nothing picked up one whose session had ended or told Tommy. | Harness gap | [#542] | No plan yet |
 
 ---
 
@@ -55,12 +54,12 @@
 | P4 | 29 Nov | The main conversation read files across repositories itself and filled its context. | Agent error | [#105]: when TJ delegates (D6), a design that gates [core step 5](../../designs/core.md#65-step-5-delegation-on-codex-and-tj-open) | Planned, not designed |
 | P5 | 1 Dec | `tj handoff` rated core step 2c L4 (Sonnet). Step 2a's Sonnet commits followed the design's "no new crate" over the Rust standards ([PR #39]). | Harness gap; prompt wording | `tj handoff` and `tj workflow run` require `--lane` and `--reason` ([PR #157]); [#346] adds the floor for structural core work in step 5 | Partly prevented: native subagents unenforced |
 | P6 | 3 Dec | `agent:lanes` became client-neutral ([agent-standards#25]), so nothing told agents where the lane table is. | Skill defect | TJ's `delegate` takes the model and effort from the lane: core [steps 5](../../designs/core.md#65-step-5-delegation-on-codex-and-tj-open) and [7](../../designs/core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) | Planned |
-| P7 | 30 Nov | The rule never to stop processes with `pkill -f`, which kills the agent's own shell, was filed as a skill ([agent-standards#11]), although `AGENTS.md`'s principle that TJ prevents such mistakes was loaded. Nothing guards it now. | Agent error; harness gap | TJ's process tool and refused pattern kills: core [steps 3](../../designs/core.md#63-step-3-codex-driver-and-relay), 6 and 7. plugin-template's kind gate fails a skill outside conventions and tasks. | Partly prevented |
+| P7 | 30 Nov and 16 Dec | The rule never to stop processes with `pkill -f`, which kills the agent's own shell, was filed as a skill ([agent-standards#11]), although `AGENTS.md`'s principle that TJ prevents such mistakes was loaded. Nothing guards it now: on 16 Dec an agent's script ran one again, with no sign it stopped anything. | Agent error; harness gap | TJ's process tool and refused pattern kills: core [steps 3](../../designs/core.md#63-step-3-codex-driver-and-relay), 6 and 7. plugin-template's kind gate fails a skill outside conventions and tasks. | Planned |
 | P8 | 30 Nov to 2 Dec | Pull requests were called ready after half of `dev:review`. [PR #184] merged after its review ran in the wrong worktree ([PR #185] fixed the regression). Fixes reviewed only on their own range let a bug into [PR #196]. | Agent error; harness gap | The required `review` check of the exact head ([#187], [PR #189]). Core step 3's "Reviewed before ready". TJ's App so agents can't set `review`, not designed yet ([review gate delivery, step 5](../../designs/review-gate/design.md#7-delivery)). | Partly prevented |
 | P9 | 3 and 4 Dec | [PR #238] and [PR #280] merged before Tommy accepted their design changes. The review gate's design changed after he accepted it ([#222]). | Agent error; harness gap | [PR #512] (draft requirements): under `merge = "agents"`, a pull request that waits on Tommy's decision is held until he approves it | Planned, requirements in draft |
 | P10 | 3 and 4 Dec | Findings marked "fix in this PR" were filed as issues instead: [PR #189], [PR #256], [PR #281] ([#297]), [PR #284] ([#288]). | Agent error; harness gap | [PR #512]: ready only once the head's review left nothing to fix, and only TJ merges | Planned, requirements in draft |
 | P11 | 3 Dec | An agent ran both `tj review` and `dev:review` on one head; another ran only `dev:review`, leaving no status. | Agent error | `.tjentic/config.toml` names the procedure, and merging needs only the `tj review` status ([PR #512]) | Partly prevented: `review` is required |
-| P12 | 3 to 5 Dec | `tj review` rounds didn't settle: 12 on [PR #332], 11 on [PR #367], mostly on code later stages rebuild, 5 on [PR #266] about later steps. | Harness gap | [PR #374]: review only what changed, cap and hand over ([#308], [#368]). [#292] and [#398] have no plan. | Planned, waiting for Tommy |
+| P12 | 3 to 5 Dec | `tj review` rounds didn't settle: 12 on [PR #332], 11 on [PR #367], mostly on code later stages rebuild, 5 on [PR #266] about later steps. | Harness gap | [PR #374]: review only what changed, cap and hand over ([#308], [#368]). [#292] and [#398] are open and not part of it. | Planned, waiting for Tommy |
 | P13 | 1 Dec | Two core steps were designed, built and merged with no work item. | Agent error; harness gap | `require-item.yml` checks for a linked issue; core step 3's merge tool refuses; [#62] files items when a design is accepted | Partly prevented |
 | P14 | 2 and 3 Dec | The session owning [#150] handed its own item to a new tab and carried on with other work. The session owning [#187] filed five items in 24 hours and handed off none ([#260]). | Agent error; harness gap | `tj handoff` refuses an owned item ([PR #168], [#173]); [#265] and its requirements, [PR #266] | Partly prevented |
 | P15 | 1 Dec | Step 2c added code no caller needs. TJentic didn't select `personal`, whose proportionate-implementation rule it broke ([#145]; removed by [#147]). | Harness gap | `personal` is selected here. Nothing checks that a repository selects what its work needs. | Partly prevented |
@@ -68,9 +67,10 @@
 | P17 | 1 to 4 Dec | Finished work wasn't closed out: step 2c's session and worktrees stayed ([#150]); an item whose PR was in another repository couldn't close ([#180]); a session merged without registering its watch and ended its turn as if done ([#347]). | Harness gap | [PR #151], the design of `tj finish`; [#347] names core steps 3, 6 and 9 | Planned, waiting for Tommy |
 | P18 | 1 Dec | An agent drafted a Claude Code feedback report for a TJ gap. | Agent error | `SendFeedback` disallowed in Claude sessions ([#43]), hand check pending; TJ's `report` tool in core steps 3, 6 and 7. Codex's feedback command is open. | Partly prevented |
 | P19 | Before 29 Nov | A merge failed on a short SHA, then deleting the base branch closed an open pull request. | Agent error | Core step 3's merge tool: full head, base first, stops on failure, deletes a branch only once merged (D1) | Planned |
-| P20 | Before 29 Nov | A bare "#14" in agent output reached the user as plain text. | Harness gap | TJ's own output uses full URLs ([step 2e](../../designs/core.md#step-2e-messages)); agent text gets links in core steps 3, 7 and 9 | Partly prevented |
+| P20 | Before 29 Nov | A bare "#14" in agent output reached the user as plain text. | Harness gap | TJ's own output uses full URLs ([step 2e](../../designs/core.md#step-2e-messages)); agent text gets links in core steps 3 and 7 | Partly prevented |
 | P21 | 1 Dec | Step 2c's reviews, run in a worktree made by path, applied no conventions: Claude records installs per worktree. | Harness gap | [dev-standards#19] fixed the resolver; core step 3 delivers conventions itself ([step 2c gaps](PLAN.md#step-2c-conventions)) | Partly prevented |
 | P22 | 1 Dec | `tj handoff` printed "Claude lane assessment failed." with no reason, then worked on retry ([#77]). | Harness gap | Since [PR #157] the lane is stated and no model call assesses it; [#77] is still open | Partly prevented |
+| P23 | 29 Nov | An agent wrote `request_id(&text)`, a free function, against the Rust standard. | Agent error | The required `tj review` applies every selected convention; `check-rust-standards` runs in CI. Both catch it after the work is done. [Roadmap item 2](PLAN.md#managed-workflow-roadmap) runs the checks before review. | Partly prevented |
 
 ---
 
@@ -83,11 +83,10 @@
 | N3 | Before 3 Dec | Standards rules copied from TJ Agents told agents to preserve old code and re-review only a delta. | Skill defect | [personal-standards#18], [dev-standards#28]; [#255] audits the other 273 rules that cite only TJ Agents |
 | N4 | 4 Dec | `AGENTS.md` told every agent to run the full local checks; with about 10 tabs, load reached 8 to 13 on 12 cores. | Prompt wording | Removed in [PR #325] |
 | N5 | 4 Dec | Sessions in tjentic edited skills without `template`'s rules and put a source line in `design:levels` ([design-standards#17]). | Harness gap | tjentic selects `template` ([PR #343]); G6 covers the wrong-repository cause |
-| N6 | 29 Nov | An agent wrote `request_id(&text)`, a free function, against the Rust standard. | Agent error | The required `tj review` applies every selected convention; `check-rust-standards` runs in CI. A checker failing it before draft has no step ([roadmap item 2](PLAN.md#managed-workflow-roadmap)). |
-| N7 | 1 Dec | Resume was refused in a worktree whose branch predated the plugin selection ([#42]). | Harness gap | The launcher follows the default branch's selection |
-| N8 | 5 Dec | `tj review` failed repeatedly under load: "Claude plugin list timed out" ([#405]). | Harness gap | `tj review` reads its own plugin copies, so it no longer calls that list ([#355]) |
+| N6 | 1 Dec | Resume was refused in a worktree whose branch predated the plugin selection ([#42]). | Harness gap | The launcher follows the default branch's selection |
+| N7 | 5 Dec | `tj review` failed repeatedly under load: "Claude plugin list timed out" ([#405]). | Harness gap | `tj review` reads its own plugin copies, so it no longer calls that list ([#355]) |
 
-Sources, read 5 Dec 2026, with each linked issue's state checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](../../VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues to [#436], and Claude transcripts since 30 Nov for P1.
+Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since, checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](../../VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues to [#436], and Claude transcripts since 30 Nov for P1.
 
 [cb7d04c]: https://github.com/tjentic/tjentic/commit/cb7d04c
 [55705af]: https://github.com/tjentic/tjentic/commit/55705af
@@ -120,7 +119,6 @@ Sources, read 5 Dec 2026, with each linked issue's state checked on 16 Dec 2026:
 [PR #343]: https://github.com/tjentic/tjentic/pull/343
 [PR #367]: https://github.com/tjentic/tjentic/pull/367
 [PR #374]: https://github.com/tjentic/tjentic/pull/374
-[PR #500]: https://github.com/tjentic/tjentic/pull/500
 [PR #504]: https://github.com/tjentic/tjentic/pull/504
 [PR #512]: https://github.com/tjentic/tjentic/pull/512
 [#42]: https://github.com/tjentic/tjentic/issues/42

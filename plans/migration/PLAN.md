@@ -331,6 +331,8 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
 
 ### Core rebuild
 
+**Before building a capability, check what others already do.** The [prior-art survey](PRIOR-ART.md) of 5 December 2026 covers the core, the drivers, the standards and the workflow. Still to do: check each planned capability against what Claude Code and Codex offer today, and record keep, drop or use the vendor's for each. [#545](https://github.com/tjentic/tjentic/issues/545) does this for T3 Code.
+
 **Decided later on 29 November 2026,** replacing the piece-by-piece replacement order. Each fix so far reached into a client from outside the design; the core is rebuilt before TJentic grows.
 
 - **One Rust program, `tj`.** It replaces the Python launcher, the separate `tj-listener` command and the hook-based plugin and standards code. Python stays only in standards publishers' scripts, and a checker is written in the language it checks.
@@ -422,8 +424,6 @@ In the PR or handoff, identify the legacy source, candidate revision, standards 
 Project migration instructions and handoffs travel with the repository that owns them. When another TJentic repository takes on a migration, its contributor instructions can point to [this checkpoint](https://github.com/tjentic/tjentic/blob/main/plans/migration/PLAN.md#current-checkpoint) and identify the capability. Keep a single copy of shared decisions here. Use a clean clone with fresh host profiles when verifying what a new contributor receives.
 
 ### Managed workflow roadmap
-
-What other tools already do, surveyed before building more: [prior art](PRIOR-ART.md).
 
 1. **Own a wait across restart.** Bind one item, exact native owner, PR, candidate revision and pending condition. Persist a receipt for the resulting decision. Check the forge on startup and reconnect. Deduplicate observations and verify ownership again before delivery. The legacy foreground flow lost the wait when the turn ended. [PR #5](https://github.com/tjentic/tjentic/pull/5) exercises the recovery case above. Klaus’s PR watcher and T3 Code’s restart test informed this design. [Klaus watcher](https://github.com/patflynn/klaus/blob/388535b350d65bf208ff3ef3db407b55fb40caef/internal/cmd/watch.go#L153-L171) · [T3 Code restart test](https://github.com/pingdotgg/t3code/blob/ae8c3c8d6a0397387f11a93908fc4f31f27ede14/apps/server/src/workflows/Workflows.test.ts#L1205-L1246)
 2. **Bind checks and reviews to the candidate.** A change to uncommitted content can leave HEAD and porcelain status unchanged. Capture what was checked, route a failure to the implementer, and invalidate a verdict when that content changes. For a future required review, the standards publisher supplies the review method, TJ schedules an independent reviewer and the repository ruleset enforces its verdict for the exact head. Exercise a push of head B after review of A and a late duplicate verdict for A. Exercise a selected standard an agent skipped: on 29 November an agent wrote `request_id(&text)`, a free function centred on one value, although the pinned Rust standard requires a receiver. The publisher's checker must fail that change before its PR leaves draft, without the agent choosing to run it. [Legacy merge policy](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/policy/merging/SKILL.md) · [Native review procedure](https://github.com/tjentic/dev-standards/pull/2)

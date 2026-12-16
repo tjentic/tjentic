@@ -8,7 +8,7 @@ A survey, on 5 December 2026, of products and projects that do any part of what 
 | Question | Does anything already do what TJentic does, and is the concept worth building? |
 | Method | Web research of vendor docs, repositories and press, plus TJentic's own designs |
 | Status | Snapshot, part of the [migration plan](PLAN.md) and deleted with it. Replace it with a newer survey rather than editing its facts |
-| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so this page no longer counts refusing code before a design is accepted as TJ's work |
+| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so refusing code before a design is accepted is no longer TJ's work, and piece 3 below, with the tools matched on it, is the standards' |
 
 ## In 30 seconds
 
@@ -45,13 +45,15 @@ The four pieces: **1** versioned standards chosen per repository; **2** determin
 | Graphite, CodeRabbit | 2: review, stacked pull requests, merge queue **O** | Review only | GA |
 | Factory, Amp, Devin, OpenHands | Their own agents, reading AGENTS.md **O** | Replace the clients rather than wrap them | GA |
 
-A later check, on the same day, found more native Claude Code features that overlap TJentic's plans: mods that draw panes, bands and status lines; `claude plugin details`; `claude agents`, a view of background sessions; cross-session messaging; and dynamic workflows. Codex's app-server can change model and effort per turn.
+A later check, on the same day and with no sources kept, found more native Claude Code features that overlap TJentic's plans: mods that draw panes, bands and status lines; `claude plugin details`; `claude agents`, a view of background sessions; cross-session messaging; and dynamic workflows. Codex's app-server can change model and effort per turn.
 
 ## 2. The closest match
 
 No single product. The nearest is a stack of four **I**: APM for standards, Omnigent for wrapping both clients, Superpowers or Spec Kit for the design-first workflow, and Claude Ship for review and merge. None refuses a delegation without a lane across both clients.
 
 ## 3. Verdict
+
+Two points here argue against decisions Tommy made, and change neither. The [vision](../../VISION.md#3-principles) rules out control through hooks, and [core decision D5](../../designs/core.md#decisions-before-building) puts TJ's own Claude view inside the core.
 
 **For it:** an instruction only asks an agent to behave; code holds every time. Almost every competitor delivers instructions, and the vendors' own enforcement stops at their own client. Pinned, per-repository, cross-client standards with refusals in code are a real gap **I**.
 
@@ -67,10 +69,8 @@ No single product. The nearest is a stack of four **I**: APM for standards, Omni
 ## 4. The narrow core
 
 1. **A standards resolver,** not marketplace infrastructure. Try APM first; contribute what it lacks, or build a thin resolver that writes each client's own files and checks the pins.
-2. **One policy engine with two thin adapters:** lane to model and effort, refusal without a lane. Codex through its app-server; Claude through headless mode or the SDK's permission callback. Weigh Claude's official hooks and parent settings before rebuilding its interface **I**.
+2. **One policy engine with two thin adapters:** lane to model and effort, refusal without a lane. Codex through its app-server; Claude through headless mode or the SDK's permission callback. Reopening the no-hooks principle, to weigh Claude's official hooks and parent settings before rebuilding its interface, would be Tommy's decision **I**.
 3. **Gates at the pull request, as GitHub required checks:** standards checked, merge grant present. They work with any client and without TJ running; GitHub's auto-merge does the merging.
-4. **Defer or drop:** TJ's own Claude view (step 9), relaying Codex's terminal, opening tabs, and a review bot of its own.
+4. **Defer or drop:** TJ's own Claude view (step 9, against D5), relaying Codex's terminal, opening tabs, and a review bot of its own.
 
-## Next step
-
-Check each planned TJ capability against what Claude Code and Codex offer today, item by item, and record keep, drop or use the vendor's for each, in a newer survey. [#545](https://github.com/tjentic/tjentic/issues/545) asks this of T3 Code.
+The follow-up, checking each planned capability against what the clients offer, is in the [plan](PLAN.md#core-rebuild).

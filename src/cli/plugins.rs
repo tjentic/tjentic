@@ -15,7 +15,7 @@ use clap::Args;
 use easy_ext::ext;
 use tj::{
     domain::plugin::{
-        Selection,
+        Loader, Selection,
         replica::Place,
         service::{self, Ports, Prepared},
     },
@@ -84,12 +84,13 @@ impl Upstream {
     }
 }
 
-/// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under
+/// `selection` and everything each plugin needs, for `loader`, each held at its pin in TJ's own copies under
 /// `state` for as long as this process runs, so none is deleted while it reads them. A copy
 /// that doesn't hold exactly its pin's files is replaced once, then refused. Stops once `stop`
 /// is set.
 pub(super) fn prepare(
     selection: Selection,
+    loader: Loader,
     state: &Path,
     upstream: &Upstream,
     stop: &AtomicBool,
@@ -108,7 +109,14 @@ pub(super) fn prepare(
         revisions: &copies,
         reports: &worker,
     };
-    let prepared = service::prepare(selection, &Place::Own, ports, chrono::Utc::now, BUILD);
+    let prepared = service::prepare(
+        selection,
+        &Place::Own,
+        loader,
+        ports,
+        chrono::Utc::now,
+        BUILD,
+    );
     tokio()?.block_on(async {
         tokio::select! {
             prepared = prepared => {

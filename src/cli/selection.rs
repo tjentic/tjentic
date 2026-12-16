@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use tj::{
-    domain::plugin::{Selection, Unheld, Unvouched},
+    domain::plugin::{Loader, Selection, Unheld, Unvouched},
     escape::StrExt,
     project::selection::Checkout,
     worktree::Worktree,
@@ -42,6 +42,8 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
         // Held as a session holds them, since a plugin's own manifest can name more it needs.
         let prepared = plugins::prepare(
             selection.clone(),
+            // The stricter client, so the notes tell of a plugin Claude alone can't load pinned.
+            Loader::Claude,
             invocation.folders.state()?,
             &upstream,
             &stop,

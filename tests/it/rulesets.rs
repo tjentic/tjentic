@@ -345,8 +345,8 @@ fn definition(branch: &str) -> Option<(PathBuf, Map<String, Value>)> {
 }
 
 #[test]
-#[ignore = "reads every public tjentic repository's rulesets from GitHub; CI's Rulesets job runs it"]
-fn every_public_tjentic_repository_keeps_its_rules() {
+#[ignore = "reads the rulesets of every public tjentic repository, the declared marketplace and its publishers from GitHub; CI's Rulesets job runs it"]
+fn every_public_tjentic_repository_and_publisher_loaded_here_keeps_its_rules() {
     let repositories = listing(&format!(
         "orgs/{ORGANIZATION}/repos?type=public&per_page=100"
     ));

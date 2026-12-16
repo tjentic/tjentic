@@ -5,7 +5,8 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Identity, Marketplace, Name, Plugin, Resolution, ResolveError, Revision, Selection, Unheld,
+    Identity, Loader, Marketplace, Name, Plugin, Resolution, ResolveError, Revision, Selection,
+    Unheld,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -126,7 +127,7 @@ pub struct Ports<'a, P, R, S> {
     pub reports: &'a S,
 }
 
-/// The plugins a session loads at `place`: `selection` and everything each needs, held at the
+/// The plugins `loader` reads at `place`: `selection` and everything each needs, held at the
 /// pins of the marketplace's default branch. A selection of nothing needs no pin, so the
 /// marketplace isn't read. A marketplace read as before, because GitHub couldn't be asked, and
 /// a refusal are each recorded as a report, at `now`, by this `tj_version`; a read stopped by
@@ -134,6 +135,7 @@ pub struct Ports<'a, P, R, S> {
 pub async fn prepare(
     selection: Selection,
     place: &Place,
+    loader: Loader,
     ports: Ports<'_, impl Pins, impl Revisions, impl Reports>,
     now: impl Fn() -> DateTime<Utc>,
     tj_version: &str,
@@ -197,6 +199,7 @@ pub async fn prepare(
                     &replicas,
                     ports.revisions,
                     origin.name(),
+                    loader,
                 )
                 .map(|changed| (!changed).then_some(replicas)),
                 Err(error) => Err(error),
@@ -238,17 +241,18 @@ pub async fn prepare(
 }
 
 /// Take what the own manifest of each of `replicas` says into `marketplace`, which the settings
-/// name `name`. Returns whether anything changed.
+/// name `name`, for `loader`. Returns whether anything changed.
 fn amended(
     marketplace: &mut Marketplace,
     replicas: &[Replica],
     revisions: &impl Revisions,
     name: &str,
+    loader: Loader,
 ) -> Result<bool, HoldError> {
     let mut changed = false;
     for replica in replicas {
         let declared = revisions.declared(replica)?;
-        changed |= marketplace.amend(replica.revision().plugin(), &declared, name);
+        changed |= marketplace.amend(replica.revision().plugin(), &declared, name, loader);
     }
     Ok(changed)
 }
@@ -602,6 +606,7 @@ mod tests {
         let outcome = run(prepare(
             selecting_example(),
             &Place::Own,
+            Loader::Claude,
             ports,
             Utc::now,
             "0.1.0",
@@ -645,6 +650,7 @@ mod tests {
     fn declaring(
         needs: &[(&'static str, &'static [&'static str])],
         nameless: &[&'static str],
+        loader: Loader,
     ) -> (Vec<String>, Vec<String>) {
         let revisions = Runtime {
             asked: RefCell::new(Vec::new()),
@@ -660,6 +666,7 @@ mod tests {
         let prepared = run(prepare(
             selecting_example(),
             &Place::Own,
+            loader,
             ports,
             Utc::now,
             "0.1.0",
@@ -677,8 +684,11 @@ mod tests {
 
     #[test]
     fn what_a_plugins_own_manifest_needs_is_held_with_it() {
-        let (held, unheld) =
-            declaring(&[("example", &["other"]), ("other", &["sample@acme"])], &[]);
+        let (held, unheld) = declaring(
+            &[("example", &["other"]), ("other", &["sample@acme"])],
+            &[],
+            Loader::Claude,
+        );
 
         assert_eq!(held, ["example", "other", "sample"]);
         assert_eq!(unheld, Vec::<String>::new());
@@ -694,7 +704,13 @@ mod tests {
             ),
             (&[], &["example"], "doesn't name it example"),
         ] {
-            let (held, unheld) = declaring(needs, nameless);
+            // Only Claude can't load such a copy: Codex and a review use it at its pin.
+            for loader in [Loader::Codex, Loader::Review] {
+                let (held, unheld) = declaring(needs, nameless, loader);
+                assert_eq!(held, ["example"], "{loader:?}");
+                assert_eq!(unheld, Vec::<String>::new(), "{loader:?}");
+            }
+            let (held, unheld) = declaring(needs, nameless, Loader::Claude);
 
             assert_eq!(held, Vec::<String>::new());
             assert_eq!(unheld.len(), 1);
@@ -727,6 +743,7 @@ mod tests {
         let outcome = run(prepare(
             selecting_example(),
             &Place::Own,
+            Loader::Claude,
             ports,
             Utc::now,
             "0.1.0",

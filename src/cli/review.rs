@@ -24,7 +24,7 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        plugin::{self, Identity, Name, Selection, Unheld},
+        plugin::{self, Identity, Loader, Name, Selection, Unheld},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -376,7 +376,7 @@ impl Plugins {
             .collect();
         let private = selection.personal().next().is_some();
         selection::print_notes(&selection)?;
-        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+        let prepared = plugins::prepare(selection, Loader::Review, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
             let _ = writeln!(

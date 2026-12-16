@@ -2,6 +2,7 @@
 //! set the head's `review` status.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,7 +24,7 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        plugin::{self, Identity, Selection, Unheld},
+        plugin::{self, Identity, Name, Selection, Unheld},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -354,6 +355,8 @@ struct Plugins {
     /// Whether only the personal layer selects a plugin TJ doesn't pin, which the review never
     /// names.
     private: bool,
+    /// The applied plugins only the personal layer selects, which the comment never names.
+    own: BTreeSet<Name>,
 }
 
 impl Plugins {
@@ -404,10 +407,22 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
+        for replica in &prepared.replicas {
+            let revision = replica.revision();
+            if prepared.private.contains(revision.plugin()) {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "tj review applies {} at {}, which only this clone's personal layer selects, so the comment doesn't name it",
+                    revision.plugin(),
+                    revision.pin().commit().as_str()
+                );
+            }
+        }
         Ok(Self {
             trees,
             others,
             private,
+            own: prepared.private,
         })
     }
 
@@ -418,6 +433,7 @@ impl Plugins {
             trees,
             others,
             private,
+            own,
         } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
@@ -443,7 +459,8 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
-        .with_private(private))
+        .with_private(private)
+        .with_own(own))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.

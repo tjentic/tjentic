@@ -10,6 +10,7 @@ diesel::table! {
         codex_home -> Nullable<Text>,
         folder -> Text,
         written_at -> Text,
+        linked -> Bool,
     }
 }
 

@@ -71,6 +71,11 @@ pub enum StartError {
     /// Codex's settings can't be read.
     #[error(transparent)]
     Settings(#[from] ReadError),
+    /// Codex loads no plugin of a marketplace by this name.
+    #[error(
+        "Codex takes only ASCII letters, digits, `_` and `-` in a marketplace's name, so it can't load the plugins of {0:?}. Claude can. For Codex, rename the marketplace in its manifest and wherever settings name it"
+    )]
+    Marketplace(String),
     /// Codex's app-server failed.
     #[error(transparent)]
     Server(#[from] server::Error),
@@ -312,6 +317,18 @@ impl Port for Driver {
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
+        let refused = start
+            .plugins
+            .iter()
+            .filter_map(|copy| copy.marketplace())
+            .find(|name| {
+                !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            });
+        if let Some(name) = refused {
+            return Err(StartError::Marketplace(name.to_owned()));
+        }
         let screen = self.screen(start);
         // A command line the system can't start is refused before any launch is recorded, so it
         // is recorded here, for `tj report`.

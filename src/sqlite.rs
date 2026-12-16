@@ -887,6 +887,59 @@ mod tests {
     }
 
     #[test]
+    fn a_store_a_failing_migration_meets_keeps_its_records_and_no_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = StoreFile::new(tmp.path());
+        file.build(Utc::now()).unwrap();
+        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        store
+            .batch_execute(
+                "INSERT INTO reports(recorded_at,tj_version,command,output)
+                 VALUES('2026-12-06T00:00:00Z','0.1.0','tj','kept');",
+            )
+            .unwrap();
+        let before = recorded(&mut store);
+        // Behind, as a store is for a build that adds a migration.
+        store
+            .batch_execute(
+                "DELETE FROM __diesel_schema_migrations WHERE version =
+                 (SELECT max(version) FROM __diesel_schema_migrations);
+                 ALTER TABLE copies DROP COLUMN linked;",
+            )
+            .unwrap();
+        drop(store);
+
+        let built = file.build_from(BaselineThenFailing, Utc::now());
+
+        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
+        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        assert_eq!(recorded(&mut store), before[..before.len() - 1]);
+        assert_eq!(count(&mut store, "SELECT count(*) FROM reports"), 1);
+        assert_eq!(
+            count(
+                &mut store,
+                "SELECT count(*) FROM pragma_table_info('copies') WHERE name = 'linked'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &mut store,
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'half'"
+            ),
+            0
+        );
+        let copies = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains(".bak")
+            })
+            .count();
+        assert_eq!(copies, 0);
+    }
+
+    #[test]
     fn a_fresh_store_whose_migration_fails_is_left_without_tables() {
         let tmp = tempfile::tempdir().unwrap();
         let file = StoreFile::new(tmp.path());

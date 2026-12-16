@@ -709,24 +709,6 @@ fn unpack(
     Ok(contents)
 }
 
-#[ext(EntryPathExt)]
-impl Path {
-    /// This path of a tarball's entry, as the repository names it: without GitHub's top folder,
-    /// `<owner>-<name>-<commit>`, its parts joined by `/`. `None` for that folder itself and for
-    /// a path with a part that isn't a plain name.
-    fn repository(&self) -> Option<String> {
-        let parts = self
-            .components()
-            .skip(1)
-            .map(|component| match component {
-                Component::Normal(part) => part.to_str().filter(|part| part.is_plain_name()),
-                _ => None,
-            })
-            .collect::<Option<Vec<&str>>>()?;
-        (!parts.is_empty()).then(|| parts.join("/"))
-    }
-}
-
 impl Shelf for Copies<'_> {
     fn newest(
         &mut self,
@@ -847,6 +829,21 @@ impl Shelf for Copies<'_> {
 /// Folders as the copies module reads and writes them.
 #[ext(PathExt)]
 impl Path {
+    /// This path of a tarball's entry, as the repository names it: without GitHub's top folder,
+    /// `<owner>-<name>-<commit>`, its parts joined by `/`. `None` for that folder itself and for
+    /// a path with a part that isn't a plain name.
+    fn repository(&self) -> Option<String> {
+        let parts = self
+            .components()
+            .skip(1)
+            .map(|component| match component {
+                Component::Normal(part) => part.to_str().filter(|part| part.is_plain_name()),
+                _ => None,
+            })
+            .collect::<Option<Vec<&str>>>()?;
+        (!parts.is_empty()).then(|| parts.join("/"))
+    }
+
     /// This path with every link resolved, or `None` when it can't be.
     fn resolved(&self) -> Option<PathBuf> {
         fs::canonicalize(self).ok()

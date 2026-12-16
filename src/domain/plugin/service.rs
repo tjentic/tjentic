@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Identity, Marketplace, Name, Plugin, ResolveError, Revision, Selection, Unheld,
+    Identity, Marketplace, Name, Plugin, Resolution, ResolveError, Revision, Selection, Unheld,
     ports::{FetchError, HoldError, Pins, PinsError, Revisions, Shelf},
     replica::{Place, Replica},
 };
@@ -79,6 +81,10 @@ fn settle(
 pub struct Prepared {
     /// One copy of each plugin the session loads, in name order.
     pub replicas: Vec<Replica>,
+    /// Each of those plugins with what it needs, its own manifest's word included.
+    pub plugins: Vec<Plugin>,
+    /// Those of them here only for the clone's personal layer, so nothing public may name them.
+    pub private: BTreeSet<Name>,
     /// The selected plugins the marketplace gives TJ no way to pin, left to the client.
     pub unheld: Vec<Unheld>,
     /// The marketplace as read before, when GitHub couldn't be asked.
@@ -145,7 +151,7 @@ pub async fn prepare(
         let _ = ports.reports.record(&failure).await;
     };
     let pinned = selection.origin().filter(|_| !selection.is_empty());
-    let (replicas, unheld, stale) = if let Some(origin) = pinned {
+    let prepared = if let Some(origin) = pinned {
         let mut reading = match ports.pins.read(origin).await {
             Ok(reading) => reading,
             // A stop is no failure, so it has nothing to record.
@@ -173,14 +179,18 @@ pub async fn prepare(
         // client can't load the copy, so what to hold is decided again until nothing changes.
         // Each turn adds a plugin's needs or leaves a plugin out, so there is a last one.
         loop {
-            let (plugins, unheld): (Vec<Plugin>, _) = match reading.marketplace.resolve(&selection)
-            {
-                Ok(found) => (found.plugins.into_iter().cloned().collect(), found.unheld),
+            let Resolution {
+                plugins,
+                private,
+                unheld,
+            } = match reading.marketplace.resolve(&selection) {
+                Ok(found) => found,
                 Err(error) => {
                     report(error.display_full().to_string()).await;
                     return Err(PrepareError::Resolve(error));
                 }
             };
+            let plugins: Vec<Plugin> = plugins.into_iter().cloned().collect();
             let held = match ports.revisions.hold(place, &plugins).await {
                 Ok(replicas) => amended(
                     &mut reading.marketplace,
@@ -192,7 +202,15 @@ pub async fn prepare(
                 Err(error) => Err(error),
             };
             match held {
-                Ok(Some(replicas)) => break (replicas, unheld, stale),
+                Ok(Some(replicas)) => {
+                    break Prepared {
+                        replicas,
+                        plugins,
+                        private,
+                        unheld,
+                        stale,
+                    };
+                }
                 Ok(None) => {}
                 Err(error) => {
                     report(error.display_full().to_string()).await;
@@ -203,18 +221,20 @@ pub async fn prepare(
     } else {
         // Held though empty, so the copies no session needs are cleared as usual.
         match ports.revisions.hold(place, &[]).await {
-            Ok(replicas) => (replicas, Vec::new(), None),
+            Ok(replicas) => Prepared {
+                replicas,
+                plugins: Vec::new(),
+                private: BTreeSet::new(),
+                unheld: Vec::new(),
+                stale: None,
+            },
             Err(error) => {
                 report(error.display_full().to_string()).await;
                 return Err(PrepareError::Hold(error));
             }
         }
     };
-    Ok(Prepared {
-        replicas,
-        unheld,
-        stale,
-    })
+    Ok(prepared)
 }
 
 /// Take what the own manifest of each of `replicas` says into `marketplace`, which the settings
@@ -512,6 +532,7 @@ mod tests {
                         marketplace,
                     })
                     .collect(),
+                fault: None,
             })
         }
     }

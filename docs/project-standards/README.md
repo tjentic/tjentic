@@ -11,7 +11,13 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 
 A project names the plugins it uses and never holds a commit. It declares its marketplace under `extraKnownMarketplaces` in Claude's `.claude/settings.json`, the only declaration TJ reads, and enables each `plugin@marketplace` ID there and in Codex's `.codex/config.toml`. The two lists must match, unless the repository has no Codex file at all: then Claude's list serves both clients. Codex's own `marketplaces` table names the same repository for a plain `codex`, without TJ. The marketplace pins the commit of every plugin it lists, and TJ loads each plugin at that pin.
 
-TJ pins one marketplace per project: the one on GitHub that `.claude/settings.json` declares under `extraKnownMarketplaces`, with a `github` source or a `git` source at `https://github.com/`, and whose plugins the project enables. TJ reads it at the source's `ref`, or at the default branch where it names none. Any owner's marketplace works; its manifest's `name` must be the name the settings declare it under. TJ loads the plugins a plugin needs, which its marketplace entry or its own manifest names. A plain `codex`, without TJ, doesn't, so a project lists, in both settings files, each plugin a selected plugin needs. For a marketplace `acme` at `acme/marketplace`:
+TJ pins one marketplace per project, from any owner: the one `.claude/settings.json` declares under `extraKnownMarketplaces` and whose plugins the project enables.
+
+- **Where it is.** On GitHub, as a `github` source or a `git` source at `https://github.com/`. TJ reads it at the source's `ref`, or at the default branch where it names none.
+- **Its name.** Its manifest's `name` must be the name the settings declare it under. Codex takes only ASCII letters, digits, `_` and `-` there, so `tj codex` refuses any other.
+- **What a plugin needs.** TJ also loads the plugins a plugin needs, which its marketplace entry or its own manifest names. A plain `codex`, without TJ, doesn't, so a project lists those in both settings files.
+
+For a marketplace `acme` at `acme/marketplace`:
 
 ```json
 {
@@ -32,12 +38,12 @@ enabled = true
 ```
 
 - A plugin of any other marketplace is left out and named as the session starts: the client loads it as its own settings say. That includes a marketplace on another host, in a folder, or with its manifest at a `path` of its own.
-- Settings that enable plugins of two marketplaces declared on GitHub stop the start, naming both. Where the project's files aren't yours to change, declare the one to pin, alone, in your clone's [personal layer](#personal-standards). That settles your sessions only: `tj review` refuses such a repository until a change to its settings leaves one, and reviews that change.
+- Settings that enable plugins of two marketplaces declared on GitHub stop the start, naming both. Where the project's files aren't yours to change, declare the one to pin, alone, in your clone's [personal layer](#personal-standards). That settles your sessions only: `tj review` refuses such a repository, except for a pull request whose settings leave at most one of them.
 - A project that declares no marketplace on GitHub gets no pinned plugin, and TJ reads no marketplace for it.
 - A declaration that names no repository stops only a project that enables a plugin of it.
 - TJ keeps the last read of each marketplace, by repository and `ref`, and uses it when GitHub can't be reached, saying so.
 
-Run `tj selection` in a checkout to see its selection.
+Run `tj selection` in a checkout to see its selection. It downloads the pinned plugins if TJ doesn't hold them yet, since a plugin's own manifest can name more that it needs.
 
 ### What a marketplace can pin
 
@@ -70,7 +76,7 @@ A session loads the plugins selected on the project's default branch, plus any t
 - The default branch is the one a remote's `HEAD` names (`origin`'s where several do) as last fetched, or the local branch when it already contains that commit. A repository without such a remote uses its main worktree's commit. A remote `HEAD` that names a missing branch is refused with the commands that repair it. TJ ignores the Git variables a hook or alias sets to name a repository, such as `GIT_DIR`, so the directory decides.
 - A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
 - A marketplace declaration that a branch adds or changes applies on that branch, one that moves it off GitHub included, and one the branch only inherited follows the default branch. A branch that moves its plugins to another marketplace loads that one's.
-- `tj review` takes the marketplace from the base branch instead, so neither the pull request nor your clone's personal layer can choose the rules it is reviewed against.
+- `tj review` takes the marketplace from the base branch instead, so a pull request can't choose the rules it is reviewed against. Your clone's personal layer names it only where the base branch uses none. A plugin that the pull request or your clone takes from another repository under the same marketplace name isn't applied.
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names, and every marketplace it declares counts as the branch's own.
 
 Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
@@ -142,7 +148,9 @@ A running session keeps the pins it started with. TJ reads the marketplace only 
 
 A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no standards plugin of its own, and turns off those your own profile enables, as [above](#what-a-session-loads), so a plugin you want in every project is selected in each clone's personal layer, below.
 
-One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A plugin there of the marketplace TJ pins loads at its pin in both clients, as a project's does, and `tj review` applies it too. In a repository that declares no marketplace, such as one that takes none of your files, the personal layer can declare one, by its name and GitHub repository; a declaration there wins over the repository's of the same name, in your sessions but not in a review. It can't name a `ref`: one that names the repository's own marketplace keeps the `ref` the repository reads it at:
+One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A plugin there of the marketplace TJ pins loads at its pin in both clients, as a project's does, and `tj review` applies it too.
+
+In a repository that declares no marketplace, such as one that takes none of your files, the personal layer can declare one, by its name and GitHub repository. A declaration there wins over the repository's of the same name, in your sessions but not in a review. It can't name a `ref`: one that names the repository's own marketplace keeps the `ref` the repository reads it at:
 
 ```toml
 plugins = ["<plugin>@acme"]

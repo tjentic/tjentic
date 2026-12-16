@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use tj::{
-    domain::plugin::{Plugin, Selection, Unheld, Unvouched},
+    domain::plugin::{Selection, Unheld, Unvouched},
     escape::StrExt,
     project::selection::Checkout,
     worktree::Worktree,
@@ -33,29 +33,35 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let selection = Checkout::new(worktree).selection()?;
     print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
-    let pinned = selection.origin().filter(|_| !selection.is_empty());
-    let plugins: Vec<Plugin> = if let Some(origin) = pinned {
+    let plugins = if selection.origin().is_none() || selection.is_empty() {
+        Vec::new()
+    } else {
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
-        let upstream = api.upstream(&selection, &Arc::new(AtomicBool::new(false)))?;
-        let reading = plugins::pins(invocation.folders.state()?, &upstream, origin)?;
-        if let Some(stale) = &reading.stale {
+        let stop = Arc::new(AtomicBool::new(false));
+        let upstream = api.upstream(&selection, &stop)?;
+        // Held as a session holds them, since a plugin's own manifest can name more it needs.
+        let prepared = plugins::prepare(
+            selection.clone(),
+            invocation.folders.state()?,
+            &upstream,
+            &stop,
+        )?;
+        if let Some(stale) = &prepared.stale {
             writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "used the marketplace {} at {}, as TJ last read it: {stale}",
-                    origin.repository(),
-                    reading.commit.as_str()
+                    "used the marketplace {} at {}, as TJ last read it: {}",
+                    stale.repository,
+                    stale.commit.as_str(),
+                    stale.reason
                 )
                 .for_terminal()
             )
             .context("cannot print a note")?;
         }
-        let found = reading.marketplace.resolve(&selection)?;
-        print_unheld(&found.unheld)?;
-        found.plugins.into_iter().cloned().collect()
-    } else {
-        Vec::new()
+        print_unheld(&prepared.unheld)?;
+        prepared.plugins
     };
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()
@@ -115,7 +121,7 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
                     "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there"
                 ),
                 Unvouched::NoDefault => format!(
-                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does. `git remote set-head <remote> --auto` records the branch"
+                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does. `git remote set-head <remote> --auto` records the branch for the remote named origin, or for the only one. With several and no origin, declare the marketplace in this clone's personal layer instead"
                 ),
             }
         });

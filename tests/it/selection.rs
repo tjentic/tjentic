@@ -78,7 +78,16 @@ impl Profile {
         };
         profile.path("gitconfig").put("");
         profile.github.manifest(MARKETPLACE, &Self::manifest());
+        for (name, digit, _) in PLUGINS {
+            profile.publish(name, digit, &[]);
+        }
         profile
+    }
+
+    /// Publish `plugin` at the commit of `digit`s, where the fixture marketplace pins it.
+    fn publish(&self, plugin: &str, digit: char, files: &[(&str, &str)]) {
+        self.github
+            .publish(plugin, &digit.to_string().repeat(40), files, &[]);
     }
 
     /// The fixture marketplace's manifest.
@@ -87,7 +96,7 @@ impl Profile {
             .iter()
             .map(|(name, digit, dependencies)| {
                 format!(
-                    r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://github.com/acme/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
+                    r#"{{"name": "{name}", "source": {{"source": "git-subdir", "url": "https://github.com/acme/{name}-standards.git", "path": "plugins/{name}", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
                     digit.to_string().repeat(40)
                 )
             })
@@ -204,6 +213,12 @@ impl Profile {
     }
 }
 
+impl Drop for Profile {
+    fn drop(&mut self) {
+        drop(super::Reaper(self.home.path()));
+    }
+}
+
 /// A settings file's path as a message about the checkout shows it.
 fn shown(folder: &str, file: &str) -> String {
     Path::new(folder).join(file).display().to_string()
@@ -261,6 +276,27 @@ fn each_plugin_is_printed_with_its_pin_and_what_selects_it() {
         ]
     );
     assert_eq!(left_out, "");
+}
+
+#[test]
+fn a_plugin_only_another_s_own_manifest_needs_is_listed_as_a_session_loads_it() {
+    let profile = Profile::new();
+    profile.publish(
+        "alpha",
+        '1',
+        &[(
+            ".claude-plugin/plugin.json",
+            r#"{"name": "alpha", "dependencies": ["gamma"]}"#,
+        )],
+    );
+    let root = profile.repository("project");
+    root.enable(&["alpha@acme"]);
+    profile.commit(&root);
+
+    let (table, _) = profile.printed(&root);
+
+    assert_eq!(profile.selected(&root), ["alpha", "gamma"]);
+    assert!(table.contains("needed by alpha"), "{table}");
 }
 
 #[test]
@@ -383,17 +419,21 @@ fn the_marketplace_the_repository_declares_is_the_one_read() {
 fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_head() {
     let profile = Profile::new();
     let released = "e".repeat(40);
+    profile.publish("example", '9', &[]);
     profile.github.manifest(
         &released,
-        &Profile::manifest().replace(&"6".repeat(40), &"9".repeat(40)),
+        &Profile::manifest()
+            .replace(&"6".repeat(40), &"9".repeat(40))
+            .replace(&"1".repeat(40), &"8".repeat(40)),
     );
     {
         let mut state = profile.github.state();
         state.release = Some(released);
         state.head = MARKETPLACE.to_owned();
     }
+    // Another plugin, since TJ keeps one unheld copy of each, and both are read offline below.
     let head = profile.repository("head");
-    head.enable(&["example@acme"]);
+    head.enable(&["alpha@acme"]);
     let root = profile.repository("released");
     root.enable(&["example@acme"]);
     let settings = root.join(".claude").join("settings.json");
@@ -405,7 +445,7 @@ fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_he
 
     for _ in 0..2 {
         assert!(profile.printed(&root).0.contains(&"9".repeat(40)));
-        assert!(profile.printed(&head).0.contains(&"6".repeat(40)));
+        assert!(profile.printed(&head).0.contains(&"1".repeat(40)));
         // Offline, each still has its own last read.
         profile.github.state().down = true;
     }
@@ -414,6 +454,15 @@ fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_he
 #[test]
 fn a_plugin_the_marketplace_gives_no_pin_is_named_and_the_rest_are_pinned() {
     let profile = Profile::new();
+    // The marketplace's own repository holds `local`.
+    profile.publish("local", 'f', &[]);
+    {
+        let mut state = profile.github.state();
+        let local = state.tarballs[&format!("acme/local-standards/{MARKETPLACE}")].clone();
+        state
+            .tarballs
+            .insert(format!("acme/marketplace/{MARKETPLACE}"), local);
+    }
     let manifest = Profile::manifest().replacen(
         '[',
         r#"[{"name": "Loose", "source": {"source": "github", "repo": "acme/loose"}},
@@ -595,6 +644,10 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     let (table, notes) = profile.printed(&branch);
     assert!(table.contains("at main-worktree/HEAD"));
     assert!(notes.contains("git remote set-head"), "{notes}");
+    assert!(
+        notes.contains("declare the marketplace in this clone's personal layer instead"),
+        "{notes}"
+    );
 
     // `origin` wins over the others.
     profile.git(&clone, &["remote", "rename", "other", "origin"]);

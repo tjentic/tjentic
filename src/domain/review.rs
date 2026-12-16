@@ -8,7 +8,7 @@ pub mod service;
 /// What each changed path is, which decides the review's lane.
 pub mod subject;
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use self::{
     ports::FileError,
@@ -157,6 +157,9 @@ impl fmt::Display for Location {
     }
 }
 
+/// What a finding names in place of a convention that only the reviewer's clone selects.
+const OWN: &str = "one only the reviewer's clone selects";
+
 /// One thing the reviewer found.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Finding {
@@ -234,6 +237,19 @@ impl Finding {
             &self.location.file,
             self.convention.as_deref().unwrap_or_default(),
         )
+    }
+
+    /// This finding, without the name of a convention of one of `own`, the plugins only the
+    /// clone's personal layer selects, since the comment and any item filed for it are public.
+    fn withholding(mut self, own: &BTreeSet<plugin::Name>) -> Self {
+        let plugin = self
+            .convention
+            .as_deref()
+            .and_then(|convention| convention.split_once(':'));
+        if plugin.is_some_and(|(plugin, _)| own.iter().any(|own| own.as_str() == plugin)) {
+            self.convention = Some(OWN.to_owned());
+        }
+        self
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -342,6 +358,16 @@ impl Findings {
             unread: Vec::new(),
             unfiled: None,
         }
+    }
+
+    /// These findings, naming no convention of a plugin only the clone's personal layer selects.
+    pub(crate) fn withholding(mut self, standards: &Standards) -> Self {
+        self.kept = self
+            .kept
+            .into_iter()
+            .map(|finding| finding.withholding(&standards.own))
+            .collect();
+        self
     }
 
     /// These findings from a reviewer that couldn't read all of `paths`: the diff or a
@@ -843,6 +869,9 @@ pub struct Standards {
     /// Whether the clone's personal layer selects a plugin of another marketplace, which the
     /// comment never names.
     private: bool,
+    /// The plugins applied that only the clone's personal layer selects, which the comment never
+    /// names either.
+    own: BTreeSet<plugin::Name>,
 }
 
 impl Standards {
@@ -860,6 +889,7 @@ impl Standards {
             parts,
             skipped: Vec::new(),
             private: false,
+            own: BTreeSet::new(),
         }
     }
 
@@ -876,6 +906,20 @@ impl Standards {
         Self { private, ..self }
     }
 
+    /// These standards, keeping back the names of `own`, the plugins applied that only the
+    /// clone's personal layer selects.
+    #[must_use]
+    pub fn with_own(mut self, own: BTreeSet<plugin::Name>) -> Self {
+        self.revisions
+            .retain(|revision| !own.contains(revision.plugin()));
+        Self { own, ..self }
+    }
+
+    /// The plugins applied that only the clone's personal layer selects.
+    pub(crate) fn own(&self) -> &BTreeSet<plugin::Name> {
+        &self.own
+    }
+
     /// Whether the personal layer selects a plugin of another marketplace, not applied.
     pub(crate) fn private(&self) -> bool {
         self.private
@@ -886,7 +930,7 @@ impl Standards {
         &self.skipped
     }
 
-    /// The plugins applied, each at its pin.
+    /// The plugins applied, each at its pin, but those only the personal layer selects.
     pub(crate) fn revisions(&self) -> &[Revision] {
         &self.revisions
     }

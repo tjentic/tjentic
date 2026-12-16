@@ -144,9 +144,22 @@ impl<'a> Comment<'a> {
                 })
                 .collect()
         };
-        let (plugins, bare) = (named(plugins), named(bare));
+        let (mut plugins, bare) = (named(plugins), named(bare));
+        // Only counted, since the repository's readers may not know what one clone selects.
+        let own = standards
+            .own()
+            .iter()
+            .filter(|plugin| standards.has_conventions(plugin))
+            .count();
+        if own > 0 {
+            plugins.push(format!(
+                "{} only the reviewer's clone selects",
+                Counted(own, "plugin")
+            ));
+        }
         lines.push(
             if standards.revisions().is_empty()
+                && standards.own().is_empty()
                 && standards.skipped().is_empty()
                 && !standards.private()
             {

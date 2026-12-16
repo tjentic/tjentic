@@ -138,10 +138,21 @@ struct Own {
 }
 
 /// What the plugin in `folder` says of itself, in its `.claude-plugin/plugin.json`. One with no
-/// manifest, or none Claude could read, says nothing.
+/// manifest says nothing, and one that can't be read says why.
 pub fn declared(folder: &Path) -> io::Result<Declared> {
     let own: Own = match fs::read(folder.join(".claude-plugin").join("plugin.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(bytes) => {
+            let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            match serde_json::from_slice(text) {
+                Ok(own) => own,
+                Err(error) => {
+                    return Ok(Declared {
+                        fault: Some(error.to_string()),
+                        ..Declared::default()
+                    });
+                }
+            }
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -155,6 +166,7 @@ pub fn declared(folder: &Path) -> io::Result<Declared> {
     Ok(Declared {
         name: own.name,
         dependencies: own.dependencies.into_iter().map(Needed::from).collect(),
+        fault: None,
     })
 }
 
@@ -318,6 +330,26 @@ mod tests {
         serde_json::from_str::<Manifest>(&text)
             .unwrap()
             .into_marketplace(&origin(), &Oid::parse(COMMIT).unwrap())
+    }
+
+    #[test]
+    fn a_plugins_own_manifest_is_read_past_a_byte_order_mark_and_a_broken_one_says_why() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(declared(root.path()).unwrap(), Declared::default());
+        let manifest = root.path().join(".claude-plugin").join("plugin.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+
+        fs::write(&manifest, "\u{feff}{\"name\": \"example\"}").unwrap();
+        let found = declared(root.path()).unwrap();
+        assert_eq!(
+            (found.name.as_deref(), found.fault),
+            (Some("example"), None)
+        );
+
+        fs::write(&manifest, "{\"name\": ").unwrap();
+        let found = declared(root.path()).unwrap();
+        assert_eq!(found.name, None);
+        assert!(found.fault.is_some());
     }
 
     /// A marketplace that lists `example` alone.

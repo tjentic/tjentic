@@ -1,6 +1,15 @@
 --- a/src/sqlite/schema.rs
 +++ b/src/sqlite/schema.rs
-@@ -18,7 +18,7 @@
+@@ -10,7 +10,7 @@
+         codex_home -> Nullable<Text>,
+         folder -> Text,
+         written_at -> Text,
+-        linked -> Integer,
++        linked -> Bool,
+     }
+ }
+ 
+@@ -19,7 +19,7 @@
          copy -> BigInt,
          path -> Text,
          digest -> Binary,
@@ -9,7 +18,7 @@
      }
  }
  
-@@ -76,7 +76,7 @@
+@@ -77,7 +77,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -18,7 +27,7 @@
          wrapper_started_at -> Text,
          reference -> Nullable<BigInt>,
          parent -> Nullable<Text>,
-@@ -85,15 +85,15 @@
+@@ -86,15 +86,15 @@
          closing_requested_at -> Nullable<Text>,
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
@@ -37,7 +46,7 @@
          held_at -> Text,
      }
  }
-@@ -121,7 +121,7 @@
+@@ -122,7 +122,7 @@
  diesel::table! {
      offers (transfer) {
          transfer -> Text,
@@ -46,7 +55,7 @@
      }
  }
  
-@@ -135,7 +135,7 @@
+@@ -136,7 +136,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -55,7 +64,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -152,7 +152,7 @@
+@@ -153,7 +153,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -64,7 +73,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -161,11 +161,11 @@
+@@ -162,11 +162,11 @@
  
  diesel::table! {
      process_groups (leader, leader_started_at) {
@@ -79,7 +88,7 @@
      }
  }
  
-@@ -226,7 +226,7 @@
+@@ -227,7 +227,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -88,7 +97,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -266,7 +266,7 @@
+@@ -267,7 +267,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

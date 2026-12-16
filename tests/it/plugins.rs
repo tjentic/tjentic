@@ -810,6 +810,23 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
     );
 }
 
+#[test]
+fn a_copy_a_build_before_links_were_copied_made_is_made_again() {
+    let rig = Rig::new();
+    let first = rig.hold(&Place::Own, me()).unwrap();
+    let path = rig.state().join("store.sqlite3");
+    let mut store = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+    sql_query("UPDATE copies SET linked = 0")
+        .execute(&mut store)
+        .unwrap();
+
+    let second = rig.hold(&Place::Own, me()).unwrap();
+
+    assert_ne!(first, second);
+    assert!(first[0].folder().is_dir(), "its session keeps it");
+    assert_eq!(rig.hold(&Place::Own, me()).unwrap(), second);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_cleared_never_stops_a_hold() {

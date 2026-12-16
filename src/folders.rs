@@ -6,14 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use easy_ext::ext;
 use strum::Display;
 use thiserror::Error;
 
 /// TJ's own folders and the clients' profiles, as this process's environment names them. `main`
 /// resolves them once, from the variables a scratch profile sets, so no command takes a folder
 /// as a flag.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folders {
     state: Option<PathBuf>,
     config: Option<PathBuf>,
@@ -23,7 +22,7 @@ pub struct Folders {
 }
 
 /// One of the folders [`Folders`] resolves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
 pub enum Folder {
     /// TJ's state folder, holding its store.
     #[strum(to_string = "TJ's state folder")]
@@ -224,20 +223,27 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
 }
 
 /// Paths as TJ creates and records them.
-#[ext(PathExt)]
-pub impl Path {
+///
+/// The binary calls it, so it is exported, and sealed so that only `Path` implements it.
+pub trait PathExt: sealed::Sealed {
     /// This path as text, which TJ's store, frames and Codex's settings hold paths as.
     ///
     /// # Errors
     ///
     /// [`NotUnicodeError`] for a path that isn't Unicode.
+    fn text(&self) -> Result<&str, NotUnicodeError>;
+
+    /// Create this folder and any missing parents, on Unix readable only by their owner, since
+    /// TJ's state holds sessions, messages and reports. An existing folder keeps its mode.
+    fn create_private(&self) -> io::Result<()>;
+}
+
+impl PathExt for Path {
     fn text(&self) -> Result<&str, NotUnicodeError> {
         self.to_str()
             .ok_or_else(|| NotUnicodeError(self.to_path_buf()))
     }
 
-    /// Create this folder and any missing parents, on Unix readable only by their owner, since
-    /// TJ's state holds sessions, messages and reports. An existing folder keeps its mode.
     fn create_private(&self) -> io::Result<()> {
         let mut builder = DirBuilder::new();
         builder.recursive(true);
@@ -245,6 +251,12 @@ pub impl Path {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(self)
     }
+}
+
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for std::path::Path {}
 }
 
 /// A path isn't Unicode, so it can't be held as text.

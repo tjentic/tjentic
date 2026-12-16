@@ -1,4 +1,4 @@
-use super::forge::{IssueRef, Links, Oid, PullRef, State};
+use super::forge::{self, IssueRef, Links, Oid, PullRef};
 use thiserror::Error;
 
 /// The durable item key.
@@ -44,6 +44,63 @@ impl ItemName {
     }
 }
 
+/// Whether an item's work is still under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ItemState {
+    /// Its owner still works on it.
+    Open,
+    /// Its wait's pull request merged.
+    Closed,
+}
+
+impl ItemState {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// What a wait waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Condition {
+    /// The accepted pull request merges at its accepted revision.
+    Merged,
+}
+
+impl Condition {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+        }
+    }
+}
+
+/// A wait's own recorded state, apart from the decisions recorded for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum State {
+    /// Its pull request is observed.
+    Pending,
+    /// It waits for its item's new owner to register again.
+    Rebind,
+    /// Its closeout is recorded.
+    Decided,
+}
+
+impl State {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Rebind => "rebind",
+            Self::Decided => "decided",
+        }
+    }
+}
+
 /// The change in the issue's linked candidate that requires its owner's attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReviewReason {
@@ -73,6 +130,25 @@ pub enum Event {
     Closeout(Oid),
     /// Deliver this reason to the responsible native session.
     Review(ReviewReason),
+}
+
+/// Which [`Event`] a recorded decision came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DecisionKind {
+    /// The item closed against its merge commit.
+    Closeout,
+    /// The owner was asked to review the candidate.
+    Review,
+}
+
+impl DecisionKind {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Closeout => "closeout",
+            Self::Review => "review",
+        }
+    }
 }
 
 /// The lifecycle restored from the wait and its atomically committed decisions.
@@ -238,9 +314,9 @@ impl Wait {
                 Some(Event::Review(ReviewReason::Changed))
             }
             Links::Single(pull) => match pull.state() {
-                State::Open => None,
-                State::Closed => Some(Event::Review(ReviewReason::Closed)),
-                State::Merged(oid) => Some(Event::Closeout(oid.clone())),
+                forge::State::Open => None,
+                forge::State::Closed => Some(Event::Review(ReviewReason::Closed)),
+                forge::State::Merged(oid) => Some(Event::Closeout(oid.clone())),
             },
         };
         if let Progress::Closed(merge) = &self.progress {
@@ -276,7 +352,7 @@ impl Wait {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::forge::Pull;
+    use crate::domain::forge::{Pull, State};
 
     fn wait() -> Wait {
         Wait::restore(

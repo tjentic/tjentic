@@ -19,9 +19,11 @@ use super::{
 };
 use crate::domain::{
     client::{Client, Effort, Family},
+    delivery,
     item::handoff::{AnswerError, Decision, Item, State, TabTitle, Transfer},
     lane::{Lane, Setting},
     session::Handle,
+    wait::{DecisionKind, ItemState},
 };
 
 /// A new item an offer records with itself: a new task, or a tracked item no session holds.
@@ -188,7 +190,7 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
         > 0;
     let accepted: bool = transfers::table
         .filter(transfers::item.eq(&key))
-        .filter(transfers::state.eq("accepted"))
+        .filter(transfers::state.eq(State::Accepted.to_string()))
         .count()
         .get_result::<i64>(tx)
         .map_err(StorageError::from)?
@@ -203,7 +205,7 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
             .map(|title| TabTitle::new(&title))
             .transpose()
             .map_err(|error| invalid("item title", error))?,
-        state == "open",
+        state == ItemState::Open.as_str(),
         new_task && !accepted,
     ))
 }
@@ -340,7 +342,7 @@ impl Store {
     ) -> Result<Option<Transfer>, ReadError> {
         let row: Option<TransferRow> = transfers::table
             .filter(transfers::item.eq(key))
-            .filter(transfers::state.eq("offered"))
+            .filter(transfers::state.eq(State::Offered.to_string()))
             .select(transfer_columns())
             .first(&mut self.connection)
             .optional()
@@ -490,7 +492,7 @@ impl Store {
                 }
                 diesel::update(transfers::table.find(&key))
                     .set((
-                        transfers::state.eq("accepted"),
+                        transfers::state.eq(State::Accepted.to_string()),
                         transfers::receiver.eq(receiver.native_id().to_string()),
                         transfers::detail.eq("The recipient opened with the assignment."),
                     ))
@@ -525,7 +527,7 @@ impl Store {
                 )?;
                 transfer.cancel()?;
                 diesel::update(transfers::table.find(&key))
-                    .set(transfers::state.eq("cancelled"))
+                    .set(transfers::state.eq(State::Cancelled.to_string()))
                     .execute(tx)
                     .map_err(StorageError::from)?;
                 Ok(())
@@ -606,7 +608,7 @@ impl Store {
             };
             let reviews = pr_decisions::table
                 .filter(pr_decisions::item.eq(item.key()))
-                .filter(pr_decisions::kind.eq("review"))
+                .filter(pr_decisions::kind.eq(DecisionKind::Review.as_str()))
                 .order_by(pr_decisions::id)
                 .select((pr_decisions::id, pr_decisions::delivery))
                 .load::<(Option<i64>, String)>(tx)
@@ -616,7 +618,7 @@ impl Store {
                 .chain(reviews.into_iter().map(|(id, delivery)| Notice {
                     // An `INTEGER PRIMARY KEY` is the row's ID, so it is never null.
                     id: format!("review-{}", id.unwrap_or_default()),
-                    receipt: (delivery != "pending").then_some(delivery),
+                    receipt: (delivery != delivery::State::Pending.as_str()).then_some(delivery),
                 }))
                 .collect();
             Ok(Some(Status {

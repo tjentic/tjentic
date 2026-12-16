@@ -419,7 +419,7 @@ fn a_source_urls_credentials_reach_git_and_cargo_and_are_never_printed() {
         (&behind, "--git https://git.example/tj.git --rev "),
         (
             &ssh,
-            "git ls-remote -- ssh://git.example/tj.git refs/heads/main",
+            "git ls-remote -- ssh://me@git.example/tj.git refs/heads/main",
         ),
         (&ssh, "Permission denied (publickey)."),
         (&malformed, "git+https://git.example:port/tj.git"),

@@ -1,5 +1,5 @@
-//! The URL an install's source is at, which may hold a user name, password or token: `git` and
-//! `cargo` get all of it, and whatever TJ prints leaves those out.
+//! The URL an install's source is at, which may hold a password or token: `git` and `cargo` get
+//! all of it, and whatever TJ prints leaves those out.
 
 use std::{ffi::OsStr, fmt};
 
@@ -17,7 +17,8 @@ pub enum ParseError {
     Opaque,
 }
 
-/// A source's URL. It prints, in `Debug` too, without its user name and password.
+/// A source's URL. It prints, in `Debug` too, without its password, and without its user name,
+/// which may be a token, unless it is an SSH URL, which needs the name to connect.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Url(url::Url);
 
@@ -39,6 +40,9 @@ impl Url {
 impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0[..Position::BeforeUsername])?;
+        if matches!(self.0.scheme(), "ssh" | "git+ssh") && !self.0.username().is_empty() {
+            write!(f, "{}@", self.0.username())?;
+        }
         f.write_str(&self.0[Position::BeforeHost..])
     }
 }
@@ -108,7 +112,13 @@ mod tests {
                 "https://s3cret@h.example:8443/a",
                 "https://h.example:8443/a",
             ),
-            ("ssh://git:s3cret@h.example/@a/b", "ssh://h.example/@a/b"),
+            ("ssh://git@h.example/a", "ssh://git@h.example/a"),
+            ("ssh://git:s3cret@h.example/a", "ssh://git@h.example/a"),
+            ("ssh://:s3cret@h.example/a", "ssh://h.example/a"),
+            (
+                "git+ssh://git:s3cret@h.example/a",
+                "git+ssh://git@h.example/a",
+            ),
             ("https://h.example/@a/b", "https://h.example/@a/b"),
             ("file:///srv/a.git", "file:///srv/a.git"),
         ] {

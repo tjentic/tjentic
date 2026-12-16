@@ -15,6 +15,7 @@ use std::{
     fs,
     hash::{Hash, Hasher},
     io,
+    num::ParseIntError,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     string::FromUtf8Error,
@@ -649,6 +650,20 @@ pub const LOCATION_VARIABLES: [&str; 7] = [
     "GIT_WORK_TREE",
 ];
 
+/// The paths a pull request changes could not be listed.
+#[derive(Debug, Error)]
+pub enum ChangeError {
+    /// Git could not compare the commits.
+    #[error(transparent)]
+    Git(GitError),
+    /// Git listed a changed file in an unknown form, so its path can't be told.
+    #[error("git listed a changed file as {record:?}, not as its line counts and path")]
+    Record {
+        /// What Git printed for the file.
+        record: String,
+    },
+}
+
 /// The change's binary files could not be written out for the reviewer.
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -660,6 +675,21 @@ pub enum RenderError {
         /// Why.
         #[source]
         source: GitError,
+    },
+    /// Git listed a changed file in an unknown form, so it can't be told whether to render it.
+    #[error("git listed a changed file as {record:?}, not as its modes, objects and status")]
+    Record {
+        /// What Git printed for the file.
+        record: String,
+    },
+    /// Git gave something other than a number for a file's size.
+    #[error("what git gave for the size of {object} isn't a size")]
+    Size {
+        /// The file's object.
+        object: String,
+        /// Why it is no number.
+        #[source]
+        source: ParseIntError,
     },
     /// A rendering could not be written.
     #[error("could not write {}", .folder.display())]
@@ -738,7 +768,7 @@ pub enum FetchError {
         /// Its base branch's head.
         base: String,
     },
-    /// The head could not be checked out, or its change written down.
+    /// The head could not be checked out.
     #[error("could not check out {head}")]
     Checkout {
         /// The commit it was asked for.
@@ -747,6 +777,18 @@ pub enum FetchError {
         #[source]
         source: GitError,
     },
+    /// The change could not be compared for the reviewer to read.
+    #[error("could not compare {range}")]
+    Diff {
+        /// The commits compared.
+        range: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The state of the new checkout, which the passes must leave as it is, could not be read.
+    #[error("could not read the state of the review's checkout")]
+    Status(#[source] GitError),
     /// The new repository could not be opened as a worktree.
     #[error("could not open the review's repository")]
     Open(#[source] DiscoverError),
@@ -888,19 +930,18 @@ impl Detached {
         let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
             .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
         let candidate = Candidate::new(merge_base, head.clone());
-        let checkout = |source| {
-            stopped(FetchError::Checkout {
-                head: head.as_str().to_owned(),
-                source,
-            })
-        };
         Self::run(
             folder,
             &["checkout", "--quiet", "--detach", head.as_str()],
             interrupted,
         )
         .and_then(Answer::printed)
-        .map_err(checkout)?;
+        .map_err(|source| {
+            stopped(FetchError::Checkout {
+                head: head.as_str().to_owned(),
+                source,
+            })
+        })?;
         // Attributes come from the merge base, so a `.gitattributes` the pull request adds
         // can't mark its own changes binary and hide them from the diff. A path of other than
         // ASCII is named as it is, not in octal; Git still quotes one with a quote, a
@@ -921,7 +962,12 @@ impl Detached {
             interrupted,
         )
         .and_then(Answer::printed)
-        .map_err(checkout)?;
+        .map_err(|source| {
+            stopped(FetchError::Diff {
+                range: candidate.range(),
+                source,
+            })
+        })?;
         let written = folder.join(diff);
         fs::write(&written, printed).map_err(|source| FetchError::Folder {
             folder: written,
@@ -935,7 +981,9 @@ impl Detached {
             interrupted: Arc::clone(interrupted),
         };
         // Line endings or a filter can show files as changed before any pass runs.
-        detached.baseline = detached.status(interrupted).map_err(checkout)?;
+        detached.baseline = detached
+            .status(interrupted)
+            .map_err(|source| stopped(FetchError::Status(source)))?;
         Ok((candidate, detached))
     }
 
@@ -952,7 +1000,7 @@ impl Detached {
     /// Every path `candidate` touches: a rename counts its old path and its new one.
     /// Git runs isolated from your settings and the system's attributes, as for the diff, so
     /// both list the same files as binary.
-    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+    pub fn change(&self, candidate: &Candidate) -> Result<Change, ChangeError> {
         // Attributes come from the merge base, as for the review's diff, so the pull request
         // can't choose which of its files read as binary.
         let listed = Self::run(
@@ -970,7 +1018,8 @@ impl Detached {
             ],
             &self.interrupted,
         )
-        .and_then(Answer::printed)?;
+        .and_then(Answer::printed)
+        .map_err(ChangeError::Git)?;
         let mut paths = Vec::new();
         let mut binary = Vec::new();
         // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
@@ -981,7 +1030,9 @@ impl Detached {
             let mut fields = record.splitn(3, |&byte| byte == b'\t');
             let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
             else {
-                continue;
+                return Err(ChangeError::Record {
+                    record: String::from_utf8_lossy(record).into_owned(),
+                });
             };
             let shown = String::from_utf8_lossy(path).into_owned();
             if added == b"-" {
@@ -999,9 +1050,10 @@ impl Detached {
     ///
     /// # Errors
     ///
-    /// [`RenderError::Read`] when Git can't read a file, [`RenderError::Interrupted`] when a
-    /// stop ended Git, or [`RenderError::Write`] when a rendering can't be written. Each
-    /// happens before `pending`.
+    /// [`RenderError::Read`] when Git can't read a file, [`RenderError::Record`] or
+    /// [`RenderError::Size`] when it describes one in an unknown form,
+    /// [`RenderError::Interrupted`] when a stop ended Git, or [`RenderError::Write`] when a
+    /// rendering can't be written. Each happens before `pending`.
     pub fn render(&self, candidate: &Candidate, change: Change) -> Result<Change, RenderError> {
         let root = self.root();
         let failed = |source| {
@@ -1065,11 +1117,15 @@ impl Detached {
         // Each record is `:<old mode> <new mode> <old object> <new object> <status>` and its
         // path, as two NUL-ended fields.
         let mut fields = raw.split(|&byte| byte == 0);
-        while let (Some(record), Some(path)) = (fields.next(), fields.next()) {
-            let path = String::from_utf8_lossy(path).into_owned();
+        while let Some(record) = fields.next().filter(|record| !record.is_empty()) {
             let record = String::from_utf8_lossy(record);
+            let unknown = || RenderError::Record {
+                record: record.clone().into_owned(),
+            };
+            let path = fields.next().ok_or_else(unknown)?;
+            let path = String::from_utf8_lossy(path).into_owned();
             let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
-                continue;
+                return Err(unknown());
             };
             // A deleted file shows as it goes, and a submodule is no file.
             if !binary.contains(path.as_str()) || status == "D" || mode == "160000" {
@@ -1082,10 +1138,11 @@ impl Detached {
             let size = Self::run(root, &["cat-file", "-s", object], &self.interrupted)
                 .and_then(Answer::line)
                 .map_err(failed)?;
-            if size
-                .parse::<u64>()
-                .map_or(true, |size| size > RENDERING_LIMIT)
-            {
+            let size: u64 = size.parse().map_err(|source| RenderError::Size {
+                object: object.to_owned(),
+                source,
+            })?;
+            if size > RENDERING_LIMIT {
                 oversized.push(path);
                 continue;
             }

@@ -153,12 +153,14 @@ A publisher's rule wins on its own subject in every repository that selects it.
 ## 8. Open questions
 
 - [ ] **Is TJ for other people too?** (owner: Tommy) TJ Agents' [product vision](https://github.com/tj-agents/.github/blob/main/VISION.md) aimed at a product anyone can install. TJentic's sources say Tommy first. *Recommendation:* keep it a later goal. Nothing may depend on Tommy's machine, accounts or plugins, as the plan already requires.
-- [x] **Can a repository name its own marketplace?** (owner: Tommy) **Decided 12 and 13 Dec 2026 by Tommy:** yes, any owner's, and TJ names none of its own. How it works is in [project standards](docs/project-standards/README.md#project-selection):
-  - **Declared in one place.** TJ reads the declaration in the repository's `.claude/settings.json`, under `extraKnownMarketplaces`, and pins that marketplace's plugins in both clients. Codex's own table in `.codex/config.toml` serves plain Codex only: TJ doesn't read it, so a repository that declares a marketplace only there declares none to TJ, and where the two differ, Claude's counts.
-  - **A clone can declare one too,** under `[marketplaces]` in `.git/tjentic/config.toml`. In that clone's sessions it wins over the repository's of the same name, and it serves a repository that declares none.
-  - **A review uses the base branch's declaration,** never the pull request's or the clone's, so neither can choose the rules a change is reviewed against.
-  - **One marketplace is pinned.** Enabling plugins of two declared marketplaces stops the start, naming both. A plugin of an undeclared marketplace loads unpinned, as the client's own settings say.
-  - **No default.** Where neither the repository nor the clone declares a marketplace, no plugin is pinned.
+- [x] **Can a repository name its own marketplace?** (owner: Tommy) **Decided 12 and 13 Dec 2026 by Tommy:** yes, any owner's, and TJ names none of its own. [#535](https://github.com/tjentic/tjentic/pull/535) builds it, and rewrites the designs and [project standards](docs/project-standards/README.md#project-selection), which still describe one built-in marketplace. The rule:
+  - **The repository declares it,** in its committed `.claude/settings.json`, and TJ pins that marketplace's plugins in both clients. One declared only in Codex's `.codex/config.toml` counts for plain Codex, not for TJ. A session reads the declaration as it reads the plugins: the default branch's, with what its own branch changed.
+  - **A clone can declare one too,** in its own `config.toml`, for that clone's sessions. It wins over the repository's of the same name, and serves a repository that declares none.
+  - **A review takes its marketplace from the base branch,** never from the pull request or the clone. Both can still add plugins of that marketplace to what the change is reviewed against, and neither can drop one.
+  - **TJ pins one marketplace per repository.** A repository that enables plugins of two it declares on GitHub is refused, naming both. Any other plugin loads unpinned, as the client's own settings say.
+  - **There is no default.** Where nothing declares a marketplace, TJ pins no plugin.
+
+  Naming a marketplace doesn't make its plugins' hooks trusted. #535 adds that rule: none runs before you trust the folder, and your trust in a repository doesn't cover a marketplace only a branch declares.
 - [ ] **Which document wins** when the vision, the core design and the plan disagree? (owner: Tommy) *Recommendation:* the order proposed in [where things are decided](#7-where-things-are-decided).
 - [ ] **One home for the principles.** (owner: Tommy) They are now in both `AGENTS.md` and this page. *Recommendation:* this page owns them, and `AGENTS.md` keeps only its link once TJ puts this page in front of every session.
 - [ ] **How TJ puts this page in front of every session.** (owner: Tommy) The sources cover publishers' standards, not a repository's own pages. *Recommendation:* a generic setting in `.tjentic/config.toml` that names pages TJ delivers with the standards, not a rule written for this repository alone.

@@ -18,6 +18,10 @@ use flate2::{Compression, write::GzEncoder};
 use url::Url;
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each turns on one fault, whatever the others do"
+)]
 pub(crate) struct State {
     /// The marketplace's default branch.
     pub(crate) head: String,
@@ -39,7 +43,13 @@ pub(crate) struct State {
     pub(crate) stalled: usize,
     /// Each request's path and status.
     pub(crate) seen: Vec<(String, u16)>,
+    /// Redirect every repository's address to `/moved/`, as GitHub does for a renamed one,
+    /// which answers only a request with a token.
+    pub(crate) moved: bool,
 }
+
+/// Where a plugin's own manifest is.
+const MANIFEST: &str = ".claude-plugin/plugin.json";
 
 /// The marketplace the local GitHub publishes, as a repository's settings declare it.
 pub(crate) const DECLARATION: &str = r#""extraKnownMarketplaces": {"acme": {"source": {"source": "github", "repo": "acme/marketplace"}}}"#;
@@ -123,7 +133,8 @@ impl GitHub {
     }
 
     /// `plugin`'s publisher at `commit`, holding `files` under `plugins/<plugin>/`, and
-    /// `links`, each a symbolic link in that folder to a path.
+    /// `links`, each a symbolic link in that folder to a path. Its manifest names the plugin,
+    /// unless `files` holds one that gives a name.
     pub(crate) fn publish(
         &self,
         plugin: &str,
@@ -146,7 +157,17 @@ impl GitHub {
                 .unwrap();
         };
         add(format!("{top}/README.md"), "the publisher's own readme\n");
-        for (path, body) in files {
+        let given = files.iter().find(|(path, _)| *path == MANIFEST);
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(given.map_or("{}", |(_, body)| body)).unwrap();
+        if manifest["name"].is_null() {
+            manifest["name"] = plugin.into();
+        }
+        add(
+            format!("{top}/plugins/{plugin}/{MANIFEST}"),
+            &manifest.to_string(),
+        );
+        for (path, body) in files.iter().filter(|(path, _)| *path != MANIFEST) {
             add(format!("{top}/plugins/{plugin}/{path}"), body);
         }
         for (path, target) in links {
@@ -215,6 +236,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
         .unwrap_or_default()
         .to_owned();
     let mut etag = None;
+    let mut token = false;
     loop {
         line.clear();
         if reader.read_line(&mut line).is_err() {
@@ -229,7 +251,9 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
         {
             etag = Some(value.trim().to_owned());
         }
+        token |= header.to_ascii_lowercase().starts_with("authorization:");
     }
+    let asked_moved = target.starts_with("/moved/");
     let mut counted = false;
     loop {
         let mut held = state.lock().unwrap();
@@ -244,8 +268,20 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
         thread::sleep(Duration::from_millis(20));
     }
     let mut state = state.lock().unwrap();
+    let target = match target.strip_prefix("/moved/") {
+        Some(rest) if token => format!("/repos/{rest}"),
+        _ => target,
+    };
+    let redirected = state.moved && !asked_moved;
     let (status, headers, body, cut) = if state.down {
         (503, String::new(), b"down".to_vec(), false)
+    } else if let Some(rest) = target.strip_prefix("/repos/").filter(|_| redirected) {
+        (
+            301,
+            format!("Location: /moved/{rest}\r\n"),
+            Vec::new(),
+            false,
+        )
     } else if let Some(reference) = target.strip_prefix("/repos/acme/marketplace/commits/")
         && let Some(commit) = match reference {
             "HEAD" => Some(state.head.clone()),

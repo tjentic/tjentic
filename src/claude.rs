@@ -7,7 +7,7 @@ mod installs;
 mod monitor;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     ffi::OsString,
     fs, io,
@@ -173,11 +173,23 @@ impl Driver {
             }
         }
         let mut own: Option<f64> = None;
-        for file in files {
-            let settings = file.read()?;
+        let files: Vec<(bool, Value)> = files
+            .into_iter()
+            .map(|file| Ok((file.is_yours(&self.profile), file.read()?)))
+            .collect::<Result<_, StartError>>()?;
+        let yours: BTreeSet<String> = files
+            .iter()
+            .filter(|(yours, _)| *yours)
+            .filter_map(|(_, settings)| settings.get("enabledPlugins")?.as_object())
+            .flatten()
+            .filter(|(_, enabled)| **enabled != Value::Bool(false))
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let displaced = start.displaced.clone().keeping(&yours);
+        for (_, settings) in files {
             let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
             for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
-                if start.displaced.covers(identity) {
+                if displaced.covers(identity) {
                     off.insert(identity.clone(), false);
                 }
             }
@@ -376,6 +388,12 @@ fn listing_fraction(listing: usize) -> f64 {
 struct SettingsFile(PathBuf);
 
 impl SettingsFile {
+    /// Whether you wrote it for yourself, in `profile` or beside the project's, rather than the
+    /// repository.
+    fn is_yours(&self, profile: &Path) -> bool {
+        self.0.parent() == Some(profile) || self.0.ends_with("settings.local.json")
+    }
+
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
     fn read(&self) -> Result<Value, StartError> {
         let text = match fs::read_to_string(&self.0) {

@@ -108,6 +108,34 @@ impl Receipt {
     }
 }
 
+/// Where a decision's delivery to its owner stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum State {
+    /// Waiting to be submitted.
+    Pending,
+    /// Claimed for one submission, whose outcome isn't recorded yet.
+    Dispatching,
+    /// Submitted, with the adapter's evidence.
+    Submitted(Receipt),
+    /// It may have reached the session.
+    Uncertain,
+    /// Recorded only, with nothing to deliver.
+    Recorded,
+}
+
+impl State {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Dispatching => "dispatching",
+            Self::Submitted(receipt) => receipt.as_str(),
+            Self::Uncertain => "uncertain",
+            Self::Recorded => "recorded",
+        }
+    }
+}
+
 /// Which submission failures can safely be retried, together with the adapter's cause.
 #[derive(Debug, thiserror::Error)]
 pub enum Failure<E> {

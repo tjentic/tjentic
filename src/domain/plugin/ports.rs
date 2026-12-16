@@ -3,7 +3,7 @@ use std::error::Error;
 use thiserror::Error;
 
 use super::{
-    Marketplace, Name, Origin, Plugin,
+    Declared, Marketplace, Name, Origin, Plugin,
     replica::{Difference, Place, Replica},
 };
 use crate::domain::forge::Oid;
@@ -88,6 +88,10 @@ pub trait Revisions {
     /// A copy at `place` of each of `plugins` at its pin, each holding exactly its pin's files,
     /// recorded as this process's before it returns, so none is deleted while it runs.
     async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError>;
+
+    /// What the plugin's own manifest in `replica` says; nothing when it has none a client
+    /// could read.
+    fn declared(&self, replica: &Replica) -> Result<Declared, HoldError>;
 }
 
 /// A revision couldn't be fetched into a new copy.

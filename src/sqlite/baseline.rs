@@ -16,7 +16,7 @@ use super::StorageError;
 pub(super) const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
 
 /// A migration's version, as Diesel records it once applied.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Version(String);
 
 impl fmt::Display for Version {
@@ -32,7 +32,7 @@ impl From<&MigrationVersion<'_>> for Version {
 }
 
 /// How a database's schema compares with the one this build embeds.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Fit {
     /// It holds exactly this build's migrations.
     Current,

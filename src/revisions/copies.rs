@@ -13,10 +13,12 @@ use flate2::read::GzDecoder;
 use thiserror::Error;
 use ureq::{
     Agent,
+    config::RedirectAuthHeaders,
     tls::{RootCerts, TlsConfig},
 };
 use url::Url;
 
+use super::tree::{LinksError, Tree};
 use crate::{
     domain::{
         plugin::{
@@ -61,6 +63,8 @@ impl Archives {
             )
             .timeout_global(Some(Duration::from_mins(5)))
             .http_status_as_error(false)
+            // GitHub redirects a renamed or moved repository's address to its new one.
+            .redirect_auth_headers(RedirectAuthHeaders::SameHost)
             .build();
         Self {
             api,
@@ -149,6 +153,8 @@ enum UnpackError {
     Tarball(io::Error),
     #[error("the tarball has no files in {0}")]
     Empty(String),
+    #[error(transparent)]
+    Links(#[from] LinksError),
     #[error(transparent)]
     Copies(ShelfError),
 }
@@ -279,7 +285,7 @@ impl<'a> Copies<'a> {
     }
 
     /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
-    /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
+    /// the newest of its plugin from its repository in its place. `homes` are Codex profiles to sweep besides those
     /// the store names. A staging folder is removed only here, while no copy is being written.
     ///
     /// Clearing is best effort: what can't be removed is left for the next sweep and returned,
@@ -506,73 +512,99 @@ fn executable(mode: u32) -> bool {
 }
 
 /// Unpack the gzipped tarball `tarball` into the new folder `into`: only the files under
-/// `folder` of its one top folder, as GitHub writes it, or all of them. Only regular files and
-/// folders whose every part is a plain name are kept; links and anything outside go. Returns
-/// what it unpacked.
-fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Contents, UnpackError> {
+/// `folder` of its one top folder, as GitHub writes it, or all of them, with each link there
+/// copied as [`Tree::copied`] says. Only files whose path's every part is a plain name are kept.
+/// Returns what it unpacked.
+fn unpack(
+    mut tarball: impl Read,
+    folder: Option<&str>,
+    into: &Path,
+) -> Result<Contents, UnpackError> {
     let write = |path: &Path, source| {
         UnpackError::Copies(ShelfError::Write {
             path: path.to_path_buf(),
             source,
         })
     };
-    let prefix: Vec<&str> = folder.map_or_default(|folder| folder.split('/').collect());
-    let mut archive = tar::Archive::new(GzDecoder::new(tarball));
+    // Read twice, since a link may come before what it points to.
+    let mut packed = Vec::new();
+    tarball
+        .read_to_end(&mut packed)
+        .map_err(UnpackError::Tarball)?;
+    let mut tree = Tree::default();
+    let mut archive = tar::Archive::new(GzDecoder::new(&packed[..]));
+    for entry in archive.entries().map_err(UnpackError::Tarball)? {
+        let entry = entry.map_err(UnpackError::Tarball)?;
+        let Some(path) = entry.path().map_err(UnpackError::Tarball)?.repository() else {
+            continue;
+        };
+        let kind = entry.header().entry_type();
+        if kind.is_file() {
+            tree.file(path);
+        } else if kind.is_symlink()
+            && let Some(target) = entry.link_name().map_err(UnpackError::Tarball)?
+            && let Some(target) = target.to_str()
+        {
+            tree.link(path, target.to_owned());
+        }
+    }
+    let copied = tree.copied(folder.unwrap_or_default())?;
     let mut contents = Contents::default();
     fs::create_dir(into).map_err(|source| write(into, source))?;
+    let mut archive = tar::Archive::new(GzDecoder::new(&packed[..]));
     for entry in archive.entries().map_err(UnpackError::Tarball)? {
         let mut entry = entry.map_err(UnpackError::Tarball)?;
-        let kind = entry.header().entry_type();
-        if !(kind.is_file() || kind.is_dir()) {
+        if !entry.header().entry_type().is_file() {
             continue;
         }
-        let path = entry.path().map_err(UnpackError::Tarball)?.into_owned();
-        let mut parts = Vec::new();
-        let mut inside = true;
-        // The first part is GitHub's top folder, `<owner>-<name>-<commit>`.
-        for component in path.components().skip(1) {
-            match component {
-                Component::Normal(part) => {
-                    match part.to_str().filter(|part| part.is_plain_name()) {
-                        Some(part) => parts.push(part.to_owned()),
-                        None => inside = false,
-                    }
-                }
-                _ => inside = false,
-            }
-        }
-        if !inside || parts.len() <= prefix.len() || parts[..prefix.len()] != prefix[..] {
+        let path = entry.path().map_err(UnpackError::Tarball)?.repository();
+        let Some(places) = path.and_then(|path| copied.get(path.as_str())) else {
             continue;
-        }
-        let relative = &parts[prefix.len()..];
-        let target = relative
-            .iter()
-            .fold(into.to_path_buf(), |path, part| path.join(part));
-        if kind.is_dir() {
-            fs::create_dir_all(&target).map_err(|source| write(&target, source))?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|source| write(parent, source))?;
-        }
+        };
         let mut bytes = Vec::new();
         entry
             .read_to_end(&mut bytes)
             .map_err(UnpackError::Tarball)?;
-        fs::write(&target, &bytes).map_err(|source| write(&target, source))?;
         let runs = executable(entry.header().mode().map_err(UnpackError::Tarball)?);
-        #[cfg(unix)]
-        if runs {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
-                .map_err(|source| write(&target, source))?;
+        for relative in places {
+            let target = relative
+                .split('/')
+                .fold(into.to_path_buf(), |path, part| path.join(part));
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|source| write(parent, source))?;
+            }
+            fs::write(&target, &bytes).map_err(|source| write(&target, source))?;
+            #[cfg(unix)]
+            if runs {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
+                    .map_err(|source| write(&target, source))?;
+            }
+            contents.insert(relative.clone(), File::new(Digest::of(&bytes), runs));
         }
-        contents.insert(relative.join("/"), File::new(Digest::of(&bytes), runs));
     }
     if contents.files().next().is_none() {
         return Err(UnpackError::Empty(folder.unwrap_or("its root").to_owned()));
     }
     Ok(contents)
+}
+
+#[ext(EntryPathExt)]
+impl Path {
+    /// This path of a tarball's entry, as the repository names it: without GitHub's top folder,
+    /// `<owner>-<name>-<commit>`, its parts joined by `/`. `None` for that folder itself and for
+    /// a path with a part that isn't a plain name.
+    fn repository(&self) -> Option<String> {
+        let parts = self
+            .components()
+            .skip(1)
+            .map(|component| match component {
+                Component::Normal(part) => part.to_str().filter(|part| part.is_plain_name()),
+                _ => None,
+            })
+            .collect::<Option<Vec<&str>>>()?;
+        (!parts.is_empty()).then(|| parts.join("/"))
+    }
 }
 
 impl Shelf for Copies<'_> {

@@ -938,6 +938,50 @@ fn the_profiles_plugins_stay_on_but_those_of_the_marketplace_the_repository_pins
 }
 
 #[test]
+fn a_plugin_only_an_old_branch_enables_goes_off_unless_the_profile_enables_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let profile = rig.path("claude");
+    fs::create_dir_all(&profile).unwrap();
+    git(&rig.project, &["add", "-A"]);
+    git(&rig.project, &["commit", "--quiet", "-m", "enable other"]);
+    let old = rig.path("old");
+    git(
+        &rig.project,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "old",
+            old.to_str().unwrap(),
+        ],
+    );
+    fs::write(
+        rig.project.join(".claude/settings.json"),
+        format!(r#"{{{DECLARATION}, "enabledPlugins": {{"example@acme": true}}}}"#),
+    )
+    .unwrap();
+    git(&rig.project, &["commit", "--quiet", "-am", "drop other"]);
+    let off = || {
+        rig.claude(&old, None);
+        let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+        settings["enabledPlugins"].clone()
+    };
+
+    assert_eq!(
+        off(),
+        serde_json::json!({"example@acme": false, "other@elsewhere": false})
+    );
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"enabledPlugins": {"other@elsewhere": true}}"#,
+    )
+    .unwrap();
+    assert_eq!(off(), serde_json::json!({"example@acme": false}));
+}
+
+#[test]
 fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

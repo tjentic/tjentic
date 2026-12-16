@@ -266,7 +266,71 @@ fn a_cut_off_download_leaves_no_folder_and_the_next_start_writes_it_whole() {
 }
 
 #[test]
-fn a_symbolic_link_in_the_tarball_is_left_out() {
+fn a_repository_that_moved_is_read_with_the_token_at_its_new_address() {
+    let rig = Rig::new();
+    rig.github.state().moved = true;
+    let token = || Some("token".to_owned());
+
+    let reading = Remote::new(rig.github.api(), token())
+        .read(&mut rig.store(), &origin(), Utc::now())
+        .unwrap();
+
+    assert_eq!(reading.stale, None);
+    assert_eq!(reading.commit.as_str(), FIRST);
+    let example = Name::parse("example").unwrap();
+    let plugins = [reading.marketplace.plugin(&example).unwrap().clone()];
+    let state = rig.state();
+    let archives = Archives::new(rig.github.api(), token());
+    let mut store = rig.store();
+    let mut copies = Copies::new(
+        &mut store,
+        &state,
+        &Endpoint::key(&state),
+        &archives,
+        me(),
+        Utc::now,
+    );
+    assert_eq!(
+        service::hold(&mut copies, &Place::Own, &plugins)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_symbolic_link_in_the_repository_is_copied_as_what_it_points_to() {
+    let rig = Rig::new();
+    rig.github.publish(
+        "example",
+        EXAMPLE,
+        &[
+            ("skills/conventions/naming/SKILL.md", "# Naming\n"),
+            ("hooks/start.sh", "#!/bin/sh\n"),
+        ],
+        &[
+            ("skills/naming", "conventions/naming"),
+            ("hooks/again.sh", "start.sh"),
+            ("README.md", "../../README.md"),
+        ],
+    );
+
+    let held = rig.hold(&Place::Own, me()).unwrap();
+
+    let folder = held[0].folder();
+    let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+    assert_eq!(read("skills/naming/SKILL.md"), "# Naming\n");
+    assert_eq!(read("hooks/again.sh"), "#!/bin/sh\n");
+    assert_eq!(read("README.md"), "the publisher's own readme\n");
+    assert_eq!(
+        rig.hold(&Place::Own, me()).unwrap(),
+        held,
+        "the copy holds its pin's files"
+    );
+}
+
+#[test]
+fn a_symbolic_link_out_of_the_repository_is_left_out() {
     let rig = Rig::new();
     rig.github.publish(
         "example",

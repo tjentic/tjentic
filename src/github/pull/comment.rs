@@ -1,7 +1,10 @@
 use std::fmt;
 
 use super::{CUT, Hidden, StrExt as _};
-use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
+use crate::domain::{
+    plugin::Revision,
+    review::{Counted, Filed, Finding, Findings, Outcome, Report},
+};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -27,6 +30,12 @@ impl<'a> Comment<'a> {
     /// one line.
     fn inline(&self, text: &str) -> String {
         self.1.apply(text).inline()
+    }
+
+    /// `path`, which the pull request names, as the comment shows it: as [`Self::inline`] does,
+    /// with each character that could hide or reorder text escaped.
+    fn path(&self, path: &str) -> String {
+        self.1.path(path).inline()
     }
 
     fn heading(&self) -> Vec<String> {
@@ -75,7 +84,7 @@ impl<'a> Comment<'a> {
         rows.extend(findings.iter().map(|finding| {
             let row = format!(
                 "| {} | {} | {} | {} | {} |",
-                cell(&finding.location().to_string()),
+                self.1.path(&finding.location().to_string()).cell(),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
@@ -118,19 +127,29 @@ impl<'a> Comment<'a> {
             })
             .collect();
         lines.push(format!("Procedures: {}.", parts.join("; ")));
-        let plugins: Vec<String> = standards
+        // A plugin can hold other things than conventions, and the review applied none of those.
+        let (plugins, bare): (Vec<_>, Vec<_>) = standards
             .revisions()
             .iter()
-            .map(|revision| {
-                format!(
-                    "`{}` at `{}`",
-                    revision.plugin(),
-                    &revision.pin().commit().as_str()[..12]
-                )
-            })
-            .collect();
+            .partition(|revision| standards.has_conventions(revision.plugin()));
+        let named = |revisions: Vec<&Revision>| -> Vec<String> {
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    format!(
+                        "`{}` at `{}`",
+                        revision.plugin(),
+                        &revision.pin().commit().as_str()[..12]
+                    )
+                })
+                .collect()
+        };
+        let (plugins, bare) = (named(plugins), named(bare));
         lines.push(
-            if plugins.is_empty() && standards.skipped().is_empty() && !standards.private() {
+            if standards.revisions().is_empty()
+                && standards.skipped().is_empty()
+                && !standards.private()
+            {
                 "Conventions: none selected.".to_owned()
             } else if plugins.is_empty() {
                 "Conventions: none applied.".to_owned()
@@ -138,6 +157,12 @@ impl<'a> Comment<'a> {
                 format!("Conventions: {}.", plugins.join(", "))
             },
         );
+        if !bare.is_empty() {
+            lines.push(format!(
+                "Not reviewed against, since they hold no `skills/conventions/`: {}.",
+                bare.join(", ")
+            ));
+        }
         if !standards.skipped().is_empty() {
             let skipped: Vec<String> = standards
                 .skipped()
@@ -184,7 +209,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", self.inline(path))),
+                    .map(|path| format!("- {}", self.path(path))),
             );
             lines.extend([
                 String::new(),
@@ -431,7 +456,12 @@ mod tests {
                         Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
-                    standards::Skills::new([]),
+                    standards::Skills::new([standards::Skill::new(
+                        Name::parse("example").unwrap(),
+                        "rules".to_owned(),
+                        String::new(),
+                    )
+                    .unwrap()]),
                     vec![
                         Part::new(
                             Subject::Code,
@@ -616,6 +646,30 @@ mod tests {
         });
         assert!(text.contains(CUT), "{text}");
         assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change `"));
+    }
+
+    #[test]
+    fn a_path_the_pull_request_names_shows_what_could_hide_or_reorder_it_escaped() {
+        let fixture = Fixture::new();
+        let hidden = Finding::new(
+            Location::new("a\u{202e}b.rs".to_owned(), Some(3)).unwrap(),
+            Kind::Defect,
+            Severity::High,
+            None,
+            "Wrong.".to_owned(),
+            "It breaks.".to_owned(),
+            None,
+        )
+        .unwrap();
+        let findings = Findings::new(vec![hidden], Vec::new(), Vec::new())
+            .also_unread(&["c\nd.bin".to_owned()]);
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        assert!(text.contains(r"a\u{202e}b.rs:3"), "{text}");
+        assert!(text.contains(r"c\nd.bin"), "{text}");
+        assert!(!text.contains('\u{202e}'), "{text}");
     }
 
     #[test]

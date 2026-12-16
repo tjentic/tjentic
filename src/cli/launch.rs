@@ -288,7 +288,7 @@ pub(super) fn open<D: Driver>(
         .map(|(identity, _)| identity.clone())
         .collect();
     let displaced = selection.displaced();
-    let vouched = !selection.has_branch_marketplace();
+    let vouched = selection.unvouched().is_none();
     let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);

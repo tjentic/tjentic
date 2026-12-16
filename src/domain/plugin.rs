@@ -381,6 +381,21 @@ pub(crate) enum Declaration {
     Unclear(String),
 }
 
+impl Declaration {
+    /// Whether both name the same repository on GitHub, at whatever `ref`.
+    fn is_at(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::GitHub { repository, .. },
+                Self::GitHub {
+                    repository: theirs, ..
+                },
+            ) => repository == theirs,
+            _ => false,
+        }
+    }
+}
+
 /// The marketplaces settings declare, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Declarations(BTreeMap<String, Declaration>);
@@ -458,6 +473,27 @@ pub enum Unpinned {
     /// Another plugin TJ leaves to the client needs it, from the client too.
     #[error("{0} needs it, which TJ doesn't pin either")]
     NeededBy(Name),
+    /// Its own manifest gives it no name or another one, and a client names TJ's copy by that.
+    #[error("its own .claude-plugin/plugin.json doesn't name it {0}")]
+    Unnamed(Name),
+}
+
+/// What a plugin's own manifest says that its marketplace entry may not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// The name it gives, if any.
+    pub name: Option<String>,
+    /// What it needs.
+    pub dependencies: Vec<Dependency>,
+}
+
+/// A plugin another needs, as a manifest writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// The plugin's name.
+    pub name: String,
+    /// Its marketplace, when that isn't the one of the plugin that needs it.
+    pub marketplace: Option<String>,
 }
 
 /// A plugin's entry in the marketplace, as far as TJ can use it.
@@ -510,7 +546,7 @@ impl Unheld {
 }
 
 /// The clients' own copies of plugins that a session turns off: every one of the marketplace TJ
-/// pins but those it leaves to the client, and those an old branch still enables that the
+/// pins but those it leaves to the client, and those only an old branch still enables that the
 /// default branch no longer does. Plugins of any other marketplace stay as each client's own
 /// settings have them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -536,6 +572,13 @@ impl Displaced {
     pub fn leaving(mut self, unheld: &[Unheld]) -> Self {
         self.unheld
             .extend(unheld.iter().map(|each| each.plugin.to_string()));
+        self
+    }
+
+    /// These, leaving on each dropped plugin in `own`, those the user's own settings enable.
+    #[must_use]
+    pub fn keeping(mut self, own: &BTreeSet<String>) -> Self {
+        self.dropped.retain(|identity| !own.contains(identity));
         self
     }
 
@@ -613,6 +656,51 @@ impl Marketplace {
             }
         }
         Self { entries: listed }
+    }
+
+    /// Take in what `plugin`'s own manifest, in a copy at its pin, says beyond its entry in this
+    /// marketplace, which the settings name `marketplace`. One that doesn't name itself as its
+    /// entry does, or needs another marketplace's plugin, is left to the client. Returns whether
+    /// anything changed.
+    pub(crate) fn amend(&mut self, plugin: &Name, declared: &Declared, marketplace: &str) -> bool {
+        let Some(entry) = self.entries.get_mut(plugin) else {
+            return false;
+        };
+        let Entry::Pinned(pinned) = entry else {
+            return false;
+        };
+        let mut dependencies = pinned.dependencies.clone();
+        let mut reason = (declared.name.as_deref() != Some(plugin.as_str()))
+            .then(|| Unpinned::Unnamed(plugin.clone()));
+        for Dependency {
+            name,
+            marketplace: from,
+        } in &declared.dependencies
+        {
+            if let Some(from) = from.as_deref().filter(|from| *from != marketplace) {
+                reason.get_or_insert_with(|| Unpinned::Dependency(format!("{name}@{from}")));
+                continue;
+            }
+            match Name::parse(name) {
+                Ok(name) => {
+                    dependencies.insert(name);
+                }
+                Err(error) => {
+                    *entry = Entry::Refused(format!("its own manifest needs {name:?}: {error}"));
+                    return true;
+                }
+            }
+        }
+        if let Some(reason) = reason {
+            *entry = Entry::Unpinned {
+                reason,
+                dependencies,
+            };
+            return true;
+        }
+        let grown = dependencies != pinned.dependencies;
+        pinned.dependencies = dependencies;
+        grown
     }
 
     /// Each plugin whose entry is `followed`, with each plugin it needs.
@@ -803,11 +891,14 @@ impl Listing {
 pub(crate) struct Inherited {
     enabled: BTreeSet<String>,
     declared: BTreeSet<(String, Declaration)>,
+    /// Whether the file was there at any of them.
+    present: bool,
 }
 
 impl Inherited {
     /// Add what `listing`, the file at one of those commits, held.
     pub(crate) fn add(&mut self, listing: Listing) {
+        self.present |= !listing.missing;
         self.enabled.extend(listing.enabled);
         self.declared.extend(listing.declared.0);
     }
@@ -823,6 +914,9 @@ pub(crate) struct Versions {
     /// The versions there that could not be read, which count as holding nothing.
     unread: Vec<Location>,
     checkout: Listing,
+    /// Whether `default` is only a guess, as in a clone whose remotes don't name their default
+    /// branch, so it may be whatever branch is checked out.
+    guessed: bool,
 }
 
 impl Versions {
@@ -837,7 +931,15 @@ impl Versions {
             base,
             unread,
             checkout,
+            guessed: false,
         }
+    }
+
+    /// These, whose default branch is only a guess.
+    #[must_use]
+    pub(crate) fn guessing(mut self) -> Self {
+        self.guessed = true;
+        self
     }
 
     /// The versions of this file that could not be read, when `error` is about an entry of
@@ -933,9 +1035,17 @@ impl Versions {
             .chain(self.added())
     }
 
-    /// Whether neither the checkout nor the default branch has the file.
+    /// Whether the file is gone once this branch merges: gone here where the branch added or
+    /// deleted it, and otherwise gone from the default branch.
     fn missing(&self) -> bool {
-        self.checkout.missing && self.default.as_ref().is_none_or(|default| default.missing)
+        let gone = self.checkout.missing;
+        if gone == self.base.present {
+            gone
+        } else {
+            self.default
+                .as_ref()
+                .map_or(gone, |default| default.missing)
+        }
     }
 
     /// What the checkout enables only because the branch inherited it, and the default branch
@@ -974,9 +1084,18 @@ pub struct Selection {
     private: BTreeSet<Name>,
     /// What an old branch still enables that nothing else selects.
     dropped: BTreeSet<String>,
-    /// Whether only the checkout's own branch declares the marketplace where it is.
-    branch_marketplace: bool,
+    /// Why nothing accepted onto the default branch vouches for the marketplace, if so.
+    unvouched: Option<Unvouched>,
     unread: Vec<Location>,
+}
+
+/// Why nobody who merges to the default branch is known to have accepted the marketplace TJ pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unvouched {
+    /// Only the checkout's own branch declares it where it is.
+    Branch,
+    /// The clone's remotes don't say which branch is the default one.
+    NoDefault,
 }
 
 /// Why a project's settings give no selection.
@@ -1091,22 +1210,29 @@ impl Selection {
         personal: Option<&Listing>,
     ) -> Result<Self, SelectError> {
         let origin = Self::session_origin(claude, codex, personal)?;
-        // A repository without a default branch has no other declaration to compare.
-        let branch_marketplace = origin.as_ref().is_some_and(|origin| {
+        let unvouched = origin.as_ref().and_then(|origin| {
+            // Its `ref` counts too: GitHub serves a fork's commits through the repository.
             let declares = |listing: &Listing| {
                 listing
                     .declared
                     .origin(origin.name.clone(), listing.location.clone())
                     .is_ok_and(|declared| declared.as_ref() == Some(origin))
             };
-            claude
-                .default
-                .as_ref()
-                .is_some_and(|default| !declares(default))
-                && !personal.is_some_and(declares)
+            if personal.is_some_and(declares) {
+                None
+            } else if claude.guessed {
+                Some(Unvouched::NoDefault)
+            } else {
+                // A repository without a default branch has no other declaration to compare.
+                claude
+                    .default
+                    .as_ref()
+                    .filter(|default| !declares(default))
+                    .map(|_| Unvouched::Branch)
+            }
         });
         Ok(Self {
-            branch_marketplace,
+            unvouched,
             ..Self::of(origin, claude, codex, personal)?
         })
     }
@@ -1133,8 +1259,16 @@ impl Selection {
         personal: Option<&Listing>,
     ) -> Result<Option<Origin>, SelectError> {
         let mut declared = claude.declared();
-        if let Some(personal) = personal {
-            declared.0.extend(personal.declared.clone().0);
+        for (name, declaration) in personal.into_iter().flat_map(|own| own.declared.clone().0) {
+            // The personal layer can't write a `ref`, so naming the same repository keeps the
+            // one the project declares.
+            if !declared
+                .0
+                .get(&name)
+                .is_some_and(|ours| ours.is_at(&declaration))
+            {
+                declared.0.insert(name, declaration);
+            }
         }
         let mut project = declared.used(claude.kept().chain(codex.kept()));
         if project.is_empty() {
@@ -1194,7 +1328,8 @@ impl Selection {
     /// The marketplace TJ pins for a review: the one the default branch declares on GitHub and
     /// enables plugins of. Where it enables plugins of several, the change may settle on one of
     /// them, so the change that repairs such a repository can be reviewed. Where it enables none,
-    /// the one whose plugins the personal layer enables, which a declaration of the default
+    /// the one it declares whose first plugins the change enables, or else the one whose plugins
+    /// the personal layer enables, which a declaration of the default
     /// branch decides before the personal layer's own.
     fn review_origin(
         claude: &Versions,
@@ -1223,6 +1358,12 @@ impl Selection {
                 return Err(SelectError::Marketplaces { used: project });
             }
             project = settled;
+        }
+        if project.is_empty() {
+            project = declared.used(claude.added().chain(codex.added()));
+            if project.len() > 1 {
+                return Err(SelectError::Marketplaces { used: project });
+            }
         }
         if let Some((name, location)) = project.pop_first() {
             return declared.origin(name, location);
@@ -1347,10 +1488,10 @@ impl Selection {
         )
     }
 
-    /// Whether only the checkout's own branch declares the marketplace where it is, so nobody
-    /// who merges to the default branch has accepted its publisher.
-    pub fn has_branch_marketplace(&self) -> bool {
-        self.branch_marketplace
+    /// Why nobody who merges to the default branch is known to have accepted the marketplace's
+    /// publisher, or `None` when they have, or your own personal layer names it.
+    pub fn unvouched(&self) -> Option<Unvouched> {
+        self.unvouched
     }
 
     /// The selected plugins, by name.
@@ -1518,6 +1659,7 @@ mod tests {
             Inherited {
                 enabled: claude.base.enabled.clone(),
                 declared: BTreeSet::new(),
+                present: claude.base.present,
             },
             Vec::new(),
             file(&claude.checkout),
@@ -2319,25 +2461,154 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_enables_the_first_plugin_of_the_base_branchs_marketplace_is_held_to_it() {
+        let none: (&[&str], &[(&str, &str)]) = (&[], &[ACME]);
+        let adopts = moved(none, none, (&["example@acme"], &[ACME]));
+
+        let selection = review(&adopts, None).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+        assert_eq!(selected(&selection), ["example"]);
+        // One the change declares too is the change's own, which no review takes rules from.
+        let declares = moved((&[], &[]), (&[], &[]), (&["example@acme"], &[ACME]));
+        assert_eq!(review(&declares, None).unwrap().origin(), None);
+    }
+
+    #[test]
+    fn a_guessed_default_branch_vouches_for_no_marketplace() {
+        let enabled: &[&str] = &["example@acme"];
+        let base = (enabled, &[ACME][..]);
+        let guessed = moved(base, base, base).guessing();
+
+        assert_eq!(
+            session(&guessed, None).unwrap().unvouched(),
+            Some(Unvouched::NoDefault)
+        );
+        let personal = listing("personal", &[]).declaring(declared(&[ACME]));
+        let named = session(&guessed, Some(&personal)).unwrap();
+        assert_eq!(named.unvouched(), None);
+    }
+
+    /// `acme`, as settings that read it at `reference` declare it.
+    fn acme_at(reference: &str) -> Declarations {
+        let (name, repository) = ACME;
+        [(
+            name.to_owned(),
+            Declaration::GitHub {
+                repository: Repository::parse(repository).unwrap(),
+                reference: Some(reference.to_owned()),
+            },
+        )]
+        .into_iter()
+        .collect()
+    }
+
+    /// A Claude file enabling `example@acme`, which the default branch reads at `default` and
+    /// the checkout at `checkout`.
+    fn read_at(default: &str, checkout: &str) -> Versions {
+        let file = |reference| listing("claude", &["example@acme"]).declaring(acme_at(reference));
+        Versions::new(
+            Some(file(default)),
+            inherited(file(default)),
+            Vec::new(),
+            file(checkout),
+        )
+    }
+
+    #[test]
+    fn the_personal_layers_choice_of_the_projects_repository_keeps_its_ref() {
+        let personal = listing("personal", &[]).declaring(declared(&[ACME]));
+
+        let selection = session(&read_at("v1", "v1"), Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme().at("v1".to_owned())));
+        assert_eq!(selection.unvouched(), None);
+    }
+
+    #[test]
+    fn a_ref_only_the_branch_names_is_vouched_for_by_nobody() {
+        let personal = listing("personal", &[]).declaring(declared(&[ACME]));
+
+        for personal in [None, Some(&personal)] {
+            let selection = session(&read_at("v1", "a-forks-commit"), personal).unwrap();
+
+            assert_eq!(selection.unvouched(), Some(Unvouched::Branch));
+        }
+    }
+
+    #[test]
+    fn a_codex_file_the_default_branch_deleted_leaves_old_branches_one_list() {
+        let here = |file: &str| listing(file, &["example@acme"]);
+        let gone = || Listing::missing(Location::new("codex".into()));
+        let claude = moved(
+            (&["example@acme", "other@acme"], &[ACME]),
+            (&["example@acme"], &[ACME]),
+            (&["example@acme"], &[ACME]),
+        );
+        let versions = |default: Listing, base: Listing, checkout: Listing| {
+            Versions::new(Some(default), inherited(base), Vec::new(), checkout)
+        };
+        let deleted = versions(gone(), here("codex"), here("codex"));
+
+        let selection = Selection::from_settings(&claude, &deleted, None).unwrap();
+
+        assert_eq!(selected(&selection), ["example", "other"]);
+        // A branch that adds the file, or keeps it, still has two lists to agree.
+        for two in [
+            versions(gone(), gone(), here("codex")),
+            versions(here("codex"), here("codex"), here("codex")),
+        ] {
+            assert!(matches!(
+                Selection::from_settings(&claude, &two, None),
+                Err(SelectError::Differ { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_dropped_plugin_your_own_settings_enable_stays_on() {
+        let dropped = ["tool@other".to_owned()];
+        let displaced = Displaced::new(Some("acme".to_owned()), dropped.clone().into());
+
+        assert!(displaced.covers("tool@other"));
+        let kept = displaced.keeping(
+            &dropped
+                .into_iter()
+                .chain(["example@acme".to_owned()])
+                .collect(),
+        );
+        assert!(!kept.covers("tool@other"));
+        assert!(
+            kept.covers("example@acme"),
+            "the pinned marketplace's go whoever enables them"
+        );
+    }
+
+    #[test]
     fn a_marketplace_only_the_branch_declares_is_told_apart() {
         let enabled: &[&str] = &["example@acme"];
         let base = (enabled, &[ACME][..]);
         let moves = moved(base, base, (enabled, &[("acme", "mallory/marketplace")]));
 
-        assert!(session(&moves, None).unwrap().has_branch_marketplace());
+        assert_eq!(
+            session(&moves, None).unwrap().unvouched(),
+            Some(Unvouched::Branch)
+        );
         let same = moved(base, base, base);
-        assert!(!session(&same, None).unwrap().has_branch_marketplace());
+        assert_eq!(session(&same, None).unwrap().unvouched(), None);
         let personal =
             listing("personal", &[]).declaring(declared(&[("acme", "mallory/marketplace")]));
         assert!(
-            !session(&moves, Some(&personal))
+            session(&moves, Some(&personal))
                 .unwrap()
-                .has_branch_marketplace()
+                .unvouched()
+                .is_none()
         );
         assert!(
-            !session(&uncommitted("claude", enabled), None)
+            session(&uncommitted("claude", enabled), None)
                 .unwrap()
-                .has_branch_marketplace()
+                .unvouched()
+                .is_none()
         );
     }
 

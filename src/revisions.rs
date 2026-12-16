@@ -5,6 +5,7 @@
 
 /// The copies of pinned revisions the runtime writes, and what each holds.
 pub mod copies;
+mod tree;
 
 use std::{
     collections::{BTreeSet, HashMap},

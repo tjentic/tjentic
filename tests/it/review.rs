@@ -851,6 +851,24 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 }
 
 #[test]
+fn a_plugin_without_conventions_is_named_as_not_reviewed_against() {
+    let mut forge = Forge::new();
+    forge.plugin("sample", 'b', &[("skills/testing/SKILL.md", "Use pytest.")]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
+    assert!(
+        comment.contains(
+            "Not reviewed against, since they hold no `skills/conventions/`: `sample` at `bbbbbbbbbbbb`."
+        ),
+        "{comment}"
+    );
+}
+
+#[test]
 fn a_finding_must_name_a_convention_the_review_applies() {
     for (convention, expected) in [("sample:testing", 0), ("sample:naming", 2)] {
         let mut forge = Forge::new();
@@ -1883,6 +1901,48 @@ fn moving_a_binary_file_over_the_rendering_limit_passes() {
     );
 }
 
+/// The reviewer may name a held file as the brief spells it, with `＠`: that is still the
+/// held file, which the diff holds in full.
+#[test]
+fn a_held_file_named_as_the_brief_spells_it_is_read() {
+    let mut forge = Forge::new();
+    let author = forge.author();
+    let bytes: Vec<u8> = (0..300 * 1024u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    git(&author, &["checkout", "--quiet", "main"]);
+    fs::write(author.join("big.bin"), &bytes).unwrap();
+    forge.base = commit(&author, &[], "A large binary file");
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
+    git(&author, &["mv", "big.bin", "mo@ved.bin"]);
+    forge.publish(&[]);
+    forge.answer(
+        "findings.json",
+        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["mo＠ved.bin"]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[test]
+fn the_diff_names_a_path_of_other_than_ascii_as_it_is() {
+    let mut forge = Forge::new();
+    fs::write(forge.author().join("café.txt"), "Bonjour.\n").unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("b/café.txt"), "{diff}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_binary_file_whose_name_is_not_utf_8_is_rendered_for_review() {
@@ -1942,6 +2002,8 @@ fn the_developer_s_model_and_effort_variables_do_not_reach_a_pass() {
         .command(&["7", "--host", "claude"])
         .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
         .env("ANTHROPIC_MODEL", "haiku")
+        .env("ANTHROPIC_DEFAULT_MODEL", "haiku")
+        .env("ANTHROPIC_DEFAULT_FABLE_MODEL", "haiku")
         .output()
         .unwrap();
 
@@ -2282,6 +2344,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 
     let forge = Forge::new();
     forge.answer("native", "hang");
+    fs::write(forge.path().join("gh/pushed"), "c".repeat(40)).unwrap();
     let child = forge
         .command(&["7", "--host", "claude"])
         .stdout(Stdio::piped())
@@ -2306,7 +2369,10 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "error"]);
-    assert!(forge.comments()[0].contains("the review was interrupted"));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains("the review was interrupted"), "{comment}");
+    // A stopped review posts before it asks GitHub whether the pull request moved on.
+    assert!(!comment.contains("moved on"), "{comment}");
 }
 
 #[test]
@@ -2564,6 +2630,22 @@ fn a_comment_github_refuses_keeps_its_findings_on_the_terminal() {
     assert!(said.contains("x is wrong."), "{said}");
 }
 
+/// A reply TJ can't read came after GitHub posted the comment, so TJ doesn't say it never did.
+#[test]
+fn a_comment_github_may_have_posted_is_not_called_unposted() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    let said = stderr(&output);
+    assert!(said.contains("may not have posted its comment"), "{said}");
+    assert!(!said.contains("could not post its comment"), "{said}");
+    assert_eq!(forge.comments().len(), 1);
+}
+
 #[test]
 fn a_closed_or_merged_pull_request_is_refused_before_any_status() {
     for state in ["closed", "merged"] {
@@ -2623,6 +2705,26 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
 }
 
 #[test]
+fn a_push_during_a_review_that_ends_in_error_is_said_in_its_comment() {
+    let forge = Forge::new();
+    let pushed = "c".repeat(40);
+    fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
+    forge.answer(
+        "findings.json",
+        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["a.txt"]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("moved on to `{pushed}` during the review")),
+        "{comment}"
+    );
+}
+
+#[test]
 fn a_folder_a_killed_review_left_is_removed_and_a_running_review_s_kept() {
     let forge = Forge::new();
     let reviews = super::cache(forge.path()).join("reviews");
@@ -2664,9 +2766,10 @@ fn a_path_longer_than_windows_allows_by_default_is_reviewed() {
 }
 
 /// A `git` ahead of the real one on the review's `PATH` that hangs, with a helper it started,
-/// on the first command naming `step`, after writing the helper's process ID to `started`.
+/// on a command naming `step`, after writing the helper's process ID to `started`. The first
+/// `skipped` such commands run as usual.
 #[cfg(unix)]
-fn hanging_git(forge: &Forge, step: &str, started: &Path) {
+fn hanging_git(forge: &Forge, step: &str, skipped: usize, started: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
     let real = Command::new("sh")
@@ -2678,8 +2781,15 @@ fn hanging_git(forge: &Forge, step: &str, started: &Path) {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\ncase \" $* \" in *\" {step} \"*) sleep 60 & echo $! > '{}'; wait;; esac\nexec '{real}' \"$@\"\n",
-            started.display()
+            "#!/bin/sh\n\
+             case \" $* \" in *\" {step} \"*)\n\
+             echo >> '{started}.seen'\n\
+             if [ \"$(wc -l < '{started}.seen')\" -gt {skipped} ]; then\n\
+             sleep 60 & echo $! > '{started}'; wait\n\
+             fi;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n",
+            started = started.display()
         ),
     )
     .unwrap();
@@ -2694,10 +2804,12 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
         time::{Duration, Instant},
     };
 
-    for step in ["fetch", "checkout"] {
+    // `--show-toplevel` finds the developer's clone. `tj` looks for its caller's worktree with it
+    // once before any command starts, which no review has to stop.
+    for (step, skipped) in [("--show-toplevel", 1), ("fetch", 0), ("checkout", 0)] {
         let forge = Forge::new();
         let started = forge.path().join("started");
-        hanging_git(&forge, step, &started);
+        hanging_git(&forge, step, skipped, &started);
         let child = forge
             .command(&["7", "--host", "claude"])
             .stdout(Stdio::piped())

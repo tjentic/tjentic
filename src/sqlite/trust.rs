@@ -1,12 +1,12 @@
 use chrono::{DateTime, Utc};
 use diesel::{ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl, upsert::excluded};
 
-use super::{DateTimeExt, ReadError, StorageError, Store, schema::trusted_folders};
+use super::{DateTimeExt, StorageError, Store, schema::trusted_folders};
 
 impl Store {
     /// The answer the user last gave when TJ asked whether Codex may trust `folder`, in the
     /// Codex profile `profile`: `None` when TJ never asked.
-    pub fn trust(&mut self, profile: &str, folder: &str) -> Result<Option<bool>, ReadError> {
+    pub fn trust(&mut self, profile: &str, folder: &str) -> Result<Option<bool>, StorageError> {
         Ok(trusted_folders::table
             .find((profile, folder))
             .select(trusted_folders::trusted)

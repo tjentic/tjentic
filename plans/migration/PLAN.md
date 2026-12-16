@@ -1,5 +1,7 @@
 # TJentic migration plan
 
+Failures hit with agents, and what prevents each, or that nothing does yet: [incidents](INCIDENTS.md).
+
 ## Current checkpoint
 
 **3 December 2026: reviewed before ready, and no compatibility.**
@@ -328,6 +330,8 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
 - Claude's background shells leave its process group ✔. Claude ends them on `SIGTERM` ✔ but not on `SIGKILL` ✔, so TJ always signals `SIGTERM` first, and a reload of a headless session stops them.
 
 ### Core rebuild
+
+**Before building a capability, check what others already do.** The [prior-art survey](PRIOR-ART.md) of 5 December 2026 covers the core, the drivers, the standards and the workflow. Still to do: check each planned capability against what Claude Code and Codex offer today, and record keep, drop or use the vendor's for each. [#545](https://github.com/tjentic/tjentic/issues/545) does this for T3 Code.
 
 **Decided later on 29 November 2026,** replacing the piece-by-piece replacement order. Each fix so far reached into a client from outside the design; the core is rebuilt before TJentic grows.
 

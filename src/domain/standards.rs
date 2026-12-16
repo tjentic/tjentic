@@ -106,6 +106,13 @@ impl Skills {
         Self { texts }
     }
 
+    /// Whether any of them is `plugin`'s.
+    pub(crate) fn has(&self, plugin: &Name) -> bool {
+        self.texts
+            .keys()
+            .any(|(theirs, _)| theirs.0 == plugin.as_str())
+    }
+
     /// Adds the skills of a plugin from another marketplace, refusing one whose plugin and
     /// skill names are already here.
     pub fn add(&mut self, skills: impl IntoIterator<Item = Skill>) -> Result<(), TwiceError> {

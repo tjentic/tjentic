@@ -93,6 +93,7 @@ struct State {
     seen: Vec<Seen>,
     creates: VecDeque<Plan>,
     patches: VecDeque<Plan>,
+    states: VecDeque<Plan>,
 }
 
 struct Fake {
@@ -310,15 +311,20 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 json_reply(stream, 200, &made);
             }
         }
-        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => json_reply(
-            stream,
-            200,
-            &json!({ "count": 3, "value": [
-                { "name": "New", "category": "Proposed" },
-                { "name": "Shipped", "category": "Completed" },
-                { "name": "Cut", "category": "Removed" },
-            ] }),
-        ),
+        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => {
+            if let Some(Plan::Reply(status, body)) = state.states.pop_front() {
+                return reply(stream, status, body);
+            }
+            json_reply(
+                stream,
+                200,
+                &json!({ "count": 3, "value": [
+                    { "name": "New", "category": "Proposed" },
+                    { "name": "Shipped", "category": "Completed" },
+                    { "name": "Cut", "category": "Removed" },
+                ] }),
+            );
+        }
         ("POST", [_, "_apis", "wit", "wiql"])
             if seen.json()["query"]
                 .as_str()
@@ -603,6 +609,12 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     );
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
+    // Without the states, whether the item is finished is unknown.
+    h.fake
+        .state()
+        .states
+        .push_back(Plan::Reply(200, r#"{ "count": 0 }"#));
+    assert!(h.boards.open_marked("tjreview0a1b").is_err());
 }
 
 #[test]

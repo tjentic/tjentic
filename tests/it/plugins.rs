@@ -39,7 +39,7 @@ use crate::local_github::GitHub;
 
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
-const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MOVED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// A state folder with its store, a Codex profile, and the local GitHub.
@@ -55,12 +55,12 @@ impl Rig {
         fs::create_dir_all(root.path().join("state/tjentic")).unwrap();
         fs::create_dir(root.path().join("codex")).unwrap();
         let github = GitHub::start();
-        github.marketplace(FIRST, &[("rust", RUST)]);
+        github.marketplace(FIRST, &[("example", EXAMPLE)]);
         github.publish(
-            "rust",
-            RUST,
+            "example",
+            EXAMPLE,
             &[
-                (".claude-plugin/plugin.json", r#"{"name": "rust"}"#),
+                (".claude-plugin/plugin.json", r#"{"name": "example"}"#),
                 ("skills/conventions/naming/SKILL.md", "# Naming\n"),
                 ("hooks/start.sh", "#!/bin/sh\n"),
             ],
@@ -152,13 +152,13 @@ impl Rig {
         service::hold(&mut copies, place, &plugins)
     }
 
-    /// The marketplace's `rust`, as read now.
+    /// The marketplace's `example`, as read now.
     fn marketplace_plugins(&self, store: &mut Store) -> Vec<Plugin> {
         let reading = self.remote().read(store, Utc::now()).unwrap();
-        let rust = Name::parse("rust").unwrap();
+        let example = Name::parse("example").unwrap();
         reading
             .marketplace
-            .plugin(&rust)
+            .plugin(&example)
             .cloned()
             .into_iter()
             .collect()
@@ -183,7 +183,7 @@ impl Rig {
 
     /// The folders under TJ's own folder of copies.
     fn own_folders(&self) -> Vec<PathBuf> {
-        folders(&self.state().join("revisions").join("rust"))
+        folders(&self.state().join("revisions").join("example"))
     }
 }
 
@@ -229,7 +229,7 @@ fn a_revision_is_downloaded_once_and_both_sessions_get_its_folder() {
     assert_eq!(rig.github.tarball_requests(), 1);
     assert_eq!(first, second);
     let folder = first[0].folder();
-    assert!(folder.starts_with(rig.state().join("revisions").join("rust")));
+    assert!(folder.starts_with(rig.state().join("revisions").join("example")));
     assert_eq!(
         fs::read_to_string(folder.join("skills/conventions/naming/SKILL.md")).unwrap(),
         "# Naming\n"
@@ -248,7 +248,7 @@ fn a_cut_off_download_leaves_no_folder_and_the_next_start_writes_it_whole() {
     let error = rig.hold(&Place::Own, me()).unwrap_err();
 
     assert!(matches!(error, HoldError::Download { .. }), "{error}");
-    assert!(error.to_string().contains("rust"), "{error}");
+    assert!(error.to_string().contains("example"), "{error}");
     assert_eq!(rig.own_folders(), Vec::<PathBuf>::new());
     assert_eq!(rig.store().copies().unwrap(), []);
     let held = rig.hold(&Place::Own, me()).unwrap();
@@ -269,8 +269,8 @@ fn a_cut_off_download_leaves_no_folder_and_the_next_start_writes_it_whole() {
 fn a_symbolic_link_in_the_tarball_is_left_out() {
     let rig = Rig::new();
     rig.github.publish(
-        "rust",
-        RUST,
+        "example",
+        EXAMPLE,
         &[("skills/conventions/naming/SKILL.md", "# Naming\n")],
         &[("secrets", "/etc/passwd"), ("skills/up", "../../..")],
     );
@@ -337,9 +337,9 @@ fn holds_are_recorded_before_the_answer_and_a_moved_pin_keeps_the_held_folder() 
     assert_eq!(holds[0].generation, held[0].generation());
     assert_eq!(holds[0].holder, holder);
 
-    rig.github.marketplace(SECOND, &[("rust", MOVED)]);
+    rig.github.marketplace(SECOND, &[("example", MOVED)]);
     rig.github.publish(
-        "rust",
+        "example",
         MOVED,
         &[("skills/conventions/naming/SKILL.md", "# Moved\n")],
         &[],
@@ -360,7 +360,7 @@ fn a_codex_copy_has_its_own_marketplace_and_is_staged_outside_the_cache() {
     let codex = rig.codex();
     let key = Endpoint::key(&rig.state());
     // Codex's own install of the plugin, and what a crash left in this state folder's staging.
-    let installed = codex.join("plugins/cache/tjentic/rust/local");
+    let installed = codex.join("plugins/cache/tjentic/example/local");
     fs::create_dir_all(&installed).unwrap();
     let crashed = codex.join(format!("plugins/tj-staging-{key}/copy-crashed/tree"));
     fs::create_dir_all(&crashed).unwrap();
@@ -375,8 +375,8 @@ fn a_codex_copy_has_its_own_marketplace_and_is_staged_outside_the_cache() {
         codex
             .join("plugins/cache")
             .join(&marketplace)
-            .join("rust")
-            .join(&RUST[..7])
+            .join("example")
+            .join(&EXAMPLE[..7])
     );
     assert!(
         replica
@@ -412,7 +412,7 @@ fn a_folder_beside_a_held_codex_copy_makes_a_new_copy_from_the_pin() {
     let first = rig.hold(&codex, me()).unwrap();
     let copy = first
         .iter()
-        .find(|each| each.revision().plugin().as_str() == "rust")
+        .find(|each| each.revision().plugin().as_str() == "example")
         .unwrap();
     // Codex prefers a plugin's `local/` copy to the commit TJ named.
     let local = copy.folder().parent().unwrap().join("local");
@@ -423,7 +423,7 @@ fn a_folder_beside_a_held_codex_copy_makes_a_new_copy_from_the_pin() {
 
     let again = second
         .iter()
-        .find(|each| each.revision().plugin().as_str() == "rust")
+        .find(|each| each.revision().plugin().as_str() == "example")
         .unwrap();
     assert!(copy.generation() < again.generation());
     assert_ne!(copy.marketplace(), again.marketplace());
@@ -434,7 +434,7 @@ fn a_folder_beside_a_held_codex_copy_makes_a_new_copy_from_the_pin() {
 fn another_state_folders_codex_copies_are_never_touched() {
     let rig = Rig::new();
     let codex = rig.codex();
-    let theirs = codex.join("plugins/cache/tj-0123456789abcdef-0000000001/rust/aaaaaaa");
+    let theirs = codex.join("plugins/cache/tj-0123456789abcdef-0000000001/example/aaaaaaa");
     fs::create_dir_all(&theirs).unwrap();
 
     rig.hold(&Place::Codex(codex.clone()), me()).unwrap();
@@ -446,7 +446,7 @@ fn another_state_folders_codex_copies_are_never_touched() {
 #[test]
 fn a_folder_tj_cannot_vouch_for_is_deleted_and_fetched_again() {
     let rig = Rig::new();
-    let stray = rig.state().join("revisions/rust/0000000099-aaaaaaa");
+    let stray = rig.state().join("revisions/example/0000000099-aaaaaaa");
     fs::create_dir_all(&stray).unwrap();
 
     rig.sweep(&[]);
@@ -461,7 +461,7 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
 
     let first = rig.remote().read(&mut store, Utc::now()).unwrap();
     let again = rig.remote().read(&mut store, Utc::now()).unwrap();
-    rig.github.marketplace(SECOND, &[("rust", MOVED)]);
+    rig.github.marketplace(SECOND, &[("example", MOVED)]);
     let moved = rig.remote().read(&mut store, Utc::now()).unwrap();
 
     assert_eq!(first.commit.as_str(), FIRST);
@@ -479,11 +479,11 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
         "only a new commit's manifest is fetched"
     );
     assert_eq!(moved.commit.as_str(), SECOND);
-    let rust = Name::parse("rust").unwrap();
+    let example = Name::parse("example").unwrap();
     assert_eq!(
         moved
             .marketplace
-            .plugin(&rust)
+            .plugin(&example)
             .unwrap()
             .pin()
             .commit()
@@ -583,7 +583,7 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
         state.manifests.insert(
             SECOND.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "rust", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/rust-standards.git", "sha": "{MOVED}"}}}}]}}"#
+                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
             ),
         );
     }
@@ -592,14 +592,14 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
 
     assert!(matches!(refused, PinsError::Refused(_)), "{refused:?}");
     let why = refused.display_full().to_string();
-    assert!(why.contains("rust") && why.contains(SECOND), "{why}");
+    assert!(why.contains("example") && why.contains(SECOND), "{why}");
 }
 
 #[test]
 fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_read() {
     let rig = Rig::new();
     rig.remote().read(&mut rig.store(), Utc::now()).unwrap();
-    rig.github.marketplace(SECOND, &[("rust", MOVED)]);
+    rig.github.marketplace(SECOND, &[("example", MOVED)]);
     let mut connection =
         SqliteConnection::establish(rig.state().join("store.sqlite3").to_str().unwrap()).unwrap();
     for trigger in [
@@ -619,7 +619,7 @@ fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_r
 #[test]
 fn a_new_copy_never_takes_the_number_of_a_folder_left_from_before_a_reset() {
     let rig = Rig::new();
-    fs::create_dir_all(rig.state().join("revisions/rust/0000000041-ccccccc")).unwrap();
+    fs::create_dir_all(rig.state().join("revisions/example/0000000041-ccccccc")).unwrap();
     let key = Endpoint::key(&rig.state());
     fs::create_dir_all(rig.codex().join(format!("plugins/cache/tj-{key}-50"))).unwrap();
 
@@ -634,24 +634,27 @@ fn a_new_copy_never_takes_the_number_of_a_folder_left_from_before_a_reset() {
 fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
     let rig = Rig::new();
     let mut store = rig.store();
-    let revision = Revision::new(Name::parse("rust").unwrap(), Pin::parse(RUST).unwrap());
+    let revision = Revision::new(
+        Name::parse("example").unwrap(),
+        Pin::parse(EXAMPLE).unwrap(),
+    );
     let old = Source::folder(
-        Repository::parse("tjentic/rust-standards").unwrap(),
+        Repository::parse("tjentic/example-standards").unwrap(),
         "plugins/old",
     )
     .unwrap();
     let corrected = Source::folder(
-        Repository::parse("tjentic/rust-standards").unwrap(),
-        "plugins/rust",
+        Repository::parse("tjentic/example-standards").unwrap(),
+        "plugins/example",
     )
     .unwrap();
-    let folder = rig.state().join("revisions/rust/old");
+    let folder = rig.state().join("revisions/example/old");
     {
         let mut state = rig.github.state();
         state.manifests.insert(
             FIRST.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "rust", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/rust-standards.git", "path": "plugins/old", "sha": "{RUST}"}}}}]}}"#
+                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
             ),
         );
     }
@@ -697,7 +700,9 @@ fn a_folder_that_cannot_be_cleared_never_stops_a_hold() {
     use std::os::unix::fs::PermissionsExt;
 
     let rig = Rig::new();
-    let stuck = rig.state().join("revisions/rust/0000000099-aaaaaaa/locked");
+    let stuck = rig
+        .state()
+        .join("revisions/example/0000000099-aaaaaaa/locked");
     fs::create_dir_all(&stuck).unwrap();
     fs::write(stuck.join("file"), "kept").unwrap();
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();

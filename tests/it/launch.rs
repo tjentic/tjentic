@@ -5,6 +5,7 @@
 use std::{
     fs::{self, File, TryLockError},
     io::ErrorKind,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::Duration,
 };
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{DESIGN, ENDS_WITHIN, EXIT, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -69,7 +70,7 @@ fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() 
         assert!(
             rig.arguments()
                 .iter()
-                .any(|argument| argument.contains("revisions/rust")),
+                .any(|argument| argument.contains("revisions/example")),
             "{variable}: {:#?}",
             rig.arguments()
         );
@@ -92,24 +93,75 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
     assert!(!rig.path("args").exists(), "Claude started");
 }
 
+impl Rig {
+    /// Replace the rig's `gh` with one that records being asked, in the file this returns.
+    fn record_gh(&self) -> PathBuf {
+        let asked = self.path("bin/gh.asked");
+        fs::write(
+            self.path("bin/gh"),
+            "#!/bin/sh\ntouch \"$0.asked\"\nexit 1\n",
+        )
+        .unwrap();
+        asked
+    }
+
+    /// The plugin copies TJ holds under the rig's state folder.
+    fn plugin_copies(&self) -> Vec<PathBuf> {
+        fs::read_dir(state(self.root.path()).join("revisions"))
+            .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+    }
+}
+
 #[test]
-fn a_folder_outside_git_starts_with_only_the_plugins_tj_requires() {
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let folder = rig.path("plain");
     fs::create_dir(&folder).unwrap();
+    // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
     assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
     let arguments = rig.arguments();
-    let loads = |plugin: &str| {
-        arguments
+    assert!(
+        !arguments
             .iter()
-            .any(|argument| argument.contains(&format!("revisions/{plugin}")))
-    };
-    assert!(loads("design"), "{arguments:#?}");
-    assert!(!loads("rust"), "{arguments:#?}");
+            .any(|argument| argument.contains("revisions/")),
+        "{arguments:#?}"
+    );
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let asked = rig.record_gh();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    assert!(asked.exists(), "gh was not asked for a token");
+}
+
+#[test]
+fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // The project selects `example`, but Codex won't load an untrusted folder's selection.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
 }
 
 #[test]
@@ -149,23 +201,146 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
-    // One convention longer than Linux's limit on one argument.
-    let long = format!("---\nname: rules\n---\n{}\n", "x".repeat(200_000));
+    // One always-on skill longer than Linux's limit on one argument.
+    let long = format!(
+        "---\nname: rules\nmetadata:\n  always-on: true\n---\n{}\n",
+        "x".repeat(200_000)
+    );
     rig.github.publish(
-        "design",
-        DESIGN,
-        &[("skills/conventions/rules/SKILL.md", &long)],
+        "example",
+        EXAMPLE,
+        &[
+            (".claude-plugin/plugin.json", MANIFEST),
+            ("skills/conventions/rules/SKILL.md", &long),
+        ],
         &[],
     );
+    trust_codex(&rig);
 
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(!output.status.success());
     let said = stderr(&output);
-    assert!(said.contains("select fewer conventions"), "{said}");
+    assert!(said.contains("mark fewer skills always-on"), "{said}");
     let reported = String::from_utf8(tj(&rig, &["report"]).stdout).unwrap();
     assert!(reported.contains("command   tj codex"), "{reported}");
-    assert!(reported.contains("select fewer conventions"), "{reported}");
+    assert!(
+        reported.contains("mark fewer skills always-on"),
+        "{reported}"
+    );
+}
+
+/// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
+fn trust_codex(rig: &Rig) {
+    let codex = rig.path("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            fs::canonicalize(&rig.project).unwrap().display()
+        ),
+    )
+    .unwrap();
+}
+
+/// Have the clone's personal layer select `notes@journal`, and Codex's cache hold it in
+/// `1.0.0` and `1.0.0-rc1`, each with an always-on skill `pace` beside an ordinary `quiz`. When
+/// `listed` names one of those folders, Codex's skill list holds its skills, as Codex loads them,
+/// with `1.0.0-rc1`'s `pace` turned off and an always-on skill of another plugin, `other@journal`.
+fn codex_notes(rig: &Rig, listed: Option<&str>) {
+    rig.personal("notes@journal", &[]);
+    let always_on =
+        |text: &str| format!("---\nname: pace\nmetadata:\n  always-on: true\n---\n{text}\n");
+    let write = |file: &Path, text: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let entry = |file: &Path, plugin: &str, enabled: bool| {
+        json!({
+            "name": "pace", "description": "", "enabled": enabled, "path": file,
+            "scope": "user", "pluginId": plugin,
+        })
+    };
+    let cache = rig.path("codex/plugins/cache/journal");
+    let mut skills = Vec::new();
+    for version in ["1.0.0", "1.0.0-rc1"] {
+        let skills_of = cache.join("notes").join(version).join("skills");
+        let pace = skills_of.join("conventions/pace/SKILL.md");
+        write(&pace, &always_on(&format!("the rule of {version}.")));
+        let quiz = skills_of.join("tasks/quiz/SKILL.md");
+        write(&quiz, "---\nname: quiz\n---\nnotes' quiz.\n");
+        if let Some(listed) = listed {
+            if listed == version {
+                skills.push(entry(&pace, "notes@journal", true));
+                skills.push(entry(&quiz, "notes@journal", true));
+            } else {
+                skills.push(entry(&pace, "notes@journal", false));
+            }
+        }
+    }
+    let other = cache.join("other/1.0.0/skills/pace/SKILL.md");
+    write(&other, &always_on("other's rule."));
+    if listed.is_some() {
+        skills.push(entry(&other, "other@journal", true));
+    }
+    fs::write(
+        rig.path("skills.json"),
+        json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_loads() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, Some("1.0.0"));
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let arguments = rig.codex_arguments().join("\n");
+    assert!(
+        arguments.contains("<skill name=\"notes:pace\">\nthe rule of 1.0.0.\n</skill>"),
+        "{arguments}"
+    );
+    for absent in ["1.0.0-rc1", "notes' quiz", "other's rule"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+    }
+}
+
+#[test]
+fn a_personal_plugin_codex_does_not_load_adds_nothing() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, None);
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+}
+
+#[test]
+fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_holds() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, None);
+    let cache = rig.path("codex/plugins/cache/journal/notes");
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "a file where the plugin's folder belongs").unwrap();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!rig.codex_arguments().join("\n").contains("notes"));
 }
 
 #[test]

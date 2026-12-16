@@ -29,11 +29,11 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let selection = Checkout::new(worktree).selection()?;
     print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
-    let plugins = if selection.names().next().is_none() {
+    let plugins = if selection.is_empty() {
         Vec::new()
     } else {
         // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
-        let upstream = api.upstream(&Arc::new(AtomicBool::new(false)))?;
+        let upstream = api.upstream(&selection, &Arc::new(AtomicBool::new(false)))?;
         let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
         if let Some(stale) = &reading.stale {
             writeln!(

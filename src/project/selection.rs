@@ -427,11 +427,11 @@ mod tests {
     fn claude_turns_a_plugin_on_only_for_true() {
         let enabled = ClaudeSettings::enabled(
             r#"{"permissions": {}, "enabledPlugins": {
-                "rust@tjentic": true, "dev@tjentic": false, "python@tjentic": ["1.0.0"]}}"#,
+                "example@tjentic": true, "alpha@tjentic": false, "omega@tjentic": ["1.0.0"]}}"#,
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["rust@tjentic"]));
+        assert_eq!(enabled, identities(&["example@tjentic"]));
     }
 
     #[test]
@@ -444,24 +444,24 @@ mod tests {
     #[test]
     fn codex_turns_a_listed_plugin_on_unless_it_says_otherwise() {
         let enabled = CodexSettings::enabled(
-            "model = \"sol\"\n[plugins.\"rust@tjentic\"]\n\
-             [plugins.\"dev@tjentic\"]\nenabled = true\n\
-             [plugins.\"python@tjentic\"]\nenabled = false\n",
+            "model = \"sol\"\n[plugins.\"example@tjentic\"]\n\
+             [plugins.\"alpha@tjentic\"]\nenabled = true\n\
+             [plugins.\"omega@tjentic\"]\nenabled = false\n",
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["dev@tjentic", "rust@tjentic"]));
+        assert_eq!(enabled, identities(&["alpha@tjentic", "example@tjentic"]));
     }
 
     #[test]
     fn codex_default_settles_only_the_plugins_that_do_not_say() {
         let enabled = CodexSettings::enabled(
-            "[plugins._default]\nenabled = false\n[plugins.\"rust@tjentic\"]\n\
-             [plugins.\"dev@tjentic\"]\nenabled = true\n",
+            "[plugins._default]\nenabled = false\n[plugins.\"example@tjentic\"]\n\
+             [plugins.\"alpha@tjentic\"]\nenabled = true\n",
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["dev@tjentic"]));
+        assert_eq!(enabled, identities(&["alpha@tjentic"]));
     }
 
     #[test]
@@ -474,11 +474,11 @@ mod tests {
     #[test]
     fn the_personal_layer_lists_plugins_beside_other_settings() {
         let enabled =
-            Personal::enabled("plugins = [\"work@tjentic\"]\n[tracker]\ndefault = \"x\"\n");
+            Personal::enabled("plugins = [\"zeta@tjentic\"]\n[tracker]\ndefault = \"x\"\n");
 
-        assert_eq!(enabled.unwrap(), identities(&["work@tjentic"]));
+        assert_eq!(enabled.unwrap(), identities(&["zeta@tjentic"]));
         assert!(matches!(
-            Personal::enabled("plugins = \"work@tjentic\"\n"),
+            Personal::enabled("plugins = \"zeta@tjentic\"\n"),
             Err(ParseError::Toml(_))
         ));
     }

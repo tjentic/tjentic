@@ -12,7 +12,7 @@ use std::fmt;
 
 use self::{
     ports::FileError,
-    subject::{CriticalPaths, Subject, Subjects},
+    subject::{Paths, Subject, Subjects},
 };
 
 use strum::Display;
@@ -23,7 +23,7 @@ use super::{
     forge::Oid,
     lane::Lane,
     plugin::{self, Identity, NameError, Revision},
-    standards::Conventions,
+    standards,
 };
 
 /// A pull request's whole change: its merge base with the base branch, and its head.
@@ -537,7 +537,7 @@ pub struct Skill {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SkillError {
     /// It isn't `<plugin>:<skill>`, with a skill of lowercase letters, digits and `-`.
-    #[error("{text:?} names no skill: write it as <plugin>:<skill>, such as dev:review")]
+    #[error("{text:?} names no skill: write it as <plugin>:<skill>")]
     Form {
         /// The refused text.
         text: String,
@@ -554,7 +554,7 @@ pub enum SkillError {
 }
 
 impl Skill {
-    /// Accept `<plugin>:<skill>`, such as `dev:review`.
+    /// Accept `<plugin>:<skill>`: a plugin's name and one of its skills.
     pub fn parse(text: &str) -> Result<Self, SkillError> {
         let form = || SkillError::Form {
             text: text.to_owned(),
@@ -722,9 +722,9 @@ impl Change {
         self.paths.is_empty()
     }
 
-    /// The subjects of the paths it touches, given the repository's `critical` patterns.
-    pub fn subjects(&self, critical: &CriticalPaths) -> Subjects {
-        Subjects::of(self.paths.iter().map(String::as_str), critical)
+    /// The subjects of the paths it touches, given the repository's patterns for each subject.
+    pub fn subjects(&self, paths: &Paths) -> Subjects {
+        Subjects::of(self.paths.iter().map(String::as_str), paths)
     }
 }
 
@@ -827,22 +827,30 @@ impl Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Standards {
     revisions: Vec<Revision>,
-    conventions: Conventions,
+    conventions: standards::Skills,
     parts: Vec<Part>,
     /// The selected plugins from another marketplace, which TJ doesn't read.
     skipped: Vec<Identity>,
+    /// Whether the clone's personal layer selects a plugin of another marketplace, which the
+    /// comment never names.
+    private: bool,
 }
 
 impl Standards {
     /// The `revisions` whose `conventions` apply, and each of the change's `parts`, in the
     /// order of their subjects.
-    pub fn new(revisions: Vec<Revision>, conventions: Conventions, mut parts: Vec<Part>) -> Self {
+    pub fn new(
+        revisions: Vec<Revision>,
+        conventions: standards::Skills,
+        mut parts: Vec<Part>,
+    ) -> Self {
         parts.sort_by_key(Part::subject);
         Self {
             revisions,
             conventions,
             parts,
             skipped: Vec::new(),
+            private: false,
         }
     }
 
@@ -851,6 +859,17 @@ impl Standards {
     #[must_use]
     pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
+    }
+
+    /// These standards, saying that the personal layer selects a plugin of another marketplace.
+    #[must_use]
+    pub fn with_private(self, private: bool) -> Self {
+        Self { private, ..self }
+    }
+
+    /// Whether the personal layer selects a plugin of another marketplace, not applied.
+    pub(crate) fn private(&self) -> bool {
+        self.private
     }
 
     /// The selected plugins not applied, by their full identities.
@@ -864,7 +883,7 @@ impl Standards {
     }
 
     /// The conventions applied.
-    pub(crate) fn conventions(&self) -> &Conventions {
+    pub(crate) fn conventions(&self) -> &standards::Skills {
         &self.conventions
     }
 
@@ -1106,7 +1125,7 @@ mod tests {
             .unwrap()
             .kind()
         };
-        assert_eq!(named(Some("rust:naming")), Kind::Standards);
+        assert_eq!(named(Some("example:naming")), Kind::Standards);
         assert_eq!(named(None), Kind::Preference);
     }
 
@@ -1154,10 +1173,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(finding(Some("python:errors")).subject().1, "python:errors");
+        assert_eq!(finding(Some("sample:errors")).subject().1, "sample:errors");
         assert_ne!(
-            finding(Some("rust:errors")).subject(),
-            finding(Some("python:errors")).subject()
+            finding(Some("example:errors")).subject(),
+            finding(Some("sample:errors")).subject()
         );
         assert_eq!(finding(None).subject(), ("app.txt", ""));
     }
@@ -1308,7 +1327,7 @@ mod tests {
             "sonnet".to_owned(),
             Effort::new("high".to_owned()).unwrap(),
         );
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let line = |findings: &Findings| {
             Report::new(
                 &candidate,
@@ -1370,11 +1389,17 @@ mod tests {
 
     #[test]
     fn a_skill_is_a_plugin_and_a_skill_name() {
-        let skill = Skill::parse("dev:review").unwrap();
-        assert_eq!(skill.plugin().as_str(), "dev");
+        let skill = Skill::parse("example:review").unwrap();
+        assert_eq!(skill.plugin().as_str(), "example");
         assert_eq!(skill.name(), "review");
-        assert_eq!(skill.to_string(), "dev:review");
-        for text in ["review", "dev:", ":review", "dev:Review", "dev:a/b"] {
+        assert_eq!(skill.to_string(), "example:review");
+        for text in [
+            "review",
+            "example:",
+            ":review",
+            "example:Review",
+            "example:a/b",
+        ] {
             assert!(Skill::parse(text).is_err(), "{text}");
         }
         assert!(matches!(
@@ -1386,26 +1411,32 @@ mod tests {
     #[test]
     fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
         let skill = |text| Some(Skill::parse(text).unwrap());
-        let code = Procedures::new(skill("dev:review"), None, None, None);
-        assert_eq!(code.of(Subject::Code), skill("dev:review").as_ref());
-        assert_eq!(code.of(Subject::CriticalCode), skill("dev:review").as_ref());
+        let code = Procedures::new(skill("example:review"), None, None, None);
+        assert_eq!(code.of(Subject::Code), skill("example:review").as_ref());
+        assert_eq!(
+            code.of(Subject::CriticalCode),
+            skill("example:review").as_ref()
+        );
         assert_eq!(code.of(Subject::Documents), None);
         assert_eq!(code.of(Subject::Design), None);
         let each = Procedures::new(
-            skill("dev:review"),
-            skill("rust:review"),
-            skill("documentation:review"),
-            skill("design:review"),
+            skill("example:review"),
+            skill("example:critical-review"),
+            skill("example-docs:review"),
+            skill("example-designs:review"),
         );
         assert_eq!(
             each.of(Subject::CriticalCode),
-            skill("rust:review").as_ref()
+            skill("example:critical-review").as_ref()
         );
         assert_eq!(
             each.of(Subject::Documents),
-            skill("documentation:review").as_ref()
+            skill("example-docs:review").as_ref()
         );
-        assert_eq!(each.of(Subject::Design), skill("design:review").as_ref());
+        assert_eq!(
+            each.of(Subject::Design),
+            skill("example-designs:review").as_ref()
+        );
     }
 
     #[test]
@@ -1413,14 +1444,14 @@ mod tests {
         let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
         let standards = Standards::new(
             Vec::new(),
-            Conventions::new([]),
+            standards::Skills::new([]),
             vec![part(Subject::Documents), part(Subject::CriticalCode)],
         );
         assert_eq!(standards.lead(), Some(Subject::CriticalCode));
         let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
         assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
         assert_eq!(
-            Standards::new(Vec::new(), Conventions::new([]), Vec::new()).lead(),
+            Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
             None
         );
     }

@@ -43,12 +43,12 @@ pub trait Driver {
     fn place(&self) -> Place;
 
     /// Whether the repository's own plugin selection may load in `folder`. When not, the
-    /// session loads only the plugins TJ requires. Codex asks the trust question here, on the
+    /// session loads no selected plugin. Codex asks the trust question here, on the
     /// terminal, when neither Codex nor TJ's record answers it (R14).
     async fn admits(&mut self, folder: &Path) -> Result<bool, Self::AdmitError>;
 
     /// The client's own screen for `start`: its program, arguments and environment, with TJ's
-    /// plugins, conventions and tools, and the conversation it opens when the driver names it
+    /// plugins, instructions and tools, and the conversation it opens when the driver names it
     /// before it starts. It may write files the screen reads into `start.scratch`.
     async fn start(&mut self, start: &Start) -> Result<Screen, Self::StartError>;
 

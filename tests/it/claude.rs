@@ -20,16 +20,17 @@ use uuid::Uuid;
 use super::{Reaper, local_github::GitHub, scratch, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
-pub(super) const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const PERSONAL: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const RUST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const LAMBDA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(super) const EXAMPLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// What the stand-in exits with, so the case sees `tj claude` pass it on.
 pub(super) const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
 /// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
-/// and TJ's instructions to `instructions`, all in the folder named by its own location's
+/// TJ's instructions to `instructions` and its subagents' to `subagents`, all in the folder named
+/// by its own location's
 /// parent. A new conversation it records in Claude's history, as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
@@ -44,9 +45,11 @@ session=
 for argument in "$@"; do
     printf '%s\n' "$argument" >> "$out/args"
     if [ "$next" = instructions ]; then cp "$argument" "$out/instructions"; fi
+    if [ "$next" = subagents ]; then cp "$argument" "$out/subagents"; fi
     if [ "$next" = session ]; then session="$argument"; fi
     next=
     if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+    if [ "$argument" = --append-subagent-system-prompt-file ]; then next=subagents; fi
     if [ "$argument" = --session-id ]; then next=session; fi
 done
 if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
@@ -61,8 +64,9 @@ fi
 exit 7
 "#;
 
-/// A scratch user with the stand-in first on `PATH`, a local GitHub and a project that selects
-/// `rust`.
+/// A scratch user with the stand-in first on `PATH`, a local GitHub whose marketplace lists
+/// `acme`, `lambda` and `example`, each with an always-on skill and an ordinary one, and a
+/// project that selects only `example`.
 pub(super) struct Rig {
     pub(super) root: TempDir,
     pub(super) github: GitHub,
@@ -84,22 +88,31 @@ impl Rig {
         let github = GitHub::start();
         github.marketplace(
             MARKETPLACE,
-            &[("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)],
+            &[("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)],
         );
-        for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
+        for (plugin, pin) in [("acme", ACME), ("lambda", LAMBDA), ("example", EXAMPLE)] {
             github.publish(
                 plugin,
                 pin,
-                &[(
-                    "skills/conventions/rules/SKILL.md",
-                    &format!("---\nname: rules\n---\n{plugin}'s rule at {pin}.\n"),
-                )],
+                &[
+                    (".claude-plugin/plugin.json", MANIFEST),
+                    (
+                        "skills/conventions/rules/SKILL.md",
+                        &format!(
+                            "---\nname: rules\nmetadata:\n  always-on: true\n---\n{plugin}'s rule at {pin}.\n"
+                        ),
+                    ),
+                    (
+                        "skills/tasks/guide/SKILL.md",
+                        &format!("---\nname: guide\n---\n{plugin}'s guide at {pin}.\n"),
+                    ),
+                ],
                 &[],
             );
         }
         let project = root.path().join("project");
-        let settings = r#"{"enabledPlugins": {"rust@tjentic": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
-        let codex = "[plugins.\"rust@tjentic\"]\nenabled = true\n";
+        let settings = r#"{"enabledPlugins": {"example@tjentic": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
+        let codex = "[plugins.\"example@tjentic\"]\nenabled = true\n";
         for (path, text) in [
             (".claude/settings.json", settings),
             (".codex/config.toml", codex),
@@ -110,7 +123,7 @@ impl Rig {
         }
         git(&project, &["init", "--quiet"]);
         git(&project, &["add", "."]);
-        git(&project, &["commit", "--quiet", "-m", "Select rust"]);
+        git(&project, &["commit", "--quiet", "-m", "Select example"]);
         Self {
             root,
             github,
@@ -166,6 +179,15 @@ impl Rig {
         fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
     }
 
+    /// The arguments Codex's stand-in last started its screen with.
+    pub(super) fn codex_arguments(&self) -> Vec<String> {
+        fs::read_to_string(self.path("codex-args"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(super) fn arguments(&self) -> Vec<String> {
         fs::read_to_string(self.path("args"))
             .unwrap()
@@ -177,13 +199,14 @@ impl Rig {
 
 impl Rig {
     /// Have the clone's personal layer select `notes@journal`, and Claude's record hold the
-    /// installs `records` of it, written beside a tree whose one convention is `pace`.
+    /// installs `records` of it, written beside a tree whose one always-on skill is `pace`, beside
+    /// an ordinary skill `quiz`.
     fn personal_notes(&self, records: &[Value]) {
         self.personal("notes@journal", records);
     }
 
     /// As [`Self::personal_notes`], for the plugin `identity`.
-    fn personal(&self, identity: &str, records: &[Value]) {
+    pub(super) fn personal(&self, identity: &str, records: &[Value]) {
         let layer = self.project.join(".git").join("tjentic");
         fs::create_dir_all(&layer).unwrap();
         fs::write(
@@ -191,16 +214,29 @@ impl Rig {
             format!("plugins = [\"{identity}\"]\n"),
         )
         .unwrap();
+        let manifest = self.path("installs/notes/.claude-plugin/plugin.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(manifest, MANIFEST).unwrap();
         let skill = self.path("installs/notes/skills/conventions/pace/SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         // As a checkout on Windows may hold it.
-        fs::write(&skill, "---\r\nname: pace\r\n---\r\nnotes' rule.\r\n").unwrap();
+        fs::write(
+            &skill,
+            "---\r\nname: pace\r\nmetadata:\r\n  always-on: true\r\n---\r\nnotes' rule.\r\n",
+        )
+        .unwrap();
+        let quiz = self.path("installs/notes/skills/tasks/quiz/SKILL.md");
+        fs::create_dir_all(quiz.parent().unwrap()).unwrap();
+        fs::write(&quiz, "---\nname: quiz\n---\nnotes' quiz.\n").unwrap();
         let record = self.path("claude/plugins/installed_plugins.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
         let installs = serde_json::json!({"version": 2, "plugins": {identity: records}});
         fs::write(record, installs.to_string()).unwrap();
     }
 }
+
+/// A plugin's manifest for Claude, naming its skills' folders as the publishers' do.
+pub(super) const MANIFEST: &str = r#"{"skills": ["./skills/conventions/", "./skills/tasks/"]}"#;
 
 pub(super) fn git(folder: &Path, arguments: &[&str]) {
     fs::create_dir_all(folder).unwrap();
@@ -253,13 +289,18 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         .map(|(_, folder)| folder)
         .collect();
     let revisions = state(rig.root.path()).join("revisions");
-    for plugin in ["design", "personal", "rust"] {
-        assert!(
-            folders
-                .iter()
-                .any(|folder| Path::new(folder).starts_with(revisions.join(plugin))),
-            "{plugin} isn't loaded from TJ's copy: {folders:#?}"
-        );
+    let loads = |plugin: &str| {
+        folders
+            .iter()
+            .any(|folder| Path::new(folder).starts_with(revisions.join(plugin)))
+    };
+    assert!(
+        loads("example"),
+        "example isn't loaded from TJ's copy: {folders:#?}"
+    );
+    // TJ loads exactly what the project selects, and adds no plugin of its own.
+    for plugin in ["acme", "lambda"] {
+        assert!(!loads(plugin), "{plugin} is loaded: {folders:#?}");
     }
     // The monitor plugin, which runs this build's `tj watch`.
     let monitor = folders.last().unwrap();
@@ -267,12 +308,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in [
-        "design@tjentic",
-        "personal@tjentic",
-        "rust@tjentic",
-        "old@tjentic-rust",
-    ] {
+    for identity in ["example@tjentic", "old@tjentic-rust"] {
         assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
     }
     assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
@@ -282,16 +318,34 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         serde_json::json!(["mcp"])
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
-    for (plugin, pin) in [("design", DESIGN), ("personal", PERSONAL), ("rust", RUST)] {
-        assert_eq!(
-            instructions
-                .matches(&format!("{plugin}'s rule at {pin}."))
-                .count(),
-            1,
-            "{instructions}"
-        );
-    }
+    assert_eq!(
+        instructions
+            .matches(&format!("example's rule at {EXAMPLE}."))
+            .count(),
+        1,
+        "{instructions}"
+    );
+    // Only an always-on skill's text: the client lists the others by name.
+    assert!(!instructions.contains("example's guide"), "{instructions}");
+    assert!(!instructions.contains("acme's rule"), "{instructions}");
+    assert!(!instructions.contains("lambda's rule"), "{instructions}");
     assert!(instructions.contains("tj handoff"));
+    // A subagent gets the always-on skills and nothing else.
+    assert_eq!(
+        fs::read_to_string(rig.path("subagents")).unwrap(),
+        format!("<skill name=\"example:rules\">\nexample's rule at {EXAMPLE}.\n</skill>\n")
+    );
+    // The lane sentence, whole, as the hint and `Lane::purposes` compose it.
+    assert!(
+        instructions.contains(
+            "LANE is the capability the work needs, from L1, the most capable, to L6; TJ sets the \
+             model and effort. The lanes: L1 for critical design or an equally consequential \
+             evaluation, L2 for high-stakes judgment or review, L3 for investigation or an open \
+             local design choice, L4 for specified implementation or an ordinary review, L5 for \
+             mechanical work and L6 for clerical work.\n"
+        ),
+        "{instructions}"
+    );
     // The launch was recorded and ended, with the session it started.
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let recorded = store
@@ -329,13 +383,16 @@ fn a_session_inside_another_gets_none_of_its_markers() {
 fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    rig.github.unpublish("rust", RUST);
+    rig.github.unpublish("example", EXAMPLE);
 
     let output = rig.claude(&rig.project, None);
 
     assert_eq!(output.status.code(), Some(1));
     let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(errors.contains("rust") && errors.contains(RUST), "{errors}");
+    assert!(
+        errors.contains("example") && errors.contains(EXAMPLE),
+        "{errors}"
+    );
     assert!(!rig.path("args").exists(), "Claude started anyway");
 }
 
@@ -799,7 +856,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it()
 }
 
 #[test]
-fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_installed() {
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_claude_installed() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let worktree = rig.path("linked");
@@ -831,10 +888,11 @@ fn a_personal_plugin_from_another_marketplace_adds_the_conventions_claude_instal
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
     assert!(
-        instructions.contains("<convention name=\"notes:pace\">\nnotes' rule.\n</convention>"),
+        instructions.contains("<skill name=\"notes:pace\">\nnotes' rule.\n</skill>"),
         "{instructions}"
     );
-    assert!(instructions.contains(&format!("rust's rule at {RUST}.")));
+    assert!(!instructions.contains("notes' quiz"), "{instructions}");
+    assert!(instructions.contains(&format!("example's rule at {EXAMPLE}.")));
     // TJ neither pins it nor turns Claude's own copy off.
     let arguments = rig.arguments();
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
@@ -870,7 +928,33 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
 }
 
 #[test]
-fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_conventions() {
+fn a_refused_personal_plugin_stops_the_start_naming_its_cause_once() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.personal_notes(&[serde_json::json!({
+        "scope": "user",
+        "installPath": rig.path("installs/notes"),
+    })]);
+    fs::write(
+        rig.path("installs/notes/skills/conventions/pace/SKILL.md"),
+        "---\nname: pace\nmetadata:\n  always-on: 1\n---\nP",
+    )
+    .unwrap();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_ne!(output.status.code(), Some(EXIT));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("cannot use the skills of notes@journal"),
+        "{errors}"
+    );
+    assert_eq!(errors.matches("always-on takes").count(), 1, "{errors}");
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+#[test]
+fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     // An underscore and a capital, which tjentic's names don't allow.
@@ -889,7 +973,7 @@ fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_conventions(
     );
     let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
     assert!(
-        instructions.contains("<convention name=\"My_notes:pace\">\nnotes' rule.\n</convention>"),
+        instructions.contains("<skill name=\"My_notes:pace\">\nnotes' rule.\n</skill>"),
         "{instructions}"
     );
 }

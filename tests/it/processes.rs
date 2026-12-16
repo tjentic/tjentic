@@ -758,3 +758,11 @@ fn killing_a_session_process_ends_its_client_and_grandchildren_through_its_job()
     tj.wait().unwrap();
     all_end(&started, ENDED_WITHIN);
 }
+
+/// The process table never opens the idle process, PID 0, which always runs, so it lists it with
+/// no start time each time it reads it (#518).
+#[cfg(windows)]
+#[test]
+fn a_running_process_the_table_cannot_open_is_unknown() {
+    assert!(Wrapper::running(0, &Table).is_err());
+}

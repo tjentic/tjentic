@@ -2666,9 +2666,10 @@ fn a_path_longer_than_windows_allows_by_default_is_reviewed() {
 }
 
 /// A `git` ahead of the real one on the review's `PATH` that hangs, with a helper it started,
-/// on the first command naming `step`, after writing the helper's process ID to `started`.
+/// on a command naming `step`, after writing the helper's process ID to `started`. The first
+/// `skipped` such commands run as usual.
 #[cfg(unix)]
-fn hanging_git(forge: &Forge, step: &str, started: &Path) {
+fn hanging_git(forge: &Forge, step: &str, skipped: usize, started: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
     let real = Command::new("sh")
@@ -2680,8 +2681,15 @@ fn hanging_git(forge: &Forge, step: &str, started: &Path) {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\ncase \" $* \" in *\" {step} \"*) sleep 60 & echo $! > '{}'; wait;; esac\nexec '{real}' \"$@\"\n",
-            started.display()
+            "#!/bin/sh\n\
+             case \" $* \" in *\" {step} \"*)\n\
+             echo >> '{started}.seen'\n\
+             if [ \"$(wc -l < '{started}.seen')\" -gt {skipped} ]; then\n\
+             sleep 60 & echo $! > '{started}'; wait\n\
+             fi;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n",
+            started = started.display()
         ),
     )
     .unwrap();
@@ -2696,11 +2704,12 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
         time::{Duration, Instant},
     };
 
-    // `--show-toplevel` first finds the developer's clone.
-    for step in ["--show-toplevel", "fetch", "checkout"] {
+    // `--show-toplevel` finds the developer's clone. `tj` looks for its caller's worktree with it
+    // once before any command starts, which no review has to stop.
+    for (step, skipped) in [("--show-toplevel", 1), ("fetch", 0), ("checkout", 0)] {
         let forge = Forge::new();
         let started = forge.path().join("started");
-        hanging_git(&forge, step, &started);
+        hanging_git(&forge, step, skipped, &started);
         let child = forge
             .command(&["7", "--host", "claude"])
             .stdout(Stdio::piped())

@@ -1,7 +1,8 @@
 use diesel::{ExpressionMethods, QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper};
-use thiserror::Error;
 
-use super::{DateTimeExt, ReadError, StorageError, Store, StrExt, schema::process_groups};
+use super::{
+    DateTimeExt, ReadError, StorageError, Store, StrExt, rows::ProcessId, schema::process_groups,
+};
 use crate::domain::session::{Group, Wrapper};
 
 /// A row of `process_groups`.
@@ -15,30 +16,20 @@ struct GroupRow {
     session: Option<i64>,
 }
 
-/// A stored process ID outside the range process IDs take.
-#[derive(Debug, Error)]
-#[error("process ID {0} is out of range")]
-struct ProcessIdError(i64);
-
-/// A process ID read from `column`.
-fn process_id(column: &'static str, stored: i64) -> Result<u32, ReadError> {
-    u32::try_from(stored).map_err(|_| ReadError::invalid(column, ProcessIdError(stored)))
-}
-
 impl TryFrom<GroupRow> for (Wrapper, Group) {
     type Error = ReadError;
 
     fn try_from(row: GroupRow) -> Result<Self, Self::Error> {
         Ok((
             Wrapper::new(
-                process_id("owner", row.owner)?,
+                ProcessId(row.owner).get("owner")?,
                 row.owner_started_at.time("owner_started_at")?,
             ),
             Group::new(
-                process_id("leader", row.leader)?,
+                ProcessId(row.leader).get("leader")?,
                 row.leader_started_at.time("leader_started_at")?,
                 row.session
-                    .map(|session| process_id("session", session))
+                    .map(|session| ProcessId(session).get("session"))
                     .transpose()?,
             ),
         ))

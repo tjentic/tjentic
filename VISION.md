@@ -153,7 +153,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 ## 8. Open questions
 
 - [ ] **Is TJ for other people too?** (owner: Tommy) TJ Agents' [product vision](https://github.com/tj-agents/.github/blob/main/VISION.md) aimed at a product anyone can install. TJentic's sources say Tommy first. *Recommendation:* keep it a later goal. Nothing may depend on Tommy's machine, accounts or plugins, as the plan already requires.
-- [x] **Can a repository name its own marketplace?** (owner: Tommy) **Decided 12 and 13 Dec 2026 by Tommy:** yes, any owner's, and TJ names none of its own. The [plan](plans/migration/PLAN.md#full-control-of-claude-and-codex) says how far it is built. The rule:
+- [x] **Can a repository name its own marketplace?** (owner: Tommy) **Decided 12 and 13 Dec 2026 by Tommy:** yes, any owner's, and TJ names none of its own. How it works is in [project standards](docs/project-standards/README.md#project-selection). The rule:
   - **The repository declares it,** in its committed `.claude/settings.json`, and TJ pins that marketplace's plugins in both clients. One declared only in Codex's `.codex/config.toml` counts for plain Codex, not for TJ. A session reads the declaration as it reads the plugins: the default branch's, with what its own branch changed.
   - **A clone can declare one too,** in its own `config.toml`, for that clone's sessions:
     - A clone's declaration replaces the repository's of the same name, even to point at another GitHub repository.

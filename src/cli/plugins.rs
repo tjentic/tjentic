@@ -15,7 +15,7 @@ use clap::Args;
 use easy_ext::ext;
 use tj::{
     domain::plugin::{
-        Selection,
+        Origin, Selection,
         ports::{Pins as _, Reading},
         replica::Place,
         service::{self, Ports, Prepared},
@@ -85,13 +85,13 @@ impl Upstream {
     }
 }
 
-/// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
-/// be asked, saying why.
-pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
+/// `origin`'s pins now, or as the store under `state` kept them last when GitHub can't be
+/// asked, saying why.
+pub(super) fn pins(state: &Path, upstream: &Upstream, origin: &Origin) -> Result<Reading> {
     Service::at(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let pins = Followed::new(upstream.remote(), &worker);
-    Ok(tokio()?.block_on(pins.read())?)
+    Ok(tokio()?.block_on(pins.read(origin))?)
 }
 
 /// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under

@@ -475,10 +475,13 @@ fn an_older_build_holds_the_store(rig: &Rig) {
         }
     });
     // The baseline another build recorded, while the runtime has the store open.
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
-        .bind::<Text, _>("20200101000000")
-        .execute(&mut sql(&state(rig.root.path())))
-        .unwrap();
+    sql_query(
+        "UPDATE __diesel_schema_migrations SET version=? \
+         WHERE version = (SELECT min(version) FROM __diesel_schema_migrations)",
+    )
+    .bind::<Text, _>("20200101000000")
+    .execute(&mut sql(&state(rig.root.path())))
+    .unwrap();
     // The update puts a new file in the program's place.
     let update = installed.join("tj.new");
     fs::copy(env!("CARGO_BIN_EXE_tj"), &update).unwrap();

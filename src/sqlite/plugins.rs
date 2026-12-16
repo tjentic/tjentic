@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -10,12 +13,12 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{copies, copy_files, loaded, marketplace},
+    schema::{copies, copy_files, loaded, marketplaces},
 };
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        Name, Pin, Plugin, Revision, Source,
+        Name, Origin, Pin, Plugin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
     session::Wrapper,
@@ -111,13 +114,14 @@ fn number(generation: Generation) -> Result<i64, StorageError> {
 }
 
 impl Store {
-    /// The marketplace as TJ last read it, if it ever has.
-    pub fn marketplace(&mut self) -> Result<Option<MarketplaceRead>, ReadError> {
-        let row: Option<(String, Option<String>, String)> = marketplace::table
+    /// The marketplace `origin` as TJ last read it, if it ever has.
+    pub fn marketplace(&mut self, origin: &Origin) -> Result<Option<MarketplaceRead>, ReadError> {
+        let row: Option<(String, Option<String>, String)> = marketplaces::table
+            .find((origin.repository().to_string(), origin.reference()))
             .select((
-                marketplace::revision,
-                marketplace::etag,
-                marketplace::manifest,
+                marketplaces::revision,
+                marketplaces::etag,
+                marketplaces::manifest,
             ))
             .first(&mut self.connection)
             .optional()?;
@@ -131,27 +135,40 @@ impl Store {
         .transpose()
     }
 
-    /// Keep `read` as the marketplace TJ read last, at `at`.
+    /// The name of every marketplace TJ has read.
+    pub fn marketplace_names(&mut self) -> Result<BTreeSet<String>, ReadError> {
+        Ok(marketplaces::table
+            .select(marketplaces::name)
+            .load::<String>(&mut self.connection)?
+            .into_iter()
+            .collect())
+    }
+
+    /// Keep `read` as the marketplace `origin`, as TJ read it last, at `at`.
     pub fn record_marketplace(
         &mut self,
+        origin: &Origin,
         read: &MarketplaceRead,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        diesel::insert_into(marketplace::table)
+        diesel::insert_into(marketplaces::table)
             .values((
-                marketplace::id.eq(1),
-                marketplace::revision.eq(read.commit.as_str()),
-                marketplace::etag.eq(read.etag.as_deref()),
-                marketplace::manifest.eq(&read.manifest),
-                marketplace::read_at.eq(at.stamp()),
+                marketplaces::repository.eq(origin.repository().to_string()),
+                marketplaces::reference.eq(origin.reference()),
+                marketplaces::name.eq(origin.name()),
+                marketplaces::revision.eq(read.commit.as_str()),
+                marketplaces::etag.eq(read.etag.as_deref()),
+                marketplaces::manifest.eq(&read.manifest),
+                marketplaces::read_at.eq(at.stamp()),
             ))
-            .on_conflict(marketplace::id)
+            .on_conflict((marketplaces::repository, marketplaces::reference))
             .do_update()
             .set((
-                marketplace::revision.eq(excluded(marketplace::revision)),
-                marketplace::etag.eq(excluded(marketplace::etag)),
-                marketplace::manifest.eq(excluded(marketplace::manifest)),
-                marketplace::read_at.eq(excluded(marketplace::read_at)),
+                marketplaces::name.eq(excluded(marketplaces::name)),
+                marketplaces::revision.eq(excluded(marketplaces::revision)),
+                marketplaces::etag.eq(excluded(marketplaces::etag)),
+                marketplaces::manifest.eq(excluded(marketplaces::manifest)),
+                marketplaces::read_at.eq(excluded(marketplaces::read_at)),
             ))
             .execute(&mut self.connection)?;
         Ok(())

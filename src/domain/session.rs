@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     client::{self, Client},
     lane,
-    plugin::{Identity, replica::Replica},
+    plugin::{Displaced, Identity, replica::Replica},
     slug::{self, Slug},
     standards::Skills,
     tracker::Reference,
@@ -1053,6 +1053,8 @@ pub struct Start {
     pub folder: PathBuf,
     /// Each plugin it loads, held at its pin where this client loads it.
     pub plugins: Vec<Replica>,
+    /// The client's own copies of plugins that TJ turns off.
+    pub displaced: Displaced,
     /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.

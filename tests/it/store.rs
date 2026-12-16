@@ -18,7 +18,8 @@ use std::{
 };
 use tj::sqlite::{OpenError, Store};
 
-/// The baseline's tables, by name, with Diesel's record of the migrations it applied.
+/// The tables this build's migrations make, by name, with Diesel's record of the migrations it
+/// applied.
 const TABLES: [&str; 25] = [
     "__diesel_schema_migrations",
     "copies",
@@ -28,7 +29,7 @@ const TABLES: [&str; 25] = [
     "lane_decisions",
     "launches",
     "loaded",
-    "marketplace",
+    "marketplaces",
     "messages",
     "offers",
     "pr_decisions",
@@ -46,6 +47,15 @@ const TABLES: [&str; 25] = [
     "worktree_claims",
     "worktree_ids",
 ];
+
+/// The versions a store this build makes records.
+fn current() -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    drop(Store::open(root).unwrap());
+    versions(&mut read_only(&root.join("store.sqlite3")))
+}
 
 /// A version earlier than the baseline's, as a replaced baseline recorded it.
 const OLDER: &str = "20200101000000";
@@ -275,7 +285,10 @@ fn a_reset_waits_for_every_other_opener_to_close_the_store() {
     let holder = Store::open(root).unwrap();
     // Another build's baseline, recorded while the holder has the store open.
     let mut db = sql(root);
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
+    sql_query("DELETE FROM __diesel_schema_migrations")
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO __diesel_schema_migrations(version) VALUES(?)")
         .bind::<Text, _>(OLDER)
         .execute(&mut db)
         .unwrap();
@@ -314,7 +327,7 @@ fn openers_of_a_new_or_older_store_take_turns_and_reset_it_once() {
             }
         });
         let mut db = read_only(&root.join("store.sqlite3"));
-        assert_eq!(versions(&mut db).len(), 1);
+        assert_eq!(versions(&mut db), current());
         assert_eq!(copies(root).len(), usize::from(start_older));
         assert_eq!(
             count(&mut db, "SELECT count(*) FROM reports"),

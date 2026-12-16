@@ -481,18 +481,18 @@ Acceptance cases, for #164's design and the steps it names:
 
 ### Publication guard
 
-**Proposed, 6 December 2026 ([#443](https://github.com/tjentic/tjentic/issues/443)):** TJ refuses text that holds a listed personal detail or heated wording before it reaches a guarded repository. [Requirements](../../designs/publication-guard/requirements.md) · [design](../../designs/publication-guard/design.md). Both wait for Tommy, with the design's decisions D4, git's own pre-push hook, and D5, each client's pre-tool hook, which needs a dated exception in the vision. No code before he accepts, and none before the Rust-only switch.
+**Proposed ([#443](https://github.com/tjentic/tjentic/issues/443)):** TJ refuses text that holds a listed personal detail or heated wording before it reaches a guarded repository. [Requirements](../../designs/publication-guard/requirements.md) · [design](../../designs/publication-guard/design.md). Both wait for Tommy, with the design's decisions D4, git's own pre-push hook, and D5, each client's pre-tool hook, which needs a dated exception in the vision. No code before he accepts.
 
 **The gap today:** nothing checks any text before it is published. Agents had quoted the developer's heated wording, word for word, in public issues and a pull request description by 5 December 2026, and in a publisher's file on 1 December ([#444](https://github.com/tjentic/tjentic/issues/444)). A convention asking agents to paraphrase is the only guard.
 
-Gaps that stay once the design's three steps are built, each with what closes it:
+Gaps that stay once the design is built, each with what closes it:
 
 | Gap | Closes with |
 | --- | --- |
 | A command an agent types on a client's own screen can be refused only from inside the client. TJ's own interfaces can't veto it. | D5's hook, if Tommy allows it. Otherwise it stays open: on Claude's screen until [core step 9](../../designs/core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation), and on Codex's with no step yet. |
 | Text a command line doesn't show: a variable, a script's output, a program that calls the API itself | No step yet |
 | A `gh` or `az` command typed outside a TJ session: in a plain shell, or a plain `claude` or `codex` | No step: only a client TJ launched carries the command hook |
-| Git's hook switched off for one push or one clone, with `--no-verify`, `-c hook.tjentic.enabled=false` or the clone's own settings | Nothing between the design's steps 2 and 3. Step 3 refuses the usual forms in a session; other forms have no step. |
+| Git's hook switched off for one push or one clone, with `--no-verify`, `-c hook.tjentic.enabled=false` or the clone's own settings | The design's part 3 refuses the usual forms in a session; other forms have no step. |
 | An agent that edits the developer's list or settings, or words a command so the check misses it | No step: the guard stops mistakes, and the requirements leave this out |
 | A command hook that stops part-way through a session, or a Codex hook that fails, which lets the command run | The push hook refuses after a launch in which the command hook never ran. Until the next launch it stays open. |
 | A forge's own MCP server, such as GitHub's: TJ can't tell which servers send to a repository's host | No step yet. TJ's item tools are the guarded way. |

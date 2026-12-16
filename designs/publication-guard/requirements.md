@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 6 Dec 2026 |
+| Status | Proposed, 16 Dec 2026 |
 | Level | Full, proposed ([blast radius](#5-blast-radius-and-level)) |
 | Item | [#443](https://github.com/tjentic/tjentic/issues/443) |
-| Design | [The publication guard design](design.md), written ahead so both pages are ready |
+| Design | [The publication guard](design.md) |
 
 ### In 30 seconds
 
@@ -76,7 +76,7 @@
 | --- | --- | --- | --- | --- |
 | Yes for the code. One line stays in your git settings until it is removed, by hand or by the reverting build. | Every TJ session and push; a new setting and list format | None | Every session at the next update | Yes: what agents may send with your sign-in |
 
-**Level: full.** B5 decides it, and the [vision](../../VISION.md#5-how-work-happens) sets at least full for TJ's gates and the structure of the Rust core.
+**Level: full.** B5 decides it: the guard refuses what agents send with your sign-in.
 
 **Links:** the vision's [principles](../../VISION.md#3-principles), "a mistake TJ could prevent is a TJ gap"; prior art in [what already exists](https://github.com/tjentic/tjentic/pull/453) and the design's [decisions](design.md#3-decisions).
 
@@ -87,4 +87,4 @@
 - [ ] **Q1. Is the built-in heated wording on for everyone, with no setup?** (owner: Tommy) *Recommendation:* yes, on prose only, and a user's list can let a word through.
 - [ ] **Q2. Are your own private repositories exempt from both kinds?** (owner: Tommy) *Recommendation:* yes.
 
-Sources: [#443](https://github.com/tjentic/tjentic/issues/443) and [#444](https://github.com/tjentic/tjentic/issues/444), read 6 Dec 2026; the handoff that asked for these pages, 6 Dec 2026.
+Sources: [#443](https://github.com/tjentic/tjentic/issues/443) and [#444](https://github.com/tjentic/tjentic/issues/444), read 6 Dec 2026.

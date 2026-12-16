@@ -2,12 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 6 Dec 2026 |
+| Status | Proposed, 16 Dec 2026 |
 | Requirements | [Personal details and heated wording never reach a guarded repository](requirements.md) |
 | Item | [#443](https://github.com/tjentic/tjentic/issues/443) |
-| Builds after | The [Rust-only switch](../rust-only/design.md) ([#330](https://github.com/tjentic/tjentic/issues/330)): `main` is frozen until then, and this design names its modules |
 | Yours to decide | [D4](#3-decisions), git's own hook, and [D5](#3-decisions), the clients' hook, which needs a dated exception in the vision |
-| Code read | `main` at `1779d11` and the switch's head `dd603e5` ([#431](https://github.com/tjentic/tjentic/pull/431)), 6 Dec 2026 |
 
 ### In 30 seconds
 
@@ -137,14 +135,14 @@ TJ asks for the visibility and owner each time it checks, so a repository made p
 
 ### 2.4 Where it runs, and from when
 
-Today nothing is checked. Each row says what can check it, and from which [step](#7-delivery).
+Today nothing is checked. Each row says what checks it once this is built, and which [part](#7-delivery) builds it.
 
-| Text | Sent by | Stopped by | From |
+| Text | Sent by | Stopped by | Built by |
 | --- | --- | --- | --- |
-| Items TJ creates: `tj item create` and `create_item` | TJ | TJ's own code: the guard, before the request is recorded | Step 1 |
-| `tj review`'s comment and the findings it files | TJ | TJ's own code: each match is masked before it is sent ([TJ's own writes](#25-tjs-own-writes)) | Step 1 |
-| Commit messages, added lines, file paths, the names and addresses on a commit, branch and tag names | `git push`, from any client or shell | Git's contract: its pre-push hook ([pushes](#26-pushes)) | Step 2 |
-| Pull request and issue text, comments, reviews and releases typed as `gh` or `az` commands | The agent's shell | Only the client's own pre-tool hook ([commands agents type](#27-commands-agents-type)), if you allow [D5](#3-decisions). No interface of TJ's reaches it. | Step 3 |
+| Items TJ creates: `tj item create` and `create_item` | TJ | TJ's own code: the guard, before the request is recorded | Part 1 |
+| `tj review`'s comment and the findings it files | TJ | TJ's own code: each match is masked before it is sent ([TJ's own writes](#25-tjs-own-writes)) | Part 1 |
+| Commit messages, added lines, file paths, the names and addresses on a commit, branch and tag names | `git push`, from any client or shell | Git's contract: its pre-push hook ([pushes](#26-pushes)) | Part 2 |
+| Pull request and issue text, comments, reviews and releases typed as `gh` or `az` commands | The agent's shell | Only the client's own pre-tool hook ([commands agents type](#27-commands-agents-type)), if you allow [D5](#3-decisions). No interface of TJ's reaches it. | Part 3 |
 | A subagent's commands under TJ's drivers | The client TJ drives | TJ's own interface: its permission answer, where the client asks TJ | Later: core steps 3 and 6 |
 | Merge commit text, an approval's text, pin pull requests | The `merge` tool, `tj approve`, core step 4b | TJ's own code | Later: when each is built |
 
@@ -167,7 +165,7 @@ Today nothing is checked. Each row says what can check it, and from which [step]
 - **A finding the review files is masked the same way,** so filing never stops over a match, and the [review design](../review-gate/design.md#24-the-verdict)'s filing rules and its D19 hold as they are.
 - **The verdict doesn't change.** A masked finding keeps its severity and the rest of its words, so the status follows the findings as today.
 - **The terminal gets the same cleared comment** when GitHub refuses it. When your list can't be read, the review ends `error` and the terminal gets the refusal, not the comment.
-- **This adds one case to the review design's comment,** a masked match. Step 1's pull request records it in that design's change log, or in the review's page under `docs/` once that design is built.
+- **This adds one case to the review design's comment,** a masked match. The review's page under `docs/` says so.
 
 ### 2.6 Pushes
 
@@ -179,7 +177,7 @@ Today nothing is checked. Each row says what can check it, and from which [step]
 - **In each commit:** its message, its author's and committer's name and address, and the lines and paths it adds. For a merge, a line counts as added when no parent has it, which is what resolving a conflict adds ✔.
 - **Then the ref:** its name, and an annotated tag's message and tagger. One finding refuses the whole push.
 - **TJ keeps the entry in effect.** At every session start it asks git which `pre-push` hooks are in effect in the session's folder (`git hook list pre-push` ✔). It rewrites your user-level entry when it is missing or names another program, and refuses to start in a clone whose own settings switch it off, naming the file.
-- **Only an installed `tj` writes the entry,** as the update check already tells one from a development build. Tests and manual runs point `GIT_CONFIG_GLOBAL` at a scratch file ✔, which step 2 adds to the isolation list in `AGENTS.md`.
+- **Only an installed `tj` writes the entry,** as the update check already tells one from a development build. Tests and manual runs point `GIT_CONFIG_GLOBAL` at a scratch file ✔, which joins the isolation list in `AGENTS.md`.
 - **Git 2.54 is required, with or without a list.** An older git ignores the entry, and the built-in list needs it too, so the installer and every session start refuse an older one and name the version.
 - **Without `tj`, pushes stop.** An entry whose program is gone refuses every push and names the program ✔, until `git config --global --remove-section hook.tjentic` removes it.
 
@@ -195,7 +193,7 @@ This section is the plan if you allow [D5](#3-decisions). Its fallback is in tha
 - **A push that switches git's hook off is refused in a session:** `--no-verify`, `-c hook.…`, and a command that changes `hook.tjentic` in any settings file.
 - **A hook that never ran is caught at the push.** TJ clears a session's record each time it launches the client, a resume included, and the command hook writes it on its first run. In a TJ session with no record, `tj guard push` refuses and says the command guard isn't running.
 - **How a push finds its session:** as `tj handoff` does, from the marker the client sets in what it runs, matched to a session TJ started. A plain `claude` or `codex` is no TJ session, so its pushes are checked by content alone.
-- **Delivery.** Claude: in the `--settings` layer TJ already passes at each launch, with `onFailure` set to `block`, so nothing is installed in Claude's profile. Codex: in TJ's own plugin copy, trusted by its hash as the Rust-only build trusts the hooks of the plugins it loads at their pins.
+- **Delivery.** Claude: in the `--settings` layer TJ already passes at each launch, with `onFailure` set to `block`, so nothing is installed in Claude's profile. Codex: in TJ's own plugin copy, trusted by its hash as TJ trusts the hooks of the plugins it loads at their pins.
 - **It ends where TJ's driver takes over.** When a driver can veto every command of a client itself, that step removes the hook for that client.
 
 ### 2.8 What a refusal says
@@ -259,7 +257,7 @@ So it would cover pushes only, on a paid plan, with a bypass any writer can use,
 | Your own words and patterns | TOML rules, from a file outside the repository | TOML rules | Needs a Python plugin | Yes |
 | Reads | Patches (`git log -p`), folders, standard input. Its README doesn't say commit messages. | The same, with filters that can read a commit message | Files and diffs, not history | Whatever TJ gives it |
 | Prints the match | Yes, unless `--redact` | Has `redact` | — | No: TJ's finding can't hold it |
-| Runs as | A second program to install and pin on Linux and Windows | The same | Python, which the Rust-only switch removes | Part of `tj` |
+| Runs as | A second program to install and pin on Linux and Windows | The same | Python, which TJ doesn't use | Part of `tj` |
 
 Read 6 Dec 2026: [gitleaks](https://github.com/gitleaks/gitleaks), [Betterleaks](https://github.com/betterleaks/betterleaks), [detect-secrets](https://github.com/Yelp/detect-secrets), [regex](https://crates.io/crates/regex).
 
@@ -276,7 +274,7 @@ Read 6 Dec 2026: [gitleaks](https://github.com/gitleaks/gitleaks), [Betterleaks]
 | The pre-tool hook | Gets `tool_input.command`; "blocks the tool even in `bypassPermissions` mode" | Gets `tool_input.command`; exit code 2 blocks. "Non-managed hooks must be reviewed and trusted before they run." |
 | TJ's own interface | Headless only: `can_use_tool` is the last of six permission steps, reached when nothing earlier decides or an `ask` rule matches. Claude's own screen has none. | Approval requests reach TJ's driver only for commands the policy sends for approval |
 
-**Checked here, 6 Dec 2026, Claude Code 2.1.337 ✔:** a `PreToolUse` hook passed inline in `--settings` at launch received the command in `bypassPermissions` mode, exit code 2 refused it, and the model was given the hook's message. `onFailure` wasn't run. Codex's hook isn't checked end to end yet: step 3 starts with that spike.
+**Checked here, 6 Dec 2026, Claude Code 2.1.337 ✔:** a `PreToolUse` hook passed inline in `--settings` at launch received the command in `bypassPermissions` mode, exit code 2 refused it, and the model was given the hook's message. `onFailure` wasn't run. Codex's hook isn't checked end to end yet: part 3 starts with that.
 
 **The four ways TJ Agents' hooks broke, and what is different:**
 
@@ -284,12 +282,12 @@ Read 6 Dec 2026: [gitleaks](https://github.com/gitleaks/gitleaks), [Betterleaks]
 | --- | --- |
 | Cache cleanup removing the hook's files | Claude's hook is in the settings TJ passes at each launch. Codex's is in TJ's own plugin copy, written again for each build. |
 | A client upgrade | The hook's input and its refusal are each vendor's documented contract, and CI runs the real clients at the versions `clients.toml` pins |
-| Hook trust | The Rust-only build already reads each hook's hash from Codex and trusts those of TJ's own copies at launch |
+| Hook trust | TJ already reads each hook's hash from Codex and trusts those of its own copies at launch |
 | A hook removed without anyone noticing | The push hook, which git runs, refuses after a launch in which the command hook never ran |
 
 **Where it can still fail:** a Claude hook that can't start blocks the command, because TJ sets `onFailure` to `block`. Codex has no such setting: "A `PreToolUse` error, timeout, or malformed response can let the tool run." `tj guard command` answers a refusal for every failure of its own, and the push hook's check catches a hook that never ran since the launch.
 
-**If you say no:** step 3 instead adds TJ tools to open and edit a pull request and to comment, each clearing its text like [TJ's own writes](#25-tjs-own-writes), and denies the usual `gh` write forms at Claude's launch.
+**If you say no:** part 3 instead adds TJ tools to open and edit a pull request and to comment, each clearing its text like [TJ's own writes](#25-tjs-own-writes), and denies the usual `gh` write forms at Claude's launch.
 
 Typed commands on Codex then stay open, and so does any form the launch rules miss. Done-when 4 can't be met that way, so the requirements change first and come back to you.
 
@@ -305,11 +303,11 @@ Read 6 Dec 2026: Claude Code's [hooks](https://code.claude.com/docs/en/hooks), [
 | --- | --- |
 | **The list leaks through TJ itself** | A finding can't hold the matched words. A list error names a line number only. The copy is readable by you alone. A public list repository and a list inside a checkout are refused. Tests use made-up words, and the real list never reaches CI. |
 | **A wrong match** | Words match whole words only, and in reviewer text a match costs one masked word. You let a built-in word through in your list and run `tj guard refresh`; with no list, a local file holding only `allow` does it. By hand, `git push --no-verify` is yours to use. |
-| **An agent gets round the guard** | Not prevented: the guard stops mistakes. The refusal names no file, the usual ways to switch git's hook off are refused in a session from step 3, and the rest are the gaps under [where it runs](#24-where-it-runs-and-from-when). |
-| **The command hook stops running** after a client upgrade or a changed setting | A push after a launch in which it never ran is refused ([commands agents type](#27-commands-agents-type)); `tj guard status` shows it; CI runs both real clients. A session started before step 3's build has no hook, so its pushes are refused until it is restarted. |
-| **Git 2.54 becomes a requirement** for every TJ user from step 2 | The installer and session start refuse an older git and name the version, rather than leave pushes unchecked. CI runs the push cases on Ubuntu and Windows with the real git. |
-| **`tj` is removed or rolled back** while the entry stays | Every push is refused, naming the program ✔. The rollback removes the entry first, and step 2's revert keeps its removal at session start ([running it](#6-running-it)). |
-| **Load on a push** | One lookup of the repository and a scan of the new commits only. `regex` matches in time linear in the text, so no pattern of yours can stall a push. Step 2 measures a push of this repository's whole history and records it. |
+| **An agent gets round the guard** | Not prevented: the guard stops mistakes. The refusal names no file, the usual ways to switch git's hook off are refused in a session, and the rest are the gaps under [where it runs](#24-where-it-runs-and-from-when). |
+| **The command hook stops running** after a client upgrade or a changed setting | A push after a launch in which it never ran is refused ([commands agents type](#27-commands-agents-type)); `tj guard status` shows it; CI runs both real clients. A session started before this build has no hook, so its pushes are refused until it is restarted. |
+| **Git 2.54 becomes a requirement** for every TJ user | The installer and session start refuse an older git and name the version, rather than leave pushes unchecked. CI runs the push cases on Ubuntu and Windows with the real git. |
+| **`tj` is removed or rolled back** while the entry stays | Every push is refused, naming the program ✔. The rollback removes the entry first, and the revert keeps its removal at session start ([running it](#6-running-it)). |
+| **Load on a push** | One lookup of the repository and a scan of the new commits only. `regex` matches in time linear in the text, so no pattern of yours can stall a push. The pull request measures a push of this repository's whole history. |
 | **GitHub out of reach** | The destination counts as guarded and the copy of the list is used. With no copy, publishing is refused (G5). |
 | **A failure half way** | A refused push sends no ref. A refused draft records no request. The list's copy is replaced atomically, so a failed refresh leaves the old one. |
 | **Other users of your git settings** | Every push from the machine runs the hook, your own and other tools' included. It adds a refusal and changes nothing else. `tj guard status` says it is there. |
@@ -333,7 +331,7 @@ Each case is something to observe. Tests use made-up words and a fake forge, so 
 | T6 | A real `git push` to a bare repository, with the built `tj` as the hook. A listed word in a message, an added line, a line a merge resolves, a path, an author's address, a branch name and a tag message each refuse it, without printing the word, and a repository's own hook still runs. Reworded: it succeeds. | Integration, real git | 2 |
 | T7 | That push with a built-in word: refused in your commit's message and in a Markdown line it adds; not in a code line or another committer's message. Then with the forge answering private and yours, and private and another owner's. | Integration, real git | 3, 7 |
 | T8 | The list out of reach with a copy, and without one; a list in a public repository; a local list inside a checkout; a list that doesn't parse, whose error holds none of it | Integration | 5 |
-| T9 | After each step's cases, a search of output, the log, reports and the database for the test words finds none | Integration | 6 |
+| T9 | After the other cases, a search of output, the log, reports and the database for the test words finds none | Integration | 6 |
 | T10 | `tj guard status` before and after setup | Integration | 8 |
 | T11 | In each real client at its pinned version, an agent's `gh pr create` and `gh issue comment` with a listed word are refused before anything is written to the forge, in Claude's bypass mode too. So are a command whose only repository of yours is a URL in its text, a chain with `-R` on one call, a `--body-file` after `cd`, and a push with `--no-verify`. | Native CI | 4 |
 | T12 | Session start refuses a git that reports a version below 2.54, rewrites a missing entry, and refuses a clone whose settings switch the entry off, naming the file | Integration | 2, 7 |
@@ -349,38 +347,37 @@ Each case is something to observe. Tests use made-up words and a fake forge, so 
 | Prerequisites | Git 2.54 or newer, which the installer checks. A `gh` signed in to an account that can read the list's repository, or a local list file. |
 | Set up | 1. Put the list in a private repository. 2. Add `list` and `own` to `[guard]` in your user settings. 3. Run `tj guard status` and read each row. |
 | A machine that can't read your private repository | Point `list` at a local file there, outside any checkout |
-| Order | Step 1's build guards TJ's own writes as soon as it is installed. Step 2's build writes the git entry at its first session start. Step 3 needs no setup. |
+| Order | TJ's own writes are guarded as soon as the build is installed. The git entry and the command hook start with the first session. |
 | A wrong match | Fix it in your list and run `tj guard refresh`. There is no off switch ([D6](#3-decisions)). |
-| Roll back | 1. For step 2 or later, remove the entry: `git config --global --remove-section hook.tjentic`. 2. Install the build before the step and revert its pull request. |
-| Machines that update themselves | Step 2's revert keeps the entry's removal at session start, since an update doesn't run the installer. Until that machine's next session starts, a push is refused and names the entry. |
+| Roll back | 1. Remove the entry: `git config --global --remove-section hook.tjentic`. 2. Install the previous build and revert the pull request. |
+| Machines that update themselves | The revert keeps the entry's removal at session start, since an update doesn't run the installer. Until that machine's next session starts, a push is refused and names the entry. |
 | Removing TJ | Remove the entry first: `git config --global --remove-section hook.tjentic` |
 
 ---
 
 ## 7. Delivery
 
-Each step is one pull request based on `main`, built in order after the Rust-only switch merges.
+One pull request from `main`, built in this order, so a no to [D4](#3-decisions) or [D5](#3-decisions) drops only its part:
 
-| Step | Ships | Cases | Needs | State |
-| --- | --- | --- | --- | --- |
-| 1 | The guard, the list and its reading, destinations, `tj guard status`, `check` and `refresh`, and TJ's own writes. It meets [#443](https://github.com/tjentic/tjentic/issues/443)'s acceptance. | T1–T5, T8–T10 | The switch merged | Not started |
-| 2 | Pushes: `tj guard push`, the git entry and the checks at session start, the installer's version check, and `GIT_CONFIG_GLOBAL` in the isolation list of `AGENTS.md` | T6, T7, T9, T12, T13 | Step 1; [D4](#3-decisions) | Not started |
-| 3 | Typed commands: `tj guard command`, its delivery to both clients and each launch's hook record | T9, T11, T14 | Step 2; [D5](#3-decisions); the exception's pull request merged | Not started |
+| Part | Builds | Cases | Needs |
+| --- | --- | --- | --- |
+| 1 | The guard, the list and its reading, destinations, `tj guard status`, `check` and `refresh`, and TJ's own writes. It meets [#443](https://github.com/tjentic/tjentic/issues/443)'s acceptance. | T1 to T5, T8 to T10 | Nothing |
+| 2 | Pushes: `tj guard push`, the git entry and the checks at session start, and the installer's version check | T6, T7, T9, T12, T13 | Your yes to D4 |
+| 3 | Typed commands: `tj guard command`, its delivery to both clients and each launch's hook record | T9, T11, T14 | Part 2, and your yes to D5, with its dated exception in `VISION.md` and `AGENTS.md` |
 
-- **The exception is its own pull request,** opened once you say yes to D5 and before step 3. It changes `VISION.md` and the first principle in `AGENTS.md` together, and is yours to merge.
-- **If you say no to D5,** step 3 builds the fallback instead, after the requirements' done-when 4 changes and you accept that.
-- **Docs.** Each step's pull request writes what it shipped into `docs/guard/README.md`, a new page, and updates the [architecture](../../docs/architecture/README.md) and the pages on items, reviews and installing.
+- **If you say no to D5,** part 3 builds the fallback instead, and the requirements' done-when 4 changes first.
+- **Docs.** `docs/guard/README.md`, a new page, says how the guard works and how to run it, and the [architecture](../../docs/architecture/README.md) and the pages on items, reviews and installing change with it.
 
 ---
 
 ## 8. Checklist answers
 
-**Rust.** Python's checklist doesn't apply: after the switch `tj` holds no Python.
+**Rust.**
 
 | Item | Answer |
 | --- | --- |
 | Crates | The one `tj` package |
-| Modules | `domain::guard`: the list, kinds, pieces, findings, cleared text and audiences. `domain::guard::ports`: the two ports. `domain::guard::service`: clearing a draft, a comment, a push and a command. `git`, new: what a push would send, read with git's plumbing, the user-level hook entry and which hooks are in effect. `disk`, new: the local list file, the cached copy and each launch's hook record, in the folders `folders` gives. `github` gains reading a private file and a repository's visibility. `cli::guard`: the commands. `config` gains `[guard]`. `claude` and `codex` gain the hook's delivery in step 3. |
+| Modules | `domain::guard`: the list, kinds, pieces, findings, cleared text and audiences. `domain::guard::ports`: the two ports. `domain::guard::service`: clearing a draft, a comment, a push and a command. `git`, new: what a push would send, read with git's plumbing, the user-level hook entry and which hooks are in effect. `disk`, new: the local list file, the cached copy and each launch's hook record, in the folders `folders` gives. `github` gains reading a private file and a repository's visibility. `cli::guard`: the commands. `config` gains `[guard]`. `claude` and `codex` gain the hook's delivery. |
 | Visibility | As the crate does today: `pub` only for what the binary and the integration tests call, the rest `pub(crate)` or private |
 | Wiring | `main` reads the settings, the cache folder and the clock, builds the adapters and passes them in. The session a push or a command runs in comes from `domain::session::Caller`, as it is. |
 | Names | `guard::List`, `Kind`, `Text`, `Piece`, `Finding`, `Refusal`, `Cleared`, `Audience`; the ports `Source` and `Repositories`; no category words |
@@ -392,9 +389,9 @@ Each step is one pull request based on `main`, built in order after the Rust-onl
 | Storage | None. The copy of the list and each launch's hook record are files that `disk` owns, so the store's schema doesn't change. |
 | Error enums | `ClearError`, `PushError` and `CommandError`, one per use case, each with `Refused(Refusal)` and the list's `ReadError` (`Unreachable`, `Public`, `InCheckout`, `Invalid`) as variants. `mask` fails only with `ReadError`. An audience TJ can't look up is `Audience::Guarded`, not an error. |
 | Panics | None |
-| Crates compared | Matching: `regex` 1.13.2 (19 Nov 2026; 26,271 dependents), chosen for linear-time matching and `RegexSet`; `aho-corasick` 1.1.5 (772) does words but not patterns, and `regex` already uses it. Built-in list: `rustrict` 0.7.39 (16 Aug 2026; 10 dependents; MIT or Apache-2.0), chosen; `censor` 0.3.0 (Nov 2022; 3) is unmaintained. TOML and command words: `toml` and `shlex`, dependencies of the Rust-only build already. |
+| Crates compared | Matching: `regex` 1.13.2 (19 Nov 2026; 26,271 dependents), chosen for linear-time matching and `RegexSet`; `aho-corasick` 1.1.5 (772) does words but not patterns, and `regex` already uses it. Built-in list: `rustrict` 0.7.39 (16 Aug 2026; 10 dependents; MIT or Apache-2.0), chosen; `censor` 0.3.0 (Nov 2022; 3) is unmaintained. TOML and command words: `toml` and `shlex`, dependencies already. |
 | Tests | [Section 5](#5-the-tests): unit tests in `domain::guard`, integration cases in a `guard` module of `tests/it`, with real git and the fake forge |
-| Toolchain | No new pin or feature and no `unsafe`. CI needs Git 2.54 or newer on both runners, which step 2 checks and installs where missing. |
+| Toolchain | No new pin or feature and no `unsafe`. CI needs Git 2.54 or newer on both runners, which CI checks and installs where missing. |
 
 **Configuration.** One table, `[guard]`, with two keys, `list` and `own`, in the user file only. Their defaults, unset and empty, are in code and in `docs/guard/README.md`. In another scope the table is refused, naming the file and key.
 
@@ -403,18 +400,16 @@ Each step is one pull request based on `main`, built in order after the Rust-onl
 ## 9. Open questions
 
 - [ ] **D4: may TJ register git's pre-push hook?** (owner: Tommy) *Recommendation:* yes. Without it no push is guarded. It makes Git 2.54 a requirement of TJ.
-- [ ] **D5: may TJ use each client's pre-tool hook for this guard only?** (owner: Tommy) *Recommendation:* yes, as a named exception like the monitor's, ending per client when TJ's driver can veto a command. Its own pull request, for the vision and the principle in `AGENTS.md`, follows your yes.
+- [ ] **D5: may TJ use each client's pre-tool hook for this guard only?** (owner: Tommy) *Recommendation:* yes, as a named exception like the monitor's, ending per client when TJ's driver can veto a command. The vision and the principle in `AGENTS.md` change with your yes.
 - [ ] **Which private repository holds your list?** (owner: Tommy) It is named only in your settings, never in a public page.
 - [ ] **Requirements [Q1 and Q2](requirements.md#6-open-questions).** (owner: Tommy)
-- [ ] **Does `rustrict` refuse ordinary technical prose?** (owner: step 1) It checks this repository's commit messages and issue titles and lists each refusal in its pull request.
+- [ ] **Does `rustrict` refuse ordinary technical prose?** (owner: whoever builds it) Part 1 runs it on this repository's commit messages and issue titles, and the pull request lists each refusal.
 
 ---
 
-## 10. Status and change log
+## 10. Status
 
-- 6 Dec 2026: Proposed. Two reviews of [#458](https://github.com/tjentic/tjentic/pull/458) changed the approach before anyone accepted it; the pull request lists what changed.
-
-Not verified: Codex's hook end to end, and its delivery in TJ's own plugin copy; Claude's `onFailure` set to `block`, read in its documentation and not run; the hook on Claude Code 2.1.332, which `clients.toml` pins, since the check ran on 2.1.337; `rustrict` on technical prose; the time a large push takes; Git for Windows running the hook entry. Code read on 6 Dec 2026.
+Proposed, 16 Dec 2026. Not verified: Codex's hook end to end, and its delivery in TJ's own plugin copy; Claude's `onFailure` set to `block`, read in its documentation and not run; the hook on the Claude Code version `clients.toml` pins; `rustrict` on technical prose; the time a large push takes; Git for Windows running the hook entry. The code was read on 6 Dec 2026, and its module names again on 16 Dec 2026.
 
 ---
 

@@ -198,7 +198,7 @@ fn a_store_the_baseline_alone_built_gains_the_marketplaces_table_and_keeps_its_r
 
     drop(Store::open(root).unwrap());
 
-    assert_eq!(copies(root), [PathBuf::new(); 0], "it was reset");
+    assert!(copies(root).is_empty(), "it was reset");
     let mut db = read_only(&root.join("store.sqlite3"));
     assert_eq!(tables(&mut db), TABLES);
     assert_eq!(versions(&mut db), current());

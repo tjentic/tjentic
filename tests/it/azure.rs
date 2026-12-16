@@ -93,7 +93,8 @@ struct State {
     seen: Vec<Seen>,
     creates: VecDeque<Plan>,
     patches: VecDeque<Plan>,
-    states: VecDeque<Plan>,
+    /// The end of the next path to answer without its list.
+    unlisted: Option<&'static str>,
 }
 
 struct Fake {
@@ -270,6 +271,10 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
     let mut state = state.lock().unwrap();
     state.seen.push(seen.clone());
     let path = seen.target.split('?').next().unwrap().to_owned();
+    if state.unlisted.is_some_and(|end| path.ends_with(end)) {
+        state.unlisted = None;
+        return reply(stream, 200, r#"{ "count": 0 }"#);
+    }
     let tail = path.strip_prefix("/contoso").unwrap_or("").to_owned();
     let segments: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
     match (seen.method.as_str(), segments.as_slice()) {
@@ -311,20 +316,15 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 json_reply(stream, 200, &made);
             }
         }
-        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => {
-            if let Some(Plan::Reply(status, body)) = state.states.pop_front() {
-                return reply(stream, status, body);
-            }
-            json_reply(
-                stream,
-                200,
-                &json!({ "count": 3, "value": [
-                    { "name": "New", "category": "Proposed" },
-                    { "name": "Shipped", "category": "Completed" },
-                    { "name": "Cut", "category": "Removed" },
-                ] }),
-            );
-        }
+        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => json_reply(
+            stream,
+            200,
+            &json!({ "count": 3, "value": [
+                { "name": "New", "category": "Proposed" },
+                { "name": "Shipped", "category": "Completed" },
+                { "name": "Cut", "category": "Removed" },
+            ] }),
+        ),
         ("POST", [_, "_apis", "wit", "wiql"])
             if seen.json()["query"]
                 .as_str()
@@ -609,12 +609,17 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     );
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
-    // Without the states, whether the item is finished is unknown.
-    h.fake
-        .state()
-        .states
-        .push_back(Plan::Reply(200, r#"{ "count": 0 }"#));
-    assert!(h.boards.open_marked("tjreview0a1b").is_err());
+    // A reply without its list doesn't say that nothing matched.
+    h.fake.state().unlisted = Some("/states");
+    let states = h.boards.open_marked("tjreview0a1b");
+    h.fake.state().unlisted = Some("/wiql");
+    let matches = h.boards.open_marked("tjreview0a1b");
+    h.fake.state().unlisted = Some("/workitems");
+    let items = h.boards.find(&good(None), h.now.get());
+    assert_eq!(
+        (states.is_err(), matches.is_err(), items.is_err()),
+        (true, true, true)
+    );
 }
 
 #[test]

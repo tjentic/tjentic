@@ -1135,7 +1135,7 @@ struct State {
 /// The work items a WIQL query matched.
 #[derive(Deserialize)]
 struct WorkItemQueryResult {
-    #[serde(rename = "workItems", default)]
+    #[serde(rename = "workItems")]
     work_items: Vec<WorkItemReference>,
 }
 
@@ -1146,7 +1146,6 @@ struct WorkItemReference {
 
 #[derive(Deserialize)]
 struct Fetched {
-    #[serde(default)]
     value: Vec<Work>,
 }
 

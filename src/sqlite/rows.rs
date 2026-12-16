@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::TryFromIntError, path::PathBuf};
 
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, QueryDsl,
@@ -35,6 +35,33 @@ diesel::alias! {
 #[derive(Debug, Error)]
 #[error("the referenced row does not exist")]
 pub(super) struct MissingRow;
+
+/// A stored process ID outside the range process IDs take.
+#[derive(Debug, Error)]
+#[error("process ID {stored} is out of range")]
+struct ProcessIdError {
+    stored: i64,
+    source: TryFromIntError,
+}
+
+/// A process ID as a column holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ProcessId(pub(super) i64);
+
+impl ProcessId {
+    /// The process ID, read from `column`.
+    pub(super) fn get(self, column: &'static str) -> Result<u32, ReadError> {
+        u32::try_from(self.0).map_err(|source| {
+            ReadError::invalid(
+                column,
+                ProcessIdError {
+                    stored: self.0,
+                    source,
+                },
+            )
+        })
+    }
+}
 
 /// A tracker reference stored as provider, scope and native id columns, which are NULL together
 /// when an outer join finds no reference. Selected from a joined `tracker_references`.

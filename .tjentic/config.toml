@@ -4,10 +4,7 @@ merge = "agents"
 items = "required"
 
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
-# read from the base branch. Critical code takes `code`'s procedure, on a more capable lane, and
-# a design gets the most capable lane.
+# read from the base branch. The review's lane is the one its caller states with --lane.
 [review]
 code = "dev:review"
 documents = "documentation:review"
-design-paths = ["designs/**"]
-critical-paths = ["src/**", "migrations/**"]

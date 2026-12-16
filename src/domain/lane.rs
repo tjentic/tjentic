@@ -76,7 +76,11 @@ impl Lane {
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
-    pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError`] when `name` is no lane's.
+    pub fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
             .copied()
@@ -108,6 +112,18 @@ impl Setting {
     pub fn effort(&self) -> &Effort {
         &self.effort
     }
+}
+
+/// The lane a caller states for a piece of work, why, and the model family and effort it gives
+/// the client that does it, as a handoff's offer and a review record it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Decision {
+    /// The lane.
+    pub lane: Lane,
+    /// Its model family and effort on the client that does the work.
+    pub setting: Setting,
+    /// Why the work has that lane.
+    pub reason: String,
 }
 
 /// A setting for every lane on every client: each client's defaults, except where overridden.

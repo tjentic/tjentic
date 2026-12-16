@@ -156,11 +156,11 @@ pub enum OpenError {
          older build's background runtime, has it open; end that process and try again"
     )]
     InUse,
-    /// The store could not be copied before its reset.
-    #[error("cannot copy store.sqlite3 before resetting it")]
+    /// The store could not be copied before a migration or a reset.
+    #[error("cannot copy store.sqlite3 before updating it")]
     Backup(#[source] SnapshotError),
     /// An earlier attempt's copy could not be removed, or the copy moved into place.
-    #[error("cannot write the copy of store.sqlite3 before resetting it")]
+    #[error("cannot write the copy of store.sqlite3 before updating it")]
     BackupFile(#[source] std::io::Error),
 }
 
@@ -500,7 +500,7 @@ impl StoreFile {
             .open(self.beside(".lock"))
     }
 
-    /// Copy the store beside itself before its reset, as one committed snapshot taken through
+    /// Copy the store beside itself before a reset or a migration, as one committed snapshot taken through
     /// `SQLite`, so it holds what the journal held too. The copy is checked against the schema it
     /// was taken from before it is moved into place under a name no other copy has.
     fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
@@ -611,7 +611,8 @@ impl StoreFile {
         Ok(())
     }
 
-    /// Build the store when it is behind this build, or copy and reset it when it holds a
+    /// Build the store when it is behind this build, copying one that holds anything first, or
+    /// copy and reset it when it holds a
     /// replaced baseline, while the caller holds the lock exclusively. A reset clears the
     /// database, builds the baseline and records a report of it in one transaction, so an
     /// interrupted reset leaves the old schema, which the next opener copies again.
@@ -642,10 +643,15 @@ impl StoreFile {
             Fit::Behind => None,
             Fit::Older(found) => Some(Recorded(found)),
         };
-        let copy = found
-            .as_ref()
-            .map(|found| self.preserve(found, at))
-            .transpose()?;
+        let copy = match &found {
+            Some(found) => Some(self.preserve(found, at)?),
+            None if objects == 0 => None,
+            // The build before this one refuses the store once it holds a newer migration.
+            None => {
+                let newest = baseline::applied(&mut connection).map_err(OpenError::Storage)?;
+                Some(self.preserve(&Recorded(newest.into_iter().max()), at)?)
+            }
+        };
         let built = connection.write(
             |e| OpenError::Storage(e.into()),
             |tx| {
@@ -668,8 +674,8 @@ impl StoreFile {
                 Ok(())
             },
         );
-        // A failed reset leaves the store as it was, so its copy adds nothing; removing it keeps
-        // a reset that fails at every open from filling the folder with copies.
+        // A failed change leaves the store as it was, so its copy adds nothing; removing it keeps
+        // one that fails at every open from filling the folder with copies.
         if let (Err(_), Some(copy)) = (&built, &copy) {
             let _ = fs::remove_file(copy);
         }
@@ -877,6 +883,59 @@ mod tests {
             })
             .count();
         // The store is as it was, so the copy made of it is gone.
+        assert_eq!(copies, 0);
+    }
+
+    #[test]
+    fn a_store_a_failing_migration_meets_keeps_its_records_and_no_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = StoreFile::new(tmp.path());
+        file.build(Utc::now()).unwrap();
+        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        store
+            .batch_execute(
+                "INSERT INTO reports(recorded_at,tj_version,command,output)
+                 VALUES('2026-12-06T00:00:00Z','0.1.0','tj','kept');",
+            )
+            .unwrap();
+        let before = recorded(&mut store);
+        // Behind, as a store is for a build that adds a migration.
+        store
+            .batch_execute(
+                "DELETE FROM __diesel_schema_migrations WHERE version =
+                 (SELECT max(version) FROM __diesel_schema_migrations);
+                 ALTER TABLE copies DROP COLUMN linked;",
+            )
+            .unwrap();
+        drop(store);
+
+        let built = file.build_from(BaselineThenFailing, Utc::now());
+
+        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
+        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        assert_eq!(recorded(&mut store), before[..before.len() - 1]);
+        assert_eq!(count(&mut store, "SELECT count(*) FROM reports"), 1);
+        assert_eq!(
+            count(
+                &mut store,
+                "SELECT count(*) FROM pragma_table_info('copies') WHERE name = 'linked'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &mut store,
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'half'"
+            ),
+            0
+        );
+        let copies = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains(".bak")
+            })
+            .count();
         assert_eq!(copies, 0);
     }
 

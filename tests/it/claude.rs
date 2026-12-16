@@ -17,7 +17,11 @@ use tempfile::TempDir;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, state};
+use super::{
+    Reaper,
+    local_github::{DECLARATION, GitHub},
+    scratch, state,
+};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -111,10 +115,12 @@ impl Rig {
             );
         }
         let project = root.path().join("project");
-        let settings = r#"{"enabledPlugins": {"example@tjentic": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
-        let codex = "[plugins.\"example@tjentic\"]\nenabled = true\n";
+        let settings = format!(
+            r#"{{{DECLARATION}, "enabledPlugins": {{"example@acme": true, "other@elsewhere": true}}}}"#
+        );
+        let codex = "[plugins.\"example@acme\"]\nenabled = true\n";
         for (path, text) in [
-            (".claude/settings.json", settings),
+            (".claude/settings.json", settings.as_str()),
             (".codex/config.toml", codex),
         ] {
             let file = project.join(path);
@@ -308,9 +314,10 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in ["example@tjentic", "old@tjentic-rust"] {
-        assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
-    }
+    assert_eq!(
+        settings["enabledPlugins"]["example@acme"], false,
+        "{settings}"
+    );
     assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());
     let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
     assert_eq!(
@@ -904,6 +911,83 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_claude_i
 }
 
 #[test]
+fn the_profiles_plugins_stay_on_but_those_of_the_marketplace_the_repository_pins() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let profile = rig.path("claude");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"enabledPlugins": {"acme@acme": true, "lambda@acme": true, "loose@acme": true, "own@elsewhere": true}}"#,
+    )
+    .unwrap();
+    // The marketplace gives `loose`, which needs `acme`, no pin, so both stay the client's.
+    for manifest in rig.github.state().manifests.values_mut() {
+        *manifest = manifest.replacen(
+            '[',
+            r#"[{"name": "loose", "source": {"source": "github", "repo": "acme/loose"}, "dependencies": ["acme"]},"#,
+            1,
+        );
+    }
+    let other = rig.path("other");
+    git(&other, &["init", "--quiet"]);
+    let off = |folder: &Path| {
+        rig.claude(folder, None);
+        let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+        settings["enabledPlugins"].clone()
+    };
+
+    assert_eq!(
+        off(&rig.project),
+        serde_json::json!({"example@acme": false, "lambda@acme": false})
+    );
+    // A repository that pins no marketplace leaves each to the profile, read before or not.
+    assert_eq!(off(&other), serde_json::json!({}));
+}
+
+#[test]
+fn a_plugin_only_an_old_branch_enables_goes_off_unless_the_profile_enables_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let profile = rig.path("claude");
+    fs::create_dir_all(&profile).unwrap();
+    let old = rig.path("old");
+    git(
+        &rig.project,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "old",
+            old.to_str().unwrap(),
+        ],
+    );
+    fs::write(
+        rig.project.join(".claude/settings.json"),
+        format!(r#"{{{DECLARATION}, "enabledPlugins": {{"example@acme": true}}}}"#),
+    )
+    .unwrap();
+    git(&rig.project, &["commit", "--quiet", "-am", "drop other"]);
+    let off = || {
+        rig.claude(&old, None);
+        let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+        settings["enabledPlugins"].clone()
+    };
+
+    assert_eq!(
+        off(),
+        serde_json::json!({"example@acme": false, "other@elsewhere": false})
+    );
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"enabledPlugins": {"other@elsewhere": true}}"#,
+    )
+    .unwrap();
+    assert_eq!(off(), serde_json::json!({"example@acme": false}));
+}
+
+#[test]
 fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -921,7 +1005,10 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     assert_ne!(output.status.code(), Some(EXIT));
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
-        errors.contains("run `claude plugin install notes@journal --scope local`"),
+        errors.contains("run `claude plugin install notes@journal --scope local`")
+            // TJ pins one marketplace, so declaring a second would be refused.
+            && errors.contains("TJ pins only the marketplace acme here")
+            && !errors.contains("[marketplaces]"),
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started");
@@ -957,7 +1044,7 @@ fn a_refused_personal_plugin_stops_the_start_naming_its_cause_once() {
 fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    // An underscore and a capital, which tjentic's names don't allow.
+    // An underscore and a capital, as any marketplace may name a plugin.
     rig.personal(
         "My_notes@journal",
         &[serde_json::json!({"scope": "user", "installPath": rig.path("installs/notes")})],

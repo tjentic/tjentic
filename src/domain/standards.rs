@@ -44,7 +44,7 @@ impl TagName {
     }
 }
 
-/// Every plugin name of the tjentic marketplace can go in a tag.
+/// Every plugin name of the marketplace TJ pins can go in a tag.
 impl From<Name> for TagName {
     fn from(name: Name) -> Self {
         Self(name.as_str().to_owned())
@@ -104,6 +104,13 @@ impl Skills {
             .map(|Skill { plugin, name, text }| ((plugin, name), text))
             .collect();
         Self { texts }
+    }
+
+    /// Whether any of them is `plugin`'s.
+    pub(crate) fn has(&self, plugin: &Name) -> bool {
+        self.texts
+            .keys()
+            .any(|(theirs, _)| theirs.0 == plugin.as_str())
     }
 
     /// Adds the skills of a plugin from another marketplace, refusing one whose plugin and

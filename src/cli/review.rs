@@ -2,6 +2,7 @@
 //! set the head's `review` status.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,7 +24,8 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        plugin::{self, Identity, Selection},
+        lane::Decision,
+        plugin::{self, Identity, Loader, Name, Selection, Unheld},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -50,6 +52,7 @@ use tj::{
 use super::{
     Invocation,
     plugins::{self, GitHubApi, Upstream},
+    selection,
 };
 
 #[derive(Args)]
@@ -61,6 +64,12 @@ pub(super) struct Review {
     /// either client's session, until Codex can be confined to the checkout.
     #[arg(long, value_parser = Client::parse)]
     host: Option<Client>,
+    /// The review's lane, from L1, the most capable, to L6; TJ sets the model and effort.
+    #[arg(long, long_help = super::lanes::help("The review's"))]
+    lane: Option<String>,
+    /// Why the review has that lane: the judgement the change needs.
+    #[arg(long)]
+    reason: Option<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -103,6 +112,9 @@ impl Review {
             ),
             (Some(Client::Claude), _) | (None, Some(_)) => {}
         }
+        // Stated like any delegated work's, so TJ, not the caller, picks the model.
+        let (lane, reason) =
+            super::lanes::stated("a review", self.lane.as_deref(), self.reason.as_deref())?;
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -161,9 +173,6 @@ impl Review {
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);
-        let lead = subjects
-            .lead()
-            .context("the pull request's change has no paths to review")?;
         let selection = Checkout::new(clone.clone())
             .proposed(
                 checkout.repository(),
@@ -193,10 +202,12 @@ impl Review {
             ),
         };
         let standards = plugins.standards(&subjects, &settings.procedures)?;
-        // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
-        let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
+        let decision = Decision {
+            lane,
+            setting: ladder.setting(lane, Client::Claude).clone(),
+            reason: reason.to_owned(),
+        };
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -213,12 +224,7 @@ impl Review {
             Duration::from_secs(self.pass_seconds),
             interrupted,
         );
-        let passes = Claude::new(
-            pass,
-            setting.family().to_string(),
-            setting.effort().clone(),
-            lane,
-        )?;
+        let passes = Claude::new(pass, decision)?;
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         );
@@ -345,13 +351,16 @@ impl Review {
     }
 }
 
-/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other marketplaces, which the review names as not reviewed against.
+/// The plugins the review applies, each as TJ's own copy at its pin, and the plugins the
+/// repository selects that TJ doesn't pin, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
-    /// Whether the personal layer selects a plugin of another marketplace.
+    /// Whether only the personal layer selects a plugin TJ doesn't pin, which the review never
+    /// names.
     private: bool,
+    /// The applied plugins only the personal layer selects, which the comment never names.
+    own: BTreeSet<Name>,
 }
 
 impl Plugins {
@@ -369,32 +378,55 @@ impl Plugins {
             .others()
             .map(|(identity, _)| identity.clone())
             .collect();
-        others.sort();
-        others.dedup();
         let private = selection.personal().next().is_some();
-        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+        selection::print_notes(&selection)?;
+        let prepared = plugins::prepare(selection, Loader::Review, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    "tj review used the marketplace {} at {}, as TJ last read it: {}",
+                    stale.repository,
                     stale.commit.as_str(),
                     stale.reason
                 )
                 .for_terminal()
             );
         }
+        selection::print_unheld(&prepared.unheld)?;
+        let private = private || prepared.unheld.iter().any(Unheld::is_private);
+        others.extend(
+            prepared
+                .unheld
+                .iter()
+                .filter(|each| !each.is_private())
+                .map(|each| each.plugin().clone()),
+        );
+        others.sort();
+        others.dedup();
         let trees = prepared
             .replicas
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
+        for replica in &prepared.replicas {
+            let revision = replica.revision();
+            if prepared.private.contains(revision.plugin()) {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "tj review applies {} at {}, which only this clone's personal layer selects, so the comment doesn't name it",
+                    revision.plugin(),
+                    revision.pin().commit().as_str()
+                );
+            }
+        }
         Ok(Self {
             trees,
             others,
             private,
+            own: prepared.private,
         })
     }
 
@@ -405,6 +437,7 @@ impl Plugins {
             trees,
             others,
             private,
+            own,
         } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
@@ -430,7 +463,8 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
-        .with_private(private))
+        .with_private(private)
+        .with_own(own))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.

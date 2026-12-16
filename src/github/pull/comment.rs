@@ -1,7 +1,10 @@
 use std::fmt;
 
 use super::{CUT, Hidden, StrExt as _};
-use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
+use crate::domain::{
+    plugin::Revision,
+    review::{Counted, Filed, Finding, Findings, Outcome, Report},
+};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -46,22 +49,15 @@ impl<'a> Comment<'a> {
                  to this head.",
                 report.candidate().range()
             ),
-            match report.standards().lead() {
-                Some(lead) => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
-                    reviewer.client(),
-                    reviewer.model(),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-                None => format!(
-                    "Reviewer: {}, `{}` at `{}` (lane {}).",
-                    reviewer.client(),
-                    reviewer.model(),
-                    reviewer.effort().as_str(),
-                    reviewer.lane()
-                ),
-            },
+            // The reason is the caller's text, so it is shown inert too.
+            format!(
+                "Reviewer: {}, `{}` at `{}` (lane {}: {}).",
+                reviewer.client(),
+                reviewer.model(),
+                reviewer.effort().as_str(),
+                reviewer.lane(),
+                self.inline(reviewer.reason())
+            ),
         ]
     }
 
@@ -116,27 +112,49 @@ impl<'a> Comment<'a> {
                     .procedure()
                     .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
                 format!(
-                    "{} ({}, lane {}): {procedure}",
+                    "{} ({}): {procedure}",
                     part.subject(),
-                    Counted(part.paths().len(), "path"),
-                    part.subject().lane()
+                    Counted(part.paths().len(), "path")
                 )
             })
             .collect();
         lines.push(format!("Procedures: {}.", parts.join("; ")));
-        let plugins: Vec<String> = standards
+        // A plugin can hold other things than conventions, and the review applied none of those.
+        let (plugins, bare): (Vec<_>, Vec<_>) = standards
             .revisions()
             .iter()
-            .map(|revision| {
-                format!(
-                    "`{}` at `{}`",
-                    revision.plugin(),
-                    &revision.pin().commit().as_str()[..12]
-                )
-            })
-            .collect();
+            .partition(|revision| standards.has_conventions(revision.plugin()));
+        let named = |revisions: Vec<&Revision>| -> Vec<String> {
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    format!(
+                        "`{}` at `{}`",
+                        revision.plugin(),
+                        &revision.pin().commit().as_str()[..12]
+                    )
+                })
+                .collect()
+        };
+        let (mut plugins, bare) = (named(plugins), named(bare));
+        // Only counted, since the repository's readers may not know what one clone selects.
+        let own = standards
+            .own()
+            .iter()
+            .filter(|plugin| standards.has_conventions(plugin))
+            .count();
+        if own > 0 {
+            plugins.push(format!(
+                "{} only the reviewer's clone selects",
+                Counted(own, "plugin")
+            ));
+        }
         lines.push(
-            if plugins.is_empty() && standards.skipped().is_empty() && !standards.private() {
+            if standards.revisions().is_empty()
+                && standards.own().is_empty()
+                && standards.skipped().is_empty()
+                && !standards.private()
+            {
                 "Conventions: none selected.".to_owned()
             } else if plugins.is_empty() {
                 "Conventions: none applied.".to_owned()
@@ -144,6 +162,12 @@ impl<'a> Comment<'a> {
                 format!("Conventions: {}.", plugins.join(", "))
             },
         );
+        if !bare.is_empty() {
+            lines.push(format!(
+                "Not reviewed against, since they hold no `skills/conventions/`: {}.",
+                bare.join(", ")
+            ));
+        }
         if !standards.skipped().is_empty() {
             let skipped: Vec<String> = standards
                 .skipped()
@@ -151,7 +175,7 @@ impl<'a> Comment<'a> {
                 .map(|identity| self.inline(&identity.to_string()))
                 .collect();
             lines.push(format!(
-                "Not reviewed against, being from another marketplace: {}.",
+                "Not reviewed against, since TJ doesn't pin them: {}.",
                 skipped.join(", ")
             ));
         }
@@ -388,9 +412,9 @@ impl Body {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
-        lane::Lane,
+        lane::{Decision, Lane, Setting},
         plugin::{Name, Pin, Revision},
         review::{
             Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
@@ -426,18 +450,29 @@ mod tests {
             let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
             Self {
                 candidate: Candidate::new(oid('a'), oid('b')),
+                // The reason mentions a team, which the comment must show inert.
                 reviewer: Reviewer::new(
                     Client::Claude,
-                    Lane::L4,
-                    "sonnet".to_owned(),
-                    Effort::new("high".to_owned()).unwrap(),
+                    Decision {
+                        lane: Lane::L4,
+                        setting: Setting::new(
+                            Family::Sonnet,
+                            Effort::new("high".to_owned()).unwrap(),
+                        ),
+                        reason: "Ordinary review for @team".to_owned(),
+                    },
                 ),
                 standards: Standards::new(
                     vec![Revision::new(
                         Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
-                    standards::Skills::new([]),
+                    standards::Skills::new([standards::Skill::new(
+                        Name::parse("example").unwrap(),
+                        "rules".to_owned(),
+                        String::new(),
+                    )
+                    .unwrap()]),
                     vec![
                         Part::new(
                             Subject::Code,
@@ -506,9 +541,8 @@ mod tests {
         for expected in [
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
-            "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
-            "Procedures: code (2 paths, lane L4): example:review; documents (1 path, lane L4): \
-             TJ's default.",
+            "Reviewer: claude, `sonnet` at `high` (lane L4: ` Ordinary review for @team `).",
+            "Procedures: code (2 paths): example:review; documents (1 path): TJ's default.",
             "Conventions: `example` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
@@ -706,7 +740,7 @@ mod tests {
         );
         assert!(text.contains("The `review` status is `error`"));
         assert!(
-            text.contains("\nProcedures: code (2 paths, lane L4): example:review;"),
+            text.contains("\nProcedures: code (2 paths): example:review;"),
             "{text}"
         );
         assert!(

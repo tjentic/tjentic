@@ -287,6 +287,8 @@ pub(super) fn open<D: Driver>(
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
+    let displaced = selection.displaced();
+    let vouched = selection.unvouched().is_none();
     let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
@@ -298,6 +300,7 @@ pub(super) fn open<D: Driver>(
             prepared = prepare(
                 selection,
                 &place,
+                D::CLIENT.into(),
                 Ports {
                     pins: &pins,
                     revisions: &copies,
@@ -316,11 +319,12 @@ pub(super) fn open<D: Driver>(
         return Ok(ExitCode::from(ENDED));
     }
     let prepared = prepared?;
+    selection::print_unheld(&prepared.unheld)?;
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
-             asked: {}",
+            "tj: used the marketplace {} at {}, as last read, because GitHub couldn't be asked: {}",
+            stale.repository,
             stale.commit.as_str(),
             stale.reason
         )?;
@@ -365,6 +369,8 @@ pub(super) fn open<D: Driver>(
             conversation: opening.conversation,
             folder: opening.folder,
             plugins: prepared.replicas,
+            displaced: displaced.leaving(&prepared.left),
+            vouched,
             always_on,
             listing,
             personal,

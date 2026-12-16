@@ -32,13 +32,14 @@ use crate::{
     domain::{
         message::{Body, EmptyBody, Message},
         plugin::{
-            Plugin,
+            Declared, Plugin,
             ports::{HoldError, Revisions},
             replica::{Place, Replica},
         },
         session::Handle,
     },
     folders::PathExt as _,
+    marketplace,
     revisions::copies::Archives,
     sqlite::{Lease, OpenError},
 };
@@ -501,6 +502,11 @@ impl Revisions for Copies {
             }
         }
         Err(HoldError::Unavailable(AskError::Left.into()))
+    }
+
+    fn declared(&self, replica: &Replica) -> Result<Declared, HoldError> {
+        marketplace::declared(replica.folder())
+            .map_err(|error| HoldError::Unavailable(Box::new(error)))
     }
 }
 

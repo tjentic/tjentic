@@ -12,13 +12,16 @@ use std::{
 };
 
 use serde::{Deserialize, de::IgnoredAny};
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::{
     config::{self, PathExt, StrExt},
     domain::{
-        forge::Oid,
-        plugin::{self, Listing, Location, SelectError, Versions},
+        forge::{Oid, Repository},
+        plugin::{
+            self, Declaration, Declarations, Inherited, Listing, Location, SelectError, Versions,
+        },
     },
     worktree::{self, Branch, DefaultBranchError, GitError, QueryError, Worktree},
 };
@@ -109,26 +112,43 @@ pub enum ParseError {
     /// Codex's or TJ's settings are not TOML with the expected plugins.
     #[error("invalid TOML settings")]
     Toml(#[source] Box<toml::de::Error>),
+    /// The personal layer declares a marketplace by something that names no repository.
+    #[error(
+        "[marketplaces] gives {name} as {repository:?}, which isn't a GitHub repository: write it as {name} = \"<owner>/<repository>\""
+    )]
+    Repository {
+        /// The marketplace.
+        name: String,
+        /// What its source gives.
+        repository: String,
+    },
 }
 
 /// A file that lists plugins, in a folder of the repository or of its Git folder.
 struct SettingsFile {
     folder: &'static str,
     name: &'static str,
-    /// The `plugin@marketplace` identities that this text of the file turns on.
-    enabled: fn(&str) -> Result<BTreeSet<String>, ParseError>,
+    /// What this text of the file enables and declares.
+    read: fn(&str) -> Result<Contents, ParseError>,
+}
+
+/// What a settings file's text enables, as `plugin@marketplace` identities, and the
+/// marketplaces it declares.
+struct Contents {
+    enabled: BTreeSet<String>,
+    declared: Declarations,
 }
 
 const CLAUDE: SettingsFile = SettingsFile {
     folder: ".claude",
     name: "settings.json",
-    enabled: ClaudeSettings::enabled,
+    read: ClaudeSettings::read,
 };
 
 const CODEX: SettingsFile = SettingsFile {
     folder: ".codex",
     name: "config.toml",
-    enabled: CodexSettings::enabled,
+    read: CodexSettings::read,
 };
 
 /// The personal layer, in the Git folder: every worktree of a clone shares it, and Git never
@@ -136,7 +156,7 @@ const CODEX: SettingsFile = SettingsFile {
 const PERSONAL: SettingsFile = SettingsFile {
     folder: "tjentic",
     name: "config.toml",
-    enabled: Personal::enabled,
+    read: Personal::read,
 };
 
 /// The parts of `.claude/settings.json` read here.
@@ -144,6 +164,78 @@ const PERSONAL: SettingsFile = SettingsFile {
 struct ClaudeSettings {
     #[serde(default, rename = "enabledPlugins")]
     plugins: BTreeMap<String, Switch>,
+    /// Each read by itself, so one TJ can't read stops only a project that uses it.
+    #[serde(default, rename = "extraKnownMarketplaces")]
+    marketplaces: Value,
+}
+
+/// A marketplace Claude's settings declare.
+#[derive(Deserialize)]
+struct KnownMarketplace {
+    source: MarketplaceSource,
+}
+
+/// Where a declared marketplace is published. Only a GitHub repository holds pins TJ reads.
+#[derive(Deserialize)]
+#[serde(tag = "source", rename_all = "lowercase")]
+enum MarketplaceSource {
+    /// `owner/name` on GitHub.
+    Github {
+        repo: String,
+        #[serde(flatten)]
+        place: Place,
+    },
+    /// A Git URL, which is on GitHub when it starts `https://github.com/`.
+    Git {
+        url: String,
+        #[serde(flatten)]
+        place: Place,
+    },
+    /// A URL, folder or file, which holds no pins TJ reads.
+    #[serde(other)]
+    Elsewhere,
+}
+
+/// Where in its repository a marketplace is.
+#[derive(Deserialize)]
+struct Place {
+    /// The branch, tag or commit to read it at, rather than the default branch.
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    /// Its manifest, where it isn't [`MANIFEST`].
+    path: Option<String>,
+}
+
+/// The manifest TJ reads, and Claude by default, in a marketplace's repository.
+const MANIFEST: &str = ".claude-plugin/marketplace.json";
+
+impl From<MarketplaceSource> for Declaration {
+    fn from(source: MarketplaceSource) -> Self {
+        let (written, repository, place) = match source {
+            MarketplaceSource::Github { repo, place } => {
+                let repository = Repository::parse(&repo);
+                (repo, repository, place)
+            }
+            MarketplaceSource::Git { url, place } if url.starts_with("https://github.com/") => {
+                let repository = Repository::parse_url(&url);
+                (url, repository, place)
+            }
+            MarketplaceSource::Git { .. } | MarketplaceSource::Elsewhere => return Self::Elsewhere,
+        };
+        match (repository, place) {
+            (
+                _,
+                Place {
+                    path: Some(path), ..
+                },
+            ) if path.trim_start_matches("./") != MANIFEST => Self::Elsewhere,
+            (Ok(repository), Place { reference, .. }) => Self::GitHub {
+                repository,
+                reference,
+            },
+            (Err(_), _) => Self::Unclear(written),
+        }
+    }
 }
 
 /// Claude turns a plugin on only for `true`; it accepts a list of versions and leaves it off.
@@ -181,9 +273,19 @@ struct CodexPlugin {
 struct Personal {
     #[serde(default)]
     plugins: BTreeSet<String>,
+    /// Marketplaces on GitHub by name, each `owner/name`, for a repository that declares none.
+    #[serde(default)]
+    marketplaces: BTreeMap<String, String>,
 }
 
 impl ClaudeSettings {
+    fn read(text: &str) -> Result<Contents, ParseError> {
+        Ok(Contents {
+            enabled: Self::enabled(text)?,
+            declared: Self::declared(text)?,
+        })
+    }
+
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
         // An empty file is no settings.
         if text.trim().is_empty() {
@@ -199,7 +301,36 @@ impl ClaudeSettings {
     }
 }
 
+impl ClaudeSettings {
+    fn declared(text: &str) -> Result<Declarations, ParseError> {
+        if text.trim().is_empty() {
+            return Ok(Declarations::default());
+        }
+        let settings: Self = serde_json::from_str(text).map_err(ParseError::Json)?;
+        let Value::Object(marketplaces) = settings.marketplaces else {
+            return Ok(Declarations::default());
+        };
+        Ok(marketplaces
+            .into_iter()
+            .map(|(name, marketplace)| {
+                let written = marketplace.to_string();
+                let declaration = serde_json::from_value::<KnownMarketplace>(marketplace)
+                    .map_or(Declaration::Unclear(written), |known| known.source.into());
+                (name, declaration)
+            })
+            .collect())
+    }
+}
+
 impl CodexSettings {
+    /// Codex's own declarations aren't read: TJ reads the marketplace from Claude's.
+    fn read(text: &str) -> Result<Contents, ParseError> {
+        Ok(Contents {
+            enabled: Self::enabled(text)?,
+            declared: Declarations::default(),
+        })
+    }
+
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
         let plugins = toml::from_str::<Self>(text)
             .map_err(|source| ParseError::Toml(Box::new(source)))?
@@ -219,18 +350,45 @@ impl CodexSettings {
 }
 
 impl Personal {
+    fn read(text: &str) -> Result<Contents, ParseError> {
+        Ok(Contents {
+            enabled: Self::enabled(text)?,
+            declared: Self::declared(text)?,
+        })
+    }
+
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
         Ok(toml::from_str::<Self>(text)
             .map_err(|source| ParseError::Toml(Box::new(source)))?
             .plugins)
+    }
+
+    fn declared(text: &str) -> Result<Declarations, ParseError> {
+        toml::from_str::<Self>(text)
+            .map_err(|source| ParseError::Toml(Box::new(source)))?
+            .marketplaces
+            .into_iter()
+            .map(|(name, repository)| match Repository::parse(&repository) {
+                Ok(repository) => Ok((
+                    name,
+                    Declaration::GitHub {
+                        repository,
+                        reference: None,
+                    },
+                )),
+                Err(_) => Err(ParseError::Repository { name, repository }),
+            })
+            .collect()
     }
 }
 
 impl SettingsFile {
     /// What this file's text at `location` enables.
     fn listing(&self, text: &str, location: Location) -> Result<Listing, ReadError> {
-        match (self.enabled)(text.without_byte_order_mark()) {
-            Ok(enabled) => Ok(Listing::new(location, enabled)),
+        match (self.read)(text.without_byte_order_mark()) {
+            Ok(contents) => {
+                Ok(Listing::new(location, contents.enabled).declaring(contents.declared))
+            }
             Err(source) => Err(ReadError::Parse { location, source }),
         }
     }
@@ -261,16 +419,24 @@ impl Checkout {
             }
             None => Vec::new(),
         };
-        let claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
+        let mut claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
+        if self
+            .0
+            .default_is_guessed()
+            .map_err(|source| ReadError::DefaultBranch(DefaultBranchError::Query(source)))?
+        {
+            claude = claude.guessing();
+        }
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
-        select(&claude, &codex, personal.as_ref())
+        plugin::Selection::from_settings(&claude, &codex, personal.as_ref())
+            .map_err(|source| refused(source, &claude, &codex))
     }
 
     /// The plugins a review of a pull request applies, from `repository`, which holds its
     /// commits: what the base branch's head `base` selects, plus what the pull request's head
     /// `head` adds since `merge_base`, so a pull request can't drop a plugin to escape its
-    /// rules, and then this clone's personal ones.
+    /// rules, and then this clone's personal ones. The marketplace is the base branch's.
     pub fn proposed(
         &self,
         repository: &Worktree,
@@ -288,7 +454,8 @@ impl Checkout {
         let claude = versions(&CLAUDE)?;
         let codex = versions(&CODEX)?;
         let personal = self.personal()?;
-        select(&claude, &codex, personal.as_ref())
+        plugin::Selection::for_review(&claude, &codex, personal.as_ref())
+            .map_err(|source| refused(source, &claude, &codex))
     }
 
     fn versions(
@@ -308,15 +475,16 @@ impl Checkout {
         if let Some(link) = [&folder, &path].into_iter().find(|path| path.is_symlink()) {
             return Err(ReadError::Linked { path: link.clone() });
         }
-        let text = path
-            .read_if_present()
-            .map_err(|source| ReadError::File {
-                path: path.clone(),
-                source,
-            })?
-            .unwrap_or_default();
-        // An absent file reads as an empty one, which each client takes as no settings.
-        let checkout = file.listing(&text, Location::new(path))?;
+        let text = path.read_if_present().map_err(|source| ReadError::File {
+            path: path.clone(),
+            source,
+        })?;
+        // An absent file enables nothing, as each client takes it.
+        let location = Location::new(path);
+        let checkout = match text {
+            Some(text) => file.listing(&text, location)?,
+            None => Listing::missing(location),
+        };
         Ok(Versions::new(default, base, unread, checkout))
     }
 
@@ -337,45 +505,38 @@ impl Checkout {
     }
 }
 
-/// What both clients' files and the personal layer select, naming the versions TJ couldn't
-/// read where they may be why an entry is refused.
-fn select(
-    claude: &Versions,
-    codex: &Versions,
-    personal: Option<&Listing>,
-) -> Result<plugin::Selection, ReadError> {
-    plugin::Selection::from_settings(claude, codex, personal).map_err(|source| {
-        let unread: Vec<String> = [claude, codex]
-            .into_iter()
-            .flat_map(|versions| versions.unread_behind(&source))
-            .map(Location::to_string)
-            .collect();
-        if unread.is_empty() {
-            ReadError::Select(source)
-        } else {
-            ReadError::SelectWithUnread {
-                unread: unread.join(" and "),
-                source: Box::new(source),
-            }
+/// `source`, naming the versions of both clients' files TJ couldn't read where they may be why.
+fn refused(source: SelectError, claude: &Versions, codex: &Versions) -> ReadError {
+    let unread: Vec<String> = [claude, codex]
+        .into_iter()
+        .flat_map(|versions| versions.unread_behind(&source))
+        .map(Location::to_string)
+        .collect();
+    if unread.is_empty() {
+        ReadError::Select(source)
+    } else {
+        ReadError::SelectWithUnread {
+            unread: unread.join(" and "),
+            source: Box::new(source),
         }
-    })
+    }
 }
 
-/// What the file enabled at any of `bases`, where a branch left the default branch, and the
+/// What the file held at any of `bases`, where a branch left the default branch, and the
 /// versions there TJ couldn't read.
 fn inherited(
     worktree: &Worktree,
     file: &SettingsFile,
     bases: &[Oid],
-) -> Result<(BTreeSet<String>, Vec<Location>), ReadError> {
-    let mut base = BTreeSet::new();
+) -> Result<(Inherited, Vec<Location>), ReadError> {
+    let mut base = Inherited::default();
     let mut unread = Vec::new();
     for commit in bases {
         match committed(worktree, file, commit, commit.as_str()) {
-            Ok(listing) => base.extend(listing.into_enabled()),
+            Ok(listing) => base.add(listing),
             // Nothing can repair an old commit, so a version TJ can't read there counts as
-            // enabling nothing. All the checkout enables in that file then counts as the
-            // branch's own, even what a client read through a link at the time.
+            // holding nothing. All the checkout enables or declares in that file then counts as
+            // the branch's own, even what a client read through a link at the time.
             Err(
                 ReadError::Parse { location, .. }
                 | ReadError::Committed {
@@ -400,7 +561,8 @@ fn committed(
     let tracked = file.tracked();
     let location = Location::committed(PathBuf::from(&tracked), revision.to_owned());
     let bytes = match worktree.file_at(commit, &tracked) {
-        Ok(bytes) => bytes.unwrap_or_default(),
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(Listing::missing(location)),
         Err(source) => return Err(ReadError::Committed { location, source }),
     };
     match String::from_utf8(bytes) {
@@ -427,11 +589,11 @@ mod tests {
     fn claude_turns_a_plugin_on_only_for_true() {
         let enabled = ClaudeSettings::enabled(
             r#"{"permissions": {}, "enabledPlugins": {
-                "example@tjentic": true, "alpha@tjentic": false, "omega@tjentic": ["1.0.0"]}}"#,
+                "example@acme": true, "alpha@acme": false, "omega@acme": ["1.0.0"]}}"#,
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["example@tjentic"]));
+        assert_eq!(enabled, identities(&["example@acme"]));
     }
 
     #[test]
@@ -444,24 +606,24 @@ mod tests {
     #[test]
     fn codex_turns_a_listed_plugin_on_unless_it_says_otherwise() {
         let enabled = CodexSettings::enabled(
-            "model = \"sol\"\n[plugins.\"example@tjentic\"]\n\
-             [plugins.\"alpha@tjentic\"]\nenabled = true\n\
-             [plugins.\"omega@tjentic\"]\nenabled = false\n",
+            "model = \"sol\"\n[plugins.\"example@acme\"]\n\
+             [plugins.\"alpha@acme\"]\nenabled = true\n\
+             [plugins.\"omega@acme\"]\nenabled = false\n",
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["alpha@tjentic", "example@tjentic"]));
+        assert_eq!(enabled, identities(&["alpha@acme", "example@acme"]));
     }
 
     #[test]
     fn codex_default_settles_only_the_plugins_that_do_not_say() {
         let enabled = CodexSettings::enabled(
-            "[plugins._default]\nenabled = false\n[plugins.\"example@tjentic\"]\n\
-             [plugins.\"alpha@tjentic\"]\nenabled = true\n",
+            "[plugins._default]\nenabled = false\n[plugins.\"example@acme\"]\n\
+             [plugins.\"alpha@acme\"]\nenabled = true\n",
         )
         .unwrap();
 
-        assert_eq!(enabled, identities(&["alpha@tjentic"]));
+        assert_eq!(enabled, identities(&["alpha@acme"]));
     }
 
     #[test]
@@ -473,12 +635,11 @@ mod tests {
 
     #[test]
     fn the_personal_layer_lists_plugins_beside_other_settings() {
-        let enabled =
-            Personal::enabled("plugins = [\"zeta@tjentic\"]\n[tracker]\ndefault = \"x\"\n");
+        let enabled = Personal::enabled("plugins = [\"zeta@acme\"]\n[tracker]\ndefault = \"x\"\n");
 
-        assert_eq!(enabled.unwrap(), identities(&["zeta@tjentic"]));
+        assert_eq!(enabled.unwrap(), identities(&["zeta@acme"]));
         assert!(matches!(
-            Personal::enabled("plugins = \"zeta@tjentic\"\n"),
+            Personal::enabled("plugins = \"zeta@acme\"\n"),
             Err(ParseError::Toml(_))
         ));
     }
@@ -494,7 +655,112 @@ mod tests {
 
             let listing = file.listing(text, Location::new("settings".into()));
 
-            assert_eq!(listing.unwrap().into_enabled(), identities(&[]));
+            assert_eq!(
+                listing.unwrap(),
+                Listing::new(Location::new("settings".into()), BTreeSet::new())
+            );
         }
+    }
+
+    fn on_github(repository: &str, reference: Option<&str>) -> Declaration {
+        Declaration::GitHub {
+            repository: Repository::parse(repository).unwrap(),
+            reference: reference.map(str::to_owned),
+        }
+    }
+
+    /// What `.claude/settings.json` declares, when `sources` are its marketplaces' sources.
+    fn declared(sources: &[(&str, &str)]) -> Declarations {
+        let marketplaces: Vec<String> = sources
+            .iter()
+            .map(|(name, source)| format!(r#""{name}": {{"source": {source}}}"#))
+            .collect();
+        ClaudeSettings::declared(&format!(
+            r#"{{"extraKnownMarketplaces": {{{}}}}}"#,
+            marketplaces.join(", ")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn claude_declares_the_marketplaces_it_names_on_github_and_elsewhere() {
+        assert_eq!(
+            declared(&[
+                (
+                    "acme",
+                    r#"{"source": "github", "repo": "acme/marketplace"}"#
+                ),
+                (
+                    "beta",
+                    r#"{"source": "git", "url": "https://github.com/acme/beta.git", "ref": "v1"}"#
+                ),
+                (
+                    "lab",
+                    r#"{"source": "git", "url": "https://gitlab.com/acme/lab.git"}"#
+                ),
+                ("local", r#"{"source": "directory", "path": "/plugins"}"#),
+                (
+                    "nested",
+                    r#"{"source": "github", "repo": "acme/all", "path": "sub/marketplace.json"}"#
+                ),
+            ]),
+            [
+                ("acme", on_github("acme/marketplace", None)),
+                ("beta", on_github("acme/beta", Some("v1"))),
+                ("lab", Declaration::Elsewhere),
+                ("local", Declaration::Elsewhere),
+                ("nested", Declaration::Elsewhere),
+            ]
+            .map(|(name, declaration)| (name.to_owned(), declaration))
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[test]
+    fn a_marketplace_declared_by_no_repository_leaves_the_settings_readable() {
+        for (source, written) in [
+            (r#"{"source": "github", "repo": "acme"}"#, "acme"),
+            (
+                r#"{"source": "git", "url": "https://github.com/acme"}"#,
+                "https://github.com/acme",
+            ),
+            (
+                r#"{"source": "github"}"#,
+                r#"{"source":{"source":"github"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                declared(&[("acme", source)]),
+                [("acme".to_owned(), Declaration::Unclear(written.to_owned()))]
+                    .into_iter()
+                    .collect()
+            );
+        }
+        assert_eq!(
+            ClaudeSettings::declared(r#"{"extraKnownMarketplaces": null}"#).unwrap(),
+            Declarations::default()
+        );
+    }
+
+    #[test]
+    fn the_personal_layer_declares_marketplaces_by_repository() {
+        let declared = Personal::declared(
+            "plugins = [\"zeta@acme\"]\n[marketplaces]\nacme = \"acme/marketplace\"\n",
+        );
+
+        assert_eq!(
+            declared.unwrap(),
+            [("acme".to_owned(), on_github("acme/marketplace", None))]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            Personal::declared("[marketplaces]\nacme = \"acme\"\n")
+                .unwrap_err()
+                .to_string(),
+            "[marketplaces] gives acme as \"acme\", which isn't a GitHub repository: write it as \
+             acme = \"<owner>/<repository>\""
+        );
     }
 }

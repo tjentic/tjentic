@@ -15,8 +15,7 @@ use clap::Args;
 use easy_ext::ext;
 use tj::{
     domain::plugin::{
-        Selection,
-        ports::{Pins as _, Reading},
+        Loader, Selection,
         replica::Place,
         service::{self, Ports, Prepared},
     },
@@ -85,21 +84,13 @@ impl Upstream {
     }
 }
 
-/// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
-/// be asked, saying why.
-pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
-    Service::at(state).reach_running();
-    let worker = Worker::spawn(Store::open(state)?)?;
-    let pins = Followed::new(upstream.remote(), &worker);
-    Ok(tokio()?.block_on(pins.read())?)
-}
-
-/// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under
+/// `selection` and everything each plugin needs, for `loader`, each held at its pin in TJ's own copies under
 /// `state` for as long as this process runs, so none is deleted while it reads them. A copy
 /// that doesn't hold exactly its pin's files is replaced once, then refused. Stops once `stop`
 /// is set.
 pub(super) fn prepare(
     selection: Selection,
+    loader: Loader,
     state: &Path,
     upstream: &Upstream,
     stop: &AtomicBool,
@@ -118,7 +109,14 @@ pub(super) fn prepare(
         revisions: &copies,
         reports: &worker,
     };
-    let prepared = service::prepare(selection, &Place::Own, ports, chrono::Utc::now, BUILD);
+    let prepared = service::prepare(
+        selection,
+        &Place::Own,
+        loader,
+        ports,
+        chrono::Utc::now,
+        BUILD,
+    );
     tokio()?.block_on(async {
         tokio::select! {
             prepared = prepared => {

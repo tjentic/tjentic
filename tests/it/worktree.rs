@@ -75,7 +75,8 @@ fn review(step: &str, printed: &str) -> String {
     let output = super::tj(path)
         // Nothing answers there, so a review that goes on reaches no real GitHub.
         .args(["review", "--github-api", "http://127.0.0.1:9"])
-        .args(["7", "--host", "claude"])
+        .args(["7", "--host", "claude", "--lane", "L4"])
+        .args(["--reason", "Ordinary review"])
         .current_dir(&demo)
         .env("PATH", env::join_paths(programs).unwrap())
         .env("FAKE_GH", path.join("gh"))

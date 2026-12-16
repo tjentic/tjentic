@@ -348,6 +348,22 @@ fn a_symbolic_link_out_of_the_repository_is_left_out() {
 }
 
 #[test]
+fn links_that_multiply_a_large_file_are_refused_before_anything_is_written() {
+    let rig = Rig::new();
+    let large = "a".repeat(2 * 1024 * 1024);
+    let names: Vec<String> = (0..600).map(|number| format!("link-{number}")).collect();
+    let links: Vec<(&str, &str)> = names.iter().map(|name| (&**name, "large")).collect();
+    rig.github
+        .publish("example", EXAMPLE, &[("large", &large)], &links);
+
+    let refused = rig.hold(&Place::Own, me()).unwrap_err();
+
+    let reason = refused.display_full().to_string();
+    assert!(reason.contains("add up to more than"), "{reason}");
+    assert!(!rig.state().join("revisions/example").exists());
+}
+
+#[test]
 fn a_changed_folder_is_replaced_from_the_pin_and_the_old_one_stays_for_its_session() {
     let rig = Rig::new();
     let (session, holder) = holder_process();

@@ -7,6 +7,8 @@ use std::fs;
 
 use serde_json::Value;
 
+/// How Claude finds what a plugin needs among TJ's copies.
+mod dependencies;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;

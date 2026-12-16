@@ -307,7 +307,8 @@ impl Port for Driver {
         Ok(trusted)
     }
 
-    /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
+    /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted
+    /// where the repository vouches for their marketplace,
     /// TJ's tools, and the user's developer instructions joined with the launch's label, the
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     error::Error,
     fs,
     io::{self, Read},
@@ -32,6 +32,7 @@ use crate::{
         session::{Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
+    marketplace::remote,
     processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
@@ -65,6 +66,9 @@ enum DownloadError {
 
 /// The largest tarball TJ unpacks.
 const LIMIT: u64 = 256 * 1024 * 1024;
+/// The most bytes one copy may hold. A small tarball can unpack to far more, above all through
+/// links that copy one file many times.
+const UNPACKED: u64 = 1024 * 1024 * 1024;
 
 impl Archives {
     /// GitHub's API.
@@ -181,6 +185,9 @@ pub enum SweepError {
     /// The store didn't say which copies processes hold, so every copy with a row stays.
     #[error("cannot list which plugin copies are in use")]
     Holds(#[source] ReadError),
+    /// The store didn't say what each marketplace pins, so every copy with a row stays.
+    #[error("cannot list which plugin revisions are pinned")]
+    Pins(#[source] ReadError),
     /// A folder that may hold copies couldn't be looked at.
     #[error(transparent)]
     Read(ReadFolderError),
@@ -219,6 +226,8 @@ enum UnpackError {
     Empty(String),
     #[error(transparent)]
     Links(#[from] LinksError),
+    #[error("its files add up to more than {UNPACKED} bytes, counting what its links point to")]
+    Size,
     #[error(transparent)]
     Write(WriteError),
 }
@@ -227,9 +236,10 @@ impl From<UnpackError> for FetchError {
     fn from(error: UnpackError) -> Self {
         match error {
             UnpackError::Write(error) => Self::Unavailable(Box::new(error)),
-            UnpackError::Tarball(_) | UnpackError::Empty(_) | UnpackError::Links(_) => {
-                Self::Download(error.display_full().to_string())
-            }
+            UnpackError::Tarball(_)
+            | UnpackError::Empty(_)
+            | UnpackError::Links(_)
+            | UnpackError::Size => Self::Download(error.display_full().to_string()),
         }
     }
 }
@@ -420,9 +430,10 @@ impl<'a> Copies<'a> {
         )
     }
 
-    /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
-    /// the newest of its plugin from its repository in its place. `homes` are Codex profiles to sweep besides those
-    /// the store names. A staging folder is removed only here, while no copy is being written.
+    /// Remove what a crash or a reset left behind, then every copy no process holds, except the
+    /// newest in its place of its plugin from its repository, and of each revision a marketplace
+    /// pinned when TJ last read it. `homes` are Codex profiles to sweep besides those the store
+    /// names. A staging folder is removed only here, while no copy is being written.
     ///
     /// Clearing is best effort: what can't be removed is left for the next sweep and returned,
     /// so one stuck folder never stops a session getting its plugins.
@@ -532,8 +543,16 @@ impl<'a> Copies<'a> {
                 return problems;
             }
         };
+        let pinned = match remote::pinned(self.store) {
+            Ok(pinned) => pinned,
+            Err(error) => {
+                note(Err(SweepError::Pins(error)));
+                return problems;
+            }
+        };
         // The newest copy of each publisher's plugin in each place stays, for the next session:
-        // repositories may pin plugins of one name from different publishers.
+        // repositories may pin plugins of one name from different publishers. So does the newest
+        // of each revision still pinned, since they may pin one publisher's at different commits.
         let place = |copy: &SavedCopy| {
             let home = copy
                 .codex_home
@@ -550,9 +569,22 @@ impl<'a> Copies<'a> {
             let slot = newest.entry(place(copy)).or_insert(copy.generation);
             *slot = (*slot).max(copy.generation);
         }
+        let mut newest_pinned = HashMap::new();
+        for copy in &kept {
+            let revision = (copy.revision.clone(), copy.source.clone());
+            if pinned.contains(&revision) {
+                let slot = newest_pinned
+                    .entry((revision, place(copy)))
+                    .or_insert(copy.generation);
+                *slot = (*slot).max(copy.generation);
+            }
+        }
+        let pinned: BTreeSet<Generation> = newest_pinned.into_values().collect();
         for copy in kept {
-            let place = place(&copy);
-            if held.contains(&copy.generation) || newest.get(&place) == Some(&copy.generation) {
+            if held.contains(&copy.generation)
+                || pinned.contains(&copy.generation)
+                || newest.get(&place(&copy)) == Some(&copy.generation)
+            {
                 continue;
             }
             let folder = match copy.codex_home {
@@ -652,6 +684,7 @@ fn unpack(
         .read_to_end(&mut packed)
         .map_err(UnpackError::Tarball)?;
     let mut tree = Tree::default();
+    let mut sizes = HashMap::new();
     let mut archive = tar::Archive::new(GzDecoder::new(&packed[..]));
     for entry in archive.entries().map_err(UnpackError::Tarball)? {
         let entry = entry.map_err(UnpackError::Tarball)?;
@@ -660,6 +693,9 @@ fn unpack(
         };
         let kind = entry.header().entry_type();
         if kind.is_file() {
+            // A path packed twice is written twice.
+            let size: &mut u64 = sizes.entry(path.clone()).or_default();
+            *size = size.saturating_add(entry.size());
             tree.file(path);
         } else if kind.is_symlink()
             && let Some(target) = entry.link_name().map_err(UnpackError::Tarball)?
@@ -669,6 +705,15 @@ fn unpack(
         }
     }
     let copied = tree.copied(folder.unwrap_or_default())?;
+    // Told before anything is written, so a refused copy takes no room.
+    copied
+        .iter()
+        .try_fold(0_u64, |total, (path, places)| {
+            let size = sizes.get(*path).copied().unwrap_or_default();
+            total.checked_add(size.checked_mul(places.len() as u64)?)
+        })
+        .filter(|total| *total <= UNPACKED)
+        .ok_or(UnpackError::Size)?;
     let mut contents = Contents::default();
     fs::create_dir(into).map_err(|source| write(into, source))?;
     let mut archive = tar::Archive::new(GzDecoder::new(&packed[..]));

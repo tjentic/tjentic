@@ -100,7 +100,9 @@ enum Source {
     },
 }
 
-/// A plugin another needs: one of this marketplace, unless it names another.
+/// A plugin another needs: one of this marketplace, unless it names another. A name may end in a
+/// version, as in `shared@^1.2` or `shared@acme@^1.2`, which Claude reads only after `@^`. TJ
+/// drops it, since the marketplace pins the one version there is.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Dependency {
@@ -114,16 +116,17 @@ enum Dependency {
 impl From<Dependency> for Needed {
     fn from(dependency: Dependency) -> Self {
         match dependency {
-            Dependency::Name(text) => match text.split_once('@') {
-                Some((name, marketplace)) => Self {
+            Dependency::Name(text) => {
+                let plugin = text.split_once("@^").map_or(&*text, |(plugin, _)| plugin);
+                let (name, marketplace) = match plugin.split_once('@') {
+                    Some((name, marketplace)) => (name, Some(marketplace.to_owned())),
+                    None => (plugin, None),
+                };
+                Self {
                     name: name.to_owned(),
-                    marketplace: Some(marketplace.to_owned()),
-                },
-                None => Self {
-                    name: text,
-                    marketplace: None,
-                },
-            },
+                    marketplace,
+                }
+            }
             Dependency::Detailed { name, marketplace } => Self { name, marketplace },
         }
     }
@@ -330,6 +333,21 @@ mod tests {
         serde_json::from_str::<Manifest>(&text)
             .unwrap()
             .into_marketplace(&origin(), &Oid::parse(COMMIT).unwrap())
+    }
+
+    #[test]
+    fn a_dependencys_version_is_no_marketplace() {
+        for (text, marketplace) in [
+            ("shared", None),
+            ("shared@^1.2", None),
+            ("shared@acme", Some("acme")),
+            ("shared@acme@^1.2", Some("acme")),
+        ] {
+            let needed = Needed::from(Dependency::Name(text.to_owned()));
+
+            assert_eq!(needed.name, "shared", "{text}");
+            assert_eq!(needed.marketplace.as_deref(), marketplace, "{text}");
+        }
     }
 
     #[test]

@@ -718,6 +718,9 @@ impl Marketplace {
         let Entry::Pinned(pinned) = entry else {
             return false;
         };
+        // Claude takes a `--plugin-dir` copy as the plugin of its name that a manifest needs,
+        // whether or not the manifest names a marketplace and though the client's own is off. A
+        // native case checks this.
         let mut dependencies = pinned.dependencies.clone();
         let claude = loader == Loader::Claude;
         let mut reason = declared.fault.clone().map(Unpinned::Unread).or_else(|| {
@@ -761,6 +764,14 @@ impl Marketplace {
             .iter()
             .filter(move |(_, entry)| followed(entry))
             .flat_map(|(name, entry)| entry.dependencies().map(move |needed| (name, needed)))
+    }
+
+    /// Every plugin it pins, in name order.
+    pub fn pinned(&self) -> impl Iterator<Item = &Plugin> {
+        self.entries.values().filter_map(|entry| match entry {
+            Entry::Pinned(plugin) => Some(plugin),
+            _ => None,
+        })
     }
 
     /// The plugin it pins by `name`.
@@ -1090,9 +1101,16 @@ impl Versions {
             .filter(|(identity, _)| !self.base.enabled.contains(*identity))
     }
 
-    /// [`Self::entries`] without those this branch removed and those of a marketplace it left
-    /// altogether, whose plugins the default branch may have added to since. They tell the
-    /// marketplace a branch moved its plugins to from the one it left.
+    /// [`Self::entries`] without those this branch removed: what its merge would leave.
+    fn merged(&self) -> impl Iterator<Item = (&String, &Location)> {
+        self.entries().filter(|(identity, _)| {
+            !self.base.enabled.contains(*identity) || self.checkout.enabled.contains(*identity)
+        })
+    }
+
+    /// [`Self::merged`] without those of a marketplace this branch left altogether, whose plugins
+    /// the default branch may have added to since. They tell the marketplace a branch moved its
+    /// plugins to from the one it left.
     fn kept(&self) -> impl Iterator<Item = (&String, &Location)> {
         let names = |enabled: &BTreeSet<String>| -> BTreeSet<String> {
             enabled
@@ -1104,17 +1122,11 @@ impl Versions {
         let here = names(&self.checkout.enabled);
         let mut left = names(&self.base.enabled);
         left.retain(|marketplace| !here.contains(marketplace));
-        let removed = move |identity: &String| {
-            (self.base.enabled.contains(identity) && !self.checkout.enabled.contains(identity))
-                || identity
-                    .rsplit_once('@')
-                    .is_some_and(|(_, marketplace)| left.contains(marketplace))
-        };
-        self.default
-            .iter()
-            .flat_map(Listing::entries)
-            .filter(move |(identity, _)| !removed(identity))
-            .chain(self.added())
+        self.merged().filter(move |(identity, _)| {
+            !identity
+                .rsplit_once('@')
+                .is_some_and(|(_, marketplace)| left.contains(marketplace))
+        })
     }
 
     /// Whether the file is gone once this branch merges: gone here where the branch added or
@@ -1374,8 +1386,9 @@ impl Selection {
             }
         }
         let mut project = declared.used(claude.kept().chain(codex.kept()));
-        if project.is_empty() {
-            // A branch that only removes plugins still loads them until it merges.
+        if project.is_empty() && claude.added().chain(codex.added()).next().is_none() {
+            // A branch that only removes plugins still loads them until it merges, unlike one
+            // that moved to a marketplace TJ doesn't pin.
             project = declared.used(claude.entries().chain(codex.entries()));
         }
         if project.len() > 1 {
@@ -1458,7 +1471,9 @@ impl Selection {
         let mut project = declared.used(base());
         if project.len() > 1 {
             // As the merge would leave them: a branch older than a plugin didn't remove it.
-            let kept = claude.declared().used(claude.kept().chain(codex.kept()));
+            let kept = claude
+                .declared()
+                .used(claude.merged().chain(codex.merged()));
             let settled: Used = project
                 .iter()
                 .filter(|(name, _)| kept.contains_key(*name))
@@ -2220,6 +2235,17 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_that_moves_its_plugins_to_a_marketplace_off_github_leaves_the_old_one() {
+        let old = (&["example@acme"][..], &[ACME][..]);
+        let new = (&["notes@journal"][..], &[("journal", "")][..]);
+
+        let selection = session(&moved(old, old, new), None).unwrap();
+
+        assert_eq!(selection.origin(), None);
+        assert_eq!(selected(&selection), [""; 0]);
+    }
+
+    #[test]
     fn a_marketplace_a_branch_moves_off_github_is_left_to_the_client() {
         let enabled: &[&str] = &["example@acme"];
         let old = (enabled, &[ACME][..]);
@@ -2667,6 +2693,17 @@ mod tests {
         );
         assert!(matches!(
             review(&older, None),
+            Err(SelectError::Marketplaces { .. })
+        ));
+        // One that removed the only plugin of a marketplace it knew leaves those added since.
+        let grown: &[&str] = &["example@acme", "added@acme", "notes@journal"];
+        let part = moved(
+            (grown, &[ACME, JOURNAL]),
+            both,
+            (&["notes@journal"], &[JOURNAL]),
+        );
+        assert!(matches!(
+            review(&part, None),
             Err(SelectError::Marketplaces { .. })
         ));
         // One that leaves both pins neither, and names each plugin as not applied.

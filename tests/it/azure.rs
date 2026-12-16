@@ -609,17 +609,28 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     );
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
-    // A reply without its list doesn't say that nothing matched.
-    h.fake.state().unlisted = Some("/states");
-    let states = h.boards.open_marked("tjreview0a1b");
-    h.fake.state().unlisted = Some("/wiql");
-    let matches = h.boards.open_marked("tjreview0a1b");
-    h.fake.state().unlisted = Some("/workitems");
-    let items = h.boards.find(&good(None), h.now.get());
-    assert_eq!(
-        (states.is_err(), matches.is_err(), items.is_err()),
-        (true, true, true)
-    );
+}
+
+#[test]
+fn a_reply_without_its_list_is_not_read_as_no_matches() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    for reply in ["/states", "/wiql", "/workitems"] {
+        h.fake.state().unlisted = Some(reply);
+        let found = if reply == "/workitems" {
+            h.boards
+                .find(&good(None), h.now.get())
+                .map_err(|error| error.to_string())
+        } else {
+            h.boards
+                .open_marked("tjreview0a1b")
+                .map_err(|error| error.to_string())
+        };
+        assert!(
+            found.is_err(),
+            "the {reply} reply had no list, and the search gave {found:?}"
+        );
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ A survey, on 5 December 2026, of products and projects that do any part of what 
 | Question | Does anything already do what TJentic does, and is the concept worth building? |
 | Method | Web research of vendor docs, repositories and press, plus TJentic's own designs |
 | Status | Snapshot, part of the [migration plan](PLAN.md) and deleted with it. Replace it with a newer survey rather than editing its facts |
-| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so refusing code before a design is accepted is no longer TJ's work, and piece 3 below, with the tools matched on it, is the standards' |
+| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so refusing code before a design is accepted is no longer TJ's work, and piece 3 below, with the tools matched on it, is the standards'. Resolving and checking the pinned standards, and the gates below, stay TJ's |
 
 ## In 30 seconds
 
@@ -45,7 +45,7 @@ The four pieces: **1** versioned standards chosen per repository; **2** determin
 | Graphite, CodeRabbit | 2: review, stacked pull requests, merge queue **O** | Review only | GA |
 | Factory, Amp, Devin, OpenHands | Their own agents, reading AGENTS.md **O** | Replace the clients rather than wrap them | GA |
 
-A later check, on the same day and with no sources kept, found more native Claude Code features that overlap TJentic's plans: mods that draw panes, bands and status lines; `claude plugin details`; `claude agents`, a view of background sessions; cross-session messaging; and dynamic workflows. Codex's app-server can change model and effort per turn.
+A later check, on the same day and with no sources kept (**O**), found more native Claude Code features that overlap TJentic's plans: mods that draw panes, bands and status lines; `claude plugin details`; `claude agents`, a view of background sessions; cross-session messaging; and dynamic workflows. Codex's app-server can change model and effort per turn.
 
 ## 2. The closest match
 

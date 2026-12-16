@@ -1,6 +1,6 @@
 # TJentic migration plan
 
-Every failure hit with agents, and the TJ feature that prevents each: [incidents](INCIDENTS.md).
+Failures hit with agents, and what prevents each, or that nothing does yet: [incidents](INCIDENTS.md).
 
 ## Current checkpoint
 

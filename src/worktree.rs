@@ -35,7 +35,7 @@ pub struct Worktree {
     git_dir: PathBuf,
     device: u64,
     inode: u128,
-    /// Once set, stops its queries, which then run under [`LOCAL_TIMEOUT`].
+    /// Once set, stops its queries.
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -111,7 +111,7 @@ pub enum DiscoverError {
 
 impl DiscoverError {
     /// Whether Git answered that the folder is in no worktree, as Git says it in English
-    /// ([`Answer::prepare`] asks it to), because it holds none or is in a bare repository. Any
+    /// ([`Answer::ask`] asks it to), because it holds none or is in a bare repository. Any
     /// other failure, such as corrupt metadata or a folder Git won't open, says nothing of where
     /// the folder is.
     fn is_outside_git(&self) -> bool {
@@ -218,33 +218,30 @@ struct Answer {
 }
 
 impl Answer {
-    /// Run `git` with `arguments` after the options it already has. The variables that point
-    /// Git at another repository, index, object store or history, as a hook's do, are
-    /// removed, so that the directory decides it.
-    fn ask(git: Command, arguments: &[&str]) -> Result<Self, GitError> {
-        let output = Self::prepare(git, arguments)
-            .output()
-            .map_err(GitError::Execute)?;
-        Ok(Self {
-            command: arguments.join(" "),
-            output,
-        })
-    }
-
-    /// As [`Self::ask`], in Git's own process group, killed with what it started after
-    /// `timeout` or once `stop` is set.
-    fn ask_until(
-        git: Command,
+    /// Run `git` with `arguments` after the options it already has, killed after `timeout`.
+    /// With `stop`, it runs in its own process group, killed with what it started once the flag
+    /// is set; without, the terminal's Ctrl-C stops it with TJ. It runs without the caller's
+    /// repository, as [`CommandExt::without_repository`] says, so that its directory decides
+    /// it, and with its messages in English, which [`DiscoverError::is_outside_git`] reads.
+    fn ask(
+        mut git: Command,
         arguments: &[&str],
         timeout: Duration,
-        stop: &AtomicBool,
+        stop: Option<&AtomicBool>,
     ) -> Result<Self, GitError> {
         let command = arguments.join(" ");
-        let mut git = Self::prepare(git, arguments);
-        git.stdin(Stdio::null())
+        git.without_repository()
+            .env("LC_ALL", "C")
+            .args(arguments)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let output = Group::new(git)
+        let never = AtomicBool::new(false);
+        let (group, stop) = match stop {
+            Some(stop) => (Group::new(git), stop),
+            None => (Group::shared(git), &never),
+        };
+        let output = group
             .spawn()
             .and_then(|mut child| child.output_until(timeout, stop))
             .map_err(|error| {
@@ -261,17 +258,6 @@ impl Answer {
                 minutes: timeout.as_secs() / 60,
             })?;
         Ok(Self { command, output })
-    }
-
-    /// `git` with `arguments`, without [`REPOSITORY_VARIABLES`], and with its messages in
-    /// English, which [`DiscoverError::is_outside_git`] reads.
-    fn prepare(mut git: Command, arguments: &[&str]) -> Command {
-        for variable in REPOSITORY_VARIABLES {
-            git.env_remove(variable);
-        }
-        git.env("LC_ALL", "C");
-        git.args(arguments);
-        git
     }
 
     /// What the command printed, or its diagnostic when it failed.
@@ -315,12 +301,7 @@ fn rev_parse(
 ) -> Result<String, GitError> {
     let mut git = Command::new("git");
     git.arg("-C").arg(directory);
-    let arguments = ["rev-parse", option];
-    match stop {
-        Some(stop) => Answer::ask_until(git, &arguments, LOCAL_TIMEOUT, stop),
-        None => Answer::ask(git, &arguments),
-    }?
-    .line()
+    Answer::ask(git, &["rev-parse", option], LOCAL_TIMEOUT, stop)?.line()
 }
 
 impl Worktree {
@@ -341,7 +322,7 @@ impl Worktree {
     }
 
     /// As [`Self::discover`], with each query, these and later ones, in Git's own process
-    /// group, under [`LOCAL_TIMEOUT`], stopped once `stop` is set.
+    /// group, stopped once `stop` is set.
     pub fn discover_until(directory: &Path, stop: Arc<AtomicBool>) -> Result<Self, DiscoverError> {
         Self::find(directory, Some(stop))
     }
@@ -402,17 +383,9 @@ impl Worktree {
     /// The root of the repository's main worktree, which holds its Git folder: this worktree's
     /// own root for a main worktree, and `None` for a bare repository's linked worktree.
     pub fn main_root(&self) -> Result<Option<PathBuf>, GitError> {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(&self.root);
-        let common = PathBuf::from(
-            Answer::ask(
-                git,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?
-            .line()?,
-        );
+        let common = self.common_dir()?;
         Ok((common.file_name() == Some(std::ffi::OsStr::new(".git")))
-            .then(|| common.parent().map(|root| root.components().collect()))
+            .then(|| common.parent().map(Path::to_owned))
             .flatten())
     }
 
@@ -580,10 +553,7 @@ impl Worktree {
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "");
-        match &self.stop {
-            Some(stop) => Answer::ask_until(git, arguments, LOCAL_TIMEOUT, stop),
-            None => Answer::ask(git, arguments),
-        }
+        Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())
     }
 
     /// The commit that `revision` names, if it names one.
@@ -614,7 +584,7 @@ impl Worktree {
 
 /// How long a fetch, or the question before it, may take.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
-/// How long one local Git command of a review may take, such as the checkout of a large head.
+/// How long one local Git command may take, such as the checkout of a review's large head.
 const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// The variables that point Git at another repository, index, object store or history, as
@@ -636,6 +606,19 @@ pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
 ];
+
+/// A command that runs Git, or a program that does.
+#[ext(CommandExt)]
+pub(crate) impl Command {
+    /// Remove [`REPOSITORY_VARIABLES`], so that the folder the command runs in decides its
+    /// repository.
+    fn without_repository(&mut self) -> &mut Self {
+        for variable in REPOSITORY_VARIABLES {
+            self.env_remove(variable);
+        }
+        self
+    }
+}
 
 /// The variables a hook or alias sets to point Git at another repository, index or work tree: the
 /// part of [`REPOSITORY_VARIABLES`] taken from a client's environment. The rest adjust what Git
@@ -1191,7 +1174,7 @@ impl Detached {
             .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS");
-        Answer::ask_until(git, arguments, LOCAL_TIMEOUT, interrupted)
+        Answer::ask(git, arguments, LOCAL_TIMEOUT, Some(interrupted))
     }
 
     /// Git in `folder` asking another repository, under a deadline, stopped once `interrupted`
@@ -1203,7 +1186,7 @@ impl Detached {
     ) -> Result<Answer, GitError> {
         let mut git = Self::command(folder);
         git.env("GIT_TERMINAL_PROMPT", "0");
-        Answer::ask_until(git, arguments, NETWORK_TIMEOUT, interrupted)
+        Answer::ask(git, arguments, NETWORK_TIMEOUT, Some(interrupted))
     }
 
     /// Every changed, added and ignored file, stopped once `stop` is set.

@@ -38,7 +38,7 @@ use crate::{
         ports::{Cause, PassError, Said},
     },
     domain::standards::Skills,
-    worktree::REPOSITORY_VARIABLES,
+    worktree::CommandExt as _,
 };
 
 /// The variables by which TJ and the clients recognise a session. A reviewer started with
@@ -161,13 +161,10 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
-        for variable in SESSION_VARIABLES
-            .into_iter()
-            .chain(TOKEN_VARIABLES)
-            .chain(REPOSITORY_VARIABLES)
-        {
+        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
             command.env_remove(variable);
         }
+        command.without_repository();
         let state = if cfg!(windows) {
             "LOCALAPPDATA"
         } else {

@@ -137,7 +137,7 @@ Automated tests reproduced both formats in `tj/tests/it/import.rs` until [#191](
 
 1. Start a Codex session with `tj codex` in a linked worktree, a Codex session with plain `codex` in another repository, and a Claude session with plain `claude` in a second linked worktree. None has a tracker item.
 2. Kill every TJ, Codex and Claude process and the Codex daemon.
-3. From an unrelated directory, find all three with `tj recover --all`, by phrase, and by project scope.
+3. From an unrelated directory, find all three with `tj recover --all`, by phrase, and by project scope. *Since the Rust-only switch, `--all` still lists every project's sessions from any folder, and `--project` is gone: without a flag, `tj recover` covers the project, or outside Git the current folder and every folder under it ([R17](../../designs/rust-only/design.md#3-decisions), Tommy, 5 Dec 2026).*
 4. Resume each with `tj recover --resume`. The first model request must name the original directory, offer `watch_pull_request`, carry TJ's handoff instructions, and contain every selected standard. A project without a selection must contain none.
 5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a Codex session open with `codex resume <id>` or `codex resume --last`, a session retained by the Codex daemon, and a deleted worktree. Close a managed Codex tab, recover the same UUID, exit normally, and recover it again without restarting the native daemon.
 6. Revoke trust and resume again. TJ must not grant trust itself.

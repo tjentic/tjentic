@@ -623,11 +623,10 @@ impl Opened {
             waited
         });
         if let Err(error) = ending::end(vec![child]) {
-            // Its record stays, so the runtime ends what is left of the group.
             report(&anyhow::Error::new(error).context("ending what the client started"));
-        } else if let Err(error) =
-            settled(runtime.block_on(self.worker.run(move |store| store.forget_group(group))))
-        {
+        }
+        let forgot = runtime.block_on(self.worker.run(move |store| store.forget_group(group)));
+        if let Err(error) = settled(forgot) {
             report(&error.context("forgetting the client's process group"));
         }
         Ok(match waited? {

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "description": "Diesel 2.4 accepts libsqlite3-sys below 0.41, and only one crate may link SQLite. Raise this with Diesel",
+      "matchPackageNames": ["libsqlite3-sys"],
+      "allowedVersions": "<0.41"
+    }
+  ]
+}

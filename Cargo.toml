@@ -28,7 +28,7 @@ json-patch = { version = "5", default-features = false }
 keepawake = "0.6.1"
 # Diesel has no bundling feature: this compiles SQLite in, at a version Diesel 2.4 accepts
 # (>=0.17.2, <0.41), so `tj` has one SQLite library.
-libsqlite3-sys = { version = "0.41", features = ["bundled"] }
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 newtype-uuid = { version = "1", features = ["v4"] }
 percent-encoding = "2"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }

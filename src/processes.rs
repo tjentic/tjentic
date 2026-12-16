@@ -12,9 +12,13 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use easy_ext::ext;
+#[cfg(unix)]
+use nix::unistd::getpgid;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
+#[cfg(unix)]
+use crate::domain::session::Group;
 use crate::domain::session::ports::{ProcessTableError, Processes};
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
@@ -62,6 +66,24 @@ impl sysinfo::Process {
     #[cfg(unix)]
     fn is_runtime(&self) -> bool {
         matches!(self.cmd(), [_, command] if command == "runtime")
+    }
+
+    /// The ID of its process group, or `None` once it has gone.
+    #[cfg(unix)]
+    fn group(&self) -> Option<u32> {
+        let pid = i32::try_from(self.pid().as_u32()).ok()?;
+        let group = getpgid(Some(nix::unistd::Pid::from_raw(pid))).ok()?;
+        u32::try_from(group.as_raw()).ok()
+    }
+}
+
+/// The group's ID as the system calls take it.
+#[cfg(unix)]
+impl TryFrom<Group> for nix::unistd::Pid {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(group: Group) -> Result<Self, Self::Error> {
+        i32::try_from(group.leader()).map(Self::from_raw)
     }
 }
 
@@ -124,23 +146,33 @@ fn started_at_from(
 }
 
 impl Table {
-    /// When the machine last booted, as the process table gives it, or `None` when it can't.
-    pub fn booted_at(&self) -> Option<DateTime<Utc>> {
-        System::boot_time()
-            .ok()
-            .and_then(|seconds| StartTime(seconds).time().ok())
+    /// When the machine last booted, as the process table gives it.
+    pub fn booted_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
+        let seconds = System::boot_time().map_err(|e| ProcessTableError(Box::new(e)))?;
+        StartTime(seconds).time()
+    }
+
+    /// Every process, with its command line.
+    fn all() -> Result<System, ProcessTableError> {
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        let listed = system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        // sysinfo lists nothing when it can't read the table, as when this process is out of
+        // file handles; a table that was read lists at least this process.
+        if listed == 0 {
+            return Err(ProcessTableError("it lists no process".into()));
+        }
+        Ok(system)
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
     /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
     /// not count.
     pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
-        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-        );
+        let system = Self::all()?;
         let mut ours = HashSet::new();
         let mut next = Some(Pid::from_u32(std::process::id()));
         while let Some(pid) = next {

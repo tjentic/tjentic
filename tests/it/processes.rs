@@ -216,7 +216,7 @@ mod unix {
             endpoint::Endpoint,
             link::{Connector, Link},
         },
-        processes::ending::Ended,
+        processes::ending::{EndError, Ended},
     };
 
     use super::*;
@@ -336,7 +336,7 @@ mod unix {
             // A row left from before the machine last booted.
             Group::new(held.pid(), booted - chrono::TimeDelta::hours(1), None),
         ] {
-            let ended = Table.end(vec![group]);
+            let ended = Table.end(vec![group], booted);
             assert!(matches!(ended[..], [Ok(Ended::Gone)]), "{ended:?}");
             assert!(held.is_running(&Table).unwrap());
         }
@@ -370,15 +370,94 @@ mod unix {
         )
         .unwrap();
         let since = member.started_at() - chrono::TimeDelta::seconds(1);
+        let booted = Table.booted_at().unwrap();
         let elsewhere = Group::new(id, since, Some(id + 1));
-        assert!(matches!(Table.end(vec![elsewhere])[..], [Ok(Ended::Gone)]));
+        assert!(matches!(
+            Table.end(vec![elsewhere], booted)[..],
+            [Ok(Ended::Gone)]
+        ));
         assert!(member.is_running(&Table).unwrap());
         let ours = Group::new(id, since, Some(id));
         assert!(matches!(
-            Table.end(vec![ours])[..],
+            Table.end(vec![ours], booted)[..],
             [Ok(Ended::Terminated | Ended::Killed)]
         ));
         all_end(&[member], ENDED_WITHIN);
+    }
+
+    #[test]
+    fn a_recorded_group_whose_id_no_process_can_have_is_not_reported_gone() {
+        let group = Group::new(u32::MAX, chrono::Utc::now(), None);
+        let ended = Table.end(vec![group], Table.booted_at().unwrap());
+        assert!(
+            matches!(ended[..], [Err(EndError::Signal { .. })]),
+            "{ended:?}"
+        );
+    }
+
+    /// The variable giving [`process_out_of_file_handles`] the leader of the group it ends.
+    #[cfg(target_os = "linux")]
+    const LEADER: &str = "IT_LEADER";
+
+    /// End the group [`LEADER`] leads with no file handle left to read the process table with.
+    /// Not a case.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "the process another case starts, not a case of its own"]
+    fn process_out_of_file_handles() {
+        let Ok(leader) = env::var(LEADER) else {
+            return;
+        };
+        let leader = Wrapper::running(leader.parse().unwrap(), &Table)
+            .unwrap()
+            .unwrap();
+        let session =
+            nix::unistd::getsid(Some(Pid::from_raw(i32::try_from(leader.pid()).unwrap()))).unwrap();
+        let group = Group::new(
+            leader.pid(),
+            leader.started_at(),
+            Some(u32::try_from(session.as_raw()).unwrap()),
+        );
+        let booted = Table.booted_at().unwrap();
+        let mut handles = Vec::new();
+        while let Ok(handle) = fs::File::open("/dev/null") {
+            handles.push(handle);
+        }
+        let ended = Table.end(vec![group], booted);
+        drop(handles);
+        assert!(
+            matches!(ended[..], [Err(EndError::Table { .. })]),
+            "{ended:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recorded_group_is_not_reported_gone_when_the_process_table_cannot_be_read() {
+        let mut leader = Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -n 64; exec \"$@\"", "sh"])
+            .arg(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "processes::unix::process_out_of_file_handles",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(LEADER, leader.id().to_string())
+            .output()
+            .unwrap();
+        let running = leader.try_wait().unwrap().is_none();
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{printed}");
+        assert!(printed.contains("1 passed"), "{printed}");
+        assert!(running);
     }
 
     #[test]

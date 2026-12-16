@@ -156,11 +156,11 @@ pub enum OpenError {
          older build's background runtime, has it open; end that process and try again"
     )]
     InUse,
-    /// The store could not be copied before its reset.
-    #[error("cannot copy store.sqlite3 before resetting it")]
+    /// The store could not be copied before a migration or a reset.
+    #[error("cannot copy store.sqlite3 before updating it")]
     Backup(#[source] SnapshotError),
     /// An earlier attempt's copy could not be removed, or the copy moved into place.
-    #[error("cannot write the copy of store.sqlite3 before resetting it")]
+    #[error("cannot write the copy of store.sqlite3 before updating it")]
     BackupFile(#[source] std::io::Error),
 }
 

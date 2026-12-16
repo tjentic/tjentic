@@ -431,9 +431,9 @@ fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_he
         state.release = Some(released);
         state.head = MARKETPLACE.to_owned();
     }
-    // Another plugin, since TJ keeps one unheld copy of each, and both are read offline below.
+    // The same plugin, whose copy at each pin stays for the offline reads below.
     let head = profile.repository("head");
-    head.enable(&["alpha@acme"]);
+    head.enable(&["example@acme"]);
     let root = profile.repository("released");
     root.enable(&["example@acme"]);
     let settings = root.join(".claude").join("settings.json");
@@ -445,7 +445,7 @@ fn a_marketplace_is_read_at_the_ref_the_settings_name_and_kept_apart_from_its_he
 
     for _ in 0..2 {
         assert!(profile.printed(&root).0.contains(&"9".repeat(40)));
-        assert!(profile.printed(&head).0.contains(&"1".repeat(40)));
+        assert!(profile.printed(&head).0.contains(&"6".repeat(40)));
         // Offline, each still has its own last read.
         profile.github.state().down = true;
     }
@@ -659,7 +659,13 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     let head = "refs/remotes/origin/HEAD";
     profile.git(&clone, &["update-ref", "--no-deref", head, commit]);
     assert_eq!(profile.selected(&branch), ["alpha"]);
-    assert!(profile.printed(&branch).0.contains("at main\n"));
+    let (table, notes) = profile.printed(&branch);
+    assert!(table.contains("at main\n"));
+    // It may be anyone's fork, so it vouches for no marketplace.
+    assert!(
+        notes.contains("doesn't know its remote's default branch"),
+        "{notes}"
+    );
 }
 
 #[test]

@@ -123,7 +123,7 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
                     "only this branch takes the marketplace {name} from {repository}: in Codex none of its plugins' hooks run until the default branch declares it there, and Claude runs them in a folder you trust"
                 ),
                 Unvouched::NoDefault => format!(
-                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: in Codex none of its plugins' hooks run until it does, and Claude runs them in a folder you trust. `git remote set-head <remote> --auto` records the branch. With several remotes TJ asks only origin, so name the main one that with `git remote rename <remote> origin`"
+                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: in Codex none of its plugins' hooks run until it does, and Claude runs them in a folder you trust. `git remote set-head <remote> --auto` records the branch. With several remotes only origin's counts for this, so name the main one that with `git remote rename <remote> origin`"
                 ),
             }
         });

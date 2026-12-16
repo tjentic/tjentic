@@ -58,9 +58,9 @@ Run `tj selection` in a checkout to see its selection. It downloads the pinned p
 
 An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. In Claude, nor has a plugin whose own `.claude-plugin/plugin.json` needs a plugin of another marketplace or doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder. Codex and `tj review` still use that plugin at its pin.
 
-TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too. The client loads it as its own settings say, so TJ adds none of its always-on skills.
+TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too: TJ's copy of that one then serves both. The client loads it as its own settings say, so TJ adds none of its always-on skills.
 
-TJ copies a symbolic link in a plugin as what it points to, anywhere in the plugin's repository, and leaves out one that points outside it, as Claude does when it installs a plugin.
+TJ copies a symbolic link in a plugin as what it points to, anywhere in the plugin's repository, and leaves out one that points outside it, as Claude does when it installs a plugin. A plugin whose copy would hold more than 1 GiB is refused.
 
 A malformed entry, such as a `sha` that isn't a full commit or a path outside its repository, stops the start of a project that selects the plugin, and of no other.
 
@@ -71,7 +71,7 @@ A repository chooses whose plugins load, and a plugin can run hooks, so nothing 
 - **Claude** asks on its own screen, on a resume too, and runs no hook before you say yes, those of TJ's copies included. In a folder you trust, it runs the hooks of whatever branch is checked out, as it does those in the branch's own `.claude/settings.json` without TJ.
 - **Codex** gets no plugin of the repository's until you trust the folder, in Codex or when TJ asks. TJ then trusts the hooks of its own copies, so Codex doesn't ask about each.
 - **A marketplace only your branch declares** isn't covered by trust in the repository, since anyone can write a branch. In Codex its plugins load, but TJ doesn't trust their hooks, so they don't run until the default branch declares the marketplace there. Your personal layer can declare it instead, unless the branch's declaration names a `ref`, which the personal layer can't.
-- **A clone that doesn't record its remote's default branch** is treated the same in Codex, since TJ can't tell what that branch declares. `git remote set-head <remote> --auto` records it. With several remotes TJ asks only `origin`, so name the main one that: `git remote rename <remote> origin`. TJ says which applies as the session starts.
+- **A clone that doesn't record its remote's default branch** is treated the same in Codex, since TJ can't tell what that branch declares. `git remote set-head <remote> --auto` records it. With several remotes only `origin`'s record counts for this, since another may be anyone's fork, so name the main one that: `git remote rename <remote> origin`. TJ says which applies as the session starts.
 
 ## What a session loads
 

@@ -133,6 +133,31 @@ impl Store {
         .transpose()
     }
 
+    /// Every marketplace as TJ last read it, at each branch, tag or commit, with its repository.
+    pub fn marketplaces(&mut self) -> Result<Vec<(Repository, MarketplaceRead)>, ReadError> {
+        let rows: Vec<(String, String, Option<String>, String)> = marketplaces::table
+            .select((
+                marketplaces::repository,
+                marketplaces::revision,
+                marketplaces::etag,
+                marketplaces::manifest,
+            ))
+            .load(&mut self.connection)?;
+        rows.into_iter()
+            .map(|(repository, commit, etag, manifest)| {
+                let repository = Repository::parse(&repository)
+                    .map_err(|e| ReadError::invalid("repository", e))?;
+                let commit = Oid::parse(&commit).map_err(|e| ReadError::invalid("revision", e))?;
+                let read = MarketplaceRead {
+                    commit,
+                    etag,
+                    manifest,
+                };
+                Ok((repository, read))
+            })
+            .collect()
+    }
+
     /// Keep `read` as the marketplace `origin`, as TJ read it last, at `at`.
     pub fn record_marketplace(
         &mut self,

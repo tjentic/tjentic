@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     panic::resume_unwind,
     sync::{
@@ -26,11 +27,11 @@ use crate::{
     domain::{
         forge::Oid,
         plugin::{
-            Marketplace, Origin,
+            Marketplace, Origin, Revision, Source,
             ports::{Pins, PinsError, Reading},
         },
     },
-    sqlite::{StorageError, Store, plugins::MarketplaceRead, worker::Worker},
+    sqlite::{ReadError, StorageError, Store, plugins::MarketplaceRead, worker::Worker},
 };
 
 /// How often a request waiting for GitHub checks whether it was stopped.
@@ -394,6 +395,27 @@ fn parse(origin: &Origin, commit: &Oid, text: &str) -> Result<Marketplace, GitHu
             commit: commit.as_str().to_owned(),
             source,
         })
+}
+
+/// Every plugin revision a marketplace in `store` pinned when TJ last read it, and where each is
+/// published. A manifest this build can't read pins nothing.
+pub(crate) fn pinned(store: &mut Store) -> Result<HashSet<(Revision, Source)>, ReadError> {
+    let mut pinned = HashSet::new();
+    for (repository, read) in store.marketplaces()? {
+        let text = read.manifest.without_byte_order_mark();
+        let Ok(manifest) = serde_json::from_str::<Manifest>(text) else {
+            continue;
+        };
+        let origin = Origin::new(manifest.name.clone(), repository);
+        if let Ok(marketplace) = manifest.into_marketplace(&origin, &read.commit) {
+            pinned.extend(
+                marketplace
+                    .pinned()
+                    .map(|plugin| (plugin.revision(), plugin.source().clone())),
+            );
+        }
+    }
+    Ok(pinned)
 }
 
 /// The marketplace's pins as a session reads them: from GitHub, kept in the store the worker

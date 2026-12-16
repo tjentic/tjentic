@@ -442,11 +442,15 @@ impl Worktree {
         }))
     }
 
-    /// Whether [`Self::default_branch`] is only a guess: the repository has remotes, and none
-    /// says which of its branches is the default one, so the commit the primary worktree has
-    /// checked out stands for it.
+    /// Whether [`Self::default_branch`] is only a guess: no remote says which of its branches is
+    /// the default one, so the commit the primary worktree has checked out stands for it, or one
+    /// of several remotes does that isn't `origin`, and may be anyone's fork.
     pub(crate) fn default_is_guessed(&self) -> Result<bool, QueryError> {
-        Ok(self.remote_head()?.is_none() && !self.remotes()?.is_empty())
+        let remotes = self.remotes()?.lines().count();
+        Ok(match self.remote_head()? {
+            Some(head) => head.remote != "origin" && remotes > 1,
+            None => remotes > 0,
+        })
     }
 
     /// The names of the repository's remotes, one a line.
@@ -458,7 +462,7 @@ impl Worktree {
         String::from_utf8(remotes).map_err(|source| QueryError::Git(GitError::Encoding(source)))
     }
 
-    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only one recorded. A
     /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
     fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
         let remotes = self.remotes()?;

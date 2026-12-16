@@ -128,7 +128,7 @@ pub struct Ports<'a, P, R, S> {
 }
 
 /// The plugins `loader` reads at `place`: `selection` and everything each needs, held at the
-/// pins of the marketplace's default branch. A selection of nothing needs no pin, so the
+/// marketplace's pins, on the branch its declaration names or else its default one. A selection of nothing needs no pin, so the
 /// marketplace isn't read. A marketplace read as before, because GitHub couldn't be asked, and
 /// a refusal are each recorded as a report, at `now`, by this `tj_version`; a read stopped by
 /// the process's ending is not.

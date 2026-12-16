@@ -72,7 +72,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 - Claude still has the session open in a process outside TJ;
 - Codex reports an active writer. Close any terminal using the session and retry. Codex's app-server daemon can retain a thread after its last terminal closes. If that happens, finish other Codex work, run `codex app-server daemon stop`, then retry the same session ID. An ordinary reboot also releases the writer.
 
-TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.348 asks again in a directory whose trust was revoked, on a resume too, and runs no plugin's hooks before you say yes, while Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
+TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 asks again in a directory whose trust was revoked, on a resume too, and runs no plugin's hooks before you say yes, while Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
 Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332, with the Python `tj`. CI's native session recovery jobs run the Rust `tj`'s recovery against the pinned clients on Linux and Windows.
 

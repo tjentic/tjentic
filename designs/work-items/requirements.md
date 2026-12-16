@@ -2,9 +2,8 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026. Tommy accepts this page first. |
-| Item | [#317](https://github.com/tjentic/tjentic/issues/317); [#316](https://github.com/tjentic/tjentic/issues/316) is a Feature written by hand in this shape |
-| Decided | Tommy, 4 Dec 2026: items told apart at a glance; rules that hold for any tracker; tracker-specific parts in TJ, not prose; a bug linked to the feature or story it affects is normal; the shape comes from the project's selection, as the review procedure does, and a company's convention can replace dev's; one set of TJ tools for both clients: create, update, view and link. He also said "dev:work-items is the default", which goal 2 departs from ([open questions](#9-open-questions)). |
+| Status | Proposed, 16 Dec 2026 |
+| Item | [#317](https://github.com/tjentic/tjentic/issues/317) |
 | Design | [design.md](design.md) |
 
 ### In 30 seconds
@@ -17,7 +16,9 @@
 
 ## 1. The problem
 
-On 4 Dec 2026 TJ filed #289, #291, #292, #308 to #312 and #316 from a title and one paragraph each: no type, no acceptance criteria, no links. Tommy couldn't triage them: "actually make it proper like Azure DevOps". `dev:work-items` never says what an item contains, agents format views and updates themselves through `gh` or the Azure CLI, and an employer's process may need a different shape.
+- On 4 Dec 2026 TJ filed #289, #291, #292, #308 to #312 and #316 from a title and one paragraph each: no type, no acceptance criteria, no links. Tommy couldn't triage them: "actually make it proper like Azure DevOps".
+- On 5 Dec 2026 a session filed three standalone issues that belonged to existing features, on a tracker already past 240 open issues.
+- Agents format views and updates themselves through `gh` or the Azure CLI, and an employer's process may need a different shape.
 
 ---
 
@@ -59,7 +60,7 @@ Creating types, labels or fields in a tracker; judging content beyond required p
 
 1. A create with no type, or missing a required section or field, is refused naming what's missing, and nothing reaches the tracker.
 2. GitHub shows the issue type and the sections as headings in order; Azure shows the work item type and each section in its field.
-3. A missing label or a forbidden link is refused before sending.
+3. A missing label or a forbidden link is refused before sending, and so is an item with no link where its type needs one, naming the closest open features.
 4. A bug related to a feature, and a feature depending on another, show those links natively where the tracker has them.
 5. Viewing returns type, title, sections, labels, links, state and URL in one form for both trackers.
 6. Updating and linking follow the creation rules, and are refused where the project hasn't allowed changes.
@@ -72,22 +73,18 @@ Creating types, labels or fields in a tracker; judging content beyond required p
 
 ## 7. Blast radius and proposed level
 
-Full, because:
-- the Rust core's item types and TJ's store schema change (this repository's floors);
-- agents and other publishers read the tools, commands and shape format across releases (B2);
-- `dev:work-items` reaches every session through its pin (B4);
-- agents may change items they didn't create (B5).
+Full: agents may change items they didn't create (control), other publishers write the shape format and agents read the tools across releases (dependents), and the store's schema changes for every installation.
 
 ---
 
 ## 8. Links
 
-[Vision](../../VISION.md): standards optional; a repository names the procedure TJ applies; TJ works in any repository. [Rust-only design](../rust-only/design.md); [configuration convention](https://github.com/tjentic/dev-standards/blob/main/plugins/dev/skills/conventions/configuration/SKILL.md); [review gate](../review-gate/design.md); [items today](../../docs/items/README.md); [#255](https://github.com/tjentic/tjentic/issues/255), the audit of `dev:work-items`' rules.
+The [vision](../../VISION.md#3-principles)'s rules that standards are optional and TJ works in any repository, and [items today](../../docs/items/README.md).
 
 ---
 
 ## 9. Open questions
 
-- [ ] With no convention named, TJ's minimal shape rather than `dev:work-items`, as said on 4 Dec; the design's [decision on the default shape](design.md#3-decisions-for-tommy), D2, gives the reasons. Owner: Tommy.
-- [ ] dev's types and sections; the design proposes Epic, Feature, Story, Task and Bug. Owner: Tommy.
+- [ ] With no convention named, should a repository get TJ's minimal shape, or `dev:work-items`, as you said on 4 Dec? Owner: Tommy. *Recommendation:* the minimal shape, because TJ names no standard; one line in a repository selects dev's.
+- [ ] dev's types and sections; the design proposes Epic, Feature, Story, Task and Bug, with every Story, Task and Bug linked to what it belongs to. Owner: Tommy.
 - [ ] Whether updating should later move items through workflow states. Owner: Tommy.

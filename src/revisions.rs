@@ -127,8 +127,8 @@ pub enum SkillsError {
         /// The skill's file.
         path: PathBuf,
     },
-    /// Two always-on skills of one plugin are in folders of one name, which would name both
-    /// alike.
+    /// Two different always-on skills of one plugin are in folders of one name, which would name
+    /// both alike.
     #[error(
         "{} and {} are both always-on skills named {name}: the plugin's publisher must rename one \
 of them",
@@ -416,7 +416,11 @@ impl Tree {
                 })?
                 .path();
             if let Some(skill) = Skill::read(&group.join(name).join("SKILL.md")).map_err(unread)? {
-                found.push(skill.text().to_owned());
+                let text = skill.text().to_owned();
+                // A link from one group to another gives the one skill twice.
+                if !found.contains(&text) {
+                    found.push(text);
+                }
             }
         }
         match <[String; 1]>::try_from(found) {
@@ -553,7 +557,7 @@ impl Skills {
         folders: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self, SkillsError> {
         let mut skills = Self::default();
-        let mut named = HashMap::new();
+        let mut named: HashMap<String, (PathBuf, Vec<u8>)> = HashMap::new();
         for folder in folders {
             let file = folder.join("SKILL.md");
             let Ok(bytes) = fs::read(&file) else {
@@ -576,13 +580,18 @@ impl Skills {
             let Some(name) = folder.file_name().and_then(OsStr::to_str) else {
                 return Err(SkillsError::NotUtf8 { path: folder });
             };
-            if let Some(first) = named.insert(name.to_owned(), folder.clone()) {
+            if let Some((first, theirs)) = named.get(name) {
+                // A link from one folder of skills to another gives the one skill twice.
+                if *theirs == bytes {
+                    continue;
+                }
                 return Err(SkillsError::SameName {
                     name: name.to_owned(),
-                    first,
+                    first: first.clone(),
                     second: folder,
                 });
             }
+            named.insert(name.to_owned(), (folder.clone(), bytes.clone()));
             let convention =
                 standards::Skill::new(plugin.clone(), name.to_owned(), skill.text().to_owned())
                     .map_err(|source| SkillsError::Name {
@@ -867,10 +876,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_a_link_copied_into_a_second_folder_is_one_skill() {
+        let (folder, install) = installed(&[
+            ("pace/SKILL.md", ON),
+            ("conventions/pace/SKILL.md", ON),
+            ("tasks/pace/SKILL.md", ON),
+        ]);
+
+        assert_eq!(always_on(&install), [convention("pace", "P")]);
+        assert_eq!(tree(folder.path()).task("pace").unwrap(), "P");
+    }
+
+    #[test]
     fn two_always_on_skills_in_folders_of_one_name_are_refused() {
+        let other: &[u8] = b"---\nname: pace\nmetadata:\n  always-on: true\n---\nOther";
         let (_folder, install) = installed(&[
             ("conventions/review/SKILL.md", ON),
-            ("tasks/review/SKILL.md", ON),
+            ("tasks/review/SKILL.md", other),
         ]);
 
         let refused = install.skills().unwrap_err();

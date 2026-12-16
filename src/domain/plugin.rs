@@ -19,7 +19,8 @@ use thiserror::Error;
 use super::forge::{Oid, Repository};
 
 /// A plugin's name in the marketplace TJ pins: ASCII letters, digits, `-`, `_` and `.`, starting
-/// and ending with a letter or digit, so it names a folder on every system.
+/// and ending with a letter or digit, so it names a folder on every system. Both clients load a
+/// plugin by any such name, which the native cases check for a name with a `.`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
@@ -608,7 +609,7 @@ impl Displaced {
         let ours = identity
             .rsplit_once('@')
             .is_some_and(|(_, marketplace)| self.pinned.as_deref() == Some(marketplace));
-        (ours && !self.unheld.contains(identity)) || self.dropped.contains(identity)
+        (ours || self.dropped.contains(identity)) && !self.unheld.contains(identity)
     }
 }
 
@@ -2367,6 +2368,10 @@ mod tests {
         let displaced = selection.displaced().leaving(&resolved.unheld);
         assert!(!displaced.covers("local@acme"));
         assert!(displaced.covers("example@acme"));
+        // Even where only an old branch still enables it.
+        let displaced = Displaced::new(Some("acme".to_owned()), ["local@acme".to_owned()].into());
+        assert!(displaced.covers("local@acme"));
+        assert!(!displaced.leaving(&resolved.unheld).covers("local@acme"));
     }
 
     #[test]

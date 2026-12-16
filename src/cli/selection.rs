@@ -118,10 +118,10 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             let (name, repository) = (origin.name(), origin.repository());
             match unvouched {
                 Unvouched::Branch => format!(
-                    "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there"
+                    "only this branch takes the marketplace {name} from {repository}: in Codex none of its plugins' hooks run until the default branch declares it there, and Claude runs them in a folder you trust"
                 ),
                 Unvouched::NoDefault => format!(
-                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does. `git remote set-head <remote> --auto` records the branch for the remote named origin, or for the only one. With several and no origin, declare the marketplace in this clone's personal layer instead"
+                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: in Codex none of its plugins' hooks run until it does, and Claude runs them in a folder you trust. `git remote set-head <remote> --auto` records the branch. With several remotes TJ asks only origin, so name the main one that with `git remote rename <remote> origin`"
                 ),
             }
         });

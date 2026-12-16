@@ -9,9 +9,6 @@ enabled = true
 [plugins."diesel@tjentic"]
 enabled = true
 
-[plugins."python@tjentic"]
-enabled = true
-
 [plugins."rust@tjentic"]
 enabled = true
 
@@ -34,4 +31,7 @@ enabled = true
 enabled = true
 
 [plugins."design@tjentic"]
+enabled = true
+
+[plugins."template@tjentic"]
 enabled = true

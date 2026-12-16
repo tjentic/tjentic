@@ -147,6 +147,8 @@ mod imp {
         child: Option<Child>,
         /// Every process seen in the group or descended from it.
         listed: HashSet<Wrapper>,
+        /// Whether `SIGKILL` was sent to the group, which then takes a moment to empty.
+        killed: bool,
         state: State,
     }
 
@@ -156,6 +158,7 @@ mod imp {
                 group,
                 child,
                 listed: HashSet::new(),
+                killed: false,
                 state: State::Ending(Ok(())),
             }
         }
@@ -197,45 +200,65 @@ mod imp {
 
         /// Whether a process of the group runs in the session recorded with it, if one was. Every
         /// member of a group is in its session, so a group with none there is gone, and its ID may
-        /// be another group's.
+        /// be another group's. A member that was seen settles it, whatever else couldn't be read.
         fn has_member(&self) -> Result<bool, EndError> {
             let leader = self.group.leader();
-            let system = Table::all().map_err(|source| self.unread(source))?;
-            Ok(system.processes().values().any(|process| {
+            let (system, complete) = Table::all().map_err(|source| self.unread(source))?;
+            let seen = system.processes().values().any(|process| {
                 process.group() == Some(leader)
                     && !process.has_exited()
                     && self.group.session().is_none_or(|session| {
                         process.session_id().map(sysinfo::Pid::as_u32) == Some(session)
                     })
-            }))
+            });
+            if seen {
+                return Ok(true);
+            }
+            complete
+                .map(|()| false)
+                .map_err(|source| self.unread(source))
+        }
+
+        /// Whether the members left have all exited, after `killpg` answered `EPERM`: macOS does
+        /// for such a group, and elsewhere it means a live member this user can't signal.
+        fn only_exited(&self) -> bool {
+            cfg!(target_os = "macos") && matches!(self.has_member(), Ok(false))
         }
 
         /// Leave the group alone from now on unless the process table shows it is still this
-        /// one: a group whose ID is another's, or can't be read, gets no signal and no listing,
-        /// nor does a group whose leader has gone and that has no member left in its session.
+        /// one: a group whose ID is another's gets no signal and no listing, nor does a group
+        /// whose leader has gone and that has no member left in its session. When that can't be
+        /// read, a recorded group waits for another try, and this process's own child's, which
+        /// nothing may try again, is taken as still this one.
         fn settle(&mut self, table: &Table, booted_at: Option<DateTime<Utc>>) {
-            let standing = self.standing(table, booted_at);
-            let remains = standing.and_then(|standing| match standing {
-                Standing::Led => Ok(true),
+            let remains = match self.standing(table, booted_at) {
+                Ok(Standing::Led) => Ok(true),
+                Ok(Standing::Reused) => Ok(false),
                 // Recorded without its session, it is taken as this one.
-                Standing::Leaderless if self.group.session().is_none() => Ok(true),
-                Standing::Leaderless => self.has_member(),
-                Standing::Reused => Ok(false),
-            });
+                Ok(Standing::Leaderless) if self.group.session().is_none() => Ok(true),
+                Ok(Standing::Leaderless) => self.has_member(),
+                Err(error) => Err(error),
+            };
             match remains {
                 Ok(true) => {}
                 Ok(false) => self.state.finish(Ok(Ended::Gone)),
+                Err(error) if self.child.is_some() => self.state.fail(error),
                 Err(error) => self.state.finish(Err(error)),
             }
         }
 
         /// List every process descended from the group, by parent through the process table: from
         /// its leader, and from every process in it, but never a TJ runtime or what it started.
-        /// Nothing can end a process by its start time when that can't be read, so one is a
-        /// failure.
+        /// What can't be read is a failure, and the rest is listed all the same.
         fn list(&mut self) {
             let system = match Table::all() {
-                Ok(system) => system,
+                Ok((system, complete)) => {
+                    if let Err(source) = complete {
+                        let error = self.unread(source);
+                        self.state.fail(error);
+                    }
+                    system
+                }
                 Err(source) => {
                     let error = self.unread(source);
                     self.state.fail(error);
@@ -258,14 +281,14 @@ mod imp {
                 if !seen.insert(process.pid()) {
                     continue;
                 }
-                match process.is_runtime() {
-                    Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(source) => {
-                        let error = self.unread(source);
-                        self.state.fail(error);
-                        continue;
-                    }
+                let runtime = process.is_runtime().unwrap_or_else(|source| {
+                    let error = self.unread(source);
+                    self.state.fail(error);
+                    // Every session shares the runtime, so a `tj` that may be it is spared.
+                    process.name() == "tj"
+                });
+                if runtime {
+                    continue;
                 }
                 match process.started_at() {
                     Ok(started) => {
@@ -281,21 +304,22 @@ mod imp {
             }
         }
 
-        /// Send `signal` to the group if it is still this one; `false` when it is gone, also when
-        /// the members left have all exited, which macOS answers with `EPERM`.
+        /// Send `signal` to the group if it is still this one; `false` when it is gone. Its leader
+        /// unread, it is taken as this one, as it was when it was settled.
         fn signal(
             &mut self,
             signal: Option<Signal>,
             table: &Table,
             booted_at: Option<DateTime<Utc>>,
         ) -> Result<bool, EndError> {
-            if self.standing(table, booted_at)? == Standing::Reused {
+            if matches!(self.standing(table, booted_at), Ok(Standing::Reused)) {
                 return Ok(false);
             }
             match killpg(self.id()?, signal) {
                 Ok(()) => Ok(true),
                 Err(Errno::ESRCH) => Ok(false),
-                Err(Errno::EPERM) if !self.has_member()? => Ok(false),
+                // A poll, which sends no signal, leaves the costlier look to the next signal.
+                Err(Errno::EPERM) if signal.is_some() && self.only_exited() => Ok(false),
                 Err(errno) => Err(EndError::Signal {
                     group: self.group.leader(),
                     source: errno.into(),
@@ -303,37 +327,53 @@ mod imp {
             }
         }
 
-        /// Send `SIGKILL` to each listed process that still runs, by its ID and start time.
-        fn kill_listed(&mut self, table: &Table) {
+        /// Send `SIGKILL` to each listed process that still runs, by its ID and start time, and
+        /// fail with the first of them, or the first that couldn't be read or signalled.
+        fn kill_listed(&self, table: &Table) -> Result<(), EndError> {
             let group = self.group.leader();
+            let mut gone = Ok(());
             for process in &self.listed {
-                let killed = match process.is_running(table) {
-                    Ok(false) => Ok(()),
+                let source = match process.is_running(table) {
+                    Ok(false) => continue,
                     Ok(true) => {
                         let pid = i32::try_from(process.pid()).expect("a process ID fits an i32");
                         match kill(Pid::from_raw(pid), Signal::SIGKILL) {
-                            Ok(()) | Err(Errno::ESRCH) => Ok(()),
-                            Err(errno) => Err(EndError::Process {
-                                group,
-                                process: process.pid(),
-                                source: errno.into(),
-                            }),
+                            Ok(()) => io::Error::other("it still runs after SIGKILL"),
+                            Err(Errno::ESRCH) => continue,
+                            Err(errno) => errno.into(),
                         }
                     }
-                    Err(source) => Err(EndError::Table { group, source }),
+                    Err(source) => {
+                        gone = gone.and(Err(EndError::Table { group, source }));
+                        continue;
+                    }
                 };
-                if let Err(error) = killed {
-                    self.state.fail(error);
-                }
+                gone = gone.and(Err(EndError::Process {
+                    group,
+                    process: process.pid(),
+                    source,
+                }));
             }
+            gone
         }
 
-        /// A listed process that still runs, or can't be told not to.
-        fn survivor(&self, table: &Table) -> Option<Wrapper> {
-            self.listed
-                .iter()
-                .copied()
-                .find(|process| !matches!(process.is_running(table), Ok(false)))
+        /// Fail if the group, once killed, still has a member that runs: exited ones that nothing
+        /// has collected also keep a group there.
+        fn emptied(
+            &mut self,
+            table: &Table,
+            booted_at: Option<DateTime<Utc>>,
+        ) -> Result<(), EndError> {
+            match self.signal(None, table, booted_at) {
+                Ok(false) => Ok(()),
+                Ok(true) if !self.has_member()? => Ok(()),
+                Ok(true) => Err(EndError::Signal {
+                    group: self.group.leader(),
+                    source: io::Error::other("it still runs after SIGKILL"),
+                }),
+                Err(_) if self.only_exited() => Ok(()),
+                Err(error) => Err(error),
+            }
         }
 
         /// How it ended, giving the terminal back if its child has it.
@@ -363,6 +403,20 @@ mod imp {
             self.targets
                 .iter_mut()
                 .filter(|target| matches!(target.state, State::Ending(_)))
+        }
+
+        /// Record what still runs of each, or can't be read, once the killed have had their time.
+        fn report_left(&mut self) {
+            for target in &mut self.targets {
+                if let Err(error) = target.kill_listed(self.table) {
+                    target.state.fail(error);
+                }
+                if target.killed
+                    && let Err(error) = target.emptied(self.table, self.booted_at)
+                {
+                    target.state.fail(error);
+                }
+            }
         }
 
         /// End them, each outcome in its group's place.
@@ -400,6 +454,7 @@ mod imp {
             }
             for target in self.left() {
                 let there = target.signal(Some(Signal::SIGKILL), table, booted_at);
+                target.killed = matches!(there, Ok(true));
                 target.state.finish(there.map(|there| {
                     if there {
                         Ended::Killed
@@ -408,26 +463,22 @@ mod imp {
                     }
                 }));
             }
-            for target in &mut self.targets {
-                target.kill_listed(table);
-            }
             let deadline = Instant::now() + AFTER_KILL;
-            while Instant::now() < deadline
-                && self
-                    .targets
-                    .iter()
-                    .any(|target| target.survivor(table).is_some())
-            {
-                thread::sleep(POLL);
-            }
-            for target in &mut self.targets {
-                if let Some(process) = target.survivor(table) {
-                    target.state.fail(EndError::Process {
-                        group: target.group.leader(),
-                        process: process.pid(),
-                        source: io::Error::other("it still runs after SIGKILL"),
-                    });
+            loop {
+                let mut left = false;
+                for target in &mut self.targets {
+                    left |= target.kill_listed(table).is_err();
+                    left |= target.killed
+                        && !matches!(target.signal(None, table, booted_at), Ok(false));
                 }
+                if !left {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    self.report_left();
+                    break;
+                }
+                thread::sleep(POLL);
             }
             self.targets.into_iter().map(Target::into_outcome).collect()
         }

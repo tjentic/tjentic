@@ -200,12 +200,15 @@ fn all_end(processes: &[Wrapper], within: Duration) {
 
 #[cfg(unix)]
 mod unix {
-    #[cfg(target_os = "linux")]
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::{
         ffi::OsString,
         os::unix::{fs::MetadataExt, process::CommandExt as _},
         process::Stdio,
+    };
+    #[cfg(target_os = "linux")]
+    use std::{
+        io::BufRead as _,
+        sync::atomic::{AtomicBool, Ordering},
     };
 
     use nix::{
@@ -405,6 +408,60 @@ mod unix {
     #[cfg(target_os = "linux")]
     const CONVERSATION: uuid::Uuid = uuid::Uuid::from_u128(0x0436_0556);
 
+    /// Take and give back one file handle about every millisecond while `reading` says so, so
+    /// that a read needing the last one sometimes fails.
+    #[cfg(target_os = "linux")]
+    fn contend(reading: &AtomicBool) {
+        while reading.load(Ordering::Relaxed) {
+            let handle = fs::File::open("/dev/null");
+            let until = Instant::now() + Duration::from_micros(50);
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+            drop(handle);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Whether a client's descendant in a session of its own ended with the client, while part
+    /// of the process table couldn't be read; `None` when all of it was.
+    #[cfg(target_os = "linux")]
+    fn ended_partly_read(spare: &mut Vec<fs::File>) -> Option<bool> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "setsid sleep 600 >/dev/null & echo $!; wait"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        // Room for the client's pipes, then three handles: what reading the whole table takes.
+        spare.clear();
+        let mut client = Child::start(command, Seat::Apart).unwrap();
+        let (_, output) = client.take_pipes().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(output)
+            .read_line(&mut line)
+            .unwrap();
+        let descendant = line.trim().parse().unwrap();
+        let descendant = Wrapper::running(descendant, &Table).unwrap().unwrap();
+        while let Ok(handle) = fs::File::open("/dev/null") {
+            spare.push(handle);
+        }
+        spare.truncate(spare.len() - 3);
+        let reading = AtomicBool::new(true);
+        let ended = thread::scope(|scope| {
+            scope.spawn(|| contend(&reading));
+            let ended = end(vec![client]);
+            reading.store(false, Ordering::Relaxed);
+            ended
+        });
+        spare.clear();
+        let gone = !descendant.is_running(&Table).unwrap();
+        let _ = kill(
+            Pid::from_raw(i32::try_from(descendant.pid()).unwrap()),
+            Signal::SIGKILL,
+        );
+        matches!(ended, Err(EndError::Table { .. })).then_some(gone)
+    }
+
     /// Read the process table, and end the group [`LEADER`] leads, with no file handle left and
     /// with a few, so some reads fail and others don't. Not a case.
     #[cfg(target_os = "linux")]
@@ -455,14 +512,7 @@ mod unix {
         // Another thread takes and gives back the third, so part of the table can't be read.
         let reading = AtomicBool::new(true);
         thread::scope(|scope| {
-            scope.spawn(|| {
-                while reading.load(Ordering::Relaxed) {
-                    let handle = fs::File::open("/dev/null");
-                    thread::sleep(Duration::from_micros(200));
-                    drop(handle);
-                    thread::sleep(Duration::from_micros(200));
-                }
-            });
+            scope.spawn(|| contend(&reading));
             for _ in 0..100 {
                 if let Ok(None) = Table.started_at(leader.pid()) {
                     wrong.push("partly read, the leader isn't running".to_owned());
@@ -473,13 +523,27 @@ mod unix {
             }
             reading.store(false, Ordering::Relaxed);
         });
-        drop(held);
+        // The contended read may be the descendant's own, so one try isn't enough.
+        if !(0..20).any(|_| ended_partly_read(&mut held) == Some(true)) {
+            wrong.push("partly read, a client's descendant is left running".to_owned());
+        }
         wrong.dedup();
         assert!(wrong.is_empty(), "{wrong:#?}");
         assert_eq!(
             Table.codex_holding(CONVERSATION).unwrap(),
             Some(leader.pid())
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_thread_s_id_is_no_running_process() {
+        let thread = thread::spawn(|| {
+            let id = u32::try_from(nix::unistd::gettid().as_raw()).unwrap();
+            assert_ne!(id, process::id());
+            Table.started_at(id).unwrap()
+        });
+        assert_eq!(thread.join().unwrap(), None);
     }
 
     #[cfg(target_os = "linux")]

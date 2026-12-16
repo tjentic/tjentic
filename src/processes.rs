@@ -14,7 +14,7 @@ use chrono::{DateTime, Datelike as _, Utc};
 use easy_ext::ext;
 #[cfg(unix)]
 use nix::unistd::getpgid;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, ThreadKind, UpdateKind};
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -102,13 +102,17 @@ impl sysinfo::Process {
     }
 }
 
-/// The file `name` of the process `pid` in Linux's `/proc`, or `None` when no process has the ID.
+/// The file `name` of the process `pid` in Linux's `/proc`, or `None` when no process has the ID,
+/// or only another user's, which `/proc` can be mounted to hide (`hidepid`).
 #[cfg(target_os = "linux")]
 fn proc_file(pid: Pid, name: &str) -> std::io::Result<Option<Vec<u8>>> {
     match std::fs::read(format!("/proc/{pid}/{name}")) {
         Ok(text) => Ok(Some(text)),
         Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            )
                 // It ended between the opening and the reading.
                 || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) =>
         {
@@ -168,16 +172,21 @@ impl Entry {
         // sysinfo leaves out what it can't read and doesn't say so. This process, which runs,
         // shows whether there was a table to read; on Linux, where each process is a read of its
         // own, only reading this one again shows why it is missing.
-        self.system.process(me).ok_or_else(unread)?;
-        #[cfg(target_os = "linux")]
-        if self.system.process(self.pid).is_none()
-            && proc_file(self.pid, "stat")
+        if self.system.process(self.pid).is_none() {
+            self.system.process(me).ok_or_else(unread)?;
+            #[cfg(target_os = "linux")]
+            if proc_file(self.pid, "stat")
                 .map_err(|e| ProcessTableError(Box::new(e)))?
                 .is_some()
-        {
-            return Err(unread());
+            {
+                return Err(unread());
+            }
         }
-        Ok(self.system.process(self.pid))
+        // Asked for an ID, sysinfo also gives a thread that has it, with the thread's start time.
+        Ok(self
+            .system
+            .process(self.pid)
+            .filter(|process| process.thread_kind() != Some(ThreadKind::Userland)))
     }
 
     /// The start time of the process that now has the PID, or `None` when none runs: the table
@@ -217,45 +226,52 @@ impl Table {
         StartTime(seconds).time()
     }
 
-    /// Every process, with its command line, which [`ProcessExt::command`] gives. One that runs
-    /// and couldn't be read is an error, except on Linux one that `/proc` is mounted to hide
-    /// (`hidepid`), and on macOS, where sysinfo doesn't tell it from one that has ended.
-    fn all() -> Result<System, ProcessTableError> {
+    /// Every process that could be read, with its command line, which [`ProcessExt::command`]
+    /// gives, and the first failure when one that runs couldn't be. One that Linux's `/proc` is
+    /// mounted to hide (`hidepid`) isn't a failure, nor is one on macOS, where sysinfo doesn't
+    /// tell it from one that has ended.
+    fn all() -> Result<(System, Result<(), ProcessTableError>), ProcessTableError> {
         let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
-        // Listed first, so that each of them sysinfo then leaves out has ended or wasn't read.
+        // Listed first, so that each of them sysinfo then leaves out has ended or wasn't read. The
+        // entries would each keep the folder open, so only the IDs are kept.
         #[cfg(target_os = "linux")]
-        let running = std::fs::read_dir("/proc")
-            .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
-            .map_err(|e| ProcessTableError(Box::new(e)))?;
+        let running = std::fs::read_dir("/proc").and_then(|entries| {
+            entries
+                .filter_map(|entry| match entry {
+                    Ok(entry) => entry.file_name().to_str()?.parse().ok().map(Ok),
+                    Err(error) => Some(Err(error)),
+                })
+                .collect::<std::io::Result<Vec<Pid>>>()
+        });
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
-        system
+        let complete = system
             .process(Pid::from_u32(std::process::id()))
-            .ok_or_else(unread)?;
+            .map(|_| ())
+            .ok_or_else(unread);
         #[cfg(target_os = "linux")]
-        for pid in running
-            .iter()
-            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-            .filter(|pid| system.process(*pid).is_none())
-        {
-            match proc_file(pid, "stat") {
-                Ok(None) => {}
-                Ok(Some(_)) => return Err(unread()),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-                Err(error) => return Err(ProcessTableError(Box::new(error))),
-            }
-        }
-        Ok(system)
+        let complete = complete.and_then(|()| {
+            running
+                .map_err(|e| ProcessTableError(Box::new(e)))?
+                .into_iter()
+                .filter(|pid| system.process(*pid).is_none())
+                .try_for_each(|pid| match proc_file(pid, "stat") {
+                    Ok(None) => Ok(()),
+                    Ok(Some(_)) => Err(unread()),
+                    Err(error) => Err(ProcessTableError(Box::new(error))),
+                })
+        });
+        Ok((system, complete))
     }
 
     /// A running Codex process that names this session on its command line, such as a plain
     /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
     /// not count.
     pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
-        let system = Self::all()?;
+        let (system, mut complete) = Self::all()?;
         let mut ours = HashSet::new();
         let mut next = Some(Pid::from_u32(std::process::id()));
         while let Some(pid) = next {
@@ -269,7 +285,13 @@ impl Table {
             if ours.contains(pid) || process.has_exited() {
                 continue;
             }
-            let command = process.command()?;
+            let command = match process.command() {
+                Ok(command) => command,
+                Err(error) => {
+                    complete = complete.and(Err(error));
+                    continue;
+                }
+            };
             let codex = process.name().to_string_lossy().contains("codex")
                 || command
                     .iter()
@@ -279,7 +301,7 @@ impl Table {
                 return Ok(Some(pid.as_u32()));
             }
         }
-        Ok(None)
+        complete.map(|()| None)
     }
 }
 

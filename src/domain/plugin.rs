@@ -594,7 +594,7 @@ impl Unheld {
 pub struct Displaced {
     pinned: Option<String>,
     dropped: BTreeSet<String>,
-    unheld: BTreeSet<String>,
+    left: BTreeSet<String>,
 }
 
 impl Displaced {
@@ -604,15 +604,14 @@ impl Displaced {
         Self {
             pinned,
             dropped,
-            unheld: BTreeSet::new(),
+            left: BTreeSet::new(),
         }
     }
 
-    /// These, leaving on each of `unheld`.
+    /// These, leaving on each of `left`, which TJ leaves to the client.
     #[must_use]
-    pub fn leaving(mut self, unheld: &[Unheld]) -> Self {
-        self.unheld
-            .extend(unheld.iter().map(|each| each.plugin.to_string()));
+    pub fn leaving(mut self, left: &BTreeSet<Identity>) -> Self {
+        self.left.extend(left.iter().map(ToString::to_string));
         self
     }
 
@@ -633,7 +632,7 @@ impl Displaced {
         let ours = identity
             .rsplit_once('@')
             .is_some_and(|(_, marketplace)| self.pinned.as_deref() == Some(marketplace));
-        (ours || self.dropped.contains(identity)) && !self.unheld.contains(identity)
+        (ours || self.dropped.contains(identity)) && !self.left.contains(identity)
     }
 }
 
@@ -652,6 +651,9 @@ pub struct Resolution<'a> {
     pub private: BTreeSet<Name>,
     /// Those among them the marketplace gives TJ no way to pin, in name order.
     pub unheld: Vec<Unheld>,
+    /// Every plugin left to the client should its own settings enable it, selected or not: each
+    /// the marketplace gives no pin, and each its entry needs that isn't one of `plugins`.
+    pub left: BTreeSet<Identity>,
 }
 
 /// Why the marketplace cannot supply a selection.
@@ -702,9 +704,10 @@ impl Marketplace {
     }
 
     /// Take in what `plugin`'s own manifest, in a copy at its pin, says beyond its entry in this
-    /// marketplace, which the settings name `marketplace`. For `Loader::Claude`, one that doesn't
-    /// name itself as its entry does, or needs another marketplace's plugin, is left to the
-    /// client. Returns whether anything changed.
+    /// marketplace, which the settings name `marketplace`. For `Loader::Claude`, one that can't be
+    /// read, doesn't name itself as its entry does, or needs another marketplace's plugin, is
+    /// left to the client. For the others, only one that can't be read matters, since what it
+    /// needs would go missing unsaid, so it is refused. Returns whether anything changed.
     pub(crate) fn amend(
         &mut self,
         plugin: &Name,
@@ -723,6 +726,10 @@ impl Marketplace {
         // native case checks this.
         let mut dependencies = pinned.dependencies.clone();
         let claude = loader == Loader::Claude;
+        if let Some(fault) = declared.fault.as_ref().filter(|_| !claude) {
+            *entry = Entry::Refused(format!("its own manifest can't be read: {fault}"));
+            return true;
+        }
         let mut reason = declared.fault.clone().map(Unpinned::Unread).or_else(|| {
             (declared.name.as_deref() != Some(plugin.as_str()))
                 .then(|| Unpinned::Unnamed(plugin.clone()))
@@ -860,9 +867,27 @@ impl Marketplace {
             }
         }
         let marketplace = selection.origin().map_or("", Origin::name);
+        let mut left = BTreeSet::new();
+        for (name, entry) in &self.entries {
+            if matches!(entry, Entry::Unpinned { .. }) {
+                left.insert(name);
+                let mut walk = Dfs::new(&needed, name);
+                while let Some(needed) = walk.next(&needed) {
+                    left.insert(needed);
+                }
+            }
+        }
+        left.retain(|name| !pinned.contains_key(name));
         Ok(Resolution {
             plugins: pinned.into_values().collect(),
             private: own,
+            left: left
+                .into_iter()
+                .map(|name| Identity {
+                    plugin: name.to_string(),
+                    marketplace: marketplace.to_owned(),
+                })
+                .collect(),
             unheld: unpinned
                 .into_iter()
                 .map(|(name, (reason, private))| Unheld {
@@ -970,6 +995,14 @@ impl Inherited {
         self.present |= !listing.missing;
         self.enabled.extend(listing.enabled);
         self.declared.extend(listing.declared.0);
+    }
+
+    /// Whether it enabled a plugin of `marketplace`.
+    fn uses(&self, marketplace: &str) -> bool {
+        self.enabled
+            .iter()
+            .filter_map(|identity| identity.rsplit_once('@'))
+            .any(|(_, name)| name == marketplace)
     }
 }
 
@@ -1386,9 +1419,18 @@ impl Selection {
             }
         }
         let mut project = declared.used(claude.kept().chain(codex.kept()));
-        if project.is_empty() && claude.added().chain(codex.added()).next().is_none() {
+        let moved = |name: &str| {
+            declared.0.contains_key(name) && !claude.base.uses(name) && !codex.base.uses(name)
+        };
+        if project.is_empty()
+            && !claude
+                .added()
+                .chain(codex.added())
+                .filter_map(|(identity, _)| identity.rsplit_once('@'))
+                .any(|(_, name)| moved(name))
+        {
             // A branch that only removes plugins still loads them until it merges, unlike one
-            // that moved to a marketplace TJ doesn't pin.
+            // that moved to a marketplace it declares off GitHub.
             project = declared.used(claude.entries().chain(codex.entries()));
         }
         if project.len() > 1 {
@@ -1403,6 +1445,16 @@ impl Selection {
                 return Err(SelectError::Marketplaces { used: project });
             }
             project = chosen;
+        }
+        if project.is_empty()
+            && let Some(default) = &claude.default
+        {
+            // Nothing committed chooses, so the personal plugins do, and no branch can redirect
+            // them: only what the default branch or the personal layer declares counts.
+            declared.0.retain(|name, declaration| {
+                default.declared.0.get(name) == Some(&*declaration)
+                    || personal.is_some_and(|personal| personal.declared.0.contains_key(name))
+            });
         }
         Self::with_personal(project.pop_first(), &declared, personal)
     }
@@ -1445,9 +1497,9 @@ impl Selection {
     /// enables plugins of. Where it enables plugins of several, the change must leave at most one
     /// of them, so the change that repairs such a repository can be reviewed. A declaration there
     /// that names no repository pins nothing, for the same reason. Where it enables none, the one
-    /// it declares whose first plugins the change enables, or else the one whose plugins the
-    /// personal layer enables, which a declaration of the default branch decides before the
-    /// personal layer's own.
+    /// whose plugins the personal layer enables, which a declaration of the default branch decides
+    /// before the personal layer's own, so a change can't put another in its place. Failing that,
+    /// the one the default branch declares whose first plugins the change enables.
     fn review_origin(
         claude: &Versions,
         codex: &Versions,
@@ -1484,15 +1536,11 @@ impl Selection {
             }
             project = settled;
         }
-        if project.is_empty() {
-            project = declared.used(claude.added().chain(codex.added()));
-            if project.len() > 1 {
-                return Err(SelectError::Marketplaces { used: project });
-            }
-        }
         if let Some((name, location)) = project.pop_first() {
             return declared.origin(name, location);
         }
+        let mut first = declared.used(claude.added().chain(codex.added()));
+        let committed = declared.clone();
         if let Some(personal) = personal {
             let named: BTreeSet<&str> = base()
                 .filter_map(|(identity, _)| identity.rsplit_once('@'))
@@ -1504,7 +1552,16 @@ impl Selection {
                 }
             }
         }
-        Self::with_personal(None, &declared, personal)
+        if let Some(origin) = Self::with_personal(None, &declared, personal)? {
+            return Ok(Some(origin));
+        }
+        if first.len() > 1 {
+            return Err(SelectError::Marketplaces { used: first });
+        }
+        match first.pop_first() {
+            Some((name, location)) => committed.origin(name, location),
+            None => Ok(None),
+        }
     }
 
     /// Each client's committed plugins of `origin`, the marketplace TJ pins, which must be the
@@ -2243,6 +2300,10 @@ mod tests {
 
         assert_eq!(selection.origin(), None);
         assert_eq!(selected(&selection), [""; 0]);
+        // A plugin of a marketplace nobody declares is no move.
+        let removed = (&["tool@official"][..], &[ACME][..]);
+        let selection = session(&moved(old, old, removed), None).unwrap();
+        assert_eq!(selected(&selection), ["example"]);
     }
 
     #[test]
@@ -2408,6 +2469,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_whose_own_manifest_cant_be_read_is_refused_where_what_it_needs_would_go_missing() {
+        let broken = Declared {
+            fault: Some("expected a value".to_owned()),
+            ..Declared::default()
+        };
+        let selection = session(&uncommitted("claude", &["example@acme"]), None).unwrap();
+        for loader in [Loader::Codex, Loader::Review] {
+            let mut marketplace = Marketplace::new([pinned("example", &[])]);
+
+            assert!(marketplace.amend(&name("example"), &broken, "acme", loader));
+
+            let refused = marketplace.resolve(&selection).unwrap_err().to_string();
+            assert!(
+                refused.contains("expected a value"),
+                "{loader:?}: {refused}"
+            );
+        }
+        let mut marketplace = Marketplace::new([pinned("example", &[])]);
+        assert!(marketplace.amend(&name("example"), &broken, "acme", Loader::Claude));
+        assert_eq!(marketplace.resolve(&selection).unwrap().unheld.len(), 1);
+    }
+
+    #[test]
     fn a_plugin_without_a_pin_is_left_to_the_client_with_what_needs_it_kept() {
         let marketplace = Marketplace::new([pinned("example", &["local"]), unpinned("local", &[])]);
         let claude = uncommitted("claude", &["example@acme"]);
@@ -2421,13 +2505,13 @@ mod tests {
             "TJ doesn't pin local@acme, so the client loads it as its own settings say: the \
              marketplace names no commit for it"
         );
-        let displaced = selection.displaced().leaving(&resolved.unheld);
+        let displaced = selection.displaced().leaving(&resolved.left);
         assert!(!displaced.covers("local@acme"));
         assert!(displaced.covers("example@acme"));
         // Even where only an old branch still enables it.
         let displaced = Displaced::new(Some("acme".to_owned()), ["local@acme".to_owned()].into());
         assert!(displaced.covers("local@acme"));
-        assert!(!displaced.leaving(&resolved.unheld).covers("local@acme"));
+        assert!(!displaced.leaving(&resolved.left).covers("local@acme"));
     }
 
     #[test]
@@ -2588,7 +2672,7 @@ mod tests {
         let resolved = marketplace.resolve(&selection).unwrap();
 
         assert_eq!(names(&resolved), ["example", "shared"]);
-        let displaced = selection.displaced().leaving(&resolved.unheld);
+        let displaced = selection.displaced().leaving(&resolved.left);
         for left in ["loose@acme", "deep@acme", "deeper@acme"] {
             assert!(!displaced.covers(left), "{left}");
         }
@@ -2670,6 +2754,40 @@ mod tests {
 
         assert_eq!(selection.origin(), Some(&acme()));
         assert_eq!(selection.personal().count(), 1);
+    }
+
+    #[test]
+    fn no_branch_declares_the_marketplace_only_a_personal_plugin_uses() {
+        let none = (&[][..], &[][..]);
+        let personal = listing("personal", &["notes@journal"]).declaring(Declarations::default());
+        let branch = moved(none, none, (&[], &[JOURNAL]));
+        assert_eq!(session(&branch, Some(&personal)).unwrap().origin(), None);
+
+        let accepted = (&[][..], &[JOURNAL][..]);
+        let same = moved(accepted, accepted, accepted);
+        assert_eq!(
+            session(&same, Some(&personal)).unwrap().origin(),
+            Some(&origin(JOURNAL))
+        );
+        let redirected = moved(accepted, accepted, (&[], &[("journal", "mallory/journal")]));
+        assert_eq!(
+            session(&redirected, Some(&personal)).unwrap().origin(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_change_cant_put_the_base_branchs_unused_marketplace_before_the_reviewers() {
+        let unused = (&[][..], &[ACME][..]);
+        let claude = moved(unused, unused, (&["example@acme"], &[ACME]));
+        let personal = listing("personal", &["notes@journal"]).declaring(declared(&[JOURNAL]));
+
+        let selection = review(&claude, Some(&personal)).unwrap();
+        assert_eq!(selection.origin(), Some(&origin(JOURNAL)));
+        assert_eq!(selected(&selection), ["notes"]);
+
+        // With none of the reviewer's, the change's first plugins are reviewed against.
+        assert_eq!(review(&claude, None).unwrap().origin(), Some(&acme()));
     }
 
     #[test]

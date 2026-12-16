@@ -918,9 +918,17 @@ fn the_profiles_plugins_stay_on_but_those_of_the_marketplace_the_repository_pins
     fs::create_dir_all(&profile).unwrap();
     fs::write(
         profile.join("settings.json"),
-        r#"{"enabledPlugins": {"lambda@acme": true, "own@elsewhere": true}}"#,
+        r#"{"enabledPlugins": {"acme@acme": true, "lambda@acme": true, "loose@acme": true, "own@elsewhere": true}}"#,
     )
     .unwrap();
+    // The marketplace gives `loose`, which needs `acme`, no pin, so both stay the client's.
+    for manifest in rig.github.state().manifests.values_mut() {
+        *manifest = manifest.replacen(
+            '[',
+            r#"[{"name": "loose", "source": {"source": "github", "repo": "acme/loose"}, "dependencies": ["acme"]},"#,
+            1,
+        );
+    }
     let other = rig.path("other");
     git(&other, &["init", "--quiet"]);
     let off = |folder: &Path| {

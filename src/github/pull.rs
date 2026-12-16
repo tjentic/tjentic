@@ -22,13 +22,14 @@ use self::comment::Comment;
 use super::api::{RequestError, Stop, api, read, read_in};
 use crate::{
     domain::{
-        forge::{Oid, PullRef, Repository},
+        forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
         item::ports::Requests,
         review::{
             Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
         },
     },
+    escape::StrExt as _,
     excerpt::StrExt as _,
 };
 
@@ -55,37 +56,61 @@ pub enum Named {
 }
 
 /// The text names no pull request.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("{text:?} names no pull request: give a number, #N, OWNER/REPO#N or its address")]
-pub struct NamedError {
-    text: String,
+#[derive(Debug, Error)]
+pub enum NamedError {
+    /// It is in none of the forms that name one.
+    #[error("{text:?} names no pull request: give a number, #N, OWNER/REPO#N or its address")]
+    Form {
+        /// The text.
+        text: String,
+    },
+    /// It is an address, but not a pull request's.
+    #[error("{text:?} names no pull request")]
+    Address {
+        /// The text.
+        text: String,
+        /// Why.
+        #[source]
+        source: ReferenceError,
+    },
+    /// What comes before its `#` is no repository.
+    #[error("{text:?} names no pull request")]
+    Repository {
+        /// The text.
+        text: String,
+        /// Why.
+        #[source]
+        source: RepositoryError,
+    },
 }
 
 impl Named {
     /// Accept a number, `#N`, `owner/repo#N` or a pull request's address.
     pub fn parse(text: &str) -> Result<Self, NamedError> {
-        let refused = || NamedError {
-            text: text.to_owned(),
-        };
-        let number = |digits: &str| {
-            Some(digits)
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
-                .and_then(|digits| digits.parse::<NonZeroU32>().ok())
-        };
         if text.starts_with("https://") {
             return PullRef::parse(text)
                 .map(Self::Address)
-                .map_err(|_| refused());
+                .map_err(|source| NamedError::Address {
+                    text: text.to_owned(),
+                    source,
+                });
         }
-        match text.rsplit_once('#') {
-            None => number(text).map(Self::Number),
-            Some(("", digits)) => number(digits).map(Self::Number),
-            Some((repository, digits)) => Repository::parse(repository)
-                .ok()
-                .zip(number(digits))
-                .map(|(repository, number)| Self::In(repository, number)),
+        let (repository, digits) = text.rsplit_once('#').unwrap_or(("", text));
+        let number = Some(digits)
+            .filter(|digits| digits.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(|| NamedError::Form {
+                text: text.to_owned(),
+            })?;
+        if repository.is_empty() {
+            return Ok(Self::Number(number));
         }
-        .ok_or_else(refused)
+        Repository::parse(repository)
+            .map(|repository| Self::In(repository, number))
+            .map_err(|source| NamedError::Repository {
+                text: text.to_owned(),
+                source,
+            })
     }
 }
 
@@ -130,9 +155,15 @@ pub enum ReadError {
         /// `closed` or `merged`.
         state: &'static str,
     },
-    /// GitHub returned something other than a pull request with commits.
-    #[error("GitHub returned an unusable pull request: {0}")]
-    Unusable(&'static str),
+    /// GitHub returned a name for the clone's repository that isn't `owner/name`.
+    #[error("GitHub returned an unusable name for the clone's repository")]
+    Repository(#[source] RepositoryError),
+    /// GitHub returned an address for the pull request that isn't a pull request's.
+    #[error("GitHub returned an unusable address for the pull request")]
+    Address(#[source] ReferenceError),
+    /// GitHub returned something other than a full object ID for one of its commits.
+    #[error("GitHub returned an unusable commit for the pull request")]
+    Commit(#[source] OidError),
     /// The pull request belongs to another repository than the clone.
     #[error("run tj review from a clone of {pull}; this is a clone of {clone}")]
     Elsewhere {
@@ -170,6 +201,13 @@ impl Hidden {
                 text.hide(folder, shown)
             })
     }
+
+    /// `path`, which the pull request names, with each hidden folder replaced and then each
+    /// character that could hide or reorder text escaped. In that order, since an escape
+    /// inside a folder's name would keep it from matching.
+    fn path(&self, path: &str) -> String {
+        self.apply(path).visible()
+    }
 }
 
 impl Pull {
@@ -185,7 +223,12 @@ impl Pull {
             .flatten()
             .filter(|folder| folder.parent().is_some())
         {
-            let text = folder.display().to_string();
+            // Without a trailing separator, which `hide` would take for more of the path.
+            let text = folder
+                .display()
+                .to_string()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
             // Windows paths can reach the text with either separator, and with each backslash
             // doubled inside JSON, as the built-in reviewer's output is.
             for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
@@ -220,8 +263,7 @@ impl Pull {
                 clone: clone.display().to_string(),
                 source: source.into(),
             })?;
-        let own = Repository::parse(&own.full_name)
-            .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
+        let own = Repository::parse(&own.full_name).map_err(ReadError::Repository)?;
         let asked = match named {
             Named::Number(number) => PullRef::new(own.clone(), *number),
             Named::In(repository, number) => PullRef::new(repository.clone(), *number),
@@ -252,8 +294,7 @@ impl Pull {
                     source: source.into(),
                 }
             })?;
-        pull.base_head = Oid::parse(&branch.object.sha)
-            .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?;
+        pull.base_head = Oid::parse(&branch.object.sha).map_err(ReadError::Commit)?;
         if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository().clone(),
@@ -313,7 +354,7 @@ impl Pull {
     fn set(
         &self,
         head: &Oid,
-        status: &str,
+        status: Status,
         description: &str,
         target: &str,
     ) -> Result<(), RequestError> {
@@ -366,7 +407,7 @@ impl Forge for Pull {
         );
         self.set(
             candidate.head(),
-            "pending",
+            Status::Pending,
             &description,
             &self.reference.to_string(),
         )
@@ -376,8 +417,9 @@ impl Forge for Pull {
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
         let mut body = Comment::new(*report, &self.hidden).to_string();
         let reviewed = report.candidate().head();
-        // An `error` says nothing of the head, and after a stop the comment comes first.
-        if report.status() != Status::Error
+        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
+        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
+        if !report.is_stopped()
             && let Some(now) = self.moved_on(reviewed)
         {
             body = format!(
@@ -388,11 +430,17 @@ impl Forge for Pull {
             );
         }
         let comment = self.comment(&body).map_err(|source| {
-            ForgeError::new("post the review comment", source.into()).unposted(body.clone())
+            let sent = source.sent();
+            let error = ForgeError::new("post the review comment", source.into());
+            if sent {
+                error.unconfirmed(body.clone())
+            } else {
+                error.unposted(body.clone())
+            }
         })?;
         self.set(
             report.candidate().head(),
-            &report.status().to_string(),
+            report.status(),
             &report.to_string(),
             &comment,
         )
@@ -404,7 +452,7 @@ impl Forge for Pull {
         let description = format!("Review did not finish: {reason}");
         self.set(
             candidate.head(),
-            "error",
+            Status::Error,
             &description,
             &self.reference.to_string(),
         )
@@ -437,36 +485,38 @@ impl str {
         format!("{fence} {line} {fence}")
     }
 
-    /// The text with `folder` replaced by `shown`. A folder of one name, such as `/root`, is
-    /// replaced only where it is a whole folder: no name runs into it before, and a separator
-    /// or the end of the path follows it, so `src/root/a` and `/rootless` stay as they are.
-    /// A longer one, such as `/home/alice`, is replaced wherever it appears, since no path
-    /// holds it by chance and what runs into it can't be told from a path.
+    /// The text with `folder` replaced by `shown` unless an ASCII letter or digit follows it,
+    /// which makes another name, so with `/home/al`, `/home/alice` stays. Anything else may end
+    /// the path, as `_` or `下` can in prose, so it is replaced, which leaks nothing. A folder of
+    /// one name, such as `/root`, must also start a path, with no name running into it, so
+    /// `src/root/a` stays, and so does `/root.d`, another name. A longer one, such as
+    /// `/home/alice`, is replaced whatever runs into it, as in `-isystem/home/alice`, and before
+    /// any full stop, as in `/home/alice.bak`, since no path holds it by chance.
     fn hide(&self, folder: &str, shown: &str) -> String {
-        if folder
+        let one_name = folder
             .trim_end_matches(['/', '\\'])
             .matches(['/', '\\'])
             .count()
-            > 1
-        {
-            return self.replace(folder, shown);
-        }
+            <= 1;
         let is_name =
             |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '+' | '@');
         let mut hidden = String::with_capacity(self.len());
         let mut kept = 0;
         for (start, _) in self.match_indices(folder) {
             let end = start + folder.len();
-            let starts = self[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_name(c));
+            let starts = !one_name
+                || self[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_name(c));
             let mut after = self[end..].chars();
-            // A full stop that ends a sentence ends the path; one before more of a name doesn't.
+            // A full stop that ends a sentence ends a path of one name; one before more of a name
+            // doesn't.
             let ends = match after.next() {
-                Some('.') => after.next().is_none_or(|c| !c.is_alphanumeric()),
-                next => next.is_none_or(|c| !is_name(c)),
-            };
+                Some('.') if one_name => after.next(),
+                next => next,
+            }
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
             if starts && ends {
                 hidden.push_str(&self[kept..start]);
                 hidden.push_str(shown);
@@ -504,9 +554,15 @@ impl str {
         if line.chars().count() <= DESCRIPTION_LIMIT {
             return line;
         }
-        let mut cut: String = line.chars().take(DESCRIPTION_LIMIT - 1).collect();
-        cut.push('…');
-        cut
+        line.cut(DESCRIPTION_LIMIT - 1)
+    }
+
+    /// The text's first `limit` characters, then `…` where it has more.
+    fn cut(&self, limit: usize) -> String {
+        match self.char_indices().nth(limit) {
+            Some((end, _)) => format!("{}…", &self[..end]),
+            None => self.to_owned(),
+        }
     }
 }
 
@@ -533,26 +589,6 @@ struct Returned {
     merged: bool,
     base: Side,
     head: Side,
-}
-
-#[cfg(test)]
-impl Returned {
-    /// An open pull request at `address`, from base `a…` to head `b…`.
-    fn open(address: &str) -> Self {
-        Self {
-            html_url: address.to_owned(),
-            state: State::Open,
-            merged: false,
-            base: Side {
-                branch: "main".to_owned(),
-                sha: "a".repeat(40),
-            },
-            head: Side {
-                branch: "feature".to_owned(),
-                sha: "b".repeat(40),
-            },
-        }
-    }
 }
 
 /// Whether a pull request is open, as GitHub says it.
@@ -593,17 +629,14 @@ impl TryFrom<Returned> for Pull {
     type Error = ReadError;
 
     fn try_from(returned: Returned) -> Result<Self, ReadError> {
-        let address = PullRef::parse(&returned.html_url)
-            .map_err(|_| ReadError::Unusable("its address isn't a pull request's"))?;
+        let address = PullRef::parse(&returned.html_url).map_err(ReadError::Address)?;
         if let State::Closed = returned.state {
             return Err(ReadError::NotOpen {
                 pull: address,
                 state: if returned.merged { "merged" } else { "closed" },
             });
         }
-        let commit = |sha: &str| {
-            Oid::parse(sha).map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))
-        };
+        let commit = |sha: &str| Oid::parse(sha).map_err(ReadError::Commit);
         Ok(Self {
             reference: address,
             base_head: commit(&returned.base.sha)?,
@@ -617,6 +650,23 @@ impl TryFrom<Returned> for Pull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An open pull request at `address`, from base `a…` to head `b…`, as GitHub returns it.
+    pub(super) fn open(address: &str) -> Returned {
+        Returned {
+            html_url: address.to_owned(),
+            state: State::Open,
+            merged: false,
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        }
+    }
 
     #[test]
     fn reviewer_text_cannot_mention_link_or_embed() {
@@ -662,7 +712,7 @@ mod tests {
 
     #[test]
     fn a_windows_folder_is_hidden_in_each_spelling_it_reaches_text_in() {
-        let returned = Returned::open("https://github.com/O/R/pull/3");
+        let returned = open("https://github.com/O/R/pull/3");
         let pull = Pull::try_from(returned)
             .unwrap()
             .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
@@ -686,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_folder_is_hidden_whatever_runs_into_it() {
+    fn a_longer_folder_is_hidden_whatever_runs_into_it_where_its_name_ends() {
         let hidden = Hidden(vec![("/home/alice".to_owned(), "~")]);
 
         assert_eq!(
@@ -695,15 +745,44 @@ mod tests {
             ),
             r"+~/x \n~ -isystem~ _~_ @~..."
         );
+        assert_eq!(hidden.apply("目录/home/alice下"), "目录~下");
+        assert_eq!(
+            hidden.apply("/home/alice.Rename it, or /home/alice.bak/notes"),
+            "~.Rename it, or ~.bak/notes"
+        );
+        let shorter = Hidden(vec![("/home/al".to_owned(), "~")]);
+        assert_eq!(
+            shorter.apply("/home/alice/x and /home/al/x"),
+            "/home/alice/x and ~/x"
+        );
+    }
+
+    #[test]
+    fn a_folder_is_hidden_in_a_path_before_its_characters_are_escaped() {
+        let hidden = Hidden(vec![("/home/al\u{202e}ice".to_owned(), "~")]);
+
+        assert_eq!(
+            hidden.path("/home/al\u{202e}ice/a\u{202e}b.rs"),
+            r"~/a\u{202e}b.rs"
+        );
     }
 
     #[test]
     fn a_root_folder_is_never_hidden() {
-        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+        let pull = Pull::try_from(open("https://github.com/O/R/pull/3"))
             .unwrap()
             .hiding(Path::new("/"), "~");
 
         assert_eq!(pull.hidden.apply("/a/b"), "/a/b");
+    }
+
+    #[test]
+    fn a_folder_given_with_a_trailing_separator_is_hidden_too() {
+        let pull = Pull::try_from(open("https://github.com/O/R/pull/3"))
+            .unwrap()
+            .hiding(Path::new("/home/alice/"), "~");
+
+        assert_eq!(pull.hidden.apply("/home/alice/notes.txt"), "~/notes.txt");
     }
 
     #[test]
@@ -712,7 +791,7 @@ mod tests {
             let error = Pull::try_from(Returned {
                 state: State::Closed,
                 merged,
-                ..Returned::open("https://github.com/O/R/pull/3")
+                ..open("https://github.com/O/R/pull/3")
             })
             .unwrap_err();
 

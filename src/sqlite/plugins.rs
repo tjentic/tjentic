@@ -10,6 +10,7 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
+    rows::ProcessId,
     schema::{copies, copy_files, loaded, marketplaces},
 };
 use crate::domain::{
@@ -355,8 +356,7 @@ impl Store {
                     .ok()
                     .and_then(|number| Generation::new(number).ok())
                     .ok_or_else(|| ReadError::invalid("copy", Malformed("not a generation")))?;
-                let process =
-                    u32::try_from(process).map_err(|e| ReadError::invalid("process", e))?;
+                let process = ProcessId(process).get("process")?;
                 let started = DateTime::from_timestamp(started, 0)
                     .ok_or_else(|| ReadError::invalid("started", Malformed("not a time")))?;
                 Ok(Hold {

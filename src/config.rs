@@ -250,13 +250,21 @@ impl File {
 mod tests {
     use super::*;
 
+    /// Why a `config.toml` holding `text` gives no ladder.
+    fn refused(text: &str) -> TableError {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("config.toml"), text).unwrap();
+        match File::new(folder.path()).ladder() {
+            Err(LanesError::Table { source, .. }) => source,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn an_unknown_client_is_refused_even_when_its_table_holds_no_lane() {
-        let document: Document = toml::from_str("[lanes.gemini]\n").unwrap();
-
         assert_eq!(
-            Ladder::try_from(document),
-            Err(TableError::Client(Client::parse("gemini").unwrap_err()))
+            refused("[lanes.gemini]\n"),
+            TableError::Client(Client::parse("gemini").unwrap_err())
         );
     }
 
@@ -281,9 +289,7 @@ mod tests {
                     .to_string(),
             ),
         ] {
-            let document: Document = toml::from_str(text).unwrap();
-
-            let error = Ladder::try_from(document).unwrap_err();
+            let error = refused(text);
 
             assert_eq!(error.to_string(), message);
             let source = std::error::Error::source(&error).map(ToString::to_string);

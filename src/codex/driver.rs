@@ -68,6 +68,9 @@ pub enum StartError {
     /// A folder can't be passed to Codex, whose settings hold only text.
     #[error("Codex can't be given a folder that isn't Unicode text")]
     Text(#[from] NotUnicodeError),
+    /// Codex's settings can't be read.
+    #[error(transparent)]
+    Settings(#[from] ReadError),
     /// Codex's app-server failed.
     #[error(transparent)]
     Server(#[from] server::Error),
@@ -408,10 +411,15 @@ impl Driver {
             None => None,
         };
         server.close();
+        // Codex merges the folder's settings into yours, so yours are read on their own.
+        let displaced = start
+            .displaced
+            .clone()
+            .keeping(&trust::enabled(&self.home)?);
         let mut loading = Loading::new(
             self.trust.clone(),
             &start.plugins,
-            &start.displaced,
+            &displaced,
             &config.config.plugins,
         );
         // Trust in the repository covers what its default branch accepted. Codex runs no hook

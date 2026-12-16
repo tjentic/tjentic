@@ -128,7 +128,7 @@ tj review tjentic/tjentic#190 --host claude --lane L2 --reason "High-stakes chan
 
 TJ finds the plugins itself. Claude reviews from a Claude or a Codex session without `--host`; a shell still adds `--host claude`.
 
-- **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. TJ adds no standards plugin of its own.
+- **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. All come from the one marketplace the base branch declares; a base branch that enables plugins of two is refused, unless the pull request leaves one. A plugin with no `skills/conventions/` gives the reviewer nothing, and the comment names it as not reviewed against. TJ adds no standards plugin of its own.
 - **At their pins.** TJ reads the pins of the [marketplace the repository declares](../project-standards/README.md#project-selection) from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
 - **Checked copies.** A copy that doesn't hold exactly its pin's files is fetched again, once. A plugin the marketplace doesn't list, or that TJ can't fetch or check, stops the review before anything is posted.
 - **No plugins.** A review that applies no plugin doesn't read the marketplace or ask `gh` for a token.
@@ -169,7 +169,7 @@ The review runs two headless passes of the client on the lane you state, as abov
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location and in the list of unread paths:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own.
 - **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status; once the cause is fixed, the next review files it. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
 
-`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment, `tj review` prints it in the terminal, so its findings aren't lost.
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment, or doesn't confirm that it posted it, `tj review` prints it in the terminal and says which, so its findings aren't lost.
 
 While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
 

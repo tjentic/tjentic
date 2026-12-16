@@ -6,7 +6,7 @@
 /// The marketplace on GitHub, read at each launch.
 pub mod remote;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs, io, path::Path};
 
 use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
@@ -15,8 +15,8 @@ use thiserror::Error;
 use crate::domain::{
     forge::{Oid, Repository},
     plugin::{
-        Entry as Listed, FolderError, Marketplace, Name, NameError, Origin, Pin, PinError, Plugin,
-        Source as Published, Unpinned,
+        Declared, Dependency as Needed, Entry as Listed, FolderError, Marketplace, Name, NameError,
+        Origin, Pin, PinError, Plugin, Source as Published, Unpinned,
     },
 };
 
@@ -111,6 +111,53 @@ enum Dependency {
     },
 }
 
+impl From<Dependency> for Needed {
+    fn from(dependency: Dependency) -> Self {
+        match dependency {
+            Dependency::Name(text) => match text.split_once('@') {
+                Some((name, marketplace)) => Self {
+                    name: name.to_owned(),
+                    marketplace: Some(marketplace.to_owned()),
+                },
+                None => Self {
+                    name: text,
+                    marketplace: None,
+                },
+            },
+            Dependency::Detailed { name, marketplace } => Self { name, marketplace },
+        }
+    }
+}
+
+/// The parts of a plugin's own manifest read here.
+#[derive(Default, Deserialize)]
+struct Own {
+    name: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+}
+
+/// What the plugin in `folder` says of itself, in its `.claude-plugin/plugin.json`. One with no
+/// manifest, or none Claude could read, says nothing.
+pub fn declared(folder: &Path) -> io::Result<Declared> {
+    let own: Own = match fs::read(folder.join(".claude-plugin").join("plugin.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Own::default()
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(Declared {
+        name: own.name,
+        dependencies: own.dependencies.into_iter().map(Needed::from).collect(),
+    })
+}
+
 /// What an entry can define beside the plugin's own files, where a copy of those files lacks it.
 const COMPONENTS: [&str; 14] = [
     "agents",
@@ -150,15 +197,10 @@ impl Entry {
         let mut dependencies = BTreeSet::new();
         let mut foreign = None;
         for dependency in self.dependencies {
-            let (needed, elsewhere) = match dependency {
-                Dependency::Name(text) => match text.split_once('@') {
-                    Some((needed, marketplace)) => {
-                        (needed.to_owned(), Some(marketplace.to_owned()))
-                    }
-                    None => (text, None),
-                },
-                Dependency::Detailed { name, marketplace } => (name, marketplace),
-            };
+            let Needed {
+                name: needed,
+                marketplace: elsewhere,
+            } = dependency.into();
             if let Some(elsewhere) = elsewhere.filter(|elsewhere| elsewhere != origin.name()) {
                 foreign.get_or_insert(format!("{needed}@{elsewhere}"));
             } else {

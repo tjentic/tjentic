@@ -592,7 +592,9 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
     profile.git(&clone, &["fetch", "-q", "other"]);
     profile.git(&clone, &["remote", "set-head", "other", "main"]);
     assert_eq!(profile.selected(&branch), ["alpha"]);
-    assert!(profile.printed(&branch).0.contains("at main-worktree/HEAD"));
+    let (table, notes) = profile.printed(&branch);
+    assert!(table.contains("at main-worktree/HEAD"));
+    assert!(notes.contains("git remote set-head"), "{notes}");
 
     // `origin` wins over the others.
     profile.git(&clone, &["remote", "rename", "other", "origin"]);

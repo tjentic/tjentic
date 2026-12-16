@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use tj::{
-    domain::plugin::{Plugin, Selection, Unheld},
+    domain::plugin::{Plugin, Selection, Unheld, Unvouched},
     escape::StrExt,
     project::selection::Checkout,
     worktree::Worktree,
@@ -107,13 +107,17 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
     });
     let branch = selection
         .origin()
-        .filter(|_| selection.has_branch_marketplace())
-        .map(|origin| {
-            format!(
-                "only this branch takes the marketplace {} from {}: Codex runs none of its plugins' hooks until the default branch declares it there",
-                origin.name(),
-                origin.repository()
-            )
+        .zip(selection.unvouched())
+        .map(|(origin, unvouched)| {
+            let (name, repository) = (origin.name(), origin.repository());
+            match unvouched {
+                Unvouched::Branch => format!(
+                    "only this branch takes the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until the default branch declares it there"
+                ),
+                Unvouched::NoDefault => format!(
+                    "this clone doesn't know its remote's default branch, so TJ can't tell whether that declares the marketplace {name} from {repository}: Codex runs none of its plugins' hooks until it does. `git remote set-head <remote> --auto` records the branch"
+                ),
+            }
         });
     let mut errors = std::io::stderr().lock();
     for note in unread.chain(others).chain(personal).chain(branch) {

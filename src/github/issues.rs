@@ -24,8 +24,6 @@ use crate::domain::{
 
 const TRACKER: &str = "GitHub";
 const TITLE_LIMIT: usize = 256;
-/// The most entries GitHub returns on one page.
-const PAGE: usize = 100;
 
 /// Creates GitHub issues in one repository, as the GitHub CLI's authenticated identity.
 #[derive(Debug, Clone)]
@@ -194,32 +192,12 @@ impl Tracker for Issues {
             tracker: TRACKER,
             source,
         };
-        let path = self.path();
-        let since_text = since.to_rfc3339_opts(SecondsFormat::Secs, true);
         let mut found = Vec::new();
         // Issues updated since the attempt, newest first; created ones are among them.
-        for page in 1.. {
-            let issues: Vec<Returned> = self
-                .read(&[
-                    "--method",
-                    "GET",
-                    &path,
-                    "-f",
-                    "state=all",
-                    "-f",
-                    &format!("since={since_text}"),
-                    "-f",
-                    "sort=created",
-                    "-f",
-                    "direction=desc",
-                    "-f",
-                    &format!("per_page={PAGE}"),
-                    "-f",
-                    &format!("page={page}"),
-                ])
-                .map_err(|error| failed(error.into()))?;
-            let full = issues.len() == PAGE;
-            let older = issues.last().is_some_and(|issue| issue.created_at < since);
+        let updated = format!("since={}", since.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let query = ["state=all", &updated, "sort=created", "direction=desc"];
+        for issues in api::pages::<Returned>(&self.path(), &query, self.stop.as_deref().into()) {
+            let issues = issues.map_err(|error| failed(error.into()))?;
             for issue in issues.iter().filter(|issue| issue.matches(draft, since)) {
                 found.push(
                     issue
@@ -227,7 +205,7 @@ impl Tracker for Issues {
                         .map_err(|error| failed(error.into()))?,
                 );
             }
-            if !full || older {
+            if issues.last().is_some_and(|issue| issue.created_at < since) {
                 break;
             }
         }
@@ -239,28 +217,14 @@ impl Tracker for Issues {
             tracker: TRACKER,
             source,
         };
-        let path = self.path();
         // Only your own, so nobody else can plant the marker.
         let you: User = self.read(&["user"]).map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
         // Every open issue is read, since search is indexed late and may miss a new one.
-        for page in 1.. {
-            let issues: Vec<Returned> = self
-                .read(&[
-                    "--method",
-                    "GET",
-                    &path,
-                    "-f",
-                    "state=open",
-                    "-f",
-                    &format!("creator={}", you.login),
-                    "-f",
-                    &format!("per_page={PAGE}"),
-                    "-f",
-                    &format!("page={page}"),
-                ])
-                .map_err(|error| failed(error.into()))?;
-            let full = issues.len() == PAGE;
+        let yours = format!("creator={}", you.login);
+        let query = ["state=open", &yours];
+        for issues in api::pages::<Returned>(&self.path(), &query, self.stop.as_deref().into()) {
+            let issues = issues.map_err(|error| failed(error.into()))?;
             for issue in issues.iter().filter(|issue| {
                 issue.pull_request.is_none()
                     && issue
@@ -273,9 +237,6 @@ impl Tracker for Issues {
                         .item(self.destination.tracker())
                         .map_err(|error| failed(error.into()))?,
                 );
-            }
-            if !full {
-                break;
             }
         }
         Ok(found)
@@ -357,21 +318,8 @@ impl Issue {
         }
         let path = format!("{}/sub_issues", self.path());
         let mut ids = Vec::new();
-        for page in 1.. {
-            let subs: Vec<Sub> = self.read(&[
-                "--method",
-                "GET",
-                &path,
-                "-f",
-                &format!("per_page={PAGE}"),
-                "-f",
-                &format!("page={page}"),
-            ])?;
-            let full = subs.len() == PAGE;
-            ids.extend(subs.into_iter().map(|sub| sub.id));
-            if !full {
-                break;
-            }
+        for subs in api::pages::<Sub>(&path, &[], self.stop.as_deref().into()) {
+            ids.extend(subs?.into_iter().map(|sub| sub.id));
         }
         Ok(ids)
     }

@@ -114,7 +114,7 @@ pub enum ParseError {
     Toml(#[source] Box<toml::de::Error>),
     /// The personal layer declares a marketplace by something that names no repository.
     #[error(
-        "the marketplace {name} is declared at {repository:?}, which isn't a GitHub repository"
+        "[marketplaces] gives {name} as {repository:?}, which isn't a GitHub repository: write it as {name} = \"<owner>/<repository>\""
     )]
     Repository {
         /// The marketplace.
@@ -419,7 +419,14 @@ impl Checkout {
             }
             None => Vec::new(),
         };
-        let claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
+        let mut claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
+        if self
+            .0
+            .default_is_guessed()
+            .map_err(|source| ReadError::DefaultBranch(DefaultBranchError::Query(source)))?
+        {
+            claude = claude.guessing();
+        }
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
         plugin::Selection::from_settings(&claude, &codex, personal.as_ref())
@@ -752,7 +759,8 @@ mod tests {
             Personal::declared("[marketplaces]\nacme = \"acme\"\n")
                 .unwrap_err()
                 .to_string(),
-            "the marketplace acme is declared at \"acme\", which isn't a GitHub repository"
+            "[marketplaces] gives acme as \"acme\", which isn't a GitHub repository: write it as \
+             acme = \"<owner>/<repository>\""
         );
     }
 }

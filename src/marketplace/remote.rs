@@ -15,6 +15,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 use ureq::{
     Agent,
+    config::RedirectAuthHeaders,
     tls::{RootCerts, TlsConfig},
 };
 use url::{Url, form_urlencoded::byte_serialize};
@@ -144,6 +145,8 @@ impl Remote {
             )
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
+            // GitHub redirects a renamed or moved repository's address to its new one.
+            .redirect_auth_headers(RedirectAuthHeaders::SameHost)
             .build();
         Self {
             api,

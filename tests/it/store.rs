@@ -174,7 +174,7 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
 }
 
 #[test]
-fn a_store_the_baseline_alone_built_gains_the_marketplaces_table_and_keeps_its_records() {
+fn a_store_the_baseline_alone_built_is_copied_then_migrated_with_its_records() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
     std::fs::create_dir_all(root).unwrap();
@@ -198,7 +198,9 @@ fn a_store_the_baseline_alone_built_gains_the_marketplaces_table_and_keeps_its_r
 
     drop(Store::open(root).unwrap());
 
-    assert!(copies(root).is_empty(), "it was reset");
+    // The build before this one refuses the store from here on, so it can go back to the copy.
+    let [copy] = copies(root).try_into().unwrap();
+    assert_eq!(versions(&mut read_only(&copy)), ["20261205000000"]);
     let mut db = read_only(&root.join("store.sqlite3"));
     assert_eq!(tables(&mut db), TABLES);
     assert_eq!(versions(&mut db), current());
@@ -576,6 +578,23 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
     assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_update_fails_when_it_cannot_tell_whether_there_is_a_store_to_copy() {
+    let root = tempfile::tempdir().unwrap();
+    // A file where the state folder should be, so looking for the store in it fails.
+    let state = root.path().join("state");
+    fs::write(&state, "").unwrap();
+    let build = tj::domain::forge::Oid::parse(SHA).unwrap();
+
+    let copied = Store::keep_before_update(&state, &build, chrono::Utc::now());
+
+    assert!(
+        matches!(copied, Err(tj::sqlite::CopyError::Find(_))),
+        "{copied:?}"
+    );
+}
+
 #[test]
 fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_started() {
     use tj::domain::{
@@ -632,28 +651,35 @@ fn a_session_s_notices_are_claimed_together_or_left_pending() {
     let root = &super::state(tmp.path());
     std::fs::create_dir_all(root).unwrap();
     let mut db = with_wait(root);
-    db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
-        .unwrap();
-    let delivery = |db: &mut SqliteConnection| -> String {
+    add_preview_wait(&mut db, "two", ISSUE);
+    db.batch_execute(
+        "INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
+         SELECT 'two',pr,revision,host,profile,thread,generation,kind,reason,delivery
+         FROM pr_decisions;
+         UPDATE pr_decisions SET delivery='pending'",
+    )
+    .unwrap();
+    let deliveries = |db: &mut SqliteConnection| -> Vec<String> {
         dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
-            .get_result(db)
+            .load(db)
             .unwrap()
     };
     let mut store = Store::open(root).unwrap();
     let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
-    // A store that fails the claim leaves the notice pending, not dispatching.
+    // Only the second claim is refused, and it takes the first back with it.
     db.batch_execute(
         "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \
+         WHEN EXISTS(SELECT 1 FROM pr_decisions WHERE delivery='dispatching') \
          BEGIN SELECT RAISE(ABORT, 'the store is busy'); END",
     )
     .unwrap();
     store.claim_all(&owner).unwrap_err();
-    assert_eq!(delivery(&mut db), "pending");
+    assert_eq!(deliveries(&mut db), ["pending", "pending"]);
     db.batch_execute("DROP TRIGGER refuse_claim").unwrap();
 
     let claimed = store.claim_all(&owner).unwrap();
 
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(delivery(&mut db), "dispatching");
+    assert_eq!(claimed.len(), 2);
+    assert_eq!(deliveries(&mut db), ["dispatching", "dispatching"]);
     assert!(store.claim_all(&owner).unwrap().is_empty());
 }

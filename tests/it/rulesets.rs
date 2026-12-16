@@ -214,13 +214,24 @@ fn gh(arguments: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).expect("gh api prints JSON")
 }
 
+/// The pull request merged last among `pulls`, which GitHub lists by when each was last updated:
+/// an old merged pull request that gets a comment is listed first, and its head may predate a
+/// required check.
+fn latest_merged(pulls: &[Value]) -> Option<&Value> {
+    pulls
+        .iter()
+        .filter_map(|pull| Some((pull["merged_at"].as_str()?, pull)))
+        .max_by_key(|(merged_at, _)| *merged_at)
+        .map(|(_, pull)| pull)
+}
+
 /// The checks that ran on the head of the latest pull request merged into `branch` of
 /// `repository`, an `owner/name`.
 fn checks_that_ran(repository: &str, branch: &str) -> Option<BTreeSet<String>> {
     let pulls = listing(&format!(
         "repos/{repository}/pulls?state=closed&base={branch}&sort=updated&direction=desc&per_page=100"
     ));
-    let merged = pulls.iter().find(|pull| !pull["merged_at"].is_null())?;
+    let merged = latest_merged(&pulls)?;
     let commit = format!(
         "repos/{repository}/commits/{}",
         merged["head"]["sha"].as_str()?
@@ -528,6 +539,23 @@ fn every_required_check_but_review_must_have_run_on_the_latest_merged_pull_reque
         [Problem::NeverRan("CI complete".to_owned())]
     );
     assert_eq!(unmerged.problems(), []);
+}
+
+#[test]
+fn the_latest_merged_pull_request_is_the_one_merged_last_not_the_one_updated_last() {
+    let pulls = [
+        json!({"number": 1, "merged_at": null}),
+        json!({"number": 2, "merged_at": "2026-12-05T00:12:30Z"}),
+        json!({"number": 3, "merged_at": "2026-12-16T01:13:09Z"}),
+        json!({"number": 4, "merged_at": "2026-12-09T00:00:00Z"}),
+    ];
+
+    assert_eq!(
+        latest_merged(&pulls).map(|pull| &pull["number"]),
+        Some(&json!(3))
+    );
+    assert_eq!(latest_merged(&[json!({"merged_at": null})]), None);
+    assert_eq!(latest_merged(&[]), None);
 }
 
 /// The ruleset GitHub returns for a definition of `checks`, with the keys and defaults it adds.

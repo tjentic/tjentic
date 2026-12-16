@@ -393,15 +393,20 @@ impl<'a> Copies<'a> {
                 return problems;
             }
         };
-        // The newest copy of each plugin in each place stays, for the next session.
+        // The newest copy of each publisher's plugin in each place stays, for the next session:
+        // repositories may pin plugins of one name from different publishers.
         let place = |copy: &SavedCopy| {
             let home = copy
                 .codex_home
                 .as_ref()
                 .map(|home| home.resolved().unwrap_or_else(|| home.clone()));
-            (copy.revision.plugin().to_string(), home)
+            (
+                copy.revision.plugin().to_string(),
+                copy.source.clone(),
+                home,
+            )
         };
-        let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
+        let mut newest: BTreeMap<(String, Source, Option<PathBuf>), Generation> = BTreeMap::new();
         for copy in &kept {
             let slot = newest.entry(place(copy)).or_insert(copy.generation);
             *slot = (*slot).max(copy.generation);

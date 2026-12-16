@@ -24,7 +24,7 @@ use tj::{
         client::Client,
         forge::Repository,
         lane::Decision,
-        plugin::{self, Identity, Selection},
+        plugin::{self, Identity, Selection, Unheld},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -339,12 +339,13 @@ impl Review {
     }
 }
 
-/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other marketplaces, which the review names as not reviewed against.
+/// The plugins the review applies, each as TJ's own copy at its pin, and the plugins the
+/// repository selects that TJ doesn't pin, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
-    /// Whether the personal layer selects a plugin of another marketplace.
+    /// Whether only the personal layer selects a plugin TJ doesn't pin, which the review never
+    /// names.
     private: bool,
 }
 
@@ -364,6 +365,7 @@ impl Plugins {
             .map(|(identity, _)| identity.clone())
             .collect();
         let private = selection.personal().next().is_some();
+        selection::print_notes(&selection)?;
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
@@ -380,7 +382,14 @@ impl Plugins {
             );
         }
         selection::print_unheld(&prepared.unheld)?;
-        others.extend(prepared.unheld.iter().map(|each| each.plugin().clone()));
+        let private = private || prepared.unheld.iter().any(Unheld::is_private);
+        others.extend(
+            prepared
+                .unheld
+                .iter()
+                .filter(|each| !each.is_private())
+                .map(|each| each.plugin().clone()),
+        );
         others.sort();
         others.dedup();
         let trees = prepared

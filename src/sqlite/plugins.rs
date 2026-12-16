@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -135,15 +132,6 @@ impl Store {
         .transpose()
     }
 
-    /// The name of every marketplace TJ has read.
-    pub fn marketplace_names(&mut self) -> Result<BTreeSet<String>, ReadError> {
-        Ok(marketplaces::table
-            .select(marketplaces::name)
-            .load::<String>(&mut self.connection)?
-            .into_iter()
-            .collect())
-    }
-
     /// Keep `read` as the marketplace `origin`, as TJ read it last, at `at`.
     pub fn record_marketplace(
         &mut self,
@@ -155,7 +143,6 @@ impl Store {
             .values((
                 marketplaces::repository.eq(origin.repository().to_string()),
                 marketplaces::reference.eq(origin.reference()),
-                marketplaces::name.eq(origin.name()),
                 marketplaces::revision.eq(read.commit.as_str()),
                 marketplaces::etag.eq(read.etag.as_deref()),
                 marketplaces::manifest.eq(&read.manifest),
@@ -164,7 +151,6 @@ impl Store {
             .on_conflict((marketplaces::repository, marketplaces::reference))
             .do_update()
             .set((
-                marketplaces::name.eq(excluded(marketplaces::name)),
                 marketplaces::revision.eq(excluded(marketplaces::revision)),
                 marketplaces::etag.eq(excluded(marketplaces::etag)),
                 marketplaces::manifest.eq(excluded(marketplaces::manifest)),

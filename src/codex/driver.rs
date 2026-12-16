@@ -414,7 +414,11 @@ impl Driver {
             &start.displaced,
             &config.config.plugins,
         );
-        loading.trust_hooks(&hooks);
+        // Trust in the repository covers what its default branch accepted. Codex runs no hook
+        // of a plugin nobody vouched for.
+        if start.vouched {
+            loading.trust_hooks(&hooks);
+        }
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,

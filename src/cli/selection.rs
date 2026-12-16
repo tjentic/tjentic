@@ -105,8 +105,18 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
         )
     });
+    let branch = selection
+        .origin()
+        .filter(|_| selection.has_branch_marketplace())
+        .map(|origin| {
+            format!(
+                "only this branch takes the marketplace {} from {}: Codex runs none of its plugins' hooks until the default branch declares it there",
+                origin.name(),
+                origin.repository()
+            )
+        });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(others).chain(personal) {
+    for note in unread.chain(others).chain(personal).chain(branch) {
         writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
     }
     Ok(())

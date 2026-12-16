@@ -241,7 +241,7 @@ mod tests {
         forge::Repository,
         id::Id,
         plugin::{
-            Marketplace, Name, Origin, Pin, Revision, Source,
+            Entry, Marketplace, Name, Origin, Pin, Revision, Source,
             ports::Reading,
             replica::{Difference, Generation},
         },
@@ -429,7 +429,11 @@ mod tests {
         fn read(&self, _: &Origin) -> impl Future<Output = Result<Reading, PinsError>> {
             std::future::ready(Ok(Reading {
                 commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
-                marketplace: Marketplace::new(self.1.iter().cloned().map(Ok)).unwrap(),
+                marketplace: Marketplace::new(
+                    self.1
+                        .iter()
+                        .map(|plugin| (plugin.name().clone(), Entry::Pinned(plugin.clone()))),
+                ),
                 stale: self.0.clone(),
             }))
         }

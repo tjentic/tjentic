@@ -287,8 +287,8 @@ pub(super) fn open<D: Driver>(
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let known = runtime.block_on(worker.run(Store::marketplace_names))??;
-    let displaced = selection.displaced(known);
+    let displaced = selection.displaced();
+    let vouched = !selection.has_branch_marketplace();
     let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
@@ -369,6 +369,7 @@ pub(super) fn open<D: Driver>(
             folder: opening.folder,
             plugins: prepared.replicas,
             displaced: displaced.leaving(&prepared.unheld),
+            vouched,
             always_on,
             listing,
             personal,

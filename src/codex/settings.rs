@@ -258,7 +258,7 @@ mod tests {
             ("alpha@acme".to_owned(), setting(Some(false))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
-        let displaced = Displaced::new(Some("acme".to_owned()), [].into(), [].into());
+        let displaced = Displaced::new(Some("acme".to_owned()), [].into());
 
         let loading = Loading::new(None, &[copy("example", "tj-k-7")], &displaced, &configured);
 

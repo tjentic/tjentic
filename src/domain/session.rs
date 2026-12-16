@@ -1055,6 +1055,9 @@ pub struct Start {
     pub plugins: Vec<Replica>,
     /// The client's own copies of plugins that TJ turns off.
     pub displaced: Displaced,
+    /// Whether the default branch or the user declares the marketplace the plugins come from,
+    /// rather than only the checkout's own branch, which anyone may have written.
+    pub vouched: bool,
     /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.

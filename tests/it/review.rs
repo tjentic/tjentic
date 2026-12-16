@@ -799,6 +799,25 @@ fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named
 }
 
 #[test]
+fn an_unpinned_plugin_only_the_personal_layer_selects_is_never_named_in_the_comment() {
+    let forge = Forge::new();
+    forge.github.manifest(
+        &"d".repeat(40),
+        r#"{"name": "acme", "plugins": [{"name": "mine", "source": {"source": "github", "repo": "acme/mine"}}]}"#,
+    );
+    forge.select("mine");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    assert!(!comment.contains("mine"), "{comment}");
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
+    // The reviewer is told in their own terminal.
+    assert!(stderr(&output).contains("mine@acme"), "{}", stderr(&output));
+}
+
+#[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");

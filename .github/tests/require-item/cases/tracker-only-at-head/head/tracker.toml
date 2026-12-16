@@ -1,0 +1,3 @@
+[trackers.issues]
+provider = "github"
+repository = "paper/widget"

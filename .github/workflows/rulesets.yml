@@ -1,5 +1,7 @@
 name: Rulesets
 
+# Not a gate of CI's required check: it reads every public tjentic repository's live rules, so
+# another repository's ruleset could fail it.
 on:
   pull_request:
   push:
@@ -11,17 +13,30 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   hold:
     name: Rulesets hold
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Most of it is building the integration tests.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A ruleset is public data, so the job's own token reads it: no extra permission.
-      - name: Check every public tjentic repository's main ruleset
-        run: python3 scripts/verify_rulesets.py
+      - name: Check every public tjentic repository's rulesets, and this one's definitions
         env:
           GH_TOKEN: ${{ github.token }}
+          RULESETS_BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/rulesets.log"
+          cargo test --locked --test it -- --ignored --nocapture rulesets:: 2>&1 | tee "$log"
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
+            echo "::error file=tests/it/rulesets.rs::No rulesets case ran"
+            exit 1
+          fi

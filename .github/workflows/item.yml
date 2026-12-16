@@ -21,6 +21,6 @@ jobs:
     name: Item
     permissions:
       contents: read
-      issues: read
-      pull-requests: read
+      issues: read # the description's rendered links
+      pull-requests: read # the pull request's base and head
     uses: ./.github/workflows/require-item.yml

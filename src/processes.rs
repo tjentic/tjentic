@@ -1,0 +1,291 @@
+/// Children a session starts, each in a process group or job of its own.
+pub mod child;
+/// Ending a session's process groups, and those of a session process that died.
+pub mod ending;
+/// The terminal's foreground, handed to the interactive client and taken back.
+#[cfg(unix)]
+pub mod foreground;
+/// The signals that ask a session process to end.
+pub mod signals;
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, Utc};
+use easy_ext::ext;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use uuid::Uuid;
+
+use crate::domain::session::ports::{ProcessTableError, Processes};
+
+/// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
+/// inspect the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct StartTime(u64);
+
+impl StartTime {
+    fn time(self) -> Result<DateTime<Utc>, ProcessTableError> {
+        let unknown = || {
+            ProcessTableError(Box::new(std::io::Error::other(
+                "unknown process start time",
+            )))
+        };
+        if self.0 == 0 {
+            return Err(unknown());
+        }
+        i64::try_from(self.0)
+            .ok()
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .ok_or_else(unknown)
+    }
+}
+
+/// What the process table says about one process.
+#[ext(ProcessExt)]
+impl sysinfo::Process {
+    /// Whether it has exited; a zombie waits only for its parent to collect it.
+    fn has_exited(&self) -> bool {
+        matches!(
+            self.status(),
+            sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+        )
+    }
+
+    /// When it started.
+    #[cfg(unix)]
+    fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
+        StartTime(self.start_time()).time()
+    }
+
+    /// Whether it is a TJ runtime, `tj runtime`, which every session of a state folder shares: a
+    /// client's `tj` command may have started it, but ending that session never ends it. Its
+    /// command line must have been read.
+    #[cfg(unix)]
+    fn is_runtime(&self) -> bool {
+        matches!(self.cmd(), [_, command] if command == "runtime")
+    }
+}
+
+/// The operating system's process table.
+#[derive(Debug, Default)]
+pub struct Table;
+
+impl Processes for Table {
+    fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+        let mut entry = Entry::new(pid)?;
+        let first = entry.read();
+        started_at_from(first, || entry.read())
+    }
+}
+
+/// One PID's entry in the process table, read as often as asked.
+struct Entry {
+    system: System,
+    pid: Pid,
+}
+
+impl Entry {
+    fn new(pid: u32) -> Result<Self, ProcessTableError> {
+        Ok(Self {
+            system: System::new().map_err(|e| ProcessTableError(Box::new(e)))?,
+            pid: Pid::from_u32(pid),
+        })
+    }
+
+    /// The start time of the process that now has the PID, or `None` when none runs: the table
+    /// no longer lists the PID, or its process has exited.
+    fn read(&mut self) -> Option<StartTime> {
+        // Asked to remove dead processes, sysinfo drops a PID no longer listed from `system`, so
+        // a later read sees it go.
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[self.pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        self.system
+            .process(self.pid)
+            .filter(|process| !process.has_exited())
+            .map(|process| StartTime(process.start_time()))
+    }
+}
+
+/// When a process started, from `first`, its start time in a read of the table, or `None` when
+/// it isn't running. On Windows sysinfo lists processes and only then opens each for its start
+/// time, which reads zero when it can't: for one that ends in between, as a killed job's do
+/// (#518), and for a live one this account can't open. So after a zero, `again` reads the table
+/// once more: a process no longer listed has gone, and one still listed is unknown.
+fn started_at_from(
+    first: Option<StartTime>,
+    again: impl FnOnce() -> Option<StartTime>,
+) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+    match first {
+        Some(StartTime(0)) => again().map(StartTime::time).transpose(),
+        start => start.map(StartTime::time).transpose(),
+    }
+}
+
+impl Table {
+    /// When the machine last booted, as the process table gives it, or `None` when it can't.
+    pub fn booted_at(&self) -> Option<DateTime<Utc>> {
+        System::boot_time()
+            .ok()
+            .and_then(|seconds| StartTime(seconds).time().ok())
+    }
+
+    /// A running Codex process that names this session on its command line, such as a plain
+    /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
+    /// not count.
+    pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        let mut ours = HashSet::new();
+        let mut next = Some(Pid::from_u32(std::process::id()));
+        while let Some(pid) = next {
+            if !ours.insert(pid) {
+                break;
+            }
+            next = system.process(pid).and_then(sysinfo::Process::parent);
+        }
+        let session = id.to_string();
+        for (pid, process) in system.processes() {
+            if ours.contains(pid) || process.has_exited() {
+                continue;
+            }
+            let codex = process.name().to_string_lossy().contains("codex")
+                || process
+                    .cmd()
+                    .iter()
+                    .take(2)
+                    .any(|arg| arg.to_string_lossy().contains("codex"));
+            if codex
+                && process
+                    .cmd()
+                    .iter()
+                    .any(|arg| arg.to_string_lossy() == session)
+            {
+                return Ok(Some(pid.as_u32()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Make this process's standard input, output and error handles not inheritable, so a child
+/// gets them only where its command names them: Rust's standard library duplicates those as
+/// inheritable for the start alone. Otherwise every child inherits them, and a runtime that
+/// outlives this `tj` keeps its output pipes open for whatever reads them to their end (#391).
+/// Each is replaced by a duplicate that isn't inheritable, and the original closed. A missing
+/// handle, as a program without a console has, stays missing.
+#[cfg(windows)]
+pub fn withhold_standard_handles() -> Result<(), WithholdError> {
+    use std::{collections::HashSet, os::windows::io::IntoRawHandle as _};
+
+    use filedescriptor::{AsRawFileDescriptor as _, FileDescriptor, StdioDescriptor};
+
+    // Every copy is made before any original closes, since a parent may pass one handle as two
+    // streams, as for merged output.
+    let copies = [
+        (
+            StdioDescriptor::Stdin,
+            FileDescriptor::dup(&std::io::stdin()),
+        ),
+        (
+            StdioDescriptor::Stdout,
+            FileDescriptor::dup(&std::io::stdout()),
+        ),
+        (
+            StdioDescriptor::Stderr,
+            FileDescriptor::dup(&std::io::stderr()),
+        ),
+    ];
+    let mut originals = Vec::new();
+    let mut failure = None;
+    for (stream, copy) in copies {
+        // `redirect_stdio` installs a duplicate of the copy, which isn't inheritable either, and
+        // returns the original.
+        match copy.and_then(|copy| FileDescriptor::redirect_stdio(&copy, stream)) {
+            Ok(original) => originals.push(original),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    let mut closed = HashSet::new();
+    for original in originals {
+        if !closed.insert(original.as_raw_file_descriptor()) {
+            // Another stream's original was the same handle, and closes it.
+            let _ = original.into_raw_handle();
+        }
+    }
+    failure.map_or(Ok(()), |error| Err(WithholdError(error)))
+}
+
+/// This process's standard handles couldn't be kept from its children.
+#[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+#[error("cannot keep tj's standard handles from the programs it starts")]
+pub struct WithholdError(#[source] filedescriptor::Error);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::session::Wrapper;
+
+    #[test]
+    fn this_process_is_running_and_a_shifted_start_time_is_not() {
+        let me = Wrapper::running(std::process::id(), &Table)
+            .unwrap()
+            .unwrap();
+        assert!(me.is_running(&Table).unwrap());
+        let reused = Wrapper::new(me.pid(), me.started_at() - chrono::TimeDelta::minutes(5));
+        assert!(!reused.is_running(&Table).unwrap());
+    }
+
+    #[test]
+    fn an_uninspectable_process_is_unknown_not_stopped() {
+        assert!(StartTime(0).time().is_err());
+        assert!(StartTime(1_800_000_000).time().is_ok());
+    }
+
+    #[test]
+    fn a_process_listed_without_a_start_time_has_gone_only_once_it_is_no_longer_listed() {
+        let started = StartTime(1_800_000_000);
+        let at = started.time().unwrap();
+        let unread = StartTime(0);
+        for (first, again, expected) in [
+            (None, Some(unread), Some(None)),
+            (Some(started), Some(unread), Some(Some(at))),
+            // It ended between being listed and being opened, as a killed job's processes do (#518).
+            (Some(unread), None, Some(None)),
+            (Some(unread), Some(started), Some(Some(at))),
+            // Still listed and still unread: unknown, never stopped.
+            (Some(unread), Some(unread), None),
+        ] {
+            assert_eq!(
+                started_at_from(first, || again).ok(),
+                expected,
+                "{first:?} then {again:?}"
+            );
+        }
+    }
+
+    /// Only on Unix, where a collected process leaves the table at once: on Windows one stays
+    /// listed while any process holds a handle to it (#526). sysinfo drops an unlisted PID in code
+    /// both share.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_read_of_an_entry_sees_its_process_go() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut entry = Entry::new(child.id()).unwrap();
+        assert!(entry.read().is_some());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(entry.read(), None);
+    }
+}

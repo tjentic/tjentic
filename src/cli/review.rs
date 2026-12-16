@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         Arc,
@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
 use tj::{
+    awake::{self, Awake},
     azure::{self, servers::Approvals},
     config,
     domain::{
@@ -29,7 +30,7 @@ use tj::{
             service::{self, Concluded, Ports, ReviewError},
             subject::Subjects,
         },
-        standards::Conventions,
+        standards,
     },
     escape::StrExt,
     folders,
@@ -67,6 +68,9 @@ pub(super) struct Review {
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
+    /// How many seconds TJ waits for the computer to hold off sleep
+    #[arg(long, hide = true, default_value_t = 15)]
+    hold_seconds: u64,
     #[command(flatten)]
     api: GitHubApi,
 }
@@ -107,9 +111,23 @@ impl Review {
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
+        // Held until the review ends, so the computer can't idle-sleep under the fetches, the
+        // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
+        let _awake = Awake::hold(
+            awake::System,
+            Duration::from_secs(self.hold_seconds),
+            &interrupted,
+            &mut std::io::stderr(),
+        );
         let directory = invocation.directory()?;
-        let clone = Worktree::discover(directory)
-            .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
+        let clone =
+            Worktree::discover_until(directory, Arc::clone(&interrupted)).with_context(|| {
+                if interrupted.load(Ordering::SeqCst) {
+                    "the review was stopped before it started".to_owned()
+                } else {
+                    format!("{} is not in a Git clone", directory.display())
+                }
+            })?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = invocation.folders.state()?;
@@ -228,7 +246,7 @@ impl Review {
         );
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-        let subjects = change.subjects(&settings.critical);
+        let subjects = change.subjects(&settings.paths);
         let lead = subjects
             .lead()
             .context("the pull request's change has no paths to review")?;
@@ -240,7 +258,7 @@ impl Review {
                 candidate.head(),
             )
             .context("can't read which plugins this review applies")?;
-        let upstream = self.api.upstream(&interrupted)?;
+        let upstream = self.api.upstream(&selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
@@ -342,13 +360,15 @@ impl Review {
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
+    /// Whether the personal layer selects a plugin of another marketplace.
+    private: bool,
 }
 
 impl Plugins {
-    /// `selection`, with the plugins TJ requires and everything each needs, held at its pin
-    /// in TJ's copies under `state`, through `upstream`, until the review ends. Refused, before
-    /// any status, when the marketplace can't be read, doesn't list a plugin, or a copy can't
-    /// be made to hold exactly its pin's files: the review would miss their conventions.
+    /// `selection` and everything each plugin needs, held at its pin in TJ's copies under
+    /// `state`, through `upstream`, until the review ends. Refused, before any status, when the
+    /// marketplace can't be read, doesn't list a plugin, or a copy can't be made to hold exactly
+    /// its pin's files: the review would miss their conventions.
     fn hold(
         selection: Selection,
         state: &Path,
@@ -361,6 +381,7 @@ impl Plugins {
             .collect();
         others.sort();
         others.dedup();
+        let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
@@ -368,8 +389,9 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {stale}",
-                    prepared.commit.as_str()
+                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    stale.commit.as_str(),
+                    stale.reason
                 )
                 .for_terminal()
             );
@@ -379,13 +401,21 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        Ok(Self { trees, others })
+        Ok(Self {
+            trees,
+            others,
+            private,
+        })
     }
 
     /// The plugins' conventions, and each of `subjects` with the procedure `procedures` gives
     /// it, read from its plugin's copy.
     fn standards(self, subjects: &Subjects, procedures: &Procedures) -> Result<Standards> {
-        let Self { trees, others } = self;
+        let Self {
+            trees,
+            others,
+            private,
+        } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -406,10 +436,11 @@ impl Plugins {
         }
         Ok(Standards::new(
             trees.iter().map(|tree| tree.revision().clone()).collect(),
-            Conventions::new(conventions),
+            standards::Skills::new(conventions),
             parts,
         )
-        .with_skipped(others))
+        .with_skipped(others)
+        .with_private(private))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
@@ -432,13 +463,19 @@ impl Plugins {
 /// while it removes ended reviews' folders and makes its own.
 const LOCK: &str = "lock";
 
-/// This review's folder, for its checkout, files and TJ state, removed when dropped. It is in
-/// TJ's cache folder, since a checkout can be large. It holds a locked file while the review
-/// runs, so a later review can tell a folder that a killed review left behind.
+/// This review's folder, for its checkout, files and TJ state, removed when dropped, its lock
+/// file last. It is in TJ's cache folder, since a checkout can be large. It holds a locked file
+/// while the review runs, so a later review can tell a folder that a killed review left behind.
 struct Scratch {
-    /// Closed before the folder is removed, which Windows needs.
-    _lock: fs::File,
-    folder: tempfile::TempDir,
+    /// Taken and closed before its file is removed, which Windows needs.
+    lock: Option<fs::File>,
+    folder: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        Self::remove(&self.folder, self.lock.take());
+    }
 }
 
 impl Scratch {
@@ -480,9 +517,10 @@ impl Scratch {
             .context("cannot lock the review's folder")?;
         fs::create_dir(folder.path().join("state"))
             .context("cannot make the review's state folder")?;
+        // From here the folder goes as [`Self::remove`] removes it, not all at once.
         Ok(Self {
-            _lock: lock,
-            folder,
+            lock: Some(lock),
+            folder: folder.keep(),
         })
     }
 
@@ -507,20 +545,34 @@ impl Scratch {
                 continue;
             }
             drop(held);
-            let Ok(contents) = fs::read_dir(&folder) else {
-                continue;
-            };
-            for entry in contents.flatten().map(|entry| entry.path()) {
-                if entry != lock {
-                    let _ = fs::remove_dir_all(&entry).or_else(|_| fs::remove_file(&entry));
-                }
+            Self::remove(&folder, None);
+        }
+    }
+
+    /// Remove `folder`'s contents, then its lock file and the folder, so a folder only partly
+    /// removed keeps its lock file and is still taken for an ended review's. `held`, the lock
+    /// on that file, is closed before the file is removed.
+    fn remove(folder: &Path, held: Option<fs::File>) {
+        let lock = folder.join(LOCK);
+        let Ok(contents) = fs::read_dir(folder) else {
+            return;
+        };
+        let mut removed = true;
+        for entry in contents.flatten().map(|entry| entry.path()) {
+            if entry != lock {
+                removed &= fs::remove_dir_all(&entry)
+                    .or_else(|_| fs::remove_file(&entry))
+                    .is_ok();
             }
-            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(&folder));
+        }
+        drop(held);
+        if removed {
+            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(folder));
         }
     }
 
     fn path(&self) -> &Path {
-        self.folder.path()
+        &self.folder
     }
 }
 
@@ -561,16 +613,17 @@ fn report<R: tj::domain::item::ports::Requests>(
             );
         }
     }
-    // The comment didn't reach GitHub, so the terminal is the only place left for its
+    // GitHub didn't confirm the comment, so the terminal may be the only place left for its
     // findings.
     if let Err(ReviewError::Finish { source, .. }) = &concluded
         && let Some(report) = source.report()
     {
-        let _ = writeln!(
-            stderr,
-            "tj review could not post its comment, which said:\n\n{}\n",
-            report.for_terminal()
-        );
+        let what = if source.maybe_posted() {
+            "may not have posted its comment; GitHub didn't confirm it. It said"
+        } else {
+            "could not post its comment, which said"
+        };
+        let _ = writeln!(stderr, "tj review {what}:\n\n{}\n", report.for_terminal());
     }
     // Even when posting failed, since only the terminal says what the client said.
     let unfinished = match &concluded {
@@ -656,5 +709,35 @@ fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<(fs::File
                 return Err(error).with_context(|| format!("cannot lock {}", file.display()));
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_only_partly_removed_keeps_its_lock_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let stuck = folder.path().join("checkout/sub");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("file"), "").unwrap();
+        fs::write(folder.path().join(LOCK), "").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root writes into a read-only folder, so it can't hold a file in place.
+        if fs::write(stuck.join("probe"), "").is_ok() {
+            fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        Scratch::remove(folder.path(), None);
+        let kept = folder.path().join(LOCK).exists();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+        Scratch::remove(folder.path(), None);
+
+        assert!(kept);
+        assert!(!folder.path().exists());
     }
 }

@@ -5,17 +5,19 @@ use std::ffi::OsString;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{session::Launch, standards::Conventions};
+use crate::domain::{item::handoff, session::Launch, standards::Skills};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, then the selected conventions, each part apart by a blank line.
-pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, conventions: &Conventions) -> String {
+/// then the launch's label, TJ's hint about handing work off, then the selected always-on
+/// skills, each part apart by a blank line.
+pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Skills) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
-    let conventions = conventions.to_string();
-    [own.unwrap_or_default(), &label, conventions.trim_end()]
+    let hint = handoff::hint();
+    let always_on = always_on.to_string();
+    [own.unwrap_or_default(), &label, &hint, always_on.trim_end()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -27,7 +29,7 @@ pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, conventions: &Conve
 pub enum TooLongError {
     /// One argument is longer than Linux takes.
     #[error(
-        "an argument to Codex is {length} bytes, and the system takes at most {limit}: select fewer conventions"
+        "an argument to Codex is {length} bytes, and the system takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
     )]
     Argument {
         /// Its length.
@@ -37,7 +39,7 @@ pub enum TooLongError {
     },
     /// The whole command line is longer than Windows takes.
     #[error(
-        "Codex's command line is {length} characters, and Windows takes at most {limit}: select fewer conventions"
+        "Codex's command line is {length} characters, and Windows takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
     )]
     Line {
         /// Its length.
@@ -91,16 +93,16 @@ mod tests {
     use newtype_uuid::GenericUuid;
 
     use super::*;
-    use crate::domain::{plugin::Name, standards::Convention};
+    use crate::domain::{plugin::Name, standards::Skill};
 
     fn launch() -> TypedUuid<Launch> {
         TypedUuid::from_untyped_uuid(uuid::Uuid::from_u128(7))
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_then_the_conventions() {
-        let conventions = Conventions::new([Convention::new(
-            Name::parse("rust").unwrap(),
+    fn the_user_s_own_text_comes_first_then_the_label_the_handoff_hint_and_the_always_on_skills() {
+        let conventions = Skills::new([Skill::new(
+            Name::parse("example").unwrap(),
             "naming".to_owned(),
             "Name things.".to_owned(),
         )
@@ -111,8 +113,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n<convention name=\"rust:naming\">\nName things.\n</convention>",
-                launch()
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                 things.\n</skill>",
+                launch(),
+                handoff::hint()
             )
         );
     }
@@ -120,8 +124,8 @@ mod tests {
     #[test]
     fn missing_parts_leave_no_blank_lines() {
         assert_eq!(
-            compose(Some(""), launch(), &Conventions::new([])),
-            format!("{LAUNCH_LABEL} {}", launch())
+            compose(Some(""), launch(), &Skills::new([])),
+            format!("{LAUNCH_LABEL} {}\n\n{}", launch(), handoff::hint())
         );
     }
 

@@ -34,7 +34,7 @@ use tj::{
             Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
             Wrapper, ports::Driver,
         },
-        standards::Conventions,
+        standards::Skills,
     },
     github,
     history::claude::Profile as ClaudeProfile,
@@ -279,15 +279,15 @@ pub(super) fn open<D: Driver>(
     let selection = match &worktree {
         Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
         // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads only the plugins TJ requires.
-        _ => Selection::required(),
+        // loads no plugin of TJ's selection.
+        _ => Selection::default(),
     };
     selection::print_notes(&selection)?;
     let personal = selection
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(&endings.shared_flag())?;
+    let upstream = api.upstream(&selection, &endings.shared_flag())?;
     let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
@@ -319,19 +319,19 @@ pub(super) fn open<D: Driver>(
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be asked: {stale}",
-            prepared.commit.as_str()
+            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
+             asked: {}",
+            stale.commit.as_str(),
+            stale.reason
         )?;
     }
-    let conventions = Conventions::new(
-        prepared
-            .replicas
-            .iter()
-            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).conventions())
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten(),
-    );
+    let skills = prepared
+        .replicas
+        .iter()
+        .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+        .collect::<Result<Vec<_>, _>>()?;
+    let listing = skills.iter().map(|skills| skills.listing).sum();
+    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
     if endings.asked() {
@@ -365,7 +365,8 @@ pub(super) fn open<D: Driver>(
             conversation: opening.conversation,
             folder: opening.folder,
             plugins: prepared.replicas,
-            conventions,
+            always_on,
+            listing,
             personal,
             setting: opening.setting,
             title: opening.title,

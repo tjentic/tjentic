@@ -3,16 +3,21 @@
 ## Choose a lane
 
 Every command that starts a delegated session takes the delegation's lane and the
-reason for it. Run the `agent:lanes` skill to choose the lane, then pass
-`--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the command without
-both, and it makes no model call of its own: TJ turns the lane into a model and
-effort, so you never pick a model. L1 is for critical design, L2 for high-stakes
-judgment, L3 for investigation, L4 for specified implementation, L5 for
-mechanical work and L6 for clerical work. A change to the structure of code the
-project's instructions name as critical, adding, removing, renaming, moving or
-reshaping a module, type, error or public interface, uses L3 or a more capable
-lane unless the design or task already decides each part of it, its shape and
-where it lives.
+reason for it: pass `--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the
+command without both. It turns the lane into a model and effort and makes no model
+call of its own, so you never pick a model. Choose the lane the work needs:
+
+- **L1:** critical design or an equally consequential evaluation.
+- **L2:** high-stakes judgment or review.
+- **L3:** investigation or an open local design choice.
+- **L4:** specified implementation or an ordinary review.
+- **L5:** mechanical work.
+- **L6:** clerical work.
+
+A change to the structure of code the project's instructions name as critical,
+adding, removing, renaming, moving or reshaping a module, type, error or public
+interface, uses L3 or a more capable lane unless the design or task already
+decides each part of it, its shape and where it lives.
 
 TJ's defaults for each lane live in its code, so TJ needs no settings file;
 `tj lanes` prints them. To change one, set its `model` family, its `effort` or
@@ -49,8 +54,8 @@ a later handoff may leave `--title` out, and a different one is ignored with a
 notice. The title alone names the recipient's tab and
 [its session](../sessions/README.md#session-names).
 
-Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
-`--lane` and `--reason`, and it sets the model and effort from the lane.
+TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
+effort from the lane.
 
 A handoff opens separate work in a tab of its own. Each item has one owning
 session, and its work stays in that tab: TJ never moves an item to another tab.
@@ -120,20 +125,41 @@ tj review 190
 tj review tjentic/tjentic#190 --host claude
 ```
 
-TJ finds the plugins itself. Claude reviews from a Claude or a Codex session without `--host`; a shell still adds `--host claude`. The plugins are those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer and `design` and `personal`, which TJ loads in every session. TJ reads the [tjentic marketplace](https://github.com/tjentic/marketplace)'s pins from GitHub, or uses the pins it last read when GitHub can't be reached and says so, and holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does. A copy that doesn't hold exactly its pin's files is fetched again, once. A plugin the marketplace doesn't list, or that TJ can't fetch or check, stops the review before anything is posted.
+TJ finds the plugins itself. Claude reviews from a Claude or a Codex session without `--host`; a shell still adds `--host claude`.
 
-The lane comes from what the pull request changes. Each changed path gets a subject: a design under `designs/`, critical code where one of the base branch's `critical-paths` patterns matches, documents for a Markdown file, and code otherwise. The review runs on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents. The comment names each subject with its paths' count, lane and procedure, and the lane the review ran on. TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
+- **Which plugins.** Those the base branch's `.claude/settings.json` and `.codex/config.toml` select, plus those the pull request adds, plus your clone's personal layer. TJ adds no standards plugin of its own.
+- **At their pins.** TJ reads the [tjentic marketplace](https://github.com/tjentic/marketplace)'s pins from GitHub, or uses the pins it last read when GitHub can't be reached and says so. It holds each plugin in its own copy at its pin, through the state folder's runtime, as a session does.
+- **Checked copies.** A copy that doesn't hold exactly its pin's files is fetched again, once. A plugin the marketplace doesn't list, or that TJ can't fetch or check, stops the review before anything is posted.
+- **No plugins.** A review that applies no plugin doesn't read the marketplace or ask `gh` for a token.
+
+The lane comes from what the pull request changes:
+
+- **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
+- **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
+- **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+
+TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 
 ```toml
 [review]
-code = "dev:review"
-critical = "dev:review"
-documents = "documentation:review"
-design = "design:review"
+code = "<plugin>:<skill>"
+critical = "<plugin>:<skill>"
+documents = "<plugin>:<skill>"
+design = "<plugin>:<skill>"
+design-paths = ["designs/**"]
 critical-paths = ["src/**", "migrations/**"]
 ```
 
-Each key is optional. `critical` falls back to `code`'s procedure, because critical code is code; any other subject without a key follows TJ's own instructions, never another subject's procedure. A pattern matches the whole path, case-sensitively: `*` within one folder, `**` across any number. Without `critical-paths`, no path is critical. A pull request with several subjects is reviewed once, on the most capable lane, and the second pass follows each subject's procedure for its paths.
+Each key is optional:
+
+- **Procedures.** `critical` falls back to `code`'s procedure, because critical code is code. Any other subject without a key follows TJ's own instructions, never another subject's procedure. The second pass follows each subject's procedure for its paths.
+- **Patterns.** A pattern matches the whole path of a file, case-sensitively: `*` within one folder, `**` across any number. A pattern with no `*`, `?` or `[` matches that path and every path under it, so `migrations` covers `migrations/**`.
+- **Refused patterns.** TJ refuses a pattern that no file's path could match:
+  - one that starts with `/` or `./`;
+  - one that is empty, is `.`, or has an empty, `.` or `..` part, as `src//**`, `src/./**` and `../x` do;
+  - one that ends in `/`, such as `designs/`: write `designs`, or `designs/**` for the files under it.
+- **Empty lists.** TJ refuses `design-paths = []` and `critical-paths = []`, since a list that names no path does nothing. Leave the key out instead.
+- **No paths by default.** Without `design-paths` no path is a design, and without `critical-paths` no path is critical. So TJ refuses a `design` or `critical` procedure set without its paths, since it could never apply.
 
 `tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `reviews/` in TJ's cache folder (`~/.cache/tjentic` on Linux, `%LOCALAPPDATA%\tjentic\cache` on Windows), checks the head out there, detached, and removes it afterwards; the next review removes a folder that a killed review left. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. The first review of a pull request reads all of it, from its merge base with the base branch to its head; a later one reads only what changed since, as [re-reviews](#re-reviews) says. Your own folder and your other worktrees are never touched.
 
@@ -141,7 +167,7 @@ The review runs two headless passes of the client on its subjects' lane, as abov
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character in a path that could hide or reorder text is shown escaped, such as `\u{202e}`:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |
@@ -156,7 +182,14 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own.
 - **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status. TJ keeps each finding it didn't file in its [record](#re-reviews), open and not blocking, so it isn't lost. Where TJ can file, the comment offers a File box for it: tick it and run `tj review` again to file it as its own item. TJ doesn't retry on its own. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
 
-`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal, so its findings aren't lost, and sets `error`.
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
+
+While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
+
+- It is a systemd-logind `idle` lock on Linux, a power assertion on macOS and an execution state on Windows.
+- Sleep you ask for, such as the power menu or closing the lid, still happens.
+- When TJ can't take the block, or the computer takes longer than 15 seconds to answer, it prints one line saying why and the review goes on. Ctrl-C stops the wait.
+- A desktop that decides automatic suspend from its own session inhibitors rather than logind's, as GNOME may, can still suspend during a review, with no line printed.
 
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 

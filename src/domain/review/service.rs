@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use super::{
     Candidate, Change, Findings, Held, Outcome, Report, Round, Standards, Status,
-    ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
+    ports::{Backlog, Checkout, Forge, ForgeError, Passes, Stage, Unfinished},
     record::{Ledger, Posted, Progress, Record, Settled, Settlement},
 };
 
@@ -14,8 +14,9 @@ pub enum ReviewError {
     #[error("could not start the review")]
     Start(#[source] ForgeError),
     /// The comment or the final status could not be posted. TJ tried once more to set
-    /// `error`, so the head doesn't keep `pending`. An unposted comment's text is
-    /// [`ForgeError::report`], so its findings aren't lost.
+    /// `error`, so the head doesn't keep `pending`. The text of a comment GitHub didn't
+    /// confirm is [`ForgeError::report`], so its findings aren't lost, and
+    /// [`ForgeError::maybe_posted`] says whether GitHub may have posted it all the same.
     #[error("could not report the review")]
     Finish {
         /// Why posting failed.
@@ -130,10 +131,20 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         }
     }
     let follows_up = passed.is_ok() && follows_up(backlog, &ledger);
-    let cause = passed
-        .as_ref()
-        .err()
-        .map(DisplayFullErrorExt::to_string_full);
+    let cause = match &passed {
+        Err(error) => Some(error.to_string_full()),
+        // Each path quoted and escaped, since the pull request names them.
+        Ok((_, findings, _)) if !findings.unread().is_empty() => Some(format!(
+            "the reviewer didn't read all of the change: {}",
+            findings
+                .unread()
+                .iter()
+                .map(|path| format!("{path:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        Ok(_) => None,
+    };
     let outcome = match &passed {
         Ok((native, findings, _)) => Outcome::Reviewed { findings, native },
         Err(error) => Outcome::Incomplete(error),
@@ -274,13 +285,17 @@ fn run(
     record: &mut Record,
 ) -> Result<(String, Findings, Option<Progress>), Unfinished> {
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
-    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
+    checkout
+        .require_unchanged(Stage::First)
+        .map_err(Unfinished::Checkout)?;
     let mut findings = passes
         .judge(candidate, change, &native, standards, record)
         .map_err(Unfinished::Pass)?
         .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
-    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
+    checkout
+        .require_unchanged(Stage::Last)
+        .map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
     if !findings.unread().is_empty() {
         return Ok((native, findings, None));
@@ -304,7 +319,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
-    use crate::domain::review::ports::{CheckoutError, FileError, PassError};
+    use crate::domain::review::ports::{CheckoutError, FileError, PassError, Stage};
     use crate::domain::{
         client::{Client, Effort},
         forge::Oid,
@@ -315,7 +330,7 @@ mod tests {
                 Action, Cap, Comment, Decisions, FindingId, Next, Recommendation, Tracked, Verdict,
             },
         },
-        standards::Conventions,
+        standards::Skills,
     };
 
     /// What the review did on GitHub, in order.
@@ -382,6 +397,7 @@ mod tests {
         interrupted: bool,
         findings: Vec<Finding>,
         verdicts: Vec<(FindingId, bool)>,
+        unread: Vec<String>,
         reviewer: Reviewer,
     }
 
@@ -391,6 +407,7 @@ mod tests {
                 interrupted,
                 findings,
                 verdicts: Vec::new(),
+                unread: Vec::new(),
                 reviewer: Reviewer::new(
                     Client::Claude,
                     Lane::L4,
@@ -423,14 +440,14 @@ mod tests {
             _: &Record,
         ) -> Result<Findings, PassError> {
             assert_eq!(native, "[P1] wrong");
-            Ok(
-                Findings::new(self.findings.clone(), Vec::new(), Vec::new()).with_verdicts(
+            Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new())
+                .with_verdicts(
                     self.verdicts
                         .iter()
                         .map(|(id, fixed)| (*id, verdict(*fixed)))
                         .collect(),
-                ),
-            )
+                )
+                .also_unread(&self.unread))
         }
     }
 
@@ -452,7 +469,7 @@ mod tests {
             vec!["/review/checkout".to_owned()]
         }
 
-        fn require_unchanged(&self) -> Result<(), CheckoutError> {
+        fn require_unchanged(&self, _: Stage) -> Result<(), CheckoutError> {
             let mut checks = self.checks.borrow_mut();
             *checks += 1;
             if *checks > self.changed_after {
@@ -563,7 +580,7 @@ mod tests {
         ledger: Ledger,
     ) -> Result<Concluded, ReviewError> {
         let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), Skills::new([]), Vec::new());
         let tree = Tree {
             checks: RefCell::new(0),
             changed_after,
@@ -706,6 +723,14 @@ mod tests {
         let error = reviewed(&forge, &passes, 0).unwrap_err();
         let unfinished = error.unfinished().unwrap();
         assert!(unfinished.contains("changed the checkout"), "{unfinished}");
+
+        let mut passes = Told::new(false, Vec::new());
+        passes.unread = vec!["a.rs".to_owned()];
+        let error = reviewed(&forge, &passes, 2).unwrap_err();
+        assert_eq!(
+            error.unfinished(),
+            Some("the reviewer didn't read all of the change: \"a.rs\"")
+        );
     }
 
     #[test]

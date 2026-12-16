@@ -24,6 +24,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 4 Dec 2026 | The cutover, step 8, moves ahead of steps 3 to 7 and is built as the [Rust-only design](rust-only/design.md): `tj` gets its own store and never shares Python's, the native rig is rewritten in Rust, and step 2h is built without `reqwest`. Steps 3 and 9 now depend on it (Tommy, 4 Dec 2026). |
 | 5 Dec 2026 | The step 3 gate refuses code, build delegations and merges before each stage the change's level needs is accepted, so a level-none change has no stage to wait for, as [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) says |
 | 6 Dec 2026 | **Decided by Tommy, 6 Dec 2026** ([#456](https://github.com/tjentic/tjentic/issues/456)): the personal layer takes a plugin from any marketplace but a replaced one, such as a private one, and the `tjentic`-only rule keeps applying to committed selections. TJ neither pins such a plugin nor reviews against it; the client loads it, and a Claude session gets its conventions. A marketplace only personal plugins use comes from the client's own registration, so no branch redirects it; one the project also uses follows the project's declaration. |
+| 12 Dec 2026 | **Decided by Tommy, 12 Dec 2026:** TJ and the standards are separate. TJ requires no plugin and holds no design level or stage, so step 3's gate no longer waits for [#164](https://github.com/tjentic/tjentic/issues/164)'s design, the 5 Dec 2026 row above no longer applies, and step 3's "Personal projects" case is withdrawn. Step 5's agent chooses a delegation's lane from TJ's own lane descriptions, not from agent-standards' `lanes` task (§3.5 step 1, D2). |
 
 </details>
 
@@ -171,11 +172,11 @@ The merge tool and `tj approve` had no build step. Yet step 1 replaces the merge
 <details>
 <summary>D2. Who assesses a delegation's lane?</summary>
 
-**Decided (Tommy, 30 November 2026): the delegating agent states each delegation's lane and its reason.** TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md` and the vision now say "TJ requires the lane and chooses the model and effort", not "TJ chooses the lane". Until TJ's Claude driver does this, `AGENTS.md` still tells agents to run `agent:lanes` before every delegation. The options as they were weighed:
+**Decided (Tommy, 30 November 2026): the delegating agent states each delegation's lane and its reason.** TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md` and the vision now say "TJ requires the lane and chooses the model and effort", not "TJ chooses the lane". Until TJ's Claude driver does this, `AGENTS.md` tells agents to give a native subagent the model and effort `tj lanes` prints for its lane; until 12 Dec 2026 it named a standards skill instead. The options as they were weighed:
 
 | Option | What it means |
 | --- | --- |
-| **The agent gives the lane (recommended)** | `delegate` requires `lane` and `reason`, which the agent gets from agent-standards' `lanes` task. TJ refuses a call without them or with an unknown lane, so the assessment can't be skipped. TJ alone maps the lane to a model and effort, so no agent picks a model. No extra model call; the agent's whole context informs the choice; the `lanes` task stays a publisher task. An agent can still choose a wrong lane, which TJ shows wherever the subagent appears, and step 5 compares 20 recorded choices with an L1 assessment of the same tasks. |
+| **The agent gives the lane (recommended)** | `delegate` requires `lane` and `reason`, which the agent gets from agent-standards' `lanes` task. *Since 12 Dec 2026 the agent chooses from TJ's own lane descriptions, since TJ relies on no standard.* TJ refuses a call without them or with an unknown lane, so the assessment can't be skipped. TJ alone maps the lane to a model and effort, so no agent picks a model. No extra model call; the agent's whole context informs the choice; the `lanes` task stays a publisher task. An agent can still choose a wrong lane, which TJ shows wherever the subagent appears, and step 5 compares 20 recorded choices with an L1 assessment of the same tasks. |
 | TJ assesses, behind a port | A `lane::ports::Assessor` runs the `lanes` rules on each task with a model call of TJ's own. The lane never depends on the agent, but every delegation waits for one more model call, and the assessor sees only the task text. |
 
 The design follows the decision ([lanes and delegation](#35-lanes-and-delegation)). Step 5 adds no `Assessor`, and the open question about which lane assesses lanes is gone.
@@ -226,7 +227,7 @@ The principles say TJ "draws the conversation itself", and only option C fixes t
 <details>
 <summary>D6. Does "TJ decides when to delegate" stay a principle?</summary>
 
-**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. The options as they were weighed:
+**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* The options as they were weighed:
 
 The vision says TJ decides when work is delegated, and the plan requires the design to say how. It doesn't: nothing in steps 1 to 8 does it.
 
@@ -1047,7 +1048,7 @@ A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in agent-s
 
 The agent can't skip the lane, and never picks a model. The agent states the lane and its reason, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)):
 
-1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane with agent-standards' `lanes` task.
+1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the lanes TJ itself describes, as `tj handoff` and its hint do, not from a standards task.
 2. TJ refuses a call with no lane, no reason or an unknown lane, naming the lanes. It records the `Assessment`: the lane and the reason.
 3. TJ starts the subagent on the lane's model and effort from the `Ladder`.
 4. TJ shows the lane, model, effort and reason wherever the subagent appears, for example `L3 · Opus, high · open choice of how to split skills`: in the delegate call's result in your conversation, in `list_agents`, in `tj status` and in the title of the `tj open` view.
@@ -1490,7 +1491,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before each stage its level needs is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](../VISION.md#5-how-work-happens)).
 
 `tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 
@@ -1507,7 +1508,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | --- | --- | --- |
 | Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing | CI |
 | Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none | Native |
-| Personal projects | A repository you own that doesn't select `personal@tjentic` in both clients' settings is refused at launch, naming the missing selection; one that selects it gets the personal conventions in the first request. TJentic never selected it until 1 Dec 2026, so step 2c was built without its proportionate-implementation rule ([#145](https://github.com/tjentic/tjentic/issues/145)). | Native |
+| Personal projects | *Withdrawn on 12 Dec 2026: TJ requires no plugin, so it refuses no launch for a missing selection.* It was: a repository you own that doesn't select `personal@tjentic` in both clients' settings is refused at launch, naming the missing selection ([#145](https://github.com/tjentic/tjentic/issues/145)). | Native |
 | Newest release | Each Codex family resolves to the newest release Codex's model list offers, so a newly released model is used with no change to TJ or the settings file, as the Python `tj` did ([`codex.py`](https://github.com/tjentic/tjentic/blob/54816578e83d325d9bfeb7b64eb2b463b4e4fc8e/src/tjentic/sessions/codex.py)). Source: Tommy, 2026-11-30. | Unit for the choice, and native |
 | Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
 | Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls | Native |

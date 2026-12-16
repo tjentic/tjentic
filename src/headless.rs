@@ -39,7 +39,7 @@ use crate::{
         ports::{Cause, PassError, Said},
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
-    domain::standards::Conventions,
+    domain::standards::Skills,
     worktree::REPOSITORY_VARIABLES,
 };
 
@@ -86,7 +86,7 @@ pub(crate) struct UnknownConvention(String);
 impl Schema {
     /// The schema for a review that applies `conventions`, with a verdict required on each
     /// finding `record` holds open, and any of its settled findings named as come back.
-    pub(crate) fn new(conventions: &Conventions, record: &Record) -> Self {
+    pub(crate) fn new(conventions: &Skills, record: &Record) -> Self {
         let mut schema: serde_json::Value =
             serde_json::from_str(SHAPE).expect("the shape is valid JSON");
         let conventions: Vec<String> = conventions.names().collect();
@@ -600,7 +600,7 @@ mod tests {
         forge::Oid,
         plugin::Name,
         review::{Candidate, Status, record::Cap},
-        standards::Convention,
+        standards::Skill,
     };
 
     fn parse(json: &str) -> serde_json::Result<Returned> {
@@ -619,7 +619,7 @@ mod tests {
 
     /// The schema of a first review that applies no convention.
     fn schema() -> Schema {
-        Schema::new(&Conventions::new([]), &record())
+        Schema::new(&Skills::new([]), &record())
     }
 
     impl Schema {
@@ -713,7 +713,11 @@ mod tests {
             // A standards finding names the convention it breaks.
             let document = document("")
                 .replacen(r#""defect""#, &format!("{kind:?}"), 1)
-                .replacen(r#""convention":null"#, r#""convention":"rust:naming""#, 1);
+                .replacen(
+                    r#""convention":null"#,
+                    r#""convention":"example:naming""#,
+                    1,
+                );
             let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().chain(findings.others()).next().unwrap();
             assert_eq!(shown.kind().to_string(), kind);
@@ -755,8 +759,8 @@ mod tests {
 
     #[test]
     fn a_finding_names_a_convention_the_review_applies_or_none() {
-        let conventions = Conventions::new([Convention::new(
-            Name::parse("rust").unwrap(),
+        let conventions = Skills::new([Skill::new(
+            Name::parse("example").unwrap(),
             "naming".to_owned(),
             "N".to_owned(),
         )
@@ -764,7 +768,7 @@ mod tests {
         let applies = Schema::new(&conventions, &record());
         assert_eq!(
             applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
-            serde_json::json!(["rust:naming", null])
+            serde_json::json!(["example:naming", null])
         );
         let named = |convention: &str| {
             Findings::try_from(
@@ -777,8 +781,8 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(applies.check(&named("rust:naming")).is_ok());
-        assert!(applies.check(&named("rust:errors")).is_err());
+        assert!(applies.check(&named("example:naming")).is_ok());
+        assert!(applies.check(&named("example:errors")).is_err());
         let applies_none = schema().value();
         assert_eq!(
             applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],

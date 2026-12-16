@@ -10,6 +10,7 @@ use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
     record::{Ledger, Record, Settled, Settlement, Tracked},
 };
+use crate::escape::StrExt as _;
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -177,7 +178,7 @@ impl<'a> Comment<'a> {
             };
             let row = format!(
                 "{id}| {} | {} | {} | {} | {} |",
-                cell(&finding.location().to_string()),
+                cell(&finding.location().to_string().visible()),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
@@ -254,13 +255,15 @@ impl<'a> Comment<'a> {
                 )
             })
             .collect();
-        lines.push(if plugins.is_empty() && standards.skipped().is_empty() {
-            "Conventions: none selected.".to_owned()
-        } else if plugins.is_empty() {
-            "Conventions: none applied.".to_owned()
-        } else {
-            format!("Conventions: {}.", plugins.join(", "))
-        });
+        lines.push(
+            if plugins.is_empty() && standards.skipped().is_empty() && !standards.private() {
+                "Conventions: none selected.".to_owned()
+            } else if plugins.is_empty() {
+                "Conventions: none applied.".to_owned()
+            } else {
+                format!("Conventions: {}.", plugins.join(", "))
+            },
+        );
         if !standards.skipped().is_empty() {
             let skipped: Vec<String> = standards
                 .skipped()
@@ -319,7 +322,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", self.inline(path))),
+                    .map(|path| format!("- {}", self.inline(&path.visible()))),
             );
             lines.extend([
                 String::new(),
@@ -887,7 +890,7 @@ mod tests {
             ports::{CheckoutError, FileError, Unfinished},
             subject::Subject,
         },
-        standards::Conventions,
+        standards,
     };
 
     fn finding(kind: Kind, summary: &str) -> Finding {
@@ -895,7 +898,7 @@ mod tests {
             Location::new("src/a.rs".to_owned(), Some(7)).unwrap(),
             kind,
             Severity::High,
-            (kind == Kind::Standards).then(|| "dev:comments".to_owned()),
+            (kind == Kind::Standards).then(|| "example:comments".to_owned()),
             summary.to_owned(),
             "It breaks.".to_owned(),
             None,
@@ -941,16 +944,16 @@ mod tests {
                 ),
                 standards: Standards::new(
                     vec![Revision::new(
-                        Name::parse("dev").unwrap(),
+                        Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
-                    Conventions::new([]),
+                    standards::Skills::new([]),
                     vec![
                         Part::new(
                             Subject::Code,
                             vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
                             Some(Procedure::new(
-                                Skill::parse("dev:review").unwrap(),
+                                Skill::parse("example:review").unwrap(),
                                 String::new(),
                             )),
                         ),
@@ -1015,9 +1018,9 @@ mod tests {
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
             "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
-            "Procedures: code (2 paths, lane L4): dev:review; documents (1 path, lane L4): TJ's \
-             default.",
-            "Conventions: `dev` at `cccccccccccc`.",
+            "Procedures: code (2 paths, lane L4): example:review; documents (1 path, lane L4): \
+             TJ's default.",
+            "Conventions: `example` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
             "2 not blocking. Fix each marked for this PR before merging",
@@ -1133,6 +1136,30 @@ mod tests {
     }
 
     #[test]
+    fn a_path_the_pull_request_names_shows_what_could_hide_or_reorder_it_escaped() {
+        let fixture = Fixture::new();
+        let hidden = Finding::new(
+            Location::new("a\u{202e}b.rs".to_owned(), Some(3)).unwrap(),
+            Kind::Defect,
+            Severity::High,
+            None,
+            "Wrong.".to_owned(),
+            "It breaks.".to_owned(),
+            None,
+        )
+        .unwrap();
+        let findings = Findings::new(vec![hidden], Vec::new(), Vec::new())
+            .also_unread(&["c\nd.bin".to_owned()]);
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        assert!(text.contains(r"a\u{202e}b.rs:3"), "{text}");
+        assert!(text.contains(r"c\nd.bin"), "{text}");
+        assert!(!text.contains('\u{202e}'), "{text}");
+    }
+
+    #[test]
     fn a_finding_that_blocks_by_exposing_says_so() {
         let fixture = Fixture::new();
         let exposing = Finding::new(
@@ -1190,11 +1217,11 @@ mod tests {
         );
         assert!(text.contains("The `review` status is `error`"));
         assert!(
-            text.contains("\nProcedures: code (2 paths, lane L4): dev:review;"),
+            text.contains("\nProcedures: code (2 paths, lane L4): example:review;"),
             "{text}"
         );
         assert!(
-            text.contains("\nConventions: `dev` at `cccccccccccc`."),
+            text.contains("\nConventions: `example` at `cccccccccccc`."),
             "{text}"
         );
 

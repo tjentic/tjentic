@@ -50,8 +50,14 @@ pub(super) struct Upstream {
 }
 
 impl GitHubApi {
-    /// GitHub's API with the token `gh` holds, asked until `stop` is set.
-    pub(super) fn upstream(&self, stop: &Arc<AtomicBool>) -> Result<Upstream> {
+    /// GitHub's API, as `selection` reads it: with the token `gh` holds, asked until `stop` is
+    /// set, when it names a plugin to pin. A selection that names none reads nothing from
+    /// GitHub, so `gh` isn't asked, since it may take long to answer.
+    pub(super) fn upstream(
+        &self,
+        selection: &Selection,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<Upstream> {
         let api = match &self.github_api {
             None => Url::parse(Remote::GITHUB).context("cannot read GitHub's address")?,
             Some(api) if cfg!(debug_assertions) => api.clone(),
@@ -59,7 +65,9 @@ impl GitHubApi {
         };
         Ok(Upstream {
             api,
-            token: tj::github::token(stop),
+            token: (!selection.is_empty())
+                .then(|| tj::github::token(stop))
+                .flatten(),
             stop: Arc::clone(stop),
         })
     }
@@ -86,10 +94,10 @@ pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
     Ok(tokio()?.block_on(pins.read())?)
 }
 
-/// `selection`, with the plugins TJ requires and everything each needs, each held at its pin
-/// in TJ's own copies under `state` for as long as this process runs, so none is deleted while
-/// it reads them. A copy that doesn't hold exactly its pin's files is replaced once, then
-/// refused. Stops once `stop` is set.
+/// `selection` and everything each plugin needs, each held at its pin in TJ's own copies under
+/// `state` for as long as this process runs, so none is deleted while it reads them. A copy
+/// that doesn't hold exactly its pin's files is replaced once, then refused. Stops once `stop`
+/// is set.
 pub(super) fn prepare(
     selection: Selection,
     state: &Path,

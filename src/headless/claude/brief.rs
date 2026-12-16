@@ -2,13 +2,14 @@
 
 use std::fmt;
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
-
 use super::{DIFF, SINCE_DIFF, WHOLE_DIFF};
-use crate::domain::review::{
-    Candidate, Change, Counted, Part, Procedure, Standards,
-    ports::RENDERING_LIMIT,
-    record::{Record, Standing},
+use crate::{
+    domain::review::{
+        Candidate, Change, Counted, Part, Procedure, Standards,
+        ports::RENDERING_LIMIT,
+        record::{Record, Standing},
+    },
+    escape::StrExt as _,
 };
 
 /// The most paths a list in the brief names: the diff names every one.
@@ -19,15 +20,15 @@ const LISTED: usize = 300;
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
     - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
-    - TJ gives each changed path a subject by fixed rules: a design under designs/, critical \
-    code where the repository's critical-paths match, documents for Markdown, and code \
-    otherwise. The review runs on the most capable lane of its subjects, so the agent being \
-    reviewed can't choose its reviewer's model.\n\
+    - TJ gives each changed path a subject by fixed rules: a design where the repository's \
+    design-paths match, none by default, critical code where its critical-paths match, \
+    documents for Markdown, and code otherwise. The review runs on the most capable lane of its \
+    subjects, so the agent being reviewed can't choose its reviewer's model.\n\
     - Each subject follows the procedure the repository's committed [review] table names for \
     it; critical code without one follows code's, and any other subject without one follows \
     TJ's own instructions, never another subject's procedure.\n\
-    - The base is the base branch's tip when the review starts, and the procedures and \
-    critical paths are read there, so a pull request can't choose its own review.\n\
+    - The base is the base branch's tip when the review starts, and the procedures, design \
+    paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
     - The conventions are those of the tjentic marketplace's plugins the base branch selects, \
@@ -121,52 +122,14 @@ impl fmt::Display for Quote<'_> {
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, so the reviewer can use it as it is
-/// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
-/// such as tag characters, private-use, surrogate and unassigned), every separator but the
-/// space, a mark that starts the path, and the rest of Unicode's default-ignorable code points,
-/// which show nothing, such as variation selectors and Hangul fillers. A visible mark after
-/// another character stays, as in a decomposed `é`.
+/// A path the pull request controls, as a brief names it: a [`Quote`] of its
+/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
 impl fmt::Display for Spelling<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown: String = self
-            .0
-            .chars()
-            .enumerate()
-            .map(|(index, c)| {
-                // Default_Ignorable_Code_Point (Unicode 17's DerivedCoreProperties.txt) outside
-                // the "other" group.
-                let ignorable = matches!(
-                    c,
-                    '\u{34f}'
-                        | '\u{115f}'..='\u{1160}'
-                        | '\u{17b4}'..='\u{17b5}'
-                        | '\u{180b}'..='\u{180d}'
-                        | '\u{180f}'
-                        | '\u{3164}'
-                        | '\u{fe00}'..='\u{fe0f}'
-                        | '\u{ffa0}'
-                        | '\u{e0100}'..='\u{e01ef}'
-                );
-                let hidden = ignorable
-                    || match c.general_category_group() {
-                        GeneralCategoryGroup::Other => true,
-                        GeneralCategoryGroup::Separator => c != ' ',
-                        GeneralCategoryGroup::Mark => index == 0,
-                        _ => false,
-                    };
-                match c {
-                    _ if !hidden => c.to_string(),
-                    _ if c.is_control() => c.escape_debug().to_string(),
-                    _ => c.escape_unicode().to_string(),
-                }
-            })
-            .collect();
-        write!(f, "{}", Quote(&shown))
+        write!(f, "{}", Quote(&self.0.visible()))
     }
 }
 
@@ -284,8 +247,10 @@ impl fmt::Display for Brief<'_> {
         }
         write!(
             f,
-            "The diff names paths as Git stores them, so a path there can hold characters the \
-             list below escapes. The pull request touches these paths:\n{}\n\n\
+            "The diff names a path with other than ASCII as it is, but quotes one with a quote, a \
+             backslash or a control character, so a path there can be spelled otherwise than in \
+             the list below; name a path as the list spells it. The pull request touches these \
+             paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
@@ -452,7 +417,7 @@ mod tests {
             record::{Cap, Effect, FindingId, Hunks, Saved, Since, Tracked, Wording},
             subject::Subject,
         },
-        standards::{Convention, Conventions},
+        standards,
     };
 
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -471,11 +436,11 @@ mod tests {
 
     #[test]
     fn the_brief_holds_the_range_native_output_conventions_and_procedure() {
-        let dev = plugin::Name::parse("dev").unwrap();
+        let example = plugin::Name::parse("example").unwrap();
         let standards = Standards::new(
-            vec![Revision::new(dev.clone(), Pin::parse(HEAD).unwrap())],
-            Conventions::new([Convention::new(
-                dev,
+            vec![Revision::new(example.clone(), Pin::parse(HEAD).unwrap())],
+            standards::Skills::new([standards::Skill::new(
+                example,
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
             )
@@ -484,7 +449,7 @@ mod tests {
                 Subject::Code,
                 vec!["src/a.rs".to_owned()],
                 Some(Procedure::new(
-                    Skill::parse("dev:review").unwrap(),
+                    Skill::parse("example:review").unwrap(),
                     "Steps. Read @AGENTS.md.\n".to_owned(),
                 )),
             )],
@@ -530,24 +495,23 @@ mod tests {
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
-            "<convention name=\"dev:review-findings\">\nRate. List with --author ＠me.\n</convention>"
+            "<skill name=\"example:review-findings\">\nRate. List with --author \
+             ＠me.\n</skill>"
         ));
-        assert!(
-            text.contains(
-                "<procedure name=\"dev:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
-            )
-        );
+        assert!(text.contains(
+            "<procedure name=\"example:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
+        ));
         assert!(!text.contains("@me") && !text.contains("@AGENTS"));
     }
 
     #[test]
     fn a_brief_without_standards_has_no_conventions_or_procedure() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let record = first();
         let change = Change::new(Vec::new());
         let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
-        assert!(!text.contains("<convention"));
+        assert!(!text.contains("<skill"));
         assert!(!text.contains("<procedure"));
     }
 
@@ -555,13 +519,13 @@ mod tests {
     fn each_subject_names_its_paths_and_procedure_and_each_procedure_is_given_once() {
         let review = || {
             Some(Procedure::new(
-                Skill::parse("dev:review").unwrap(),
+                Skill::parse("example:review").unwrap(),
                 "Steps.".to_owned(),
             ))
         };
         let standards = Standards::new(
             Vec::new(),
-            Conventions::new([]),
+            standards::Skills::new([]),
             vec![
                 Part::new(Subject::Code, vec!["install.sh".to_owned()], review()),
                 Part::new(Subject::Design, vec!["designs/a.md".to_owned()], None),
@@ -579,17 +543,21 @@ mod tests {
 
         let design = text.find("The design (1 path), with TJ's default:\n- designs/a.md");
         let critical = text.find(
-            "The critical code (1 path), with the repository's procedure dev:review:\n- src/a.rs",
+            "The critical code (1 path), with the repository's procedure example:review:\n- \
+             src/a.rs",
         );
-        let code = text.find("The code (1 path), with the repository's procedure dev:review:");
+        let code = text.find("The code (1 path), with the repository's procedure example:review:");
         assert!(design.is_some() && code.is_some(), "{text}");
         assert!(design < critical && critical < code, "{text}");
-        assert_eq!(text.matches("<procedure name=\"dev:review\">").count(), 1);
+        assert_eq!(
+            text.matches("<procedure name=\"example:review\">").count(),
+            1
+        );
     }
 
     #[test]
     fn a_brief_lists_so_many_paths_and_counts_the_rest() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let record = first();
         let change = Change::new((0..LISTED + 5).map(|index| format!("f{index}")).collect());
@@ -601,7 +569,7 @@ mod tests {
 
     #[test]
     fn a_path_the_brief_spells_otherwise_is_known_by_its_spelling() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
         let record = first();
         let change =
@@ -687,7 +655,7 @@ mod tests {
         })
         .unwrap();
         let candidate = candidate().with_since(Since::new(oid('c'), 2, oid('d'), Hunks::default()));
-        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let change = Change::new(vec!["src/a.rs".to_owned()]);
         let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
         assert!(

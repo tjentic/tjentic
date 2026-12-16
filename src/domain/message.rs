@@ -33,6 +33,22 @@ impl Body {
     }
 }
 
+/// What TJ knows of a message it gave to its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Receipt {
+    /// It reached the session.
+    Delivered,
+}
+
+impl Receipt {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+        }
+    }
+}
+
 /// Text for one session. The sender names it before sending, so sending it again is the same
 /// message, not a second one.
 #[derive(Debug, Clone)]

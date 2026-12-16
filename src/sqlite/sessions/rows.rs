@@ -24,7 +24,7 @@ use crate::{
     },
     sqlite::{
         DateTimeExt, ReadError, StrExt,
-        rows::{MissingRow, ReferenceColumns},
+        rows::{MissingRow, ProcessId, ReferenceColumns},
         schema::{launches, session_links, sessions, worktree_claims},
     },
 };
@@ -260,7 +260,7 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
     fn try_from(columns: WrapperColumns) -> Result<Self, Self::Error> {
         match (columns.pid, columns.started_at) {
             (Some(pid), Some(started_at)) => Ok(Some(Wrapper::new(
-                u32::try_from(pid).map_err(|e| ReadError::invalid("wrapper_pid", e))?,
+                ProcessId(pid).get("wrapper_pid")?,
                 started_at,
             ))),
             (None, None) => Ok(None),

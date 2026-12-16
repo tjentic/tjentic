@@ -184,8 +184,8 @@ impl Passes for Claude {
         let findings =
             Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
         schema.check(&findings).map_err(unreadable("findings"))?;
-        // A reviewer can name a path as the brief spells it.
-        Ok(findings.unread_as(|entry| brief.path(entry)))
+        // A reviewer names a path as the brief spells it.
+        Ok(findings.spelled_as(|entry| brief.path(entry)))
     }
 }
 

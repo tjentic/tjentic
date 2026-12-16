@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Stands in for the three `gh api` reads the item check makes, answering from the files of the
+# case in $CASE: `base/` and `head/` hold each ref's `.tjentic` files, and `body.html` the pull
+# request's rendered description. A file a case doesn't hold is answered with GitHub's 404.
+set -euo pipefail
+path=""
+for argument in "$@"; do
+  case $argument in repos/*) path=$argument ;; esac
+done
+case $path in
+  "repos/$REPOSITORY/pulls/$NUMBER")
+    echo '{"base": {"ref": "main"}, "head": {"sha": "head"}}'
+    ;;
+  "repos/$REPOSITORY/issues/$NUMBER")
+    cat "$CASE/body.html"
+    ;;
+  "repos/$REPOSITORY/contents/"*)
+    file=${path#"repos/$REPOSITORY/contents/"}
+    case ${file#*\?ref=} in
+      main) side=base ;;
+      head) side=head ;;
+      *) echo "gh stand-in: no ref in $path" >&2; exit 2 ;;
+    esac
+    file=${file%%\?*}
+    if [[ -f $CASE/$side/${file##*/} ]]; then
+      cat "$CASE/$side/${file##*/}"
+    else
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "gh stand-in: unexpected call: gh $*" >&2
+    exit 2
+    ;;
+esac

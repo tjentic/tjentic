@@ -112,6 +112,16 @@ pub enum Unfinished {
     Checkout(CheckoutError),
 }
 
+impl Unfinished {
+    /// Whether the user stopped the review, rather than something failing.
+    pub(crate) fn is_stop(&self) -> bool {
+        matches!(
+            self,
+            Self::Pass(PassError::Interrupted) | Self::Checkout(CheckoutError::Interrupted)
+        )
+    }
+}
+
 /// A finding outside the change was not filed.
 #[derive(Debug, Error)]
 pub enum FileError {

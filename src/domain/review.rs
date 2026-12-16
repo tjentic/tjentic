@@ -1009,6 +1009,11 @@ impl<'a> Report<'a> {
             Outcome::Incomplete(_) => Status::Error,
         }
     }
+
+    /// Whether the user stopped the review before it had a result.
+    pub(crate) fn is_stopped(&self) -> bool {
+        matches!(self.outcome, Outcome::Incomplete(unfinished) if unfinished.is_stop())
+    }
 }
 
 /// The verdict on one line, as the status and the command show it.

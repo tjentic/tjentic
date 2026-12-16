@@ -2,7 +2,6 @@ use std::fmt;
 
 use super::{CUT, Hidden, StrExt as _};
 use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
-use crate::escape::StrExt as _;
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -28,6 +27,12 @@ impl<'a> Comment<'a> {
     /// one line.
     fn inline(&self, text: &str) -> String {
         self.1.apply(text).inline()
+    }
+
+    /// `path`, which the pull request names, as the comment shows it: as [`Self::inline`] does,
+    /// with each character that could hide or reorder text escaped.
+    fn path(&self, path: &str) -> String {
+        self.1.path(path).inline()
     }
 
     fn heading(&self) -> Vec<String> {
@@ -76,7 +81,7 @@ impl<'a> Comment<'a> {
         rows.extend(findings.iter().map(|finding| {
             let row = format!(
                 "| {} | {} | {} | {} | {} |",
-                cell(&finding.location().to_string().visible()),
+                self.1.path(&finding.location().to_string()).cell(),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
@@ -185,7 +190,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", self.inline(&path.visible()))),
+                    .map(|path| format!("- {}", self.path(path))),
             );
             lines.extend([
                 String::new(),

@@ -29,6 +29,7 @@ use crate::{
             ports::{Forge, ForgeError},
         },
     },
+    escape::StrExt as _,
     excerpt::StrExt as _,
 };
 
@@ -169,6 +170,13 @@ impl Hidden {
             .fold(text.to_owned(), |text, (folder, shown)| {
                 text.hide(folder, shown)
             })
+    }
+
+    /// `path`, which the pull request names, with each hidden folder replaced and then each
+    /// character that could hide or reorder text escaped. In that order, since an escape
+    /// inside a folder's name would keep it from matching.
+    fn path(&self, path: &str) -> String {
+        self.apply(path).visible()
     }
 }
 
@@ -382,7 +390,10 @@ impl Forge for Pull {
         let mut body = Comment::new(*report, &self.hidden).to_string();
         let reviewed = report.candidate().head();
         // Any review, one that ends in `error` too, says a push during it, as the terminal does.
-        if let Some(now) = self.moved_on(reviewed) {
+        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
+        if !report.is_stopped()
+            && let Some(now) = self.moved_on(reviewed)
+        {
             body = format!(
                 "**This pull request moved on to `{}` during the review.** This review and its \
                  status are for `{}` only: the new head needs a new review.\n\n{body}",
@@ -447,12 +458,12 @@ impl str {
     }
 
     /// The text with `folder` replaced by `shown` unless an ASCII letter or digit follows it,
-    /// alone or after a full stop, which makes another name, so with `/home/al`, `/home/alice`
-    /// stays, and with `/root`, `/root.d`. Anything else may end
+    /// which makes another name, so with `/home/al`, `/home/alice` stays. Anything else may end
     /// the path, as `_` or `下` can in prose, so it is replaced, which leaks nothing. A folder of
     /// one name, such as `/root`, must also start a path, with no name running into it, so
-    /// `src/root/a` stays. A longer one, such as `/home/alice`, is replaced whatever runs into
-    /// it, as in `-isystem/home/alice`, since no path holds it by chance.
+    /// `src/root/a` stays, and so does `/root.d`, another name. A longer one, such as
+    /// `/home/alice`, is replaced whatever runs into it, as in `-isystem/home/alice`, and before
+    /// any full stop, as in `/home/alice.bak`, since no path holds it by chance.
     fn hide(&self, folder: &str, shown: &str) -> String {
         let one_name = folder
             .trim_end_matches(['/', '\\'])
@@ -471,9 +482,10 @@ impl str {
                     .next_back()
                     .is_none_or(|c| !is_name(c));
             let mut after = self[end..].chars();
-            // A full stop that ends a sentence ends the path; one before more of a name doesn't.
+            // A full stop that ends a sentence ends a path of one name; one before more of a name
+            // doesn't.
             let ends = match after.next() {
-                Some('.') => after.next(),
+                Some('.') if one_name => after.next(),
                 next => next,
             }
             .is_none_or(|c| !c.is_ascii_alphanumeric());
@@ -706,10 +718,24 @@ mod tests {
             r"+~/x \n~ -isystem~ _~_ @~..."
         );
         assert_eq!(hidden.apply("目录/home/alice下"), "目录~下");
+        assert_eq!(
+            hidden.apply("/home/alice.Rename it, or /home/alice.bak/notes"),
+            "~.Rename it, or ~.bak/notes"
+        );
         let shorter = Hidden(vec![("/home/al".to_owned(), "~")]);
         assert_eq!(
             shorter.apply("/home/alice/x and /home/al/x"),
             "/home/alice/x and ~/x"
+        );
+    }
+
+    #[test]
+    fn a_folder_is_hidden_in_a_path_before_its_characters_are_escaped() {
+        let hidden = Hidden(vec![("/home/al\u{202e}ice".to_owned(), "~")]);
+
+        assert_eq!(
+            hidden.path("/home/al\u{202e}ice/a\u{202e}b.rs"),
+            r"~/a\u{202e}b.rs"
         );
     }
 

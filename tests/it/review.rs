@@ -2248,6 +2248,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 
     let forge = Forge::new();
     forge.answer("native", "hang");
+    fs::write(forge.path().join("gh/pushed"), "c".repeat(40)).unwrap();
     let child = forge
         .command(&["7", "--host", "claude"])
         .stdout(Stdio::piped())
@@ -2272,7 +2273,10 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "error"]);
-    assert!(forge.comments()[0].contains("the review was interrupted"));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains("the review was interrupted"), "{comment}");
+    // A stopped review posts before it asks GitHub whether the pull request moved on.
+    assert!(!comment.contains("moved on"), "{comment}");
 }
 
 #[test]

@@ -16,7 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tj::sqlite::{CopyError, OpenError, Store};
+use tj::sqlite::{OpenError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
 const TABLES: [&str; 25] = [
@@ -539,7 +539,10 @@ fn an_update_fails_when_it_cannot_tell_whether_there_is_a_store_to_copy() {
 
     let copied = Store::keep_before_update(&state, &build, chrono::Utc::now());
 
-    assert!(matches!(copied, Err(CopyError::Find(_))), "{copied:?}");
+    assert!(
+        matches!(copied, Err(tj::sqlite::CopyError::Find(_))),
+        "{copied:?}"
+    );
 }
 
 #[test]

@@ -32,6 +32,7 @@ use crate::domain::{
     },
     tracker::Reference,
 };
+use crate::escape::INERT_AT;
 use crate::excerpt::StrExt as _;
 use crate::github::issues::Issues;
 
@@ -47,6 +48,8 @@ const DESCRIPTION_LIMIT: usize = 65_536;
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// How each marker starts.
 const MARK: &str = "tjreview";
+/// Why [`Backlog::file`] never gets an empty group.
+const GROUPED: &str = "a review groups the findings it files by subject, each group from its first";
 /// The room a description keeps to say how many findings it left out.
 const LEFT_OUT_ROOM: usize = 100;
 
@@ -199,21 +202,19 @@ impl<'a, R: Requests> Filing<'a, R> {
     fn marker(&self, finding: &Finding) -> String {
         let (file, rule) = finding.subject();
         // A reviewer may name the file by its path in the checkout, which differs each review.
-        // The brief shows each `@` as U+FF20, so a reviewer may spell the file either way.
+        // The brief shows each `@` as `INERT_AT`, so a reviewer may spell the file either way.
         let file = self
             .pull
             .hidden
             .apply(file)
             .replace('\\', "/")
-            .replace('\u{ff20}', "@");
+            .replace(INERT_AT, "@");
         let file = file
             .strip_prefix(CHECKOUT)
             .and_then(|path| path.strip_prefix('/'))
             .unwrap_or(&file);
         let file = file.trim_start_matches("./");
-        // The pull request as `owner/repo#N`: no reader sees the key. Items filed before the
-        // rule became the convention's full name have other keys, so a later review files
-        // those again.
+        // The pull request as `owner/repo#N`: no reader sees the key.
         let subject = format!(
             "{}#{}\n{file}\n{rule}",
             self.pull.repository(),
@@ -235,9 +236,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         marker: &str,
         earlier: Option<&str>,
     ) -> Result<Draft, FileError> {
-        let first = findings
-            .first()
-            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let first = findings.first().expect(GROUPED);
         let title = Title::parse(&self.pull.title(first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let earlier = earlier
@@ -323,14 +322,8 @@ impl<'a, R: Requests> Filing<'a, R> {
     /// `finding` as its item describes it, with its summary and consequence each cut to `cap`
     /// characters once local folders are hidden, so no cut leaves part of one.
     fn describe(&self, finding: &Finding, cap: usize) -> String {
-        let shown = |text: &str, cap: usize| {
-            let hidden = self.pull.hidden.apply(text);
-            let mut kept: String = hidden.chars().take(cap).collect();
-            if kept.len() < hidden.len() {
-                kept.push('…');
-            }
-            kept.unmarked().inline()
-        };
+        let shown =
+            |text: &str, cap: usize| self.pull.hidden.apply(text).cut(cap).unmarked().inline();
         let convention = finding
             .convention()
             .map_or_default(|convention| format!(", convention {}", shown(convention, usize::MAX)));
@@ -431,7 +424,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             let item = request
                 .progress()
                 .item()
-                .ok_or_else(|| FileError::Refused("the tracker returned no item".into()))?;
+                .expect("a request that finished holds its item");
             // An item TJ recorded for this same draft that the search didn't find open is
             // closed, so TJ files another, naming it.
             if source == Source::Recorded {
@@ -470,16 +463,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             Target::Unavailable { reason, .. } => {
                 return Err(FileError::Unavailable(reason.clone()));
             }
-            // Checking settles it, so this isn't reached.
-            Target::Issues { .. } => {
-                return Err(FileError::Unavailable(
-                    "TJ didn't check the tracker".to_owned(),
-                ));
-            }
+            Target::Issues { .. } => unreachable!("checking settles the target"),
         };
-        let first = findings
-            .first()
-            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let first = findings.first().expect(GROUPED);
         let marker = self.marker(first);
         let filed = self
             .item(tracker, candidate, findings, &marker)
@@ -566,34 +552,22 @@ impl Pull {
     /// line, without the local folders TJ hides, control characters or mentions, and cut short
     /// to fit [`TITLE_LIMIT`] after the pull request's address.
     fn title(&self, summary: &str) -> String {
-        let summary: String = self
+        let summary = self
             .hidden
             .apply(summary)
             .one_line()
-            .chars()
-            .filter(|character| !character.is_control())
-            .map(|character| {
-                if character == '@' {
-                    '\u{ff20}'
-                } else {
-                    character
-                }
-            })
-            .collect();
+            .replace(char::is_control, "")
+            .replace('@', INERT_AT.encode_utf8(&mut [0; 4]));
         let lead = format!("Review finding outside {}: ", self.reference());
         // One character is kept for the ellipsis.
         let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
-        let mut short: String = summary.chars().take(room).collect();
-        if short.len() < summary.len() {
-            short.push('…');
-        }
-        format!("{lead}{short}")
+        format!("{lead}{}", summary.cut(room))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Returned;
+    use super::super::tests::open;
     use std::{fs, rc::Rc, time::Instant};
 
     use super::*;
@@ -710,7 +684,7 @@ mod tests {
     }
 
     fn pull(address: &str) -> Pull {
-        Pull::try_from(Returned::open(address)).unwrap()
+        Pull::try_from(open(address)).unwrap()
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder or wherever a
-//! client installed it, and the skills read from it: its conventions and task skills, which a
-//! review applies, and its always-on skills, whose text every session starts with, and how much of
-//! Claude's skill list they take.
+//! Each plugin revision's tree on disk, in a copy TJ wrote or wherever a client installed it, and
+//! the skills read from it: its conventions and task skills, which a review applies, and its
+//! always-on skills, whose text every session starts with, and how much of Claude's skill list
+//! they take.
 
 /// The copies of pinned revisions the runtime writes, and what each holds.
 pub mod copies;
@@ -15,7 +15,7 @@ use std::{
 };
 
 use easy_ext::ext;
-use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde::{Deserialize, de::IgnoredAny};
 use serde_with::{OneOrMany, serde_as};
 use thiserror::Error;
 
@@ -24,61 +24,93 @@ use crate::domain::{
     standards::{self, SkillNameError, TagName},
 };
 
-/// The folder holding each revision's tree, at `<plugin>/<commit>/`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Folder(PathBuf);
-
-/// Why a plugin's tree, or a skill in it, cannot be read.
+/// No tree of a revision is on disk where it should be.
 #[derive(Debug, Error)]
-pub enum ReadError {
-    /// No tree of the revision is on disk.
-    #[error("{revision} is not on disk: there is no folder {}", .path.display())]
-    Missing {
-        /// The revision.
-        revision: Revision,
-        /// Where its tree belongs.
-        path: PathBuf,
-    },
-    /// A folder or file of the tree cannot be read.
+#[error("{revision} is not on disk: there is no folder {}", .path.display())]
+pub struct MissingError {
+    /// The revision looked for.
+    pub revision: Revision,
+    /// Where its tree belongs.
+    pub path: PathBuf,
+}
+
+/// Why a skill's file, or a folder skills are in, can't be read.
+#[derive(Debug, Error)]
+pub enum SkillFileError {
+    /// The system refused the file or folder.
     #[error("cannot read {}", .path.display())]
     Read {
-        /// The folder or file.
+        /// The file or folder refused.
         path: PathBuf,
-        /// Why.
+        /// What the system said.
         #[source]
         source: io::Error,
     },
     /// A skill's file, or its folder's name, is not UTF-8.
     #[error("{} is not UTF-8", .path.display())]
     NotUtf8 {
-        /// The file or folder.
+        /// The file, or the folder when its name is at fault.
         path: PathBuf,
     },
-    /// A skill's folder has a name its tag can't hold.
+}
+
+/// Why a tree gives no conventions.
+#[derive(Debug, Error)]
+pub enum ConventionsError {
+    /// There is no tree to read.
+    #[error(transparent)]
+    Missing(MissingError),
+    /// A convention can't be read.
+    #[error(transparent)]
+    File(SkillFileError),
+    /// A convention's folder has a name its tag can't hold.
     #[error("cannot name a skill after {}", .path.display())]
     Name {
-        /// The folder.
+        /// The convention's folder.
         path: PathBuf,
-        /// Why.
+        /// What a tag refuses in the name.
         #[source]
         source: SkillNameError,
     },
-    /// A client's install of a plugin is gone from where the client recorded it.
-    #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
-    Uninstalled {
-        /// The plugin.
-        plugin: TagName,
-        /// Where the client recorded it.
-        path: PathBuf,
-    },
+}
+
+/// Why a tree gives no skills for a session.
+#[derive(Debug, Error)]
+pub enum TreeSkillsError {
+    /// There is no tree to read.
+    #[error(transparent)]
+    Missing(MissingError),
+    /// One of its skills is refused.
+    #[error(transparent)]
+    Skills(SkillsError),
 }
 
 /// Why a plugin's skills can't be read for a session.
 #[derive(Debug, Error)]
 pub enum SkillsError {
-    /// The tree, or a skill in it, can't be read.
-    #[error(transparent)]
-    Read(ReadError),
+    /// A client's install of a plugin is gone from where the client recorded it.
+    #[error("{plugin}'s install is not on disk: there is no folder {}", .path.display())]
+    Uninstalled {
+        /// The plugin the client lists.
+        plugin: TagName,
+        /// Where the client recorded it.
+        path: PathBuf,
+    },
+    /// An always-on skill's file, or its folder's name, is not UTF-8.
+    #[error("{} is not UTF-8", .path.display())]
+    NotUtf8 {
+        /// The file, or the folder when its name is at fault.
+        path: PathBuf,
+    },
+    /// An always-on skill's folder has a name its tag can't hold.
+    #[error("cannot name a skill after {}", .path.display())]
+    Name {
+        /// The skill's folder.
+        path: PathBuf,
+        /// What a tag refuses in the name.
+        #[source]
+        source: SkillNameError,
+    },
     /// A skill's frontmatter has an `always-on` key and is not YAML a mapping can be read from.
     #[error("cannot read the frontmatter of {}", .path.display())]
     Frontmatter {
@@ -115,7 +147,7 @@ of them",
 
 /// A plugin's skills as a session takes them: the text of the always-on ones, and how much of
 /// Claude's skill list all of them take.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Skills {
     /// The always-on skills, each named by its folder, in no order.
     pub always_on: Vec<standards::Skill>,
@@ -149,8 +181,8 @@ struct Frontmatter {
     metadata: Option<Metadata>,
     /// An `always-on` at the top level instead of under `metadata`, which TJ refuses, since its
     /// author meant a mark.
-    #[serde(rename = "always-on", default, deserialize_with = "present")]
-    misplaced: Option<IgnoredAny>,
+    #[serde(rename = "always-on", default)]
+    misplaced: Flag,
 }
 
 /// The key, under a skill's `metadata`, that makes every session start with its text.
@@ -159,23 +191,20 @@ const ALWAYS_ON: &str = "always-on";
 /// The frontmatter's `metadata` map, which both clients leave to its authors.
 #[derive(Deserialize)]
 struct Metadata {
-    #[serde(rename = "always-on", default, deserialize_with = "present")]
-    always_on: Option<Flag>,
-}
-
-/// A key's value, `Some` even when it is empty, so that a key written without a value is told
-/// apart from one left out.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    value: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(value).map(Some)
+    #[serde(rename = "always-on", default)]
+    always_on: Flag,
 }
 
 /// A yes or no as YAML may write it: a boolean, or the string the Agent Skills specification
-/// keeps metadata values as. Anything else is `Other`, which TJ refuses.
-#[derive(Deserialize)]
+/// keeps metadata values as. Anything else, such as a key written without a value, is `Other`,
+/// which TJ refuses.
+#[derive(Default, Deserialize)]
 #[serde(untagged)]
 enum Flag {
+    /// The key isn't there.
+    #[default]
+    #[serde(skip)]
+    Absent,
     Boolean(bool),
     Text(String),
     Other(IgnoredAny),
@@ -187,22 +216,21 @@ impl Frontmatter {
         let refused = || SkillsError::AlwaysOn {
             path: file.to_owned(),
         };
-        if self.misplaced.is_some() {
+        if !matches!(self.misplaced, Flag::Absent) {
             return Err(refused());
         }
-        match self
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.always_on.as_ref())
-        {
-            None | Some(Flag::Boolean(false)) => Ok(false),
-            Some(Flag::Boolean(true)) => Ok(true),
-            Some(Flag::Text(text)) => match text.as_str() {
+        let Some(metadata) = &self.metadata else {
+            return Ok(false);
+        };
+        match &metadata.always_on {
+            Flag::Absent | Flag::Boolean(false) => Ok(false),
+            Flag::Boolean(true) => Ok(true),
+            Flag::Text(text) => match text.as_str() {
                 "true" => Ok(true),
                 "false" => Ok(false),
                 _ => Err(refused()),
             },
-            Some(Flag::Other(_)) => Err(refused()),
+            Flag::Other(_) => Err(refused()),
         }
     }
 }
@@ -274,23 +302,6 @@ impl Skill {
     }
 }
 
-impl Folder {
-    /// The trees under `folder`.
-    pub fn new(folder: &Path) -> Self {
-        Self(folder.to_path_buf())
-    }
-
-    /// The conventions of `revision`, read from its tree at `<plugin>/<commit>/`, as
-    /// [`Tree::conventions`] reads them.
-    pub fn conventions(&self, revision: &Revision) -> Result<Vec<standards::Skill>, ReadError> {
-        let path = self
-            .0
-            .join(revision.plugin().as_str())
-            .join(revision.pin().commit().as_str());
-        Tree::new(revision.clone(), &path).conventions()
-    }
-}
-
 /// One revision's tree, wherever it is on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Tree {
@@ -301,19 +312,22 @@ pub struct Tree {
 /// The tree holds no one task skill of the name.
 #[derive(Debug, Error)]
 pub enum TaskError {
-    /// The tree can't be read.
+    /// There is no tree to read.
+    #[error(transparent)]
+    Missing(MissingError),
+    /// The tree, or a skill of the name in it, can't be read.
     #[error("cannot read {revision}")]
     Read {
-        /// The revision.
+        /// The revision the tree holds.
         revision: Revision,
-        /// Why, boxed because a Windows path makes it large.
+        /// What in the tree can't be read, boxed because a Windows path makes it large.
         #[source]
-        source: Box<ReadError>,
+        source: Box<SkillFileError>,
     },
     /// The tree holds no skill of the name, or more than one.
     #[error("{revision} holds {found} skills named {name}, not exactly one")]
     Count {
-        /// The revision.
+        /// The revision the tree holds.
         revision: Revision,
         /// The skill's name.
         name: String,
@@ -342,28 +356,29 @@ impl Tree {
     }
 
     /// The tree's folder, or why it isn't there.
-    fn folder(&self) -> Result<&Path, ReadError> {
+    fn folder(&self) -> Result<&Path, MissingError> {
         if self.path.is_dir() {
             Ok(&self.path)
         } else {
-            Err(ReadError::Missing {
+            Err(MissingError {
                 revision: self.revision.clone(),
                 path: self.path.clone(),
             })
         }
     }
 
-    /// The conventions, as [`PathExt::conventions_of`] reads them.
-    pub fn conventions(&self) -> Result<Vec<standards::Skill>, ReadError> {
-        self.folder()?
-            .conventions_of(&TagName::from(self.revision.plugin().clone()))
+    /// The conventions, as [`Files::conventions`] reads them.
+    pub fn conventions(&self) -> Result<Vec<standards::Skill>, ConventionsError> {
+        let root = self.folder().map_err(ConventionsError::Missing)?;
+        Files::new(&TagName::from(self.revision.plugin().clone()), root).conventions()
     }
 
-    /// The skills, as [`PathExt::skills_of`] reads them.
-    pub fn skills(&self) -> Result<Skills, SkillsError> {
-        self.folder()
-            .map_err(SkillsError::Read)?
-            .skills_of(&TagName::from(self.revision.plugin().clone()))
+    /// The skills, as [`Files::skills`] reads them.
+    pub fn skills(&self) -> Result<Skills, TreeSkillsError> {
+        let root = self.folder().map_err(TreeSkillsError::Missing)?;
+        Files::new(&TagName::from(self.revision.plugin().clone()), root)
+            .skills()
+            .map_err(TreeSkillsError::Skills)
     }
 
     /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
@@ -373,7 +388,7 @@ impl Tree {
             revision: self.revision.clone(),
             source: Box::new(source),
         };
-        let skills = self.folder().map_err(unread)?.join("skills");
+        let skills = self.folder().map_err(TaskError::Missing)?.join("skills");
         let groups = match fs::read_dir(&skills) {
             Ok(groups) => groups,
             Err(error) if error.is_absent() => {
@@ -384,7 +399,7 @@ impl Tree {
                 });
             }
             Err(source) => {
-                return Err(unread(ReadError::Read {
+                return Err(unread(SkillFileError::Read {
                     path: skills,
                     source,
                 }));
@@ -394,7 +409,7 @@ impl Tree {
         for group in groups {
             let group = group
                 .map_err(|source| {
-                    unread(ReadError::Read {
+                    unread(SkillFileError::Read {
                         path: skills.clone(),
                         source,
                     })
@@ -432,70 +447,80 @@ impl Install {
         }
     }
 
-    /// The skills, as [`PathExt::skills_of`] reads them.
+    /// The skills, as [`Files::skills`] reads them.
     pub fn skills(&self) -> Result<Skills, SkillsError> {
         if !self.path.is_dir() {
-            return Err(SkillsError::Read(ReadError::Uninstalled {
+            return Err(SkillsError::Uninstalled {
                 plugin: self.plugin.clone(),
                 path: self.path.clone(),
-            }));
+            });
         }
-        self.path.skills_of(&self.plugin)
+        Files::new(&self.plugin, &self.path).skills()
     }
 }
 
-#[ext(PathExt)]
-impl Path {
-    /// The conventions of `plugin`'s tree here: one for each `skills/conventions/<name>/SKILL.md`,
-    /// in no order. Nothing else is read: not its tasks, nothing outside `skills/` and nothing
-    /// deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and
-    /// a tree without `skills/conventions/` has none.
-    fn conventions_of(&self, plugin: &TagName) -> Result<Vec<standards::Skill>, ReadError> {
-        let folder = self.join("skills").join("conventions");
+/// A plugin's files in the folder `root`, its skills under `skills/`.
+struct Files<'a> {
+    plugin: &'a TagName,
+    root: &'a Path,
+}
+
+impl<'a> Files<'a> {
+    fn new(plugin: &'a TagName, root: &'a Path) -> Self {
+        Self { plugin, root }
+    }
+
+    /// The conventions: one for each `skills/conventions/<name>/SKILL.md`, in no order. Nothing
+    /// else is read: not its tasks, nothing outside `skills/` and nothing deeper, where Claude
+    /// finds no skill. An entry without a `SKILL.md` isn't a convention, and a tree without
+    /// `skills/conventions/` has none.
+    fn conventions(&self) -> Result<Vec<standards::Skill>, ConventionsError> {
+        let folder = self.root.join("skills").join("conventions");
+        let unread = |source| {
+            ConventionsError::File(SkillFileError::Read {
+                path: folder.clone(),
+                source,
+            })
+        };
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.is_absent() => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(ReadError::Read {
-                    path: folder,
-                    source,
-                });
-            }
+            Err(source) => return Err(unread(source)),
         };
         let mut conventions = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|source| ReadError::Read {
-                path: folder.clone(),
-                source,
-            })?;
-            let Some(skill) = Skill::read(&entry.path().join("SKILL.md"))? else {
+            let entry = entry.map_err(unread)?;
+            let Some(skill) =
+                Skill::read(&entry.path().join("SKILL.md")).map_err(ConventionsError::File)?
+            else {
                 continue;
             };
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            let convention = standards::Skill::new(plugin.clone(), name, skill.text().to_owned())
-                .map_err(|source| ReadError::Name {
-                path: entry.path(),
-                source,
+            let name = entry.file_name().into_string().map_err(|_| {
+                ConventionsError::File(SkillFileError::NotUtf8 { path: entry.path() })
             })?;
+            let convention =
+                standards::Skill::new(self.plugin.clone(), name, skill.text().to_owned()).map_err(
+                    |source| ConventionsError::Name {
+                        path: entry.path(),
+                        source,
+                    },
+                )?;
             conventions.push(convention);
         }
         Ok(conventions)
     }
 
-    /// The skills of `plugin`'s tree here, as [`Skills::read`] reads them: one for each folder
-    /// directly in `skills/`, or in a folder that the tree's `.claude-plugin/plugin.json` names
-    /// under `skills`, such as `skills/conventions/`, as Claude lists them. Nothing deeper is
-    /// read, where Claude lists no skill, and a manifest TJ can't read names no folder.
-    fn skills_of(&self, plugin: &TagName) -> Result<Skills, SkillsError> {
-        let manifest: Manifest = fs::read(self.join(".claude-plugin").join("plugin.json"))
+    /// The skills, as [`Skills::read`] reads them: one for each folder directly in `skills/`, or
+    /// in a folder that the tree's `.claude-plugin/plugin.json` names under `skills`, such as
+    /// `skills/conventions/`, as Claude lists them. Nothing deeper is read, where Claude lists no
+    /// skill, and a manifest TJ can't read names no folder.
+    fn skills(&self) -> Result<Skills, SkillsError> {
+        let manifest: Manifest = fs::read(self.root.join(".claude-plugin").join("plugin.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let roots: BTreeSet<PathBuf> = iter::once(self.join("skills"))
-            .chain(manifest.skills.iter().map(|folder| self.join(folder)))
+        let roots: BTreeSet<PathBuf> = iter::once(self.root.join("skills"))
+            .chain(manifest.skills.iter().map(|folder| self.root.join(folder)))
             .collect();
         let folders = roots
             .iter()
@@ -503,7 +528,7 @@ impl Path {
             .flatten()
             .filter_map(Result::ok)
             .map(|entry| entry.path());
-        Skills::read(plugin, folders)
+        Skills::read(self.plugin, folders)
     }
 }
 
@@ -546,10 +571,10 @@ impl Skills {
                 continue;
             }
             if std::str::from_utf8(&bytes).is_err() {
-                return Err(SkillsError::Read(ReadError::NotUtf8 { path: file }));
+                return Err(SkillsError::NotUtf8 { path: file });
             }
             let Some(name) = folder.file_name().and_then(OsStr::to_str) else {
-                return Err(SkillsError::Read(ReadError::NotUtf8 { path: folder }));
+                return Err(SkillsError::NotUtf8 { path: folder });
             };
             if let Some(first) = named.insert(name.to_owned(), folder.clone()) {
                 return Err(SkillsError::SameName {
@@ -560,11 +585,9 @@ impl Skills {
             }
             let convention =
                 standards::Skill::new(plugin.clone(), name.to_owned(), skill.text().to_owned())
-                    .map_err(|source| {
-                        SkillsError::Read(ReadError::Name {
-                            path: folder.clone(),
-                            source,
-                        })
+                    .map_err(|source| SkillsError::Name {
+                        path: folder.clone(),
+                        source,
                     })?;
             skills.always_on.push(convention);
         }
@@ -574,18 +597,18 @@ impl Skills {
 
 impl Skill {
     /// The `SKILL.md` at `file`, or `None` when there is no file.
-    fn read(file: &Path) -> Result<Option<Self>, ReadError> {
+    fn read(file: &Path) -> Result<Option<Self>, SkillFileError> {
         let bytes = match fs::read(file) {
             Ok(bytes) => bytes,
             Err(error) if error.is_absent() => return Ok(None),
             Err(source) => {
-                return Err(ReadError::Read {
+                return Err(SkillFileError::Read {
                     path: file.to_owned(),
                     source,
                 });
             }
         };
-        let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 {
+        let text = String::from_utf8(bytes).map_err(|_| SkillFileError::NotUtf8 {
             path: file.to_owned(),
         })?;
         Ok(Some(Self::new(&text)))
@@ -601,39 +624,7 @@ impl Skill {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn text(file: &str) -> String {
-        Skill(file.to_owned()).text().to_owned()
-    }
-
-    #[test]
-    fn the_frontmatter_is_left_out() {
-        assert_eq!(
-            text("---\nname: naming\ndescription: Use when.\n---\n\n# Naming\n"),
-            "\n# Naming\n"
-        );
-    }
-
-    #[test]
-    fn text_without_frontmatter_is_kept_whole() {
-        for file in [
-            "# Naming\n---\nA rule.\n",
-            "---\nname: naming\n# Naming, with no closing line\n",
-            "--- \nname: naming\n---\n",
-        ] {
-            assert_eq!(text(file), file);
-        }
-    }
-
-    #[test]
-    fn frontmatter_closes_at_a_line_of_exactly_three_dashes() {
-        for (file, after) in [
-            ("---\nname: naming\n--- \n---\nA rule.", "A rule."),
-            ("---\n---", ""),
-        ] {
-            assert_eq!(text(file), after, "{file:?}");
-        }
-    }
+    use crate::domain::plugin::{Name, Pin};
 
     /// A plugin `notes` installed in a new folder with `skills`, each `(path, bytes)` under
     /// `skills/`, and a manifest naming `skills/conventions/` and `skills/tasks/`, as the
@@ -662,6 +653,40 @@ mod tests {
             text.to_owned(),
         )
         .unwrap()
+    }
+
+    /// The tree of `notes` at `folder`, as a review reads it.
+    fn tree(folder: &Path) -> Tree {
+        let pin = Pin::parse(&"a".repeat(40)).unwrap();
+        Tree::new(Revision::new(Name::parse("notes").unwrap(), pin), folder)
+    }
+
+    #[test]
+    fn a_convention_is_its_file_s_text_after_the_frontmatter() {
+        for (file, text) in [
+            (
+                "---\nname: naming\ndescription: Use when.\n---\n\n# Naming\n",
+                "\n# Naming\n",
+            ),
+            // Frontmatter closes at a line of exactly three dashes.
+            ("---\nname: naming\n--- \n---\nA rule.", "A rule."),
+            ("---\n---", ""),
+            // None of these has frontmatter.
+            ("# Naming\n---\nA rule.\n", "# Naming\n---\nA rule.\n"),
+            (
+                "---\nname: naming\n# Naming, with no closing line\n",
+                "---\nname: naming\n# Naming, with no closing line\n",
+            ),
+            ("--- \nname: naming\n---\n", "--- \nname: naming\n---\n"),
+        ] {
+            let (folder, _install) = installed(&[("conventions/naming/SKILL.md", file.as_bytes())]);
+
+            assert_eq!(
+                tree(folder.path()).conventions().unwrap(),
+                [convention("naming", text)],
+                "{file:?}"
+            );
+        }
     }
 
     /// A skill file that `metadata.always-on` marks, with `P` after its frontmatter.
@@ -831,13 +856,13 @@ mod tests {
         )]);
         assert!(matches!(
             install.skills(),
-            Err(SkillsError::Read(ReadError::NotUtf8 { path })) if path.ends_with("pace/SKILL.md")
+            Err(SkillsError::NotUtf8 { path }) if path.ends_with("pace/SKILL.md")
         ));
 
         let (_folder, install) = installed(&[("bad name/SKILL.md", ON)]);
         assert!(matches!(
             install.skills(),
-            Err(SkillsError::Read(ReadError::Name { path, .. })) if path.ends_with("bad name")
+            Err(SkillsError::Name { path, .. }) if path.ends_with("bad name")
         ));
     }
 
@@ -913,8 +938,8 @@ mod tests {
         let (folder, _install) = installed(&[("conventions/bad name/SKILL.md", b"B")]);
 
         assert!(matches!(
-            folder.path().conventions_of(&TagName::parse("notes").unwrap()),
-            Err(ReadError::Name { path, .. }) if path.ends_with("bad name")
+            tree(folder.path()).conventions(),
+            Err(ConventionsError::Name { path, .. }) if path.ends_with("bad name")
         ));
     }
 
@@ -925,7 +950,7 @@ mod tests {
 
         assert!(matches!(
             install.skills(),
-            Err(SkillsError::Read(ReadError::Uninstalled { .. }))
+            Err(SkillsError::Uninstalled { .. })
         ));
     }
 }

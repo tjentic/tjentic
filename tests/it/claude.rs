@@ -943,8 +943,6 @@ fn a_plugin_only_an_old_branch_enables_goes_off_unless_the_profile_enables_it() 
     let _reaper = Reaper(rig.root.path());
     let profile = rig.path("claude");
     fs::create_dir_all(&profile).unwrap();
-    git(&rig.project, &["add", "-A"]);
-    git(&rig.project, &["commit", "--quiet", "-m", "enable other"]);
     let old = rig.path("old");
     git(
         &rig.project,

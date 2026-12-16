@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use easy_ext::ext;
 use thiserror::Error;
 
 /// The most links one path is followed through, as Linux allows.
@@ -57,7 +58,8 @@ impl Tree {
     ) -> Result<(), LinksError> {
         for file in &self.files {
             if let Some(rest) = file.below(from) {
-                *count += 1;
+                // Only what links add counts: a plugin may hold any number of files itself.
+                *count += usize::from(!within.is_empty());
                 if *count > FILES {
                     return Err(LinksError);
                 }
@@ -116,7 +118,7 @@ impl Tree {
     }
 }
 
-#[easy_ext::ext]
+#[ext(StrExt)]
 impl str {
     /// The rest of this path below `folder`, empty when they are the same, or `None` when it
     /// isn't there. Every path is below the root, the empty folder.
@@ -236,6 +238,16 @@ mod tests {
             copied(&tree, "p"),
             pairs(&[("a.md", "p/a.md"), ("q/b.md", "q/b.md")])
         );
+    }
+
+    #[test]
+    fn a_plugin_holds_any_number_of_files_of_its_own() {
+        let mut tree = tree(&["p/a.md"], &[("p/b.md", "a.md")]);
+        for number in 0..FILES {
+            tree.file(format!("p/files/{number}"));
+        }
+
+        assert_eq!(copied(&tree, "p").len(), FILES + 2);
     }
 
     #[test]

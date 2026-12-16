@@ -94,8 +94,8 @@ struct Forge {
     pins: RefCell<BTreeMap<String, String>>,
     /// How many marketplace commits there have been.
     marketplace: Cell<u32>,
-    /// The plugins of other marketplaces the base branch's Claude settings enable.
-    others: Vec<String>,
+    /// The plugins the base branch's Claude settings enable.
+    enabled: Vec<String>,
 }
 
 impl Forge {
@@ -161,7 +161,7 @@ impl Forge {
             github: GitHub::start(),
             pins: RefCell::new(BTreeMap::new()),
             marketplace: Cell::new(0),
-            others: Vec::new(),
+            enabled: Vec::new(),
         };
         forge.clone_of(REPOSITORY);
         forge.write_pull();
@@ -247,28 +247,33 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the `acme` marketplace, whose publisher
-    /// holds `files` there. `name` is the plugin's identity, in the `acme` marketplace
-    /// unless it names another, which the base branch's Claude settings enable instead.
+    /// A plugin the base branch's Claude settings enable, pinned at `commit` in the `acme`
+    /// marketplace they declare, whose publisher holds `files` there, or one of another
+    /// marketplace when `name` names it.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
-            self.enable_elsewhere(name);
+            self.enable(name);
         } else {
             self.pin(name, commit, files);
-            self.select(name);
+            self.enable(&format!("{name}@acme"));
         }
     }
 
-    /// Have the base branch's Claude settings enable `identity`, a plugin of another
-    /// marketplace.
-    fn enable_elsewhere(&mut self, identity: &str) {
-        self.others.push(identity.to_owned());
+    /// Have the base branch's Claude settings enable `identity`.
+    fn enable(&mut self, identity: &str) {
+        self.enabled.push(identity.to_owned());
         let enabled: serde_json::Map<String, Value> = self
-            .others
+            .enabled
             .iter()
             .map(|identity| (identity.clone(), Value::Bool(true)))
             .collect();
-        let settings = json!({"enabledPlugins": enabled}).to_string();
+        let settings = json!({
+            "extraKnownMarketplaces": {
+                "acme": {"source": {"source": "github", "repo": "acme/marketplace"}}
+            },
+            "enabledPlugins": enabled,
+        })
+        .to_string();
         self.settle(".claude/settings.json", &settings);
     }
 
@@ -818,6 +823,38 @@ fn an_unpinned_plugin_only_the_personal_layer_selects_is_never_named_in_the_comm
 }
 
 #[test]
+fn a_pinned_plugin_only_the_personal_layer_selects_is_applied_but_never_named_on_github() {
+    let forge = Forge::new();
+    forge.pin("mine", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    forge.select("mine");
+    let named = DEFECT
+        .replace(r#""severity":"HIGH""#, r#""severity":"LOW""#)
+        .replace(r#""convention":null"#, r#""convention":"mine:x""#);
+    forge.answer("findings.json", &findings(&[&named]));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        forge.calls()[1]["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("Rule.")
+    );
+    let comment = &forge.comments()[0];
+    assert!(!comment.contains("mine"), "{comment}");
+    assert!(
+        comment.contains("Conventions: 1 plugin only the reviewer's clone selects."),
+        "{comment}"
+    );
+    assert!(
+        stderr(&output).contains("applies mine at"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");
@@ -964,7 +1001,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     let mut forge = Forge::new();
     // A plugin of another marketplace the base also enables is left out, not refused.
-    forge.enable_elsewhere("outside@another-marketplace");
+    forge.enable("outside@another-marketplace");
     let refused = |forge: &Forge, reason: &str| {
         let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
@@ -993,7 +1030,7 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
     assert!(
-        comment.contains("Conventions: `ghost` at `aaaaaaaaaaaa`."),
+        comment.contains("Conventions: 1 plugin only the reviewer's clone selects."),
         "{comment}"
     );
     assert!(

@@ -91,4 +91,11 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## When the store is reset
 
-TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While the store's schema is in development, most changes to it come as a new baseline, which TJ never upgrades to. A change that must keep what stores hold is a migration on top of the baseline, which TJ applies the first time it opens the store, keeping every other record, after copying the store beside it as below. The first run of a build with a new baseline copies the store beside it as `store.sqlite3.<version>.<time>.bak`, where the version is the old baseline's, records a report naming the copy, and starts a new, empty one. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.
+TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While its schema is in development, the store changes in two ways, each the first time a newer build opens it:
+
+- **A migration** on top of the baseline, for a change that must keep what stores hold. It keeps every other record.
+- **A new baseline,** which TJ never upgrades to. It starts a new, empty store and records a report naming the copy of the old one.
+
+Either way TJ first copies the store beside itself as `store.sqlite3.<version>.<time>.bak`, where the version is the old one's. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version.
+
+After a new baseline, your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.

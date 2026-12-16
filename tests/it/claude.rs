@@ -998,7 +998,9 @@ fn a_personal_plugin_claude_has_not_installed_here_stops_the_start() {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(
         errors.contains("run `claude plugin install notes@journal --scope local`")
-            && errors.contains("journal = \"<owner>/<repository>\" under [marketplaces]"),
+            // TJ pins one marketplace, so declaring a second would be refused.
+            && errors.contains("TJ pins only the marketplace acme here")
+            && !errors.contains("[marketplaces]"),
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started");
@@ -1034,7 +1036,7 @@ fn a_refused_personal_plugin_stops_the_start_naming_its_cause_once() {
 fn a_personal_plugin_named_by_its_own_marketplace_s_rules_names_its_skills() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    // An underscore and a capital, which tjentic's names don't allow.
+    // An underscore and a capital, as any marketplace may name a plugin.
     rig.personal(
         "My_notes@journal",
         &[serde_json::json!({"scope": "user", "installPath": rig.path("installs/notes")})],

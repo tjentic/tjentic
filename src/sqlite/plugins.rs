@@ -185,6 +185,7 @@ impl Store {
             .filter(copies::plugin.eq(revision.plugin().as_str()))
             .filter(copies::revision.eq(revision.pin().commit().as_str()))
             .filter(copies::repository.eq(source.repository().to_string()))
+            .filter(copies::linked.eq(true))
             .order_by(copies::generation.desc())
             .into_boxed();
         let query = match source.subfolder() {
@@ -260,6 +261,7 @@ impl Store {
                         copies::codex_home.eq(home),
                         copies::folder.eq(placeholder),
                         copies::written_at.eq(at.stamp()),
+                        copies::linked.eq(true),
                     ))
                     .returning(copies::generation.assume_not_null())
                     .get_result::<i64>(tx)

@@ -40,7 +40,17 @@ struct Settings {
     #[serde(default)]
     projects: BTreeMap<PathBuf, Project>,
     #[serde(default)]
-    plugins: BTreeMap<String, PluginSetting>,
+    plugins: Plugins,
+}
+
+/// The `[plugins]` table.
+#[derive(Debug, Default, Deserialize)]
+struct Plugins {
+    /// `[plugins._default]`, which is no plugin: what each one that says nothing follows.
+    #[serde(rename = "_default")]
+    fallback: Option<PluginSetting>,
+    #[serde(flatten)]
+    listed: BTreeMap<String, PluginSetting>,
 }
 
 impl Settings {
@@ -90,10 +100,15 @@ pub fn recorded(codex_home: &Path, candidates: &[PathBuf]) -> Result<Option<Trus
 /// The plugins the settings in the profile `codex_home` enable, whatever any project's say, each
 /// as `plugin@marketplace`.
 pub fn enabled(codex_home: &Path) -> Result<BTreeSet<String>, ReadError> {
-    Ok(Settings::read(codex_home)?
-        .plugins
+    let plugins = Settings::read(codex_home)?.plugins;
+    let fallback = plugins
+        .fallback
+        .and_then(|setting| setting.enabled)
+        .unwrap_or(true);
+    Ok(plugins
+        .listed
         .into_iter()
-        .filter(|(_, setting)| setting.enabled != Some(false))
+        .filter(|(_, setting)| setting.enabled.unwrap_or(fallback))
         .map(|(identity, _)| identity)
         .collect())
 }
@@ -199,5 +214,16 @@ mod tests {
         let found = enabled(root.path()).unwrap();
 
         assert_eq!(found, ["a@one", "c@two"].map(str::to_owned).into());
+
+        // One that says nothing follows `_default`, which is no plugin itself.
+        fs::write(
+            root.path().join("config.toml"),
+            "[plugins._default]\nenabled = false\n[plugins.\"a@one\"]\nenabled = true\n[plugins.\"c@two\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            enabled(root.path()).unwrap(),
+            ["a@one"].map(str::to_owned).into()
+        );
     }
 }

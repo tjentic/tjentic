@@ -80,12 +80,17 @@ pub enum StartError {
     Installs(#[from] installs::ReadError),
     /// Claude has no install of a personal plugin for this repository, so it won't load it.
     #[error(
-        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository, and TJ pins none of its marketplace's plugins here. For TJ to load it at its pin, declare its marketplace in the personal layer: {} = \"<owner>/<repository>\" under [marketplaces]. To load it unpinned, run `claude plugin install {plugin} --scope local` in the repository. Or remove it from the personal layer",
-        .plugin.marketplace()
+        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository, and {}. To load it unpinned, run `claude plugin install {plugin} --scope local` in the repository. Or remove it from the personal layer",
+        match .pinned {
+            Some(pinned) => format!("TJ pins only the marketplace {pinned} here"),
+            None => format!("TJ pins no marketplace here. For TJ to load it at its pin, declare its marketplace in the personal layer: {} = \"<owner>/<repository>\" under [marketplaces]", .plugin.marketplace()),
+        }
     )]
     NotInstalled {
         /// The plugin.
         plugin: Identity,
+        /// The marketplace TJ pins, if any: it pins one, so declaring another would be refused.
+        pinned: Option<String>,
     },
     /// A personal plugin's name can't name its skills in their tags.
     #[error("{plugin} has no plugin name TJ can name its skills by")]
@@ -221,6 +226,7 @@ impl Driver {
                 let path = installs.find(plugin, &start.folder).ok_or_else(|| {
                     StartError::NotInstalled {
                         plugin: plugin.clone(),
+                        pinned: start.displaced.pinned().map(str::to_owned),
                     }
                 })?;
                 let name =

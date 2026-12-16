@@ -16,7 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tj::sqlite::{OpenError, Store};
+use tj::sqlite::{CopyError, OpenError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
 const TABLES: [&str; 25] = [
@@ -526,6 +526,20 @@ fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
         1
     );
     assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_fails_when_it_cannot_tell_whether_there_is_a_store_to_copy() {
+    let root = tempfile::tempdir().unwrap();
+    // A file where the state folder should be, so looking for the store in it fails.
+    let state = root.path().join("state");
+    fs::write(&state, "").unwrap();
+    let build = tj::domain::forge::Oid::parse(SHA).unwrap();
+
+    let copied = Store::keep_before_update(&state, &build, chrono::Utc::now());
+
+    assert!(matches!(copied, Err(CopyError::Find(_))), "{copied:?}");
 }
 
 #[test]

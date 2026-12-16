@@ -53,6 +53,8 @@ mod store;
 mod update;
 #[cfg(test)]
 mod waits;
+#[cfg(all(test, unix))]
+mod worktree;
 #[cfg(test)]
 mod write_outcomes;
 

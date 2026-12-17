@@ -235,7 +235,7 @@ impl Finding {
     /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
     /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
     /// run, and may rate its kind afresh, so neither can. A withheld convention is named here, to
-    /// tell it from others, so this is never shown, only hashed.
+    /// tell it from others, so this is never shown, nor hashed without a secret.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,
@@ -253,6 +253,11 @@ impl Finding {
         self.withheld =
             plugin.is_some_and(|(plugin, _)| own.iter().any(|own| own.as_str() == plugin));
         self
+    }
+
+    /// Whether its convention's name is kept from anything public.
+    pub(crate) fn is_withheld(&self) -> bool {
+        self.withheld
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.

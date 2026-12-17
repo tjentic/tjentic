@@ -12,7 +12,7 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 A project names the plugins it uses and never holds a commit: its marketplace pins every plugin it lists, and TJ loads each at that pin.
 
 - **The marketplace** is declared under `extraKnownMarketplaces` in Claude's `.claude/settings.json`, the only declaration TJ reads. Codex's own `marketplaces` table names the same repository for a plain `codex`, without TJ.
-- **The plugins** are enabled by their `plugin@marketplace` IDs there and in Codex's `.codex/config.toml`. The two lists must match, unless the repository has no Codex file or its file names no plugin of the marketplace: then Claude's list serves both clients.
+- **The plugins** are enabled by their `plugin@marketplace` IDs there and in Codex's `.codex/config.toml`. The two lists must match, unless the repository has no Codex file or its file names no plugin of the marketplace, on or off: then Claude's list serves both clients.
 
 TJ pins one marketplace per project, from any owner: the one `.claude/settings.json` declares under `extraKnownMarketplaces` and whose plugins the project enables.
 
@@ -55,7 +55,6 @@ Run `tj selection` in a checkout to see its selection. It downloads the pinned p
 | `url`, `git-subdir` or `github`, on GitHub, with a `sha` | That commit |
 | A path in the marketplace's own repository, under the manifest's `metadata.pluginRoot` if it has one | The marketplace commit TJ read |
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
-
 | An entry that defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, which TJ's copy would lack | None |
 | An entry that needs a plugin of another marketplace | None |
 
@@ -105,7 +104,7 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 Claude gets each plugin from TJ's copy with `--plugin-dir`, and Codex from the copies TJ holds under its plugin cache. So that an install of yours never takes the place of a pin, TJ turns off these in both clients, for that session only:
 
 - Every plugin of the marketplace the repository pins, wherever your settings enable it, `.claude/settings.local.json` included. Those the marketplace gives no pin, and what their entries need, stay on. The repository and your clone's personal layer alone select that marketplace's plugins.
-- A plugin an old branch still enables after the default branch dropped it, unless your own settings enable it too.
+- A plugin an old branch still enables after the default branch dropped it, unless your own settings enable it too. The start names each. In a clone that doesn't record its remote's default branch, TJ can't tell, so each stays on.
 
 Plugins of every other marketplace stay as your own settings have them, in every repository.
 
@@ -166,7 +165,7 @@ A running session keeps the pins it started with. TJ reads the marketplace only 
 
 A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project.
 
-TJ adds no standards plugin of its own, and turns off those your own profile enables, as [above](#what-a-session-loads). A plugin you want in every project is selected in each clone's personal layer: `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, and Git never commits it. Its other keys belong to other features.
+TJ adds no standards plugin of its own, and turns off those your own profile enables from the marketplace the repository pins, as [above](#what-a-session-loads). A plugin you want in every project is selected in each clone's personal layer: `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, and Git never commits it. Its other keys belong to other features.
 
 - **`plugins = ["<name>@<marketplace>"]`** selects plugins for you alone. One of the marketplace TJ pins loads at its pin in both clients, as a project's does, and `tj review` applies it too.
 - **`[marketplaces]`** declares a marketplace by its name and GitHub repository, for a repository that declares none, such as one that takes none of your files.

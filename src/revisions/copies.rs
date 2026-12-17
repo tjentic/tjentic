@@ -32,7 +32,6 @@ use crate::{
         session::{Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
-    marketplace::remote,
     processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
@@ -543,7 +542,7 @@ impl<'a> Copies<'a> {
                 return problems;
             }
         };
-        let pinned = match remote::pinned(self.store) {
+        let pinned = match self.store.pinned() {
             Ok(pinned) => pinned,
             Err(error) => {
                 note(Err(SweepError::Pins(error)));

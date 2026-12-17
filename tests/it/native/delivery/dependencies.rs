@@ -43,6 +43,7 @@ fn claude_takes_a_copy_for_the_turned_off_plugin_another_one_needs() {
     plugin(&copies.join("shared"), "shared", &[]);
     plugin(&copies.join("example"), "example", &["shared@acme"]);
     plugin(&copies.join("versioned"), "versioned", &["shared@^1.0"]);
+    plugin(&copies.join("needing"), "needing", &["loose"]);
     let claude = |args: &[&str]| {
         let mut command = profile.command("claude");
         command.args(args).current_dir(&project);
@@ -102,6 +103,16 @@ fn claude_takes_a_copy_for_the_turned_off_plugin_another_one_needs() {
             ]
             .map(str::to_owned)
             .to_vec(),
+            0
+        )
+    );
+    // A copy finds a plugin TJ doesn't pin among the client's own.
+    assert_eq!(
+        session(&["shared", "needing"]),
+        (
+            ["loose@acme", "needing@inline", "shared@inline"]
+                .map(str::to_owned)
+                .to_vec(),
             0
         )
     );

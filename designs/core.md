@@ -1383,7 +1383,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | A bad file in the past | Where the branch left the default branch, a settings file that doesn't parse or isn't a regular file counts as enabling nothing, and TJ says so. Bad files on the default branch or in the checkout are refused. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
 | Other marketplaces | A plugin of any marketplace but the one TJ pins, the declared one, is left out and named, and the client loads it ([R16](rust-only/design.md#3-decisions)). A repository that enables plugins of two marketplaces it declares on GitHub is refused, naming both. |
-| The two clients | Their lists must be the same, unless the repository has no Codex settings file: then Claude's list serves both |
+| The two clients | Their lists must be the same, unless the repository has no Codex settings file or that file names no plugin of the marketplace: then Claude's list serves both |
 | Your personal layer | `plugins = ["work@tjentic"]`, and the marketplace to pin under `[marketplaces]`, in `tjentic/config.toml` in the clone's Git folder (usually `.git/`), which every worktree shares and Git never commits. It adds to both clients' lists. It takes a plugin from any marketplace; one from another marketplace than the pinned one is named, not pinned, and the client loads it (Tommy, 6 Dec 2026). A marketplace declared here wins over the project's of the same name, in this clone's sessions but not in a review. |
 
 | Case | Passes when | Tier |

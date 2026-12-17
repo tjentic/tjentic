@@ -12,7 +12,7 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 A project names the plugins it uses and never holds a commit: its marketplace pins every plugin it lists, and TJ loads each at that pin.
 
 - **The marketplace** is declared under `extraKnownMarketplaces` in Claude's `.claude/settings.json`, the only declaration TJ reads. Codex's own `marketplaces` table names the same repository for a plain `codex`, without TJ.
-- **The plugins** are enabled by their `plugin@marketplace` IDs there and in Codex's `.codex/config.toml`. The two lists must match, unless the repository has no Codex file at all: then Claude's list serves both clients.
+- **The plugins** are enabled by their `plugin@marketplace` IDs there and in Codex's `.codex/config.toml`. The two lists must match, unless the repository has no Codex file or its file names no plugin of the marketplace: then Claude's list serves both clients.
 
 TJ pins one marketplace per project, from any owner: the one `.claude/settings.json` declares under `extraKnownMarketplaces` and whose plugins the project enables.
 
@@ -56,9 +56,23 @@ Run `tj selection` in a checkout to see its selection. It downloads the pinned p
 | A path in the marketplace's own repository, under the manifest's `metadata.pluginRoot` if it has one | The marketplace commit TJ read |
 | Any other: no `sha`, another host, or another kind such as `npm` | None |
 
-An entry also has no pin when it defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, or needs a plugin of another marketplace: TJ's copy would lack what the entry adds. In Claude, nor has a plugin whose own `.claude-plugin/plugin.json` needs a plugin of another marketplace or doesn't give it the name the marketplace lists, since Claude would name TJ's copy after its folder. Codex and `tj review` still use that plugin at its pin. A `plugin.json` that can't be read leaves the plugin to the client in Claude, and stops a Codex start or a review, since what the plugin needs would go missing.
+| An entry that defines part of the plugin itself, with `strict: false` or components such as `hooks` or `skills`, which TJ's copy would lack | None |
+| An entry that needs a plugin of another marketplace | None |
 
-TJ names each selected plugin without a pin as the session starts, and leaves it to the client with the plugins it needs, unless a pinned plugin needs one too: TJ's copy of that one then serves both. The client loads it as its own settings say, so TJ adds none of its always-on skills. TJ doesn't download such a plugin, so it knows only the needs its marketplace entry lists. If its own `plugin.json` needs another plugin of the marketplace, select that one too: otherwise TJ turns it off with the rest of the marketplace, and Claude refuses the plugin that needs it.
+A plugin's own `.claude-plugin/plugin.json` can cost it the pin too:
+
+| Its `plugin.json` | In Claude | In Codex and `tj review` |
+| --- | --- | --- |
+| Gives another name than the marketplace lists, or none | No pin, since Claude would name TJ's copy after its folder | Its pin |
+| Needs a plugin of another marketplace | No pin | Its pin |
+| Can't be read | No pin | The start or review stops, since what the plugin needs would go missing |
+
+TJ names each selected plugin without a pin as the session starts, and leaves it to the client:
+
+- The client loads it as its own settings say, so TJ adds none of its always-on skills.
+- The plugins its marketplace entry needs are left to the client with it. One that a pinned plugin needs too stays pinned, and TJ's copy serves both.
+- TJ doesn't download it, so a need that only its own `plugin.json` names goes unseen. Select the needed plugin too: otherwise TJ turns that off with the rest of the marketplace, and Claude refuses the plugin that needs it.
+- A pinned plugin that needs it loads in Claude only where you have it installed and on.
 
 TJ copies a symbolic link in a plugin as what it points to, anywhere in the plugin's repository, and leaves out one that points outside it, as Claude does when it installs a plugin. A plugin whose copy would hold more than 1 GiB is refused.
 
@@ -79,7 +93,7 @@ A session loads the plugins selected on the project's default branch, plus any t
 
 - The default branch is the one a remote's `HEAD` names (`origin`'s where several do) as last fetched, or the local branch when it already contains that commit. A repository without such a remote uses its main worktree's commit. A remote `HEAD` that names a missing branch is refused with the commands that repair it. TJ ignores the Git variables a hook or alias sets to name a repository, such as `GIT_DIR`, so the directory decides.
 - A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
-- A marketplace declaration that a branch adds or changes applies on that branch, one that moves it off GitHub included, and one the branch only inherited follows the default branch. A branch that moves its plugins to another marketplace it declares loads that one's. A marketplace only your personal plugins use is never taken from a declaration the branch added or changed.
+- A marketplace declaration that a branch adds or changes applies on that branch, one that moves it off GitHub included, and one the branch only inherited follows the default branch. A branch that moves its plugins to another marketplace it declares loads that one's. A marketplace only your personal plugins use is never taken from a declaration the branch added or changed, its `ref` included.
 - `tj review` takes the marketplace from the base branch instead, so a pull request can't choose the rules it is reviewed against. Where the base branch uses none, your clone's personal layer names it, or else the marketplace the base branch declares and the change first uses applies. A plugin that the pull request or your clone takes from another repository under the same marketplace name isn't applied.
 - When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names, and every marketplace it declares counts as the branch's own.
 

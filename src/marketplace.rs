@@ -9,6 +9,7 @@ pub mod remote;
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -250,7 +251,7 @@ impl Source {
     ) -> Result<Result<(Pin, Published), Unpinned>, EntryError> {
         let (address, sha, folder) = match self {
             Self::Folder(path) => {
-                let source = match inside(&format!("{root}/{path}")) {
+                let source = match format!("{root}/{path}").inside() {
                     folder if folder.is_empty() => Published::root(origin.repository().clone()),
                     folder => Published::folder(origin.repository().clone(), &folder)
                         .map_err(EntryError::Folder)?,
@@ -269,7 +270,7 @@ impl Source {
                 "url" => (url, sha, None),
                 // An absolute path is refused below, not read as one in the repository.
                 "git-subdir" if path.starts_with('/') => (url, sha, Some(path)),
-                "git-subdir" => (url, sha, Some(inside(&path))),
+                "git-subdir" => (url, sha, Some(path.inside())),
                 _ => return Ok(Err(Unpinned::Kind(kind))),
             },
         };
@@ -288,12 +289,15 @@ impl Source {
     }
 }
 
-/// The relative `path` without its empty and `.` parts, such as a leading `./`.
-fn inside(path: &str) -> String {
-    path.split('/')
-        .filter(|part| !matches!(*part, "" | "."))
-        .collect::<Vec<_>>()
-        .join("/")
+#[ext(StrExt)]
+impl str {
+    /// This relative path without its empty and `.` parts, such as a leading `./`.
+    fn inside(&self) -> String {
+        self.split('/')
+            .filter(|part| !matches!(*part, "" | "."))
+            .collect::<Vec<_>>()
+            .join("/")
+    }
 }
 
 impl Manifest {

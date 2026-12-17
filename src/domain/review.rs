@@ -8,7 +8,7 @@ pub mod service;
 /// What each changed path is, which decides the review's lane.
 pub mod subject;
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use self::{
     ports::FileError,
@@ -157,6 +157,9 @@ impl fmt::Display for Location {
     }
 }
 
+/// What a finding names in place of a convention that only the reviewer's clone selects.
+const OWN: &str = "one only the reviewer's clone selects";
+
 /// One thing the reviewer found.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Finding {
@@ -164,6 +167,8 @@ pub struct Finding {
     kind: Kind,
     severity: Severity,
     convention: Option<String>,
+    /// Whether only the reviewer's clone selects the convention's plugin, so nothing shows it.
+    withheld: bool,
     summary: String,
     consequence: String,
     native: Option<u32>,
@@ -199,6 +204,7 @@ impl Finding {
             kind,
             severity,
             convention,
+            withheld: false,
             summary,
             consequence,
             native,
@@ -228,12 +234,30 @@ impl Finding {
     /// What makes a later review's finding the same item: its file, the changed path when the
     /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
     /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
-    /// run, and may rate its kind afresh, so neither can.
+    /// run, and may rate its kind afresh, so neither can. A withheld convention is named here, to
+    /// tell it from others, so this is never shown, nor hashed without a secret.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,
             self.convention.as_deref().unwrap_or_default(),
         )
+    }
+
+    /// This finding, without the name of a convention of one of `own`, the plugins only the
+    /// clone's personal layer selects, since the comment and any item filed for it are public.
+    fn withholding(mut self, own: &BTreeSet<plugin::Name>) -> Self {
+        let plugin = self
+            .convention
+            .as_deref()
+            .and_then(|convention| convention.split_once(':'));
+        self.withheld =
+            plugin.is_some_and(|(plugin, _)| own.iter().any(|own| own.as_str() == plugin));
+        self
+    }
+
+    /// Whether its convention's name is kept from anything public.
+    pub(crate) fn is_withheld(&self) -> bool {
+        self.withheld
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -263,8 +287,11 @@ impl Finding {
         self.severity
     }
 
-    /// The convention it breaks, as `<plugin>:<name>`.
+    /// The convention it breaks, as `<plugin>:<name>`, or what stands in for a withheld one.
     pub(crate) fn convention(&self) -> Option<&str> {
+        if self.withheld {
+            return Some(OWN);
+        }
         self.convention.as_deref()
     }
 
@@ -342,6 +369,16 @@ impl Findings {
             unread: Vec::new(),
             unfiled: None,
         }
+    }
+
+    /// These findings, naming no convention of a plugin only the clone's personal layer selects.
+    pub(crate) fn withholding(mut self, standards: &Standards) -> Self {
+        self.kept = self
+            .kept
+            .into_iter()
+            .map(|finding| finding.withholding(&standards.own))
+            .collect();
+        self
     }
 
     /// These findings from a reviewer that couldn't read all of `paths`: the diff or a
@@ -843,6 +880,9 @@ pub struct Standards {
     /// Whether the clone's personal layer selects a plugin of another marketplace, which the
     /// comment never names.
     private: bool,
+    /// The plugins applied that only the clone's personal layer selects, which the comment never
+    /// names either.
+    own: BTreeSet<plugin::Name>,
 }
 
 impl Standards {
@@ -860,6 +900,7 @@ impl Standards {
             parts,
             skipped: Vec::new(),
             private: false,
+            own: BTreeSet::new(),
         }
     }
 
@@ -876,6 +917,20 @@ impl Standards {
         Self { private, ..self }
     }
 
+    /// These standards, keeping back the names of `own`, the plugins applied that only the
+    /// clone's personal layer selects.
+    #[must_use]
+    pub fn with_own(mut self, own: BTreeSet<plugin::Name>) -> Self {
+        self.revisions
+            .retain(|revision| !own.contains(revision.plugin()));
+        Self { own, ..self }
+    }
+
+    /// The plugins applied that only the clone's personal layer selects.
+    pub(crate) fn own(&self) -> &BTreeSet<plugin::Name> {
+        &self.own
+    }
+
     /// Whether the personal layer selects a plugin of another marketplace, not applied.
     pub(crate) fn private(&self) -> bool {
         self.private
@@ -886,9 +941,14 @@ impl Standards {
         &self.skipped
     }
 
-    /// The plugins applied, each at its pin.
+    /// The plugins applied, each at its pin, but those only the personal layer selects.
     pub(crate) fn revisions(&self) -> &[Revision] {
         &self.revisions
+    }
+
+    /// Whether `plugin` gave any of the conventions applied.
+    pub(crate) fn has_conventions(&self, plugin: &plugin::Name) -> bool {
+        self.conventions.has(plugin)
     }
 
     /// The conventions applied.
@@ -1193,6 +1253,12 @@ mod tests {
             finding(Some("sample:errors")).subject()
         );
         assert_eq!(finding(None).subject(), ("app.txt", ""));
+        // A withheld convention is shown by none of its name, and still told from another.
+        let own = [plugin::Name::parse("sample").unwrap()].into();
+        let [errors, names] = ["sample:errors", "sample:names"]
+            .map(|convention| finding(Some(convention)).withholding(&own));
+        assert_eq!(errors.convention(), Some(OWN));
+        assert_ne!(errors.subject(), names.subject());
     }
 
     #[test]
@@ -1417,7 +1483,7 @@ mod tests {
             assert!(Skill::parse(text).is_err(), "{text}");
         }
         assert!(matches!(
-            Skill::parse("Dev:review"),
+            Skill::parse("-dev:review"),
             Err(SkillError::Plugin { .. })
         ));
     }

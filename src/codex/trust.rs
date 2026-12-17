@@ -3,7 +3,7 @@
 //! ([R14](../../designs/rust-only/design.md#3-decisions)).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -11,7 +11,7 @@ use std::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::settings::Trust;
+use super::{settings::Trust, wire::PluginSetting};
 
 /// Codex's settings couldn't be read.
 #[derive(Debug, Error)]
@@ -34,11 +34,39 @@ pub enum ReadError {
     },
 }
 
-/// The part of Codex's `config.toml` that records trust.
+/// The parts of Codex's `config.toml` read here: the trust it records, and the plugins.
 #[derive(Debug, Default, Deserialize)]
 struct Settings {
     #[serde(default)]
     projects: BTreeMap<PathBuf, Project>,
+    #[serde(default)]
+    plugins: Plugins,
+}
+
+/// The `[plugins]` table.
+#[derive(Debug, Default, Deserialize)]
+struct Plugins {
+    /// `[plugins._default]`, which is no plugin: what each one that says nothing follows.
+    #[serde(rename = "_default")]
+    fallback: Option<PluginSetting>,
+    #[serde(flatten)]
+    listed: BTreeMap<String, PluginSetting>,
+}
+
+impl Settings {
+    /// Those of the profile `codex_home`, empty when it has no such file.
+    fn read(codex_home: &Path) -> Result<Self, ReadError> {
+        let path = codex_home.join("config.toml");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => return Err(ReadError::Read { path, source }),
+        };
+        toml::from_str(&text).map_err(|source| ReadError::Parse {
+            path,
+            source: Box::new(source),
+        })
+    }
 }
 
 /// One folder's record.
@@ -53,17 +81,7 @@ struct Project {
 /// repository's main worktree. `None` when none is recorded. A record other than `trusted`
 /// doesn't trust.
 pub fn recorded(codex_home: &Path, candidates: &[PathBuf]) -> Result<Option<Trust>, ReadError> {
-    let path = codex_home.join("config.toml");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(ReadError::Read { path, source }),
-    };
-    let settings: Settings = toml::from_str(&text).map_err(|source| ReadError::Parse {
-        path: path.clone(),
-        source: Box::new(source),
-    })?;
-    let levels: BTreeMap<PathBuf, Trust> = settings
+    let levels: BTreeMap<PathBuf, Trust> = Settings::read(codex_home)?
         .projects
         .into_iter()
         .filter_map(|(folder, project)| {
@@ -77,6 +95,22 @@ pub fn recorded(codex_home: &Path, candidates: &[PathBuf]) -> Result<Option<Trus
     Ok(candidates
         .iter()
         .find_map(|candidate| levels.get(&resolved(candidate)).copied()))
+}
+
+/// The plugins the settings in the profile `codex_home` enable, whatever any project's say, each
+/// as `plugin@marketplace`.
+pub fn enabled(codex_home: &Path) -> Result<BTreeSet<String>, ReadError> {
+    let plugins = Settings::read(codex_home)?.plugins;
+    let fallback = plugins
+        .fallback
+        .and_then(|setting| setting.enabled)
+        .unwrap_or(true);
+    Ok(plugins
+        .listed
+        .into_iter()
+        .filter(|(_, setting)| setting.enabled.unwrap_or(fallback))
+        .map(|(identity, _)| identity)
+        .collect())
 }
 
 /// `folder` with its links resolved, or as given when it can't be.
@@ -165,5 +199,31 @@ mod tests {
         let error = recorded(root.path(), &[root.path().to_path_buf()]).unwrap_err();
 
         assert!(error.to_string().contains("config.toml"), "{error}");
+    }
+
+    #[test]
+    fn the_plugins_your_own_settings_enable_are_read_without_any_projects() {
+        let root = TempDir::new().unwrap();
+        assert_eq!(enabled(root.path()).unwrap(), BTreeSet::new());
+        fs::write(
+            root.path().join("config.toml"),
+            "[plugins.\"a@one\"]\nenabled = true\n[plugins.\"b@one\"]\nenabled = false\n[plugins.\"c@two\"]\n",
+        )
+        .unwrap();
+
+        let found = enabled(root.path()).unwrap();
+
+        assert_eq!(found, ["a@one", "c@two"].map(str::to_owned).into());
+
+        // One that says nothing follows `_default`, which is no plugin itself.
+        fs::write(
+            root.path().join("config.toml"),
+            "[plugins._default]\nenabled = false\n[plugins.\"a@one\"]\nenabled = true\n[plugins.\"c@two\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            enabled(root.path()).unwrap(),
+            ["a@one"].map(str::to_owned).into()
+        );
     }
 }

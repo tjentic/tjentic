@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within, git},
     scratch, sql, state,
 };
 
@@ -242,6 +242,33 @@ fn trust_codex(rig: &Rig) {
         ),
     )
     .unwrap();
+}
+
+#[test]
+fn codex_is_told_to_trust_a_copys_hooks_only_where_the_repository_vouches_for_its_marketplace() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    let launched = || {
+        let output = rig.codex_command(&rig.project).output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        (rig.codex_arguments().join("\n"), stderr(&output))
+    };
+
+    let (arguments, _) = launched();
+    assert!(arguments.contains("example@tj-"), "{arguments}");
+    assert!(arguments.contains("trusted_hash"), "{arguments}");
+
+    // A clone that doesn't record its remote's default branch can't tell what that declares.
+    git(
+        &rig.project,
+        &["remote", "add", "origin", "https://example.invalid/x.git"],
+    );
+    let (arguments, said) = launched();
+    assert!(arguments.contains("example@tj-"), "{arguments}");
+    assert!(!arguments.contains("trusted_hash"), "{arguments}");
+    assert!(said.contains("none of its plugins' hooks run"), "{said}");
 }
 
 /// Have the clone's personal layer select `notes@journal`, and Codex's cache hold it in
@@ -475,10 +502,13 @@ fn an_older_build_holds_the_store(rig: &Rig) {
         }
     });
     // The baseline another build recorded, while the runtime has the store open.
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
-        .bind::<Text, _>("20200101000000")
-        .execute(&mut sql(&state(rig.root.path())))
-        .unwrap();
+    sql_query(
+        "UPDATE __diesel_schema_migrations SET version=? \
+         WHERE version = (SELECT min(version) FROM __diesel_schema_migrations)",
+    )
+    .bind::<Text, _>("20200101000000")
+    .execute(&mut sql(&state(rig.root.path())))
+    .unwrap();
     // The update puts a new file in the program's place.
     let update = installed.join("tj.new");
     fs::copy(env!("CARGO_BIN_EXE_tj"), &update).unwrap();

@@ -125,6 +125,7 @@ fn run(
     let mut findings = passes
         .judge(candidate, change, &native, standards)
         .map_err(Unfinished::Pass)?
+        .withholding(standards)
         .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
     checkout

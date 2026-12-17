@@ -1,5 +1,5 @@
-# `schema.rs` describes the store the baseline under `migrations/` builds. Regenerate it after
-# changing the baseline, against a scratch database:
+# `schema.rs` describes the store the migrations under `migrations/` build. Regenerate it after
+# changing them, against a scratch database:
 #
 #     diesel migration run --database-url "$scratch/store.sqlite3"
 #

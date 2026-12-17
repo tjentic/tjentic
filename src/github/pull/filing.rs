@@ -502,9 +502,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             Target::Issues { .. } => unreachable!("checking settles the target"),
         };
         let first = findings.first().expect(GROUPED);
-        let marker = self.marker(first, &self.key(first)?);
         let filed = self
-            .item(tracker, candidate, findings, &marker)
+            .key(first)
+            .and_then(|key| self.item(tracker, candidate, findings, &self.marker(first, &key)))
             .inspect_err(|error| {
                 *self.detail.borrow_mut() = Some(error.to_string_full());
             });

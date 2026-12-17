@@ -979,11 +979,17 @@ fn a_plugin_only_an_old_branch_enables_goes_off_unless_the_profile_enables_it() 
         off(),
         serde_json::json!({"example@acme": false, "other@elsewhere": false})
     );
-    fs::write(
-        profile.join("settings.json"),
-        r#"{"enabledPlugins": {"other@elsewhere": true}}"#,
-    )
-    .unwrap();
+    let own = |enabled: &str| {
+        let text = format!(r#"{{"enabledPlugins": {{"other@elsewhere": {enabled}}}}}"#);
+        fs::write(profile.join("settings.json"), text).unwrap();
+    };
+    // Claude leaves a plugin off for a list of versions.
+    own(r#"["1.0.0"]"#);
+    assert_eq!(
+        off(),
+        serde_json::json!({"example@acme": false, "other@elsewhere": false})
+    );
+    own("true");
     assert_eq!(off(), serde_json::json!({"example@acme": false}));
 }
 

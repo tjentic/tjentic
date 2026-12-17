@@ -227,6 +227,10 @@ enum UnpackError {
     Links(#[from] LinksError),
     #[error("its files add up to more than {UNPACKED} bytes, counting what its links point to")]
     Size,
+    #[error(
+        "its {0:?} and another path differ only in spelling this disk doesn't tell apart, such as case"
+    )]
+    Alike(String),
     #[error(transparent)]
     Write(WriteError),
 }
@@ -238,7 +242,8 @@ impl From<UnpackError> for FetchError {
             UnpackError::Tarball(_)
             | UnpackError::Empty(_)
             | UnpackError::Links(_)
-            | UnpackError::Size => Self::Download(error.display_full().to_string()),
+            | UnpackError::Size
+            | UnpackError::Alike(_) => Self::Download(error.display_full().to_string()),
         }
     }
 }
@@ -714,6 +719,7 @@ fn unpack(
         .filter(|total| *total <= UNPACKED)
         .ok_or(UnpackError::Size)?;
     let mut contents = Contents::default();
+    let mut placed: HashSet<&str> = HashSet::new();
     fs::create_dir(into).map_err(|source| write(into, source))?;
     let mut archive = tar::Archive::new(GzDecoder::new(&packed[..]));
     for entry in archive.entries().map_err(UnpackError::Tarball)? {
@@ -731,9 +737,16 @@ fn unpack(
             .map_err(UnpackError::Tarball)?;
         let runs = executable(entry.header().mode().map_err(UnpackError::Tarball)?);
         for relative in places {
-            let target = relative
-                .split('/')
-                .fold(into.to_path_buf(), |path, part| path.join(part));
+            let ends = relative.match_indices('/').map(|(end, _)| end);
+            let mut target = into.to_path_buf();
+            for (part, end) in relative.split('/').zip(ends.chain([relative.len()])) {
+                target.push(part);
+                // Anything there that this copy didn't put there by this name is another path.
+                let path = &relative[..end];
+                if placed.insert(path) && target.symlink_metadata().is_ok() {
+                    return Err(UnpackError::Alike(path.to_owned()));
+                }
+            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|source| write(parent, source))?;
             }
@@ -1010,6 +1023,44 @@ mod tests {
         assert!(".claude-plugin".is_plain_name());
         for name in ["C:store.sqlite3", "a\\b", "..", ".", "", "a:b"] {
             assert!(!name.is_plain_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn paths_this_disk_takes_for_one_are_refused_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("probe"), "").unwrap();
+        let alike = root.path().join("PROBE").exists();
+        for [first, second, named] in [
+            ["skills/a.md", "skills/A.md", "skills/A.md"],
+            ["skills/a.md", "Skills/b.md", "Skills"],
+        ] {
+            let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+                Vec::new(),
+                flate2::Compression::fast(),
+            ));
+            for path in [first, second] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, format!("top/{path}"), &b"text"[..])
+                    .unwrap();
+            }
+            let packed = builder.into_inner().unwrap().finish().unwrap();
+            let into = tempfile::tempdir().unwrap();
+
+            let unpacked = unpack(&packed[..], None, &into.path().join("copy"));
+
+            if alike {
+                assert!(
+                    matches!(&unpacked, Err(UnpackError::Alike(path)) if path == named),
+                    "{unpacked:?}"
+                );
+            } else {
+                assert_eq!(unpacked.unwrap().files().count(), 2);
+            }
         }
     }
 

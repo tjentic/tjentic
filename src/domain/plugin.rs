@@ -1253,17 +1253,29 @@ impl Versions {
         }
     }
 
-    /// Whether the default branch's file names a plugin of `marketplace`, on or off, or this
-    /// branch added one that does.
+    /// Whether the file names a plugin of `marketplace`, on or off, once this branch merges: one
+    /// the default branch's names and this branch didn't remove, or one this branch added.
     fn names(&self, marketplace: &str) -> bool {
-        let default = self
-            .default
-            .iter()
-            .flat_map(|listing| listing.enabled.iter().chain(&listing.off));
         let (checkout, base) = (&self.checkout, &self.base);
-        default
-            .chain(checkout.enabled.difference(&base.enabled))
-            .chain(checkout.off.difference(&base.off))
+        let left =
+            |default: &BTreeSet<String>, base: &BTreeSet<String>, here: &BTreeSet<String>| {
+                let removed: BTreeSet<_> = base.difference(here).collect();
+                let default = default
+                    .iter()
+                    .filter(|identity| !removed.contains(identity));
+                default
+                    .chain(here.difference(base))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+        let none = BTreeSet::new();
+        let (enabled, off) = self
+            .default
+            .as_ref()
+            .map_or((&none, &none), |default| (&default.enabled, &default.off));
+        left(enabled, &base.enabled, &checkout.enabled)
+            .iter()
+            .chain(&left(off, &base.off, &checkout.off))
             .filter_map(|identity| identity.rsplit_once('@'))
             .any(|(_, name)| name == marketplace)
     }
@@ -1458,9 +1470,20 @@ impl Selection {
                     .map(|_| Unvouched::Branch)
             }
         });
+        // Where only personal plugins choose the marketplace, the branch may declare its name
+        // elsewhere, which its own plugins then come from.
+        let moved = Moved {
+            change: origin.as_ref().is_some_and(|origin| {
+                let personal = personal.and_then(|own| own.declared.0.get(&origin.name));
+                let declared = claude.declared();
+                let declared = declared.0.get(&origin.name);
+                personal.is_none() && declared.is_some_and(|declared| !declared.publishes(origin))
+            }),
+            personal: false,
+        };
         Ok(Self {
             unvouched,
-            ..Self::of(origin, Moved::default(), claude, codex, personal)?
+            ..Self::of(origin, moved, claude, codex, personal)?
         })
     }
 
@@ -1549,18 +1572,15 @@ impl Selection {
             // Nothing committed chooses, so the personal plugins do, and no branch can redirect
             // them, its `ref` included: only what the default branch or the personal layer
             // declares counts, and a guessed default may be the branch itself.
-            let accepted = |name: &String| {
-                let accepted = default.declared.0.get(name);
-                accepted.filter(|_| !claude.guessed)
+            declared = if claude.guessed {
+                Declarations::default()
+            } else {
+                default.declared.clone()
             };
-            declared
-                .0
-                .retain(|name, declaration| accepted(name) == Some(&*declaration));
             for (name, own) in personal.into_iter().flat_map(|own| &own.declared.0) {
-                let accepted = accepted(name).filter(|accepted| accepted.is_at(own));
-                declared
-                    .0
-                    .insert(name.clone(), accepted.unwrap_or(own).clone());
+                if !declared.0.get(name).is_some_and(|ours| ours.is_at(own)) {
+                    declared.0.insert(name.clone(), own.clone());
+                }
             }
         }
         Self::with_personal(project.pop_first(), &declared, personal)
@@ -2886,10 +2906,12 @@ mod tests {
             session(&same, Some(&personal)).unwrap().origin(),
             Some(&origin(JOURNAL))
         );
-        let redirected = moved(accepted, accepted, (&[], &[("journal", "mallory/journal")]));
+        // A branch that declares it elsewhere leaves the default branch's in place.
+        let elsewhere = [("journal", "mallory/journal")];
+        let redirected = moved(accepted, accepted, (&[], &elsewhere));
         assert_eq!(
             session(&redirected, Some(&personal)).unwrap().origin(),
-            None
+            Some(&origin(JOURNAL))
         );
         // A guessed default branch may be the branch itself.
         let guessed = same.guessing();
@@ -3097,6 +3119,9 @@ mod tests {
             versions(gone(), here("codex"), here("codex")),
             versions(listing("codex", &[]), here("codex"), here("codex")),
             versions(listing("codex", &["tool@other"]), off(), off()),
+            // The branch empties it itself, which its merge would do.
+            versions(here("codex"), here("codex"), listing("codex", &[])),
+            versions(off(), off(), listing("codex", &["tool@other"])),
         ] {
             let selection = Selection::from_settings(&claude, &one, None).unwrap();
             assert_eq!(selected(&selection), ["example", "other"]);

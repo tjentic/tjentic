@@ -1500,6 +1500,18 @@ fn a_filed_issues_marker_confirms_no_guess_at_a_plugin_only_the_clone_selects() 
     let guess = Uuid::new_v5(&Uuid::NAMESPACE_URL, guess.as_bytes()).simple();
     assert!(body.contains("tjreview"), "{body}");
     assert!(!body.contains(&guess.to_string()), "{body}");
+
+    // A secret TJ can't use stops the filing, and only the terminal says why.
+    let key = super::state(forge.path()).join("review-filing.key");
+    assert!(key.is_file());
+    fs::write(key, "no secret").unwrap();
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("tj review filed no more findings outside the change"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

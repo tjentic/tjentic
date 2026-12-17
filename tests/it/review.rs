@@ -1245,6 +1245,31 @@ fn the_old_review_keys_are_refused_before_any_status() {
 }
 
 #[test]
+fn what_a_plugins_own_manifest_needs_from_another_marketplace_is_named() {
+    let mut forge = Forge::new();
+    let manifest = r#"{"name": "example", "dependencies": ["tool@team"]}"#;
+    forge.plugin(
+        "example",
+        'a',
+        &[
+            ("skills/conventions/x/SKILL.md", "One."),
+            (".claude-plugin/plugin.json", manifest),
+        ],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    for expected in [
+        "Conventions: `example` at `aaaaaaaaaaaa`.",
+        "Not reviewed against, since TJ doesn't pin them: ` tool@team `.",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
+}
+
+#[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let mut forge = Forge::new();
     forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);

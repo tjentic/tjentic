@@ -63,7 +63,7 @@ A plugin's own `.claude-plugin/plugin.json` can cost it the pin too:
 | Its `plugin.json` | In Claude | In Codex and `tj review` |
 | --- | --- | --- |
 | Gives another name than the marketplace lists, or none | No pin, since Claude would name TJ's copy after its folder | Its pin |
-| Needs a plugin of another marketplace | No pin | Its pin |
+| Needs a plugin of another marketplace | No pin | Its pin. TJ names the plugin it needs, which a session has only where Codex's own settings enable it and a review never applies |
 | Can't be read | No pin | The start or review stops, since what the plugin needs would go missing |
 
 TJ names each selected plugin without a pin as the session starts, and leaves it to the client:

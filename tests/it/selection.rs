@@ -539,7 +539,11 @@ fn an_old_branch_loads_the_default_branchs_selection_and_its_own_additions() {
             profile.selected(&old),
             ["alpha", "example", "gamma", "omega"]
         );
-        assert_eq!(left_out.lines().count(), 1, "{left_out}");
+        assert_eq!(left_out.lines().count(), 2, "{left_out}");
+        assert!(
+            left_out.contains("turned off example@elsewhere"),
+            "{left_out}"
+        );
         assert!(left_out.contains("kappa@elsewhere"), "{left_out}");
     }
 }

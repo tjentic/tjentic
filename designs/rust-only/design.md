@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 4 Dec 2026 |
+| Status | Accepted by Tommy, 4 Dec 2026, except the branch exception in [R14](#3-decisions), which is Proposed and waits for Tommy's acceptance |
 | Level | Full, confirmed by Tommy on 4 Dec 2026 |
 | Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026, with R13's change accepted the same day |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |

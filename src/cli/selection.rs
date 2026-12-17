@@ -113,6 +113,11 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             "{identity}, which {location} names, comes from its own marketplace: TJ neither pins it nor reviews against it, and the client loads it as its own settings say"
         )
     });
+    let dropped = selection.dropped().map(|identity| {
+        format!(
+            "turned off {identity}, which this branch still enables and the default branch no longer does: it stays on only where your own settings enable it"
+        )
+    });
     let branch = selection
         .origin()
         .zip(selection.unvouched())
@@ -128,7 +133,12 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
             }
         });
     let mut errors = std::io::stderr().lock();
-    for note in unread.chain(others).chain(personal).chain(branch) {
+    for note in unread
+        .chain(others)
+        .chain(personal)
+        .chain(dropped)
+        .chain(branch)
+    {
         writeln!(errors, "{}", note.for_terminal()).context("cannot print a note")?;
     }
     Ok(())

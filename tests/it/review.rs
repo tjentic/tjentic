@@ -12,6 +12,7 @@ use std::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
+use uuid::Uuid;
 
 use crate::local_github::GitHub;
 
@@ -1517,6 +1518,28 @@ fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rul
     let again = filed(&comments[1]);
     assert_eq!(again.len(), 2, "{}", comments[1]);
     assert!(again.contains(&first), "{}", comments[1]);
+}
+
+#[test]
+fn a_filed_issues_marker_confirms_no_guess_at_a_plugin_only_the_clone_selects() {
+    let forge = Forge::new();
+    forge.pin("mine", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    forge.select("mine");
+    let found = rated(&[("LOW", "outside", false)])
+        .replace(r#""convention":null"#, r#""convention":"mine:x""#);
+    forge.answer("findings.json", &found);
+
+    assert_eq!(code(&forge.review(&[])), 0);
+    assert_eq!(code(&forge.review(&[])), 0);
+
+    // The second review still finds the first's issue.
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(!body.contains("mine"), "{body}");
+    let guess = format!("{REPOSITORY}#7\napp.txt\nmine:x");
+    let guess = Uuid::new_v5(&Uuid::NAMESPACE_URL, guess.as_bytes()).simple();
+    assert!(body.contains("tjreview"), "{body}");
+    assert!(!body.contains(&guess.to_string()), "{body}");
 }
 
 #[test]

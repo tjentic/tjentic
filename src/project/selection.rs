@@ -136,6 +136,8 @@ struct SettingsFile {
 /// marketplaces it declares.
 struct Contents {
     enabled: BTreeSet<String>,
+    /// Those Codex's file names only to turn them off.
+    off: BTreeSet<String>,
     declared: Declarations,
 }
 
@@ -282,6 +284,7 @@ impl ClaudeSettings {
     fn read(text: &str) -> Result<Contents, ParseError> {
         Ok(Contents {
             enabled: Self::enabled(text)?,
+            off: BTreeSet::new(),
             declared: Self::declared(text)?,
         })
     }
@@ -325,13 +328,16 @@ impl ClaudeSettings {
 impl CodexSettings {
     /// Codex's own declarations aren't read: TJ reads the marketplace from Claude's.
     fn read(text: &str) -> Result<Contents, ParseError> {
+        let (enabled, off) = Self::switches(text)?;
         Ok(Contents {
-            enabled: Self::enabled(text)?,
+            enabled,
+            off,
             declared: Declarations::default(),
         })
     }
 
-    fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
+    /// The plugins it turns on, and those it turns off.
+    fn switches(text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>), ParseError> {
         let plugins = toml::from_str::<Self>(text)
             .map_err(|source| ParseError::Toml(Box::new(source)))?
             .plugins;
@@ -340,12 +346,15 @@ impl CodexSettings {
             .fallback
             .and_then(|plugin| plugin.enabled)
             .unwrap_or(true);
-        Ok(plugins
-            .listed
-            .into_iter()
-            .filter(|(_, plugin)| plugin.enabled.unwrap_or(fallback))
-            .map(|(identity, _)| identity)
-            .collect())
+        let (mut on, mut off) = (BTreeSet::new(), BTreeSet::new());
+        for (identity, plugin) in plugins.listed {
+            if plugin.enabled.unwrap_or(fallback) {
+                on.insert(identity);
+            } else {
+                off.insert(identity);
+            }
+        }
+        Ok((on, off))
     }
 }
 
@@ -353,6 +362,7 @@ impl Personal {
     fn read(text: &str) -> Result<Contents, ParseError> {
         Ok(Contents {
             enabled: Self::enabled(text)?,
+            off: BTreeSet::new(),
             declared: Self::declared(text)?,
         })
     }
@@ -386,9 +396,9 @@ impl SettingsFile {
     /// What this file's text at `location` enables.
     fn listing(&self, text: &str, location: Location) -> Result<Listing, ReadError> {
         match (self.read)(text.without_byte_order_mark()) {
-            Ok(contents) => {
-                Ok(Listing::new(location, contents.enabled).declaring(contents.declared))
-            }
+            Ok(contents) => Ok(Listing::new(location, contents.enabled)
+                .turning_off(contents.off)
+                .declaring(contents.declared)),
             Err(source) => Err(ReadError::Parse { location, source }),
         }
     }
@@ -605,7 +615,7 @@ mod tests {
 
     #[test]
     fn codex_turns_a_listed_plugin_on_unless_it_says_otherwise() {
-        let enabled = CodexSettings::enabled(
+        let (enabled, off) = CodexSettings::switches(
             "model = \"sol\"\n[plugins.\"example@acme\"]\n\
              [plugins.\"alpha@acme\"]\nenabled = true\n\
              [plugins.\"omega@acme\"]\nenabled = false\n",
@@ -613,23 +623,25 @@ mod tests {
         .unwrap();
 
         assert_eq!(enabled, identities(&["alpha@acme", "example@acme"]));
+        assert_eq!(off, identities(&["omega@acme"]));
     }
 
     #[test]
     fn codex_default_settles_only_the_plugins_that_do_not_say() {
-        let enabled = CodexSettings::enabled(
+        let (enabled, off) = CodexSettings::switches(
             "[plugins._default]\nenabled = false\n[plugins.\"example@acme\"]\n\
              [plugins.\"alpha@acme\"]\nenabled = true\n",
         )
         .unwrap();
 
         assert_eq!(enabled, identities(&["alpha@acme"]));
+        assert_eq!(off, identities(&["example@acme"]));
     }
 
     #[test]
     fn codex_settings_without_plugins_enable_none() {
         for text in ["", "model = \"sol\"\n", "[plugins]\n"] {
-            assert_eq!(CodexSettings::enabled(text).unwrap(), identities(&[]));
+            assert_eq!(CodexSettings::switches(text).unwrap().0, identities(&[]));
         }
     }
 

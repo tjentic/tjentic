@@ -969,6 +969,8 @@ impl fmt::Display for Location {
 pub(crate) struct Listing {
     location: Location,
     enabled: BTreeSet<String>,
+    /// The plugins it names only to turn them off.
+    off: BTreeSet<String>,
     declared: Declarations,
     /// Whether there is no such file, so the client has no list of plugins to compare.
     missing: bool,
@@ -979,6 +981,7 @@ impl Listing {
         Self {
             location,
             enabled,
+            off: BTreeSet::new(),
             declared: Declarations::default(),
             missing: false,
         }
@@ -990,6 +993,12 @@ impl Listing {
             missing: true,
             ..Self::new(location, BTreeSet::new())
         }
+    }
+
+    /// The listing, naming each of `off` only to turn it off.
+    pub(crate) fn turning_off(mut self, off: BTreeSet<String>) -> Self {
+        self.off = off;
+        self
     }
 
     /// The listing, declaring each of `declared`.
@@ -1199,6 +1208,16 @@ impl Versions {
                 .as_ref()
                 .map_or(gone, |default| default.missing)
         }
+    }
+
+    /// Whether the file names a plugin of `marketplace`, on or off, here or on the default branch.
+    fn names(&self, marketplace: &str) -> bool {
+        self.default
+            .iter()
+            .chain([&self.checkout])
+            .flat_map(|listing| listing.enabled.iter().chain(&listing.off))
+            .filter_map(|identity| identity.rsplit_once('@'))
+            .any(|(_, name)| name == marketplace)
     }
 
     /// What the checkout enables only because the branch inherited it, and the default branch
@@ -1420,7 +1439,11 @@ impl Selection {
                     Declaration::Elsewhere | Declaration::Unclear(_) => true,
                 }),
         });
-        Self::of(origin, moved, claude, codex, personal)
+        Ok(Self {
+            // A review turns nothing off.
+            dropped: BTreeSet::new(),
+            ..Self::of(origin, moved, claude, codex, personal)?
+        })
     }
 
     /// The marketplace TJ pins for a session: the one declared on GitHub whose plugins the
@@ -1617,7 +1640,7 @@ impl Selection {
         let theirs = codex.selection(pinned, moved.change, &mut others)?;
         // A repository whose Codex file is missing or names none of them has one list, which both
         // clients follow.
-        if let Some(pinned) = pinned.filter(|_| !codex.missing() && !theirs.names.is_empty()) {
+        if let Some(pinned) = pinned.filter(|pinned| !codex.missing() && codex.names(pinned)) {
             ours.check_within(&theirs, codex, pinned)?;
             theirs.check_within(&ours, claude, pinned)?;
         }
@@ -1664,10 +1687,11 @@ impl Selection {
             .chain(personal.into_iter().flat_map(Listing::entries))
             .map(|(identity, _)| identity)
             .collect();
+        // A guessed default branch may be any worktree's, so it dropped nothing TJ can tell of.
         selection.dropped = claude
             .dropped()
             .chain(codex.dropped())
-            .filter(|identity| !selected.contains(identity))
+            .filter(|identity| !claude.guessed && !selected.contains(identity))
             .cloned()
             .collect();
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
@@ -1735,6 +1759,12 @@ impl Selection {
     /// the checkout enables in them counts as the branch's own.
     pub fn unread(&self) -> &[Location] {
         &self.unread
+    }
+
+    /// Each `plugin@marketplace` this branch still enables that the default branch no longer does,
+    /// which a session turns off unless the user's own settings enable it.
+    pub fn dropped(&self) -> impl Iterator<Item = &str> {
+        self.dropped.iter().map(String::as_str)
     }
 
     /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
@@ -2850,11 +2880,17 @@ mod tests {
     #[test]
     fn claudes_list_serves_both_clients_where_codexs_file_names_no_plugin() {
         let claude = uncommitted("claude", &["example@acme"]);
-        let codex = uncommitted("codex", &[]);
+        let mut codex = uncommitted("codex", &["tool@other"]);
 
         let selection = Selection::from_settings(&claude, &codex, None).unwrap();
-
         assert_eq!(selected(&selection), ["example"]);
+
+        // One it names only to turn off is a difference like any other.
+        codex.checkout = codex
+            .checkout
+            .turning_off(["example@acme".to_owned()].into());
+        let error = Selection::from_settings(&claude, &codex, None).unwrap_err();
+        assert!(matches!(error, SelectError::Differ { .. }), "{error:?}");
     }
 
     #[test]
@@ -3021,6 +3057,19 @@ mod tests {
                 Err(SelectError::Differ { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_guessed_default_branch_drops_no_plugin() {
+        let inherited: &[&str] = &["example@acme", "tool@other"];
+        let claude = branched("claude", &["example@acme"], inherited, inherited);
+        let dropped = |claude: &Versions| -> Vec<String> {
+            let selection = session(claude, None).unwrap();
+            selection.dropped().map(str::to_owned).collect()
+        };
+
+        assert_eq!(dropped(&claude), ["tool@other"]);
+        assert_eq!(dropped(&claude.guessing()), [""; 0]);
     }
 
     #[test]

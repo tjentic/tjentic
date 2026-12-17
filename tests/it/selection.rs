@@ -814,6 +814,12 @@ fn a_remote_named_by_its_url_is_passed_over() {
         ],
     );
 
+    // Git lists `origin` in every repository for a setting of the user's own.
+    profile.git(
+        &clone,
+        &["config", "--global", "remote.origin.prune", "true"],
+    );
+
     let (table, notes) = profile.printed(&clone);
 
     assert!(table.contains("at main\n"), "{table}");

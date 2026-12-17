@@ -566,12 +566,31 @@ impl Entry {
 }
 
 /// A selected plugin TJ leaves to the client, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
-#[error("TJ doesn't pin {plugin}, so the client loads it as its own settings say: {reason}")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unheld {
     plugin: Identity,
     reason: Unpinned,
     private: bool,
+    /// A plugin TJ pins that needs it.
+    needed_by: Option<Name>,
+}
+
+impl fmt::Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { plugin, reason, .. } = self;
+        write!(
+            f,
+            "TJ doesn't pin {plugin}, so the client loads it as its own settings say: {reason}"
+        )?;
+        // Claude finds it among the client's own plugins, which a native case checks.
+        match &self.needed_by {
+            Some(needing) => write!(
+                f,
+                ". {needing} needs it, and Claude loads neither unless it is installed and on"
+            ),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Unheld {
@@ -878,8 +897,13 @@ impl Marketplace {
             }
         }
         left.retain(|name| !pinned.contains_key(name));
+        let needing = |needed: &Name| {
+            pinned
+                .iter()
+                .find(|(_, plugin)| plugin.dependencies.contains(needed))
+                .map(|(name, _)| (*name).clone())
+        };
         Ok(Resolution {
-            plugins: pinned.into_values().collect(),
             private: own,
             left: left
                 .into_iter()
@@ -891,6 +915,7 @@ impl Marketplace {
             unheld: unpinned
                 .into_iter()
                 .map(|(name, (reason, private))| Unheld {
+                    needed_by: needing(name),
                     plugin: Identity {
                         plugin: name.to_string(),
                         marketplace: marketplace.to_owned(),
@@ -899,6 +924,7 @@ impl Marketplace {
                     private,
                 })
                 .collect(),
+            plugins: pinned.into_values().collect(),
         })
     }
 }
@@ -1450,11 +1476,21 @@ impl Selection {
             && let Some(default) = &claude.default
         {
             // Nothing committed chooses, so the personal plugins do, and no branch can redirect
-            // them: only what the default branch or the personal layer declares counts.
-            declared.0.retain(|name, declaration| {
-                default.declared.0.get(name) == Some(&*declaration)
-                    || personal.is_some_and(|personal| personal.declared.0.contains_key(name))
-            });
+            // them, its `ref` included: only what the default branch or the personal layer
+            // declares counts, and a guessed default may be the branch itself.
+            let accepted = |name: &String| {
+                let accepted = default.declared.0.get(name);
+                accepted.filter(|_| !claude.guessed)
+            };
+            declared
+                .0
+                .retain(|name, declaration| accepted(name) == Some(&*declaration));
+            for (name, own) in personal.into_iter().flat_map(|own| &own.declared.0) {
+                let accepted = accepted(name).filter(|accepted| accepted.is_at(own));
+                declared
+                    .0
+                    .insert(name.clone(), accepted.unwrap_or(own).clone());
+            }
         }
         Self::with_personal(project.pop_first(), &declared, personal)
     }
@@ -1579,8 +1615,9 @@ impl Selection {
         let mut others = BTreeMap::new();
         let ours = claude.selection(pinned, moved.change, &mut others)?;
         let theirs = codex.selection(pinned, moved.change, &mut others)?;
-        // A repository without Codex's file has one list, which both clients follow.
-        if let Some(pinned) = pinned.filter(|_| !codex.missing()) {
+        // A repository whose Codex file is missing or names none of them has one list, which both
+        // clients follow.
+        if let Some(pinned) = pinned.filter(|_| !codex.missing() && !theirs.names.is_empty()) {
             ours.check_within(&theirs, codex, pinned)?;
             theirs.check_within(&ours, claude, pinned)?;
         }
@@ -2503,7 +2540,8 @@ mod tests {
         assert_eq!(
             resolved.unheld[0].to_string(),
             "TJ doesn't pin local@acme, so the client loads it as its own settings say: the \
-             marketplace names no commit for it"
+             marketplace names no commit for it. example needs it, and Claude loads neither unless \
+             it is installed and on"
         );
         let displaced = selection.displaced().leaving(&resolved.left);
         assert!(!displaced.covers("local@acme"));
@@ -2555,9 +2593,9 @@ mod tests {
     #[test]
     fn a_difference_on_the_default_branch_is_reported_there() {
         // The default branch lacks `example` for Codex, and this branch inherited it for both.
-        let inherited = ["example@acme"];
+        let inherited = ["alpha@acme", "example@acme"];
         let claude = branched("claude", &inherited, &inherited, &inherited);
-        let codex = branched("codex", &[], &inherited, &inherited);
+        let codex = branched("codex", &["alpha@acme"], &inherited, &inherited);
 
         let error = Selection::from_settings(&claude, &codex, None).unwrap_err();
 
@@ -2591,8 +2629,8 @@ mod tests {
         let personal = listing("personal", &["example@acme"]);
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &["example@acme"]),
-            &uncommitted("codex", &[]),
+            &uncommitted("claude", &["alpha@acme", "example@acme"]),
+            &uncommitted("codex", &["alpha@acme"]),
             Some(&personal),
         )
         .unwrap_err();
@@ -2774,6 +2812,49 @@ mod tests {
             session(&redirected, Some(&personal)).unwrap().origin(),
             None
         );
+        // A guessed default branch may be the branch itself.
+        let guessed = same.guessing();
+        assert_eq!(session(&guessed, Some(&personal)).unwrap().origin(), None);
+    }
+
+    #[test]
+    fn no_branch_names_the_ref_a_personal_plugin_is_read_at() {
+        let at = |reference: Option<&str>| {
+            let mut declared = declared(&[JOURNAL]);
+            for declaration in declared.0.values_mut() {
+                if let Declaration::GitHub { reference: at, .. } = declaration {
+                    *at = reference.map(str::to_owned);
+                }
+            }
+            declared
+        };
+        let none = (&[][..], &[][..]);
+        let mut claude = moved(none, none, none);
+        claude.checkout = claude.checkout.declaring(at(Some("mallory")));
+        let personal = listing("personal", &["notes@journal"]).declaring(at(None));
+        assert_eq!(
+            session(&claude, Some(&personal)).unwrap().origin(),
+            Some(&origin(JOURNAL))
+        );
+
+        // The default branch's `ref` counts, though the personal layer can't write one.
+        claude.default = claude
+            .default
+            .map(|default| default.declaring(at(Some("release"))));
+        assert_eq!(
+            session(&claude, Some(&personal)).unwrap().origin(),
+            Some(&origin(JOURNAL).at("release".to_owned()))
+        );
+    }
+
+    #[test]
+    fn claudes_list_serves_both_clients_where_codexs_file_names_no_plugin() {
+        let claude = uncommitted("claude", &["example@acme"]);
+        let codex = uncommitted("codex", &[]);
+
+        let selection = Selection::from_settings(&claude, &codex, None).unwrap();
+
+        assert_eq!(selected(&selection), ["example"]);
     }
 
     #[test]

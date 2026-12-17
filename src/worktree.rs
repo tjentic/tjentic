@@ -11,7 +11,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     hash::{Hash, Hasher},
     io,
@@ -453,18 +453,31 @@ impl Worktree {
         })
     }
 
-    /// The names of the repository's remotes that can have branches here. A remote can be named
-    /// by a URL, as a partial fetch from one writes it. No ref is under such a name, and asking
-    /// for one is an error.
+    /// The names of the repository's remotes that can have branches here: those its own settings
+    /// give a URL or say what to fetch from. `git remote` would add any name with another setting,
+    /// the user's own for every repository included. A remote can be named by a URL, as a partial
+    /// fetch from one writes it. No ref is under such a name, and asking for one is an error.
     fn remotes(&self) -> Result<Vec<String>, QueryError> {
         let listed = self
-            .git(&["remote"])
-            .and_then(Answer::printed)
-            .map_err(QueryError::Git)?;
+            .git(&[
+                "config",
+                "--local",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^remote\..*\.(url|fetch)$",
+            ])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?
+            .unwrap_or_default();
         let listed = String::from_utf8(listed)
             .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        let named: BTreeSet<&str> = listed
+            .lines()
+            .filter_map(|key| Some(key.strip_prefix("remote.")?.rsplit_once('.')?.0))
+            .collect();
         let mut remotes = Vec::new();
-        for remote in listed.lines() {
+        for remote in named {
             let head = format!("refs/remotes/{remote}/HEAD");
             let named = self
                 .git(&["check-ref-format", &head])

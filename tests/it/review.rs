@@ -83,9 +83,8 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards
-/// marketplace and
-/// its publishers on a local GitHub API.
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// and its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
     base: String,
@@ -249,9 +248,8 @@ impl Forge {
     }
 
     /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose
-    /// publisher
-    /// holds `files` there. `name` is the plugin's identity, in the `tommystandards` marketplace
-    /// unless it names another, which the base branch's Claude settings enable instead.
+    /// publisher holds `files` there. `name` is the plugin's identity, in the `tommystandards`
+    /// marketplace unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
             self.enable_elsewhere(name);
@@ -275,8 +273,7 @@ impl Forge {
     }
 
     /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it
-    /// there
-    /// holding `files`.
+    /// there holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
         self.github.publish(name, &pin, files, &[]);
@@ -292,8 +289,7 @@ impl Forge {
     }
 
     /// Have the clone's sessions load `name` of the tommystandards marketplace, through its
-    /// personal
-    /// layer.
+    /// personal layer.
     fn select(&self, name: &str) {
         let personal = self
             .path()

@@ -14,6 +14,7 @@ repository=https://github.com/tjentic/tjentic.git
 branch=main
 commit=
 folder=
+hidden=
 
 fail() {
     printf 'install.sh: %s\n' "$*" >&2
@@ -27,9 +28,29 @@ while [ $# -gt 0 ]; do
         --path) folder=${2:?--path needs a folder}; shift 2 ;;
         --repository) repository=${2:?--repository needs a URL}; shift 2 ;;
         -h | --help) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 0 ;;
-        *) fail "unknown argument $1; see --help" ;;
+        *) fail "unknown argument ${1%%[=:]*}; see --help" ;;
     esac
 done
+# Cargo would print a login in the URL and keep it in its record, so only an SSH user name may be there.
+case $repository in
+    *://*)
+        address=${repository#*://}
+        address=${address%%[/?#]*}
+        case ${repository%%://*}://$address in
+            ssh://*:*@* | git+ssh://*:*@* | ssh+git://*:*@*) login=1 ;;
+            ssh://* | git+ssh://* | ssh+git://*) login= ;;
+            *@*) login=1 ;;
+            *) login= ;;
+        esac
+        [ -z "$login" ] ||
+            fail "the --repository URL holds a credential; give the URL without it, and keep the login in a Git credential helper"
+        # A password may hold an unencoded /, ? or #, which ends the address before its @, so
+        # neither this script nor Git shows a URL with an @ after its address.
+        case ${repository#*://"$address"} in
+            *@*) hidden="the --repository URL, not shown since it may hold a credential" ;;
+        esac
+        ;;
+esac
 [ -n "${HOME:-}" ] || fail "HOME isn't set"
 # Git fetches a commit only by its full ID.
 case $commit in
@@ -62,8 +83,10 @@ else
     rm -rf "$source"
     git init --quiet --bare --template= "$source"
     wanted=${commit:-refs/heads/$branch}
-    git --git-dir="$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" ||
-        fail "can't fetch $wanted from $repository"
+    if [ -n "$hidden" ]; then exec 3>/dev/null; else exec 3>&2; fi
+    git --git-dir="$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" 2>&3 ||
+        fail "can't fetch $wanted from ${hidden:-$repository}"
+    exec 3>&-
     expected=$(git --git-dir="$source" rev-parse FETCH_HEAD)
     show() { git --git-dir="$source" show "FETCH_HEAD:$1" 2>/dev/null; }
 fi

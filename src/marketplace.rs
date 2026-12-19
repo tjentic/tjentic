@@ -179,7 +179,7 @@ impl TryFrom<Manifest> for Marketplace {
     type Error = ManifestError;
 
     fn try_from(manifest: Manifest) -> Result<Self, ManifestError> {
-        if manifest.name != Marketplace::NAME {
+        if ![Marketplace::NAME, Marketplace::FORMER_NAME].contains(&manifest.name.as_str()) {
             return Err(ManifestError::Marketplace {
                 name: manifest.name,
             });
@@ -308,6 +308,13 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_manifest_under_the_marketplaces_former_name_is_read() {
+        let manifest = serde_json::from_str::<Manifest>(r#"{"name": "tjentic", "plugins": []}"#);
+
+        assert!(Marketplace::try_from(manifest.unwrap()).is_ok());
     }
 
     #[test]

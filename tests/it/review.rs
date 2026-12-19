@@ -886,6 +886,25 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
+    // A procedure of a plugin selected from a replaced marketplace.
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncode = \"example:review\"\n");
+    forge.plugin(
+        "example@tjentic",
+        'b',
+        &[("skills/tasks/review/SKILL.md", "Go.")],
+    );
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains(
+            "TJ can't apply example:review: this repository selects example@tjentic, whose \
+             marketplace tommystandards replaced"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");

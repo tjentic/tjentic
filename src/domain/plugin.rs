@@ -348,6 +348,10 @@ impl Marketplace {
     /// Its name in both clients' manifests, which ends every plugin's identity.
     pub(crate) const NAME: &str = "tommystandards";
 
+    /// The name its manifest had before [`Marketplace::NAME`], still read so this build works
+    /// until the manifest is renamed. #535 removes the name check altogether.
+    pub(crate) const FORMER_NAME: &str = "tjentic";
+
     /// The marketplaces it replaced. Branches cut before then still select their plugins.
     const REPLACED: [&str; 5] = [
         "tjentic",

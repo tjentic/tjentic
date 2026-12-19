@@ -428,7 +428,7 @@ impl Plugins {
         for (subject, paths) in subjects.iter() {
             let procedure = procedures
                 .of(subject)
-                .map(|skill| Self::procedure(&trees, &others, skill))
+                .map(|skill| Self::procedure(&trees, &others, &replaced, skill))
                 .transpose()
                 .with_context(|| {
                     format!(
@@ -449,7 +449,22 @@ impl Plugins {
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
-    fn procedure(trees: &[Tree], others: &[Identity], skill: &Skill) -> Result<Procedure> {
+    fn procedure(
+        trees: &[Tree],
+        others: &[Identity],
+        replaced: &[String],
+        skill: &Skill,
+    ) -> Result<Procedure> {
+        if let Some(identity) = replaced.iter().find(|identity| {
+            identity
+                .split_once('@')
+                .is_some_and(|(name, _)| skill.plugin().to_string() == name)
+        }) {
+            bail!(
+                "TJ can't apply {skill}: this repository selects {identity}, whose marketplace \
+                 tommystandards replaced, so select the plugin from tommystandards instead"
+            );
+        }
         let revision =
             plugin::service::applied(trees.iter().map(Tree::revision), others, skill.plugin())
                 .with_context(|| format!("TJ can't apply {skill}"))?;

@@ -142,8 +142,8 @@ impl Driver {
     }
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the tommystandards marketplace, or of one it replaced, that the profile's
-    /// settings or a project's settings enable, in the folder or above it up to its
+    /// every other plugin of the tommystandards marketplace, or of one it replaced, that the
+    /// profile's settings or a project's settings enable, in the folder or above it up to its
     /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     /// It also gives Claude's skill list room for `listing` characters with every description,
     /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's

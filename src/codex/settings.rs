@@ -44,8 +44,8 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards` plugin, and
-    /// every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
+    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards`
+    /// plugin, and every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
     /// other marketplaces stay as Codex's settings have them.
     pub fn new(
         trust: Option<(PathBuf, Trust)>,
@@ -251,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn tj_s_copies_are_on_and_every_other_copy_of_a_tjentic_or_replaced_plugin_is_off() {
+    fn tj_s_copies_are_on_and_every_other_copy_of_a_marketplace_or_replaced_plugin_is_off() {
         let configured = BTreeMap::from([
             ("example@tommystandards".to_owned(), setting(Some(true))),
             ("omega@tommystandards".to_owned(), setting(None)),

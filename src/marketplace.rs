@@ -21,7 +21,7 @@ use crate::domain::{
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ManifestError {
     /// The manifest is another marketplace's.
-    #[error("it is the marketplace {name:?}, not tjentic")]
+    #[error("it is the marketplace {name:?}, not tommystandards")]
     Marketplace {
         /// The name the manifest gives.
         name: String,

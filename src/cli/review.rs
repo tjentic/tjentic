@@ -346,10 +346,11 @@ impl Review {
 }
 
 /// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other marketplaces, which the review names as not reviewed against.
+/// of other and replaced marketplaces, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
+    replaced: Vec<String>,
     /// Whether the personal layer selects a plugin of another marketplace.
     private: bool,
 }
@@ -371,6 +372,10 @@ impl Plugins {
             .collect();
         others.sort();
         others.dedup();
+        let mut replaced: Vec<String> = selection
+            .replaced()
+            .map(|(identity, _)| identity.to_owned())
+            .collect();
         let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
@@ -391,9 +396,17 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
+        replaced.retain(|identity| {
+            !prepared.replicas.iter().any(|replica| {
+                identity
+                    .split_once('@')
+                    .is_some_and(|(name, _)| replica.revision().plugin().to_string() == name)
+            })
+        });
         Ok(Self {
             trees,
             others,
+            replaced,
             private,
         })
     }
@@ -404,6 +417,7 @@ impl Plugins {
         let Self {
             trees,
             others,
+            replaced,
             private,
         } = self;
         let mut conventions = Vec::new();
@@ -430,6 +444,7 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
+        .with_replaced(replaced)
         .with_private(private))
     }
 

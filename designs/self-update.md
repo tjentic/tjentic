@@ -22,7 +22,7 @@
 
 | Problem | Effect | Fixed by |
 | --- | --- | --- |
-| An installed `tj` stays at the commit it was built from until someone reinstalls it | On 30 Nov 2026 a `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` beside `rust@tommystandards`, and agents checked step 2a against stale rules ([plan](../plans/migration/PLAN.md#step-2a-lanes-and-clients)). On 1 Dec 2026 the installed `tj` here was at `f2cfe3e` while `main` was at `8ec272b`. | Checking before every session and updating first ([the plan](#3-the-plan)) |
+| An installed `tj` stays at the commit it was built from until someone reinstalls it | On 30 Nov 2026 a `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` beside `rust@tjentic`, and agents checked step 2a against stale rules ([plan](../plans/migration/PLAN.md#step-2a-lanes-and-clients)). On 1 Dec 2026 the installed `tj` here was at `f2cfe3e` while `main` was at `8ec272b`. | Checking before every session and updating first ([the plan](#3-the-plan)) |
 | Nothing tells you the build is old | Every session looks the same whichever build starts it | Starting nothing on a build that can't be checked or updated ([what tj prints](#5-what-tj-prints)) |
 
 The obvious shortcuts fail:

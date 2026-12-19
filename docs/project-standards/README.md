@@ -11,7 +11,7 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 
 A project names the plugins it uses and never holds a commit. It declares a marketplace under `marketplaces` in Codex (`.codex/config.toml`) or `extraKnownMarketplaces` in Claude (`.claude/settings.json`), then enables each `plugin@marketplace` ID in the same file. The marketplace pins the commit of every plugin it lists, and TJ requires the installed plugin to match that pin.
 
-Every plugin the tjentic organization publishes comes from one marketplace, [tommystandards/marketplace](https://github.com/tommystandards/marketplace). Its plugins are named `<plugin>@tommystandards`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
+Every plugin the tommystandards organization publishes comes from one marketplace, [tommystandards/marketplace](https://github.com/tommystandards/marketplace). Its plugins are named `<plugin>@tommystandards`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
 
 ```json
 {
@@ -105,13 +105,13 @@ A running session keeps the pins it started with. TJ reads the marketplace only 
 
 ## Replaced marketplaces
 
-A session turns off the plugins of the marketplaces the central marketplace replaced, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, in both clients. It changes nothing in your profile.
+A session turns off the plugins of the marketplaces the central marketplace replaced, `tjentic`, `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`, in both clients. It changes nothing in your profile.
 
 ## Personal standards
 
-A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no standards plugin of its own and turns off, for the session, a `tjentic` plugin your native profile enables, so a plugin you want in every project is selected in each clone's personal layer, below.
+A repository can adopt a personal standards plugin by selecting it the same way. Its rules then apply in that project. TJ adds no standards plugin of its own and turns off, for the session, a `tommystandards` plugin your native profile enables, so a plugin you want in every project is selected in each clone's personal layer, below.
 
-One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tjentic` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
+One clone can also select plugins for you alone, in its personal layer: `plugins = ["<name>@<marketplace>"]` in `tjentic/config.toml` in the clone's Git folder (`git rev-parse --git-common-dir`). Every worktree of the clone shares it, Git never commits it, and its other keys belong to other features. A `tommystandards` plugin there loads at its pin in both clients, as a project's does, and `tj review` applies it too. A plugin from another marketplace is named as the session starts, and TJ neither pins it nor reviews against it: the client loads it as its own settings say. An entry that isn't one plugin of one marketplace, or that names a [replaced marketplace](#replaced-marketplaces), stops the start, naming the file.
 
 Each client that loads such a plugin lists its skills, and the session also gets its always-on skills' text, which TJ reads from where that client installed it:
 

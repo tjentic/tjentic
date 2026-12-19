@@ -83,7 +83,8 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace and
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards
+/// marketplace and
 /// its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
@@ -247,7 +248,8 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose publisher
+    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose
+    /// publisher
     /// holds `files` there. `name` is the plugin's identity, in the `tommystandards` marketplace
     /// unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
@@ -272,7 +274,8 @@ impl Forge {
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it there
+    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it
+    /// there
     /// holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
@@ -288,7 +291,8 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its personal
+    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its
+    /// personal
     /// layer.
     fn select(&self, name: &str) {
         let personal = self
@@ -1147,6 +1151,28 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
     assert!(comment.contains("Conventions: none applied."), "{comment}");
+}
+
+#[test]
+fn a_plugin_of_a_replaced_marketplace_is_named_unless_its_successor_applies() {
+    let mut forge = Forge::new();
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    for stale in ["example@tjentic", "other@tjentic"] {
+        forge.plugin(stale, 'b', &[("skills/conventions/y/SKILL.md", "Two.")]);
+    }
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains(
+            "Not reviewed against, being from a replaced marketplace: ` other@tjentic `. Select \
+             each from the `tommystandards` marketplace instead."
+        ),
+        "{comment}"
+    );
+    assert!(!comment.contains("example@tjentic"), "{comment}");
 }
 
 #[test]

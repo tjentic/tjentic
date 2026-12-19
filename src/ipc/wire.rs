@@ -274,44 +274,46 @@ impl Refusal {
             },
         }
     }
+}
 
-    /// The error this frame carries.
-    pub(super) fn into_error(self) -> HoldError {
+impl From<Refusal> for HoldError {
+    /// The error `refusal` carries.
+    fn from(refusal: Refusal) -> Self {
         let named = |plugin: &str, pinned: &str| {
             Name::parse(plugin)
                 .ok()
                 .zip(Oid::parse(pinned).ok())
                 .ok_or_else(|| format!("the runtime refused {plugin} at {pinned}"))
         };
-        match self {
-            Self::Mismatch {
+        match refusal {
+            Refusal::Mismatch {
                 plugin,
                 pinned,
                 changed,
                 missing,
                 added,
             } => match named(&plugin, &pinned) {
-                Ok((plugin, pinned)) => HoldError::Mismatch {
+                Ok((plugin, pinned)) => Self::Mismatch {
                     plugin,
                     pinned,
                     found: Changes::new(changed, missing, added)
                         .map_or(Difference::Gone, Difference::Files),
                 },
-                Err(cause) => HoldError::Unavailable(cause.into()),
+                Err(cause) => Self::Unavailable(cause.into()),
             },
-            Self::Download {
+            Refusal::Download {
                 plugin,
                 pinned,
                 cause,
             } => match named(&plugin, &pinned) {
-                Ok((plugin, pinned)) => HoldError::Download {
+                Ok((plugin, pinned)) => Self::Download {
                     plugin,
                     pinned,
                     cause,
                 },
-                Err(named) => HoldError::Unavailable(format!("{named}: {cause}").into()),
+                Err(named) => Self::Unavailable(format!("{named}: {cause}").into()),
             },
-            Self::Unavailable { cause } => HoldError::Unavailable(cause.into()),
+            Refusal::Unavailable { cause } => Self::Unavailable(cause.into()),
         }
     }
 }

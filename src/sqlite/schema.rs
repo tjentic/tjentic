@@ -10,6 +10,7 @@ diesel::table! {
         codex_home -> Nullable<Text>,
         folder -> Text,
         written_at -> Text,
+        linked -> Bool,
     }
 }
 
@@ -99,8 +100,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    marketplace (id) {
-        id -> Nullable<BigInt>,
+    marketplaces (repository, reference) {
+        repository -> Text,
+        reference -> Text,
         revision -> Text,
         etag -> Nullable<Text>,
         manifest -> Text,
@@ -311,7 +313,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     lane_decisions,
     launches,
     loaded,
-    marketplace,
+    marketplaces,
     messages,
     offers,
     pr_decisions,

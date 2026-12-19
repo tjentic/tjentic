@@ -109,8 +109,8 @@ jobs:
           set -euo pipefail
           cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
           check-rust-standards --root .
-      # `schema.rs` must describe the store the baseline under `migrations/` builds.
-      - name: Check the Diesel schema against a store the baseline built
+      # `schema.rs` must describe the store the migrations under `migrations/` build.
+      - name: Check the Diesel schema against a store the migrations built
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -286,7 +286,7 @@ jobs:
           git -C clone -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m "Move the followed branch"
           moved=$(git -C clone rev-parse HEAD)
           git -C clone push --quiet "$source" "HEAD:refs/heads/follow#ed"
-          timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude' > "$RUNNER_TEMP/review.log" 2>&1 || true
+          timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude --lane L4 --reason "The update check only"' > "$RUNNER_TEMP/review.log" 2>&1 || true
           cat "$RUNNER_TEMP/review.log"
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"
           test "$(bash -lc 'tj --version')" = "tj 0.1.0 $moved"

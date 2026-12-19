@@ -2,8 +2,9 @@
 
 use std::{
     cell::{Cell, RefCell},
-    fs::{File, TryLockError},
-    path::PathBuf,
+    fs::{self, File, TryLockError},
+    io::{self, ErrorKind, Write as _},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,6 +17,7 @@ use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use newtype_uuid::TypedUuid;
+use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -198,8 +200,10 @@ impl<'a, R: Requests> Filing<'a, R> {
     }
 
     /// The word TJ writes into the item for `finding`, the same for each finding of this pull
-    /// request with the same subject, so a later review finds the item and files no other.
-    fn marker(&self, finding: &Finding) -> String {
+    /// request with the same subject, so a later review finds the item and files no other. Anyone
+    /// could check a guess at what it hashes, so `key`, a secret of this machine's, goes in too
+    /// where the finding's convention is withheld.
+    fn marker(&self, finding: &Finding, key: &Uuid) -> String {
         let (file, rule) = finding.subject();
         // A reviewer may name the file by its path in the checkout, which differs each review.
         // The brief shows each `@` as `INERT_AT`, so a reviewer may spell the file either way.
@@ -220,10 +224,18 @@ impl<'a, R: Requests> Filing<'a, R> {
             self.pull.repository(),
             self.pull.reference().number()
         );
-        format!(
-            "{MARK}{}",
-            Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
-        )
+        format!("{MARK}{}", Uuid::new_v5(key, subject.as_bytes()).simple())
+    }
+
+    /// What `finding`'s marker is hashed with.
+    fn key(&self, finding: &Finding) -> Result<Uuid, FileError> {
+        if !finding.is_withheld() {
+            return Ok(Uuid::NAMESPACE_URL);
+        }
+        self.lock
+            .with_extension("key")
+            .secret()
+            .map_err(|error| FileError::Refused(error.into()))
     }
 
     /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
@@ -442,9 +454,33 @@ impl<'a, R: Requests> Filing<'a, R> {
     }
 }
 
+#[ext(PathExt)]
+impl Path {
+    /// The secret this file keeps, made the first time it is asked for, readable only by you.
+    fn secret(&self) -> io::Result<Uuid> {
+        let text = match fs::read_to_string(self) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let folder = self.parent().unwrap_or(Path::new("."));
+                let mut file = NamedTempFile::new_in(folder)?;
+                write!(file, "{}", Uuid::new_v4())?;
+                // Another review may have made it since, and then its secret is the one.
+                match file.persist_noclobber(self) {
+                    Err(error) if error.error.kind() != ErrorKind::AlreadyExists => {
+                        return Err(error.error);
+                    }
+                    _ => fs::read_to_string(self)?,
+                }
+            }
+            read => read?,
+        };
+        Uuid::parse_str(text.trim()).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+    }
+}
+
 impl<R: Requests> Backlog for Filing<'_, R> {
     fn subject(&self, finding: &Finding) -> String {
-        self.marker(finding)
+        // Only compared within this review, so it needs no secret.
+        self.marker(finding, &Uuid::NAMESPACE_URL)
     }
 
     fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
@@ -466,9 +502,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             Target::Issues { .. } => unreachable!("checking settles the target"),
         };
         let first = findings.first().expect(GROUPED);
-        let marker = self.marker(first);
         let filed = self
-            .item(tracker, candidate, findings, &marker)
+            .key(first)
+            .and_then(|key| self.item(tracker, candidate, findings, &self.marker(first, &key)))
             .inspect_err(|error| {
                 *self.detail.borrow_mut() = Some(error.to_string_full());
             });
@@ -645,6 +681,15 @@ mod tests {
         let findings: Vec<&Finding> = findings.iter().collect();
         filing.file(&candidate(), &findings).unwrap();
         created.borrow_mut().pop().unwrap()
+    }
+
+    #[test]
+    fn a_secret_is_made_once_and_differs_between_machines() {
+        let [here, there] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let first = here.path().join("review.key").secret().unwrap();
+
+        assert_eq!(here.path().join("review.key").secret().unwrap(), first);
+        assert_ne!(there.path().join("review.key").secret().unwrap(), first);
     }
 
     fn candidate() -> Candidate {

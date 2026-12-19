@@ -1,12 +1,13 @@
 //! The review settings a project commits in `.tjentic/config.toml`: its `[review]` table, which
 //! names a procedure for each subject a pull request changes and the paths that are designs and
 //! critical code. A procedure is a task skill of a plugin the repository selects, written
-//! `<plugin>:<skill>`.
+//! `<plugin>:<skill>`. The paths choose only those subjects' procedures: the review's lane is
+//! the one its caller states with `tj review --lane`.
 //!
 //! ```toml
 //! [review]
 //! code = "<plugin>:<skill>"
-//! design-paths = ["designs/**"]
+//! critical = "<plugin>:<skill>"
 //! critical-paths = ["src/**", "migrations/**"]
 //! ```
 
@@ -30,6 +31,9 @@ use crate::{
 
 /// The file, relative to the repository's root.
 pub const FILE: &str = ".tjentic/config.toml";
+
+/// What replaced the paths' old use, choosing the review's lane.
+const LANE: &str = "tj review --lane";
 
 /// The keys the `[review]` table replaced, each with its replacement.
 const RETIRED: [(&str, &str); 2] = [
@@ -117,6 +121,20 @@ pub enum ProceduresError {
     CriticalWithoutPaths {
         /// The line of `review.critical`, from 1.
         line: usize,
+    },
+    /// The table names design or critical paths but not their procedure. The paths once chose
+    /// the review's lane, which the caller of `tj review` now states, so alone they do nothing.
+    #[error(
+        "{FILE}:{line}: {key} without {procedure} chose only the review's lane, which was \
+         replaced by {LANE}: set {procedure} to name its paths' procedure, or remove {key}"
+    )]
+    PathsWithoutProcedure {
+        /// The line of the paths' key, from 1.
+        line: usize,
+        /// The paths' setting, in dotted form.
+        key: &'static str,
+        /// The procedure's setting, in dotted form.
+        procedure: &'static str,
     },
     /// A list of design or critical paths is empty, so it names no path.
     #[error(
@@ -257,6 +275,26 @@ impl Table {
                 line: line_of("review.critical"),
             });
         }
+        for (paths, key, procedure) in [
+            (
+                self.design_paths.is_some() && self.design.is_none(),
+                "review.design-paths",
+                "review.design",
+            ),
+            (
+                self.critical_paths.is_some() && self.critical.is_none(),
+                "review.critical-paths",
+                "review.critical",
+            ),
+        ] {
+            if paths {
+                return Err(ProceduresError::PathsWithoutProcedure {
+                    line: line_of(key),
+                    key,
+                    procedure,
+                });
+            }
+        }
         let paths = self.paths(&line_of)?;
         let skill = |key, value: Option<String>| {
             value
@@ -326,8 +364,9 @@ mod tests {
     fn the_review_table_names_a_procedure_per_subject_and_the_design_and_critical_paths() {
         let Ok(settings) = read(
             "merge = \"agents\"\n\n[review]\ncode = \"example:review\"\n\
-             documents = \"example-docs:review\"\ndesign-paths = [\"designs/**\"]\n\
-             critical-paths = [\"src/**\"]\n",
+             documents = \"example-docs:review\"\ndesign = \"example-designs:review\"\n\
+             design-paths = [\"designs/**\"]\ncritical-paths = [\"src/**\"]\n\
+             critical = \"example:critical-review\"\n",
         ) else {
             panic!("refused");
         };
@@ -336,9 +375,9 @@ mod tests {
             settings.procedures,
             Procedures::new(
                 Some(skill("example:review")),
-                None,
+                Some(skill("example:critical-review")),
                 Some(skill("example-docs:review")),
-                None
+                Some(skill("example-designs:review"))
             )
         );
         assert_eq!(
@@ -350,7 +389,35 @@ mod tests {
         );
         assert_eq!(
             settings.procedures.of(Subject::CriticalCode),
-            Some(&skill("example:review"))
+            Some(&skill("example:critical-review"))
+        );
+    }
+
+    #[test]
+    fn paths_without_their_procedure_are_refused_naming_the_lane_that_replaced_them() {
+        let critical =
+            refused("[review]\ncode = \"example:review\"\ncritical-paths = [\"src/**\"]\n");
+        assert_eq!(
+            critical.to_string(),
+            ".tjentic/config.toml:3: review.critical-paths without review.critical chose only the \
+             review's lane, which was replaced by tj review --lane: set review.critical to name \
+             its paths' procedure, or remove review.critical-paths"
+        );
+        // This repository's settings before lanes were stated.
+        let design = refused(
+            "[review]\ncode = \"dev:review\"\ndocuments = \"documentation:review\"\n\
+             design-paths = [\"designs/**\"]\ncritical-paths = [\"src/**\", \"migrations/**\"]\n",
+        );
+        assert!(
+            matches!(
+                design,
+                ProceduresError::PathsWithoutProcedure {
+                    line: 4,
+                    key: "review.design-paths",
+                    procedure: "review.design",
+                }
+            ),
+            "{design}"
         );
     }
 
@@ -433,14 +500,14 @@ mod tests {
             }
         ));
         assert!(matches!(
-            refused("[review]\ncritical-paths = [\"src/a**\"]\n"),
+            refused("[review]\ncritical = \"x:review\"\ncritical-paths = [\"src/a**\"]\n"),
             ProceduresError::Pattern {
-                line: 2,
+                line: 3,
                 key: "review.critical-paths",
                 ..
             }
         ));
-        let empty = refused("[review]\ncode = \"example:review\"\ncritical-paths = []\n");
+        let empty = refused("[review]\ncritical = \"example:review\"\ncritical-paths = []\n");
         assert_eq!(
             empty.to_string(),
             ".tjentic/config.toml:3: review.critical-paths is an empty list, which names no \
@@ -454,7 +521,7 @@ mod tests {
             }
         ));
         let design =
-            refused("[review]\ncode = \"example:review\"\ndesign-paths = [\"designs/a**\"]\n");
+            refused("[review]\ndesign = \"example:review\"\ndesign-paths = [\"designs/a**\"]\n");
         assert_eq!(
             design.to_string(),
             ".tjentic/config.toml:3: review.design-paths holds a pattern TJ can't match"

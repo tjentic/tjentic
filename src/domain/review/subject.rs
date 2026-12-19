@@ -4,10 +4,8 @@ use std::{collections::BTreeMap, path::Path};
 use strum::Display;
 use thiserror::Error;
 
-use crate::domain::lane::Lane;
-
-/// What a changed path is, which decides the lane its review gets. A pull request is reviewed
-/// on the most capable lane of its subjects.
+/// What a changed path is, which decides the procedure its part of the review follows. The
+/// review's lane is the one its caller states, whatever the subjects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display)]
 pub enum Subject {
     /// A path one of the repository's `design-paths` patterns matches, such as its requirements
@@ -26,16 +24,6 @@ pub enum Subject {
 }
 
 impl Subject {
-    /// The lane a review of this subject gets: an independent evaluation of a consequential
-    /// design, a high-stakes review, or an ordinary one.
-    pub fn lane(self) -> Lane {
-        match self {
-            Self::Design => Lane::L1,
-            Self::CriticalCode => Lane::L2,
-            Self::Code | Self::Documents => Lane::L4,
-        }
-    }
-
     /// The subject of `path`, `/`-separated from the repository's root: a design where a design
     /// pattern of `paths` matches, critical code where a critical one does, documents for a
     /// Markdown file, and code otherwise.
@@ -219,12 +207,6 @@ impl Subjects {
         Self(subjects)
     }
 
-    /// The subject whose lane the review gets: the one with the most capable lane, the first
-    /// of equals. None for a change of nothing.
-    pub fn lead(&self) -> Option<Subject> {
-        self.0.keys().copied().min_by_key(|subject| subject.lane())
-    }
-
     /// Each subject, in order, with its paths.
     pub fn iter(&self) -> impl Iterator<Item = (Subject, &[String])> {
         self.0
@@ -248,40 +230,39 @@ mod tests {
         }
     }
 
-    fn lead(changed: &[&str]) -> Option<(Subject, Lane)> {
+    fn subjects(changed: &[&str]) -> Vec<Subject> {
         let rules = paths(&["designs/**"], &["src/**", "migrations/**"]);
         Subjects::of(changed.iter().copied(), &rules)
-            .lead()
-            .map(|subject| (subject, subject.lane()))
+            .iter()
+            .map(|(subject, _)| subject)
+            .collect()
     }
 
     #[test]
-    fn a_design_critical_code_other_code_documents_and_a_mix_get_their_lanes() {
+    fn a_design_critical_code_other_code_documents_and_a_mix_get_their_subjects() {
+        assert_eq!(subjects(&["designs/review/design.md"]), [Subject::Design]);
         assert_eq!(
-            lead(&["designs/review/design.md"]),
-            Some((Subject::Design, Lane::L1))
+            subjects(&["src/main.rs", "migrations/2026/up.sql"]),
+            [Subject::CriticalCode]
         );
         assert_eq!(
-            lead(&["src/main.rs", "migrations/2026/up.sql"]),
-            Some((Subject::CriticalCode, Lane::L2))
+            subjects(&["install.sh", ".github/workflows/ci.yml"]),
+            [Subject::Code]
         );
         assert_eq!(
-            lead(&["install.sh", ".github/workflows/ci.yml"]),
-            Some((Subject::Code, Lane::L4))
+            subjects(&["docs/README.md", "AGENTS.md"]),
+            [Subject::Documents]
         );
         assert_eq!(
-            lead(&["docs/README.md", "AGENTS.md"]),
-            Some((Subject::Documents, Lane::L4))
+            subjects(&["docs/README.md", "src/cli.rs", "designs/x.md", "install.sh"]),
+            [
+                Subject::Design,
+                Subject::CriticalCode,
+                Subject::Code,
+                Subject::Documents
+            ]
         );
-        assert_eq!(
-            lead(&["docs/README.md", "src/cli.rs", "designs/x.md", "install.sh"]),
-            Some((Subject::Design, Lane::L1))
-        );
-        assert_eq!(
-            lead(&["docs/README.md", "src/cli.rs"]),
-            Some((Subject::CriticalCode, Lane::L2))
-        );
-        assert_eq!(lead(&[]), None);
+        assert_eq!(subjects(&[]), []);
     }
 
     #[test]

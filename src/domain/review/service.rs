@@ -125,6 +125,7 @@ fn run(
     let mut findings = passes
         .judge(candidate, change, &native, standards)
         .map_err(Unfinished::Pass)?
+        .withholding(standards)
         .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
     checkout
@@ -147,9 +148,9 @@ mod tests {
     use super::*;
     use crate::domain::review::ports::{CheckoutError, FileError, PassError, Stage};
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
-        lane::Lane,
+        lane::{Decision, Lane, Setting},
         review::{Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity},
         standards::Skills,
     };
@@ -197,9 +198,14 @@ mod tests {
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
                     Client::Claude,
-                    Lane::L4,
-                    "sonnet".to_owned(),
-                    Effort::new("high".to_owned()).unwrap(),
+                    Decision {
+                        lane: Lane::L4,
+                        setting: Setting::new(
+                            Family::Sonnet,
+                            Effort::new("high".to_owned()).unwrap(),
+                        ),
+                        reason: "Ordinary review".to_owned(),
+                    },
                 ),
             }
         }

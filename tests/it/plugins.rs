@@ -35,7 +35,7 @@ use tj::{
     sqlite::Store,
 };
 
-use crate::local_github::GitHub;
+use crate::local_github::{GitHub, origin};
 
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
@@ -154,7 +154,7 @@ impl Rig {
 
     /// The marketplace's `example`, as read now.
     fn marketplace_plugins(&self, store: &mut Store) -> Vec<Plugin> {
-        let reading = self.remote().read(store, Utc::now()).unwrap();
+        let reading = self.remote().read(store, &origin(), Utc::now()).unwrap();
         let example = Name::parse("example").unwrap();
         reading
             .marketplace
@@ -266,7 +266,71 @@ fn a_cut_off_download_leaves_no_folder_and_the_next_start_writes_it_whole() {
 }
 
 #[test]
-fn a_symbolic_link_in_the_tarball_is_left_out() {
+fn a_repository_that_moved_is_read_with_the_token_at_its_new_address() {
+    let rig = Rig::new();
+    rig.github.state().moved = true;
+    let token = || Some("token".to_owned());
+
+    let reading = Remote::new(rig.github.api(), token())
+        .read(&mut rig.store(), &origin(), Utc::now())
+        .unwrap();
+
+    assert_eq!(reading.stale, None);
+    assert_eq!(reading.commit.as_str(), FIRST);
+    let example = Name::parse("example").unwrap();
+    let plugins = [reading.marketplace.plugin(&example).unwrap().clone()];
+    let state = rig.state();
+    let archives = Archives::new(rig.github.api(), token());
+    let mut store = rig.store();
+    let mut copies = Copies::new(
+        &mut store,
+        &state,
+        &Endpoint::key(&state),
+        &archives,
+        me(),
+        Utc::now,
+    );
+    assert_eq!(
+        service::hold(&mut copies, &Place::Own, &plugins)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_symbolic_link_in_the_repository_is_copied_as_what_it_points_to() {
+    let rig = Rig::new();
+    rig.github.publish(
+        "example",
+        EXAMPLE,
+        &[
+            ("skills/conventions/naming/SKILL.md", "# Naming\n"),
+            ("hooks/start.sh", "#!/bin/sh\n"),
+        ],
+        &[
+            ("skills/naming", "conventions/naming"),
+            ("hooks/again.sh", "start.sh"),
+            ("README.md", "../../README.md"),
+        ],
+    );
+
+    let held = rig.hold(&Place::Own, me()).unwrap();
+
+    let folder = held[0].folder();
+    let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+    assert_eq!(read("skills/naming/SKILL.md"), "# Naming\n");
+    assert_eq!(read("hooks/again.sh"), "#!/bin/sh\n");
+    assert_eq!(read("README.md"), "the publisher's own readme\n");
+    assert_eq!(
+        rig.hold(&Place::Own, me()).unwrap(),
+        held,
+        "the copy holds its pin's files"
+    );
+}
+
+#[test]
+fn a_symbolic_link_out_of_the_repository_is_left_out() {
     let rig = Rig::new();
     rig.github.publish(
         "example",
@@ -281,6 +345,22 @@ fn a_symbolic_link_in_the_tarball_is_left_out() {
     assert!(fs::symlink_metadata(folder.join("secrets")).is_err());
     assert!(fs::symlink_metadata(folder.join("skills/up")).is_err());
     assert!(folder.join("skills/conventions/naming/SKILL.md").is_file());
+}
+
+#[test]
+fn links_that_multiply_a_large_file_are_refused_before_anything_is_written() {
+    let rig = Rig::new();
+    let large = "a".repeat(2 * 1024 * 1024);
+    let names: Vec<String> = (0..600).map(|number| format!("link-{number}")).collect();
+    let links: Vec<(&str, &str)> = names.iter().map(|name| (&**name, "large")).collect();
+    rig.github
+        .publish("example", EXAMPLE, &[("large", &large)], &links);
+
+    let refused = rig.hold(&Place::Own, me()).unwrap_err();
+
+    let reason = refused.display_full().to_string();
+    assert!(reason.contains("add up to more than"), "{reason}");
+    assert!(!rig.state().join("revisions/example").exists());
 }
 
 #[test]
@@ -311,6 +391,31 @@ fn a_changed_folder_is_replaced_from_the_pin_and_the_old_one_stays_for_its_sessi
         new[0].folder().is_dir(),
         "the newest copy stays for the next session"
     );
+}
+
+#[test]
+fn plugins_of_one_name_from_two_publishers_each_keep_their_newest_copy() {
+    let rig = Rig::new();
+    let first = rig.hold(&Place::Own, me()).unwrap();
+    rig.github.publish(
+        "other",
+        MOVED,
+        &[("skills/conventions/naming/SKILL.md", "# Other\n")],
+        &[],
+    );
+    rig.github.manifest(
+        SECOND,
+        &format!(
+            r#"{{"name": "acme", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/acme/other-standards.git", "path": "plugins/other", "sha": "{MOVED}"}}}}]}}"#
+        ),
+    );
+    let second = rig.hold(&Place::Own, me()).unwrap();
+    rig.store().release_holds(me()).unwrap();
+
+    rig.sweep(&[]);
+
+    assert!(first[0].folder().is_dir());
+    assert!(second[0].folder().is_dir());
 }
 
 #[test]
@@ -459,21 +564,29 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
     let rig = Rig::new();
     let mut store = rig.store();
 
-    let first = rig.remote().read(&mut store, Utc::now()).unwrap();
-    let again = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let first = rig
+        .remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
+    let again = rig
+        .remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
     rig.github.marketplace(SECOND, &[("example", MOVED)]);
-    let moved = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let moved = rig
+        .remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
 
     assert_eq!(first.commit.as_str(), FIRST);
     assert_eq!(again, first);
     assert_eq!(
-        rig.github
-            .requests("/repos/tjentic/marketplace/commits/HEAD"),
+        rig.github.requests("/repos/acme/marketplace/commits/HEAD"),
         [200, 304, 200]
     );
     assert_eq!(
         rig.github
-            .requests("/repos/tjentic/marketplace/contents/")
+            .requests("/repos/acme/marketplace/contents/")
             .len(),
         2,
         "only a new commit's manifest is fetched"
@@ -497,10 +610,15 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
 fn offline_a_session_uses_the_marketplace_last_read_and_says_why() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
     rig.github.state().down = true;
 
-    let offline = rig.remote().read(&mut store, Utc::now()).unwrap();
+    let offline = rig
+        .remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
 
     assert_eq!(offline.commit.as_str(), FIRST);
     assert!(offline.stale.unwrap().contains("503"));
@@ -526,7 +644,7 @@ fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
         .stopping_on(set_after(Duration::from_millis(300)));
 
     let started = Instant::now();
-    let read = remote.read(&mut rig.store(), Utc::now());
+    let read = remote.read(&mut rig.store(), &origin(), Utc::now());
 
     // Well under the request's 20 seconds.
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -538,13 +656,15 @@ fn a_read_stops_at_once_when_asked_to_end_though_github_never_answers() {
 fn a_read_stopped_by_an_ending_is_no_offline_start() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
     rig.github.state().stall = true;
     let remote = rig
         .remote()
         .stopping_on(set_after(Duration::from_millis(300)));
 
-    let read = remote.read(&mut store, Utc::now());
+    let read = remote.read(&mut store, &origin(), Utc::now());
 
     // The marketplace as last read isn't given in its place, as it is when GitHub is down.
     assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
@@ -557,7 +677,7 @@ fn a_read_asked_to_end_before_it_starts_asks_nothing() {
     rig.github.state().stall = true;
     let remote = rig.remote().stopping_on(Arc::new(AtomicBool::new(true)));
 
-    let read = remote.read(&mut rig.store(), Utc::now());
+    let read = remote.read(&mut rig.store(), &origin(), Utc::now());
 
     assert!(matches!(read, Err(PinsError::Stopped)), "{read:?}");
     assert_eq!(rig.github.state().stalled, 0, "GitHub was asked");
@@ -569,49 +689,61 @@ fn offline_with_nothing_read_before_refuses() {
     let rig = Rig::new();
     rig.github.state().down = true;
 
-    assert!(rig.remote().read(&mut rig.store(), Utc::now()).is_err());
+    assert!(
+        rig.remote()
+            .read(&mut rig.store(), &origin(), Utc::now())
+            .is_err()
+    );
 }
 
 #[test]
 fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
     let rig = Rig::new();
     let mut store = rig.store();
-    rig.remote().read(&mut store, Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap();
     {
         let mut state = rig.github.state();
         state.head = SECOND.to_owned();
         state.manifests.insert(
             SECOND.to_owned(),
-            format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
-            ),
+            r#"{"name": "other", "plugins": []}"#.to_owned(),
         );
     }
 
-    let refused = rig.remote().read(&mut store, Utc::now()).unwrap_err();
+    let refused = rig
+        .remote()
+        .read(&mut store, &origin(), Utc::now())
+        .unwrap_err();
 
     assert!(matches!(refused, PinsError::Refused(_)), "{refused:?}");
     let why = refused.display_full().to_string();
-    assert!(why.contains("example") && why.contains(SECOND), "{why}");
+    assert!(why.contains("other") && why.contains(SECOND), "{why}");
 }
 
 #[test]
 fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_read() {
     let rig = Rig::new();
-    rig.remote().read(&mut rig.store(), Utc::now()).unwrap();
+    rig.remote()
+        .read(&mut rig.store(), &origin(), Utc::now())
+        .unwrap();
     rig.github.marketplace(SECOND, &[("example", MOVED)]);
     let mut connection =
         SqliteConnection::establish(rig.state().join("store.sqlite3").to_str().unwrap()).unwrap();
     for trigger in [
-        "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplace \
+        "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplaces \
          BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
-        "CREATE TRIGGER refuse_update BEFORE UPDATE ON marketplace \
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON marketplaces \
          BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
     ] {
         sql_query(trigger).execute(&mut connection).unwrap();
     }
 
-    let refused = rig.remote().read(&mut rig.store(), Utc::now()).unwrap_err();
+    let refused = rig
+        .remote()
+        .read(&mut rig.store(), &origin(), Utc::now())
+        .unwrap_err();
 
     assert!(matches!(refused, PinsError::Store(_)), "{refused:?}");
 }
@@ -639,12 +771,12 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
         Pin::parse(EXAMPLE).unwrap(),
     );
     let old = Source::folder(
-        Repository::parse("tjentic/example-standards").unwrap(),
+        Repository::parse("acme/example-standards").unwrap(),
         "plugins/old",
     )
     .unwrap();
     let corrected = Source::folder(
-        Repository::parse("tjentic/example-standards").unwrap(),
+        Repository::parse("acme/example-standards").unwrap(),
         "plugins/example",
     )
     .unwrap();
@@ -654,13 +786,13 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
         state.manifests.insert(
             FIRST.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
+                r#"{{"name": "acme", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/acme/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
             ),
         );
     }
     let listed = rig
         .remote()
-        .read(&mut store, Utc::now())
+        .read(&mut store, &origin(), Utc::now())
         .unwrap()
         .marketplace
         .plugin(revision.plugin())
@@ -692,6 +824,23 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
             .source,
         old
     );
+}
+
+#[test]
+fn a_copy_a_build_before_links_were_copied_made_is_made_again() {
+    let rig = Rig::new();
+    let first = rig.hold(&Place::Own, me()).unwrap();
+    let path = rig.state().join("store.sqlite3");
+    let mut store = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+    sql_query("UPDATE copies SET linked = 0")
+        .execute(&mut store)
+        .unwrap();
+
+    let second = rig.hold(&Place::Own, me()).unwrap();
+
+    assert_ne!(first, second);
+    assert!(first[0].folder().is_dir(), "its session keeps it");
+    assert_eq!(rig.hold(&Place::Own, me()).unwrap(), second);
 }
 
 #[cfg(unix)]

@@ -24,8 +24,8 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{self, Decision, Item, State, Transfer},
-        lane::Lane,
+        item::handoff::{self, Item, State, Transfer},
+        lane::Decision,
         session::{Handle, Launch},
     },
     folders::PathExt as _,
@@ -53,14 +53,6 @@ const PASSED: [&str; 9] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
 ];
-
-/// The full help of the option that takes a delegation's lane: what each lane is for.
-fn lane_help() -> String {
-    format!(
-        "The delegation's lane: the capability the work needs, {}. TJ sets the model and effort.",
-        Lane::purposes()
-    )
-}
 
 /// The full help of the option that takes a tab's title: what it says and how long it may be.
 fn title_help() -> String {
@@ -96,7 +88,7 @@ pub(crate) struct Handoff {
     #[arg(long, conflicts_with_all = ["retry", "cancel"], help = title_help())]
     title: Option<String>,
     /// The delegation's lane, from L1, the most capable, to L6; TJ sets the model and effort.
-    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = lane_help())]
+    #[arg(long, conflicts_with_all = ["retry", "cancel"], long_help = super::lanes::help("The delegation's"))]
     lane: Option<String>,
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
@@ -420,21 +412,8 @@ impl Handoff {
     ) -> Result<TypedUuid<Transfer>> {
         let name = self.item.unwrap_or_default();
         let next = self.next.unwrap_or_else(|| name.clone());
-        let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
-            bail!(
-                "a handoff needs --lane and --reason: the lane is the capability the work needs, \
-                 {}, and TJ sets the model and effort",
-                Lane::purposes()
-            );
-        };
-        let lane = <Lane as strum::VariantArray>::VARIANTS
-            .iter()
-            .copied()
-            .find(|candidate| candidate.to_string() == lane)
-            .with_context(|| format!("unknown lane {lane:?}: expected one of L1 to L6"))?;
-        if reason.trim().is_empty() {
-            bail!("--reason says why the work has its lane, so it can't be empty");
-        }
+        let (lane, reason) =
+            super::lanes::stated("a handoff", self.lane.as_deref(), self.reason.as_deref())?;
         let client = match (invocation.caller.client(), self.host.as_deref()) {
             (Some(client), Some(host)) if host != client.as_str() => {
                 bail!("start the handoff from the sender's own client, {client}")

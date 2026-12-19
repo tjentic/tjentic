@@ -151,6 +151,16 @@ mod imp {
         Unchecked,
     }
 
+    /// What a look at whether a group is still this one is for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Look {
+        /// Listing or signalling it, which must never reach another group's processes.
+        Act,
+        /// Waiting for it to empty, which sends no signal and leaves the costlier look to the next
+        /// one that does.
+        Poll,
+    }
+
     /// A group being ended, and the child that leads it when it is this process's own.
     struct Target {
         group: Group,
@@ -215,8 +225,14 @@ mod imp {
             &mut self,
             table: &impl Processes,
             booted_at: Option<DateTime<Utc>>,
+            look: Look,
         ) -> Result<bool, EndError> {
             match self.standing(table, booted_at) {
+                // With its leader gone, the group may have emptied since the last look, and its ID
+                // be another group's.
+                Ok(Standing::Leaderless) if look == Look::Act && self.group.session().is_some() => {
+                    self.has_member(Leader::Checked)
+                }
                 Ok(standing) => Ok(standing != Standing::Reused),
                 Err(error) => self.member_confirms(error),
             }
@@ -301,7 +317,7 @@ mod imp {
         /// Nothing is listed unless the group is still this one. What can't be read is a failure,
         /// and the rest is listed all the same.
         fn list(&mut self, table: &impl Processes, booted_at: Option<DateTime<Utc>>) {
-            match self.confirmed(table, booted_at) {
+            match self.confirmed(table, booted_at, Look::Act) {
                 Ok(true) => {}
                 // Signalling it finds it gone too.
                 Ok(false) => return,
@@ -371,7 +387,12 @@ mod imp {
             table: &impl Processes,
             booted_at: Option<DateTime<Utc>>,
         ) -> Result<bool, EndError> {
-            if !self.confirmed(table, booted_at)? {
+            let look = if signal.is_some() {
+                Look::Act
+            } else {
+                Look::Poll
+            };
+            if !self.confirmed(table, booted_at, look)? {
                 return Ok(false);
             }
             match killpg(self.id()?, signal) {
@@ -740,6 +761,40 @@ mod tests {
         let ended = end(vec![other]);
         assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
         // The child was still there to end.
+        assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
+    }
+
+    /// A process table that shows a group's leader once, and after that no process with its ID.
+    struct LeaderGoes(Cell<Option<DateTime<Utc>>>);
+
+    impl Processes for LeaderGoes {
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            Ok(self.0.take())
+        }
+    }
+
+    #[test]
+    fn a_group_whose_leader_has_gone_gets_no_signal_without_a_member_in_its_session() {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "sleep 600 & exit 0"]);
+        // What is left stands for a group that took the recorded group's ID after it emptied: its
+        // session isn't the recorded one, this process's.
+        let mut other = Child::start(shell, Seat::Apart).unwrap();
+        let group = other.group();
+        while matches!(other.try_collect(), Ok(None)) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let session = u32::try_from(getsid(None).unwrap().as_raw()).unwrap();
+        let recorded = Group::new(group.leader(), group.started_at(), Some(session));
+        // The one look finds the recorded leader, before the group empties.
+        let outcome = imp::end_recorded(
+            vec![recorded],
+            &LeaderGoes(Cell::new(Some(group.started_at()))),
+            DateTime::UNIX_EPOCH,
+        );
+        let ended = end(vec![other]);
+        assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
+        // The other group was still there to end.
         assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
     }
 

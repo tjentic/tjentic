@@ -18,7 +18,7 @@ use super::{
 };
 
 /// Print the plugins the project of the current folder's worktree selects, each with its pin
-/// in the tjentic marketplace on GitHub through `api`, and a note for each plugin left out.
+/// in the tommystandards marketplace on GitHub through `api`, and a note for each plugin left out.
 pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let directory = match invocation.caller.worktree() {
         Some(worktree) => worktree,
@@ -40,7 +40,7 @@ pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "used the tjentic marketplace at {}, as TJ last read it: {stale}",
+                    "used the tommystandards marketplace at {}, as TJ last read it: {stale}",
                     reading.commit.as_str()
                 )
                 .for_terminal()
@@ -94,7 +94,7 @@ pub(super) fn print_notes(selection: &Selection) -> Result<()> {
     });
     let left_out = selection.replaced().map(|(identity, location)| {
         format!(
-            "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
+            "left out {identity}, which {location} enables: the tommystandards marketplace replaced its marketplace"
         )
     });
     let others = selection.others().map(|(identity, location)| {

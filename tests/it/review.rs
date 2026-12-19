@@ -83,8 +83,8 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tjentic marketplace and
-/// its publishers on a local GitHub API.
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// and its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
     base: String,
@@ -247,9 +247,9 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tjentic marketplace, whose publisher
-    /// holds `files` there. `name` is the plugin's identity, in the `tjentic` marketplace
-    /// unless it names another, which the base branch's Claude settings enable instead.
+    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose
+    /// publisher holds `files` there. `name` is the plugin's identity, in the `tommystandards`
+    /// marketplace unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
             self.enable_elsewhere(name);
@@ -272,8 +272,8 @@ impl Forge {
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tjentic marketplace, and publish it there
-    /// holding `files`.
+    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it
+    /// there holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
         self.github.publish(name, &pin, files, &[]);
@@ -288,8 +288,8 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tjentic marketplace, through its personal
-    /// layer.
+    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its
+    /// personal layer.
     fn select(&self, name: &str) {
         let personal = self
             .path()
@@ -305,7 +305,7 @@ impl Forge {
             .step_by(2)
             .map(str::to_owned)
             .collect();
-        let identity = format!("{name}@tjentic");
+        let identity = format!("{name}@tommystandards");
         if !selected.contains(&identity) {
             selected.push(identity);
         }
@@ -882,6 +882,25 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
+    // A procedure of a plugin selected from a replaced marketplace.
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncode = \"example:review\"\n");
+    forge.plugin(
+        "example@tjentic",
+        'b',
+        &[("skills/tasks/review/SKILL.md", "Go.")],
+    );
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains(
+            "TJ can't apply example:review: this repository selects example@tjentic, whose \
+             marketplace tommystandards replaced"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
     // A procedure of a plugin of another marketplace.
     let mut forge = Forge::new();
     forge.configure("[review]\ncode = \"example:review\"\n");
@@ -964,7 +983,8 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
     assert!(
-        stderr(&refused).contains("cannot read the tjentic marketplace, and TJ has never read it"),
+        stderr(&refused)
+            .contains("cannot read the tommystandards marketplace, and TJ has never read it"),
         "{}",
         stderr(&refused)
     );
@@ -977,7 +997,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&offline), 0, "{}", stderr(&offline));
     assert!(
-        stderr(&offline).contains("tj review used the tjentic marketplace at"),
+        stderr(&offline).contains("tj review used the tommystandards marketplace at"),
         "{}",
         stderr(&offline)
     );
@@ -1025,11 +1045,11 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .concat();
         (json!({"enabledPlugins": claude}).to_string(), codex)
     };
-    let (claude, codex) = enable(&["example@tjentic"]);
+    let (claude, codex) = enable(&["example@tommystandards"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops example and adds sample.
-    let (claude, codex) = enable(&["sample@tjentic"]);
+    let (claude, codex) = enable(&["sample@tommystandards"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1135,7 +1155,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tjentic marketplace, none applies.
+    // In a repository that selects no plugin of the tommystandards marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",
@@ -1146,6 +1166,28 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
     assert!(comment.contains("Conventions: none applied."), "{comment}");
+}
+
+#[test]
+fn a_plugin_of_a_replaced_marketplace_is_named_unless_its_successor_applies() {
+    let mut forge = Forge::new();
+    forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    for stale in ["example@tjentic", "other@tjentic"] {
+        forge.plugin(stale, 'b', &[("skills/conventions/y/SKILL.md", "Two.")]);
+    }
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains(
+            "Not reviewed against, being from a replaced marketplace: ` other@tjentic `. Select \
+             each from the `tommystandards` marketplace instead."
+        ),
+        "{comment}"
+    );
+    assert!(!comment.contains("example@tjentic"), "{comment}");
 }
 
 #[test]

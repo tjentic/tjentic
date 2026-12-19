@@ -18,11 +18,11 @@ use thiserror::Error;
 
 use super::forge::{Oid, Repository};
 
-/// A plugin's name in the `tjentic` marketplace: lowercase letters, digits and `-`.
+/// A plugin's name in the `tommystandards` marketplace: lowercase letters, digits and `-`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
-/// Why text does not name a plugin of the `tjentic` marketplace.
+/// Why text does not name a plugin of the `tommystandards` marketplace.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NameError {
     /// No name was given.
@@ -35,13 +35,15 @@ pub enum NameError {
         name: String,
     },
     /// The text says no marketplace.
-    #[error("{name:?} names no marketplace: write it as <plugin>@tjentic")]
+    #[error("{name:?} names no marketplace: write it as <plugin>@tommystandards")]
     Unqualified {
         /// The refused text.
         name: String,
     },
     /// The text names another marketplace.
-    #[error("{name:?} is from the marketplace {marketplace:?}: TJ loads only <plugin>@tjentic")]
+    #[error(
+        "{name:?} is from the marketplace {marketplace:?}: TJ loads only <plugin>@tommystandards"
+    )]
     OtherMarketplace {
         /// The refused text, as written.
         name: String,
@@ -67,7 +69,7 @@ impl Name {
         }
     }
 
-    /// Accept a name as settings write it, `<plugin>@tjentic`.
+    /// Accept a name as settings write it, `<plugin>@tommystandards`.
     pub(crate) fn parse_qualified(text: &str) -> Result<Self, NameError> {
         let Some((name, marketplace)) = text.split_once('@') else {
             return Err(NameError::Unqualified {
@@ -344,10 +346,15 @@ pub enum ResolveError {
 
 impl Marketplace {
     /// Its name in both clients' manifests, which ends every plugin's identity.
-    pub(crate) const NAME: &str = "tjentic";
+    pub(crate) const NAME: &str = "tommystandards";
+
+    /// The name its manifest had before [`Marketplace::NAME`], still read so this build works
+    /// until the manifest is renamed. #535 removes the name check altogether.
+    pub(crate) const FORMER_NAME: &str = "tjentic";
 
     /// The marketplaces it replaced. Branches cut before then still select their plugins.
-    const REPLACED: [&str; 4] = [
+    const REPLACED: [&str; 5] = [
+        "tjentic",
         "tjentic-project",
         "tjentic-rust",
         "tjentic-python",
@@ -622,7 +629,7 @@ pub enum SelectError {
     },
     /// The two clients would load different plugins.
     #[error(
-        "{plugin}@tjentic is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
+        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
     )]
     Differ {
         /// The plugin one client lacks.
@@ -645,7 +652,7 @@ pub enum PersonalError {
     },
     /// The entry names a replaced marketplace.
     #[error(
-        "{entry:?} is from the replaced marketplace {marketplace:?}: name the plugin from the tjentic marketplace instead"
+        "{entry:?} is from the replaced marketplace {marketplace:?}: name the plugin from the tommystandards marketplace instead"
     )]
     Replaced {
         /// The refused entry.
@@ -858,7 +865,7 @@ mod tests {
         for text in ["example", "sample-plugin", "net8"] {
             assert_eq!(Name::parse(text).unwrap().as_str(), text);
             assert_eq!(
-                Name::parse_qualified(&format!("{text}@tjentic")),
+                Name::parse_qualified(&format!("{text}@tommystandards")),
                 Name::parse(text)
             );
         }
@@ -867,8 +874,18 @@ mod tests {
     #[test]
     fn other_text_is_not_a_name() {
         assert_eq!(Name::parse(""), Err(NameError::Empty));
-        assert_eq!(Name::parse_qualified("@tjentic"), Err(NameError::Empty));
-        for text in ["Rust", "a_b", "a b", "example@tjentic", "é", "a\u{1b}"] {
+        assert_eq!(
+            Name::parse_qualified("@tommystandards"),
+            Err(NameError::Empty)
+        );
+        for text in [
+            "Rust",
+            "a_b",
+            "a b",
+            "example@tommystandards",
+            "é",
+            "a\u{1b}",
+        ] {
             assert_eq!(
                 Name::parse(text),
                 Err(NameError::Invalid {
@@ -1026,8 +1043,8 @@ mod tests {
     #[test]
     fn without_a_default_branch_the_checkout_is_the_selection() {
         let selection = Selection::from_settings(
-            &uncommitted("claude", &["example@tjentic"]),
-            &uncommitted("codex", &["example@tjentic"]),
+            &uncommitted("claude", &["example@tommystandards"]),
+            &uncommitted("codex", &["example@tommystandards"]),
             None,
         )
         .unwrap();
@@ -1046,9 +1063,13 @@ mod tests {
         let versions = |file| {
             branched(
                 file,
-                &["example@tjentic", "gamma@tjentic", "alpha@tjentic"],
-                &["example@tjentic", "gamma@tjentic"],
-                &["example@tjentic", "omega@tjentic"],
+                &[
+                    "example@tommystandards",
+                    "gamma@tommystandards",
+                    "alpha@tommystandards",
+                ],
+                &["example@tommystandards", "gamma@tommystandards"],
+                &["example@tommystandards", "omega@tommystandards"],
             )
         };
 
@@ -1071,7 +1092,14 @@ mod tests {
 
     #[test]
     fn a_plugin_the_default_branch_removed_is_not_the_branchs_addition() {
-        let versions = |file| branched(file, &[], &["example@tjentic"], &["example@tjentic"]);
+        let versions = |file| {
+            branched(
+                file,
+                &[],
+                &["example@tommystandards"],
+                &["example@tommystandards"],
+            )
+        };
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
@@ -1105,7 +1133,14 @@ mod tests {
             "omega@tjentic-python",
             "kappa@tjentic-learning",
         ];
-        let versions = |file| branched(file, &old, &[], &["alpha@tjentic", "example@tjentic-rust"]);
+        let versions = |file| {
+            branched(
+                file,
+                &old,
+                &[],
+                &["alpha@tommystandards", "example@tjentic-rust"],
+            )
+        };
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
@@ -1125,8 +1160,11 @@ mod tests {
 
     #[test]
     fn clients_that_differ_are_refused_naming_the_plugin_and_both_files() {
-        let both = uncommitted("claude", &["alpha@tjentic", "example@tjentic"]);
-        let one = uncommitted("codex", &["alpha@tjentic"]);
+        let both = uncommitted(
+            "claude",
+            &["alpha@tommystandards", "example@tommystandards"],
+        );
+        let one = uncommitted("codex", &["alpha@tommystandards"]);
         let missing = SelectError::Differ {
             plugin: name("example"),
             present_in: Location::new("claude".into()),
@@ -1138,13 +1176,13 @@ mod tests {
         assert_eq!(error, missing);
         assert_eq!(
             error.to_string(),
-            "example@tjentic is enabled in claude but not in codex: \
+            "example@tommystandards is enabled in claude but not in codex: \
              enable it for both clients or for neither"
         );
 
         let error = Selection::from_settings(
             &uncommitted("claude", &[]),
-            &uncommitted("codex", &["example@tjentic"]),
+            &uncommitted("codex", &["example@tommystandards"]),
             None,
         )
         .unwrap_err();
@@ -1162,7 +1200,7 @@ mod tests {
     #[test]
     fn a_difference_on_the_default_branch_is_reported_there() {
         // The default branch lacks `example` for Codex, and this branch inherited it for both.
-        let inherited = ["example@tjentic"];
+        let inherited = ["example@tommystandards"];
         let claude = branched("claude", &inherited, &inherited, &inherited);
         let codex = branched("codex", &[], &inherited, &inherited);
 
@@ -1181,7 +1219,7 @@ mod tests {
     #[test]
     fn a_personal_plugin_is_added_without_a_place_in_the_client_files() {
         let empty = |file| uncommitted(file, &[]);
-        let personal = listing("personal", &["zeta@tjentic"]);
+        let personal = listing("personal", &["zeta@tommystandards"]);
 
         let selection =
             Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
@@ -1194,10 +1232,10 @@ mod tests {
 
     #[test]
     fn a_personal_plugin_does_not_settle_a_difference_between_the_clients() {
-        let personal = listing("personal", &["example@tjentic"]);
+        let personal = listing("personal", &["example@tommystandards"]);
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &["example@tjentic"]),
+            &uncommitted("claude", &["example@tommystandards"]),
             &uncommitted("codex", &[]),
             Some(&personal),
         )
@@ -1208,9 +1246,9 @@ mod tests {
 
     #[test]
     fn another_marketplaces_plugin_is_left_out_and_named_with_its_file() {
-        let foreign = ["acme@claude-plugins-official", "example@tjentic"];
+        let foreign = ["acme@claude-plugins-official", "example@tommystandards"];
         let claude = uncommitted("claude", &foreign);
-        let codex = uncommitted("codex", &["example@tjentic"]);
+        let codex = uncommitted("codex", &["example@tommystandards"]);
 
         let selection = Selection::from_settings(&claude, &codex, None).unwrap();
 
@@ -1230,6 +1268,7 @@ mod tests {
     #[test]
     fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
         for identity in [
+            "example@tommystandards",
             "example@tjentic",
             "example@tjentic-rust",
             "kappa@tjentic-learning",
@@ -1249,7 +1288,7 @@ mod tests {
     #[test]
     fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
         let empty = |file| uncommitted(file, &[]);
-        let personal = listing("personal", &["notes@journal", "zeta@tjentic"]);
+        let personal = listing("personal", &["notes@journal", "zeta@tommystandards"]);
 
         let selection =
             Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
@@ -1270,7 +1309,7 @@ mod tests {
         let empty = |file| uncommitted(file, &[]);
         for entry in [
             "@journal",
-            "@tjentic",
+            "@tommystandards",
             "@tjentic-rust",
             "notes@",
             "a@b@c",

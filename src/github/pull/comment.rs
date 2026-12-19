@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::{CUT, Hidden, StrExt as _};
+use crate::domain::plugin::Marketplace;
 use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
@@ -136,7 +137,11 @@ impl<'a> Comment<'a> {
             })
             .collect();
         lines.push(
-            if plugins.is_empty() && standards.skipped().is_empty() && !standards.private() {
+            if plugins.is_empty()
+                && standards.skipped().is_empty()
+                && standards.replaced().is_empty()
+                && !standards.private()
+            {
                 "Conventions: none selected.".to_owned()
             } else if plugins.is_empty() {
                 "Conventions: none applied.".to_owned()
@@ -153,6 +158,19 @@ impl<'a> Comment<'a> {
             lines.push(format!(
                 "Not reviewed against, being from another marketplace: {}.",
                 skipped.join(", ")
+            ));
+        }
+        if !standards.replaced().is_empty() {
+            let replaced: Vec<String> = standards
+                .replaced()
+                .iter()
+                .map(|identity| self.inline(identity))
+                .collect();
+            lines.push(format!(
+                "Not reviewed against, being from a replaced marketplace: {}. Select each from \
+                 the `{}` marketplace instead.",
+                replaced.join(", "),
+                Marketplace::NAME
             ));
         }
         lines

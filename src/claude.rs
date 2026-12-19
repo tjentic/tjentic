@@ -187,7 +187,8 @@ impl Driver {
             .filter(|(yours, _)| *yours)
             .filter_map(|(_, settings)| settings.get("enabledPlugins")?.as_object())
             .flatten()
-            .filter(|(_, enabled)| **enabled != Value::Bool(false))
+            // Claude turns one on only for `true`.
+            .filter(|(_, enabled)| **enabled == Value::Bool(true))
             .map(|(identity, _)| identity.clone())
             .collect();
         let displaced = start.displaced.clone().keeping(&yours);

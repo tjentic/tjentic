@@ -485,6 +485,10 @@ pub enum Unpinned {
     /// It needs a plugin of another marketplace.
     #[error("it needs {0}, from another marketplace")]
     Dependency(String),
+    /// It comes from another marketplace, and only the manifest of this plugin, which TJ pins,
+    /// needs it.
+    #[error("it comes from another marketplace, and {0} needs it")]
+    Elsewhere(Name),
     /// Another plugin TJ leaves to the client needs it, from the client too.
     #[error("{0} needs it, which TJ doesn't pin either")]
     NeededBy(Name),
@@ -565,7 +569,7 @@ impl Entry {
     }
 }
 
-/// A selected plugin TJ leaves to the client, and why.
+/// A plugin the selection names or needs that TJ leaves to the client, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unheld {
     plugin: Identity,
@@ -659,6 +663,9 @@ impl Displaced {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Marketplace {
     entries: BTreeMap<Name, Entry>,
+    /// Each plugin it pins whose own manifest needs a plugin of another marketplace, with that
+    /// one.
+    elsewhere: BTreeSet<(Name, Identity)>,
 }
 
 /// What a selection takes from the marketplace.
@@ -668,7 +675,8 @@ pub struct Resolution<'a> {
     pub plugins: Vec<&'a Plugin>,
     /// Those of them here only for the clone's personal layer, so nothing public may name them.
     pub private: BTreeSet<Name>,
-    /// Those among them the marketplace gives TJ no way to pin, in name order.
+    /// Those selected or needed that TJ has no way to pin, in name order, then those of other
+    /// marketplaces that only a pinned plugin's own manifest needs.
     pub unheld: Vec<Unheld>,
     /// Every plugin left to the client should its own settings enable it, selected or not: each
     /// the marketplace gives no pin, and each its entry needs that isn't one of `plugins`.
@@ -719,14 +727,18 @@ impl Marketplace {
                 }
             }
         }
-        Self { entries: listed }
+        Self {
+            entries: listed,
+            elsewhere: BTreeSet::new(),
+        }
     }
 
     /// Take in what `plugin`'s own manifest, in a copy at its pin, says beyond its entry in this
     /// marketplace, which the settings name `marketplace`. For `Loader::Claude`, one that can't be
     /// read, doesn't name itself as its entry does, or needs another marketplace's plugin, is
-    /// left to the client. For the others, only one that can't be read matters, since what it
-    /// needs would go missing unsaid, so it is refused. Returns whether anything changed.
+    /// left to the client. For the others, one that can't be read is refused, since what it needs
+    /// would go missing unsaid, and one that needs another marketplace's plugin keeps its pin, and
+    /// [`Self::resolve`] names that plugin. Returns whether anything changed.
     pub(crate) fn amend(
         &mut self,
         plugin: &Name,
@@ -753,13 +765,22 @@ impl Marketplace {
             (declared.name.as_deref() != Some(plugin.as_str()))
                 .then(|| Unpinned::Unnamed(plugin.clone()))
         });
+        let mut named = false;
         for Dependency {
             name,
             marketplace: from,
         } in &declared.dependencies
         {
             if let Some(from) = from.as_deref().filter(|from| *from != marketplace) {
-                reason.get_or_insert_with(|| Unpinned::Dependency(format!("{name}@{from}")));
+                let needed = Identity {
+                    plugin: name.clone(),
+                    marketplace: from.to_owned(),
+                };
+                if claude {
+                    reason.get_or_insert_with(|| Unpinned::Dependency(needed.to_string()));
+                } else {
+                    named |= self.elsewhere.insert((plugin.clone(), needed));
+                }
                 continue;
             }
             match Name::parse(name) {
@@ -781,7 +802,7 @@ impl Marketplace {
         }
         let grown = dependencies != pinned.dependencies;
         pinned.dependencies = dependencies;
-        grown
+        grown || named
     }
 
     /// Each plugin whose entry is `followed`, with each plugin it needs.
@@ -903,8 +924,26 @@ impl Marketplace {
                 .find(|(_, plugin)| plugin.dependencies.contains(needed))
                 .map(|(name, _)| (*name).clone())
         };
+        // One a project's plugin needs may be named in public, though a personal one needs it too.
+        let mut elsewhere: BTreeMap<&Identity, (&Name, bool)> = BTreeMap::new();
+        for (needing, needed) in &self.elsewhere {
+            if pinned.contains_key(needing) {
+                let found = (needing, own.contains(needing));
+                let kept = elsewhere.entry(needed).or_insert(found);
+                if kept.1 && !found.1 {
+                    *kept = found;
+                }
+            }
+        }
+        let elsewhere = elsewhere
+            .into_iter()
+            .map(|(needed, (needing, private))| Unheld {
+                plugin: needed.clone(),
+                reason: Unpinned::Elsewhere(needing.clone()),
+                private,
+                needed_by: None,
+            });
         Ok(Resolution {
-            private: own,
             left: left
                 .into_iter()
                 .map(|name| Identity {
@@ -923,8 +962,10 @@ impl Marketplace {
                     reason,
                     private,
                 })
+                .chain(elsewhere)
                 .collect(),
             plugins: pinned.into_values().collect(),
+            private: own,
         })
     }
 }
@@ -1019,6 +1060,7 @@ impl Listing {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Inherited {
     enabled: BTreeSet<String>,
+    off: BTreeSet<String>,
     declared: BTreeSet<(String, Declaration)>,
     /// Whether the file was there at any of them.
     present: bool,
@@ -1029,6 +1071,7 @@ impl Inherited {
     pub(crate) fn add(&mut self, listing: Listing) {
         self.present |= !listing.missing;
         self.enabled.extend(listing.enabled);
+        self.off.extend(listing.off);
         self.declared.extend(listing.declared.0);
     }
 
@@ -1210,12 +1253,29 @@ impl Versions {
         }
     }
 
-    /// Whether the file names a plugin of `marketplace`, on or off, here or on the default branch.
+    /// Whether the file names a plugin of `marketplace`, on or off, once this branch merges: one
+    /// the default branch's names and this branch didn't remove, or one this branch added.
     fn names(&self, marketplace: &str) -> bool {
-        self.default
+        let (checkout, base) = (&self.checkout, &self.base);
+        let left =
+            |default: &BTreeSet<String>, base: &BTreeSet<String>, here: &BTreeSet<String>| {
+                let removed: BTreeSet<_> = base.difference(here).collect();
+                let default = default
+                    .iter()
+                    .filter(|identity| !removed.contains(identity));
+                default
+                    .chain(here.difference(base))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+        let none = BTreeSet::new();
+        let (enabled, off) = self
+            .default
+            .as_ref()
+            .map_or((&none, &none), |default| (&default.enabled, &default.off));
+        left(enabled, &base.enabled, &checkout.enabled)
             .iter()
-            .chain([&self.checkout])
-            .flat_map(|listing| listing.enabled.iter().chain(&listing.off))
+            .chain(&left(off, &base.off, &checkout.off))
             .filter_map(|identity| identity.rsplit_once('@'))
             .any(|(_, name)| name == marketplace)
     }
@@ -1410,9 +1470,20 @@ impl Selection {
                     .map(|_| Unvouched::Branch)
             }
         });
+        // Where only personal plugins choose the marketplace, the branch may declare its name
+        // elsewhere, which its own plugins then come from.
+        let moved = Moved {
+            change: origin.as_ref().is_some_and(|origin| {
+                let personal = personal.and_then(|own| own.declared.0.get(&origin.name));
+                let declared = claude.declared();
+                let declared = declared.0.get(&origin.name);
+                personal.is_none() && declared.is_some_and(|declared| !declared.publishes(origin))
+            }),
+            personal: false,
+        };
         Ok(Self {
             unvouched,
-            ..Self::of(origin, Moved::default(), claude, codex, personal)?
+            ..Self::of(origin, moved, claude, codex, personal)?
         })
     }
 
@@ -1501,18 +1572,15 @@ impl Selection {
             // Nothing committed chooses, so the personal plugins do, and no branch can redirect
             // them, its `ref` included: only what the default branch or the personal layer
             // declares counts, and a guessed default may be the branch itself.
-            let accepted = |name: &String| {
-                let accepted = default.declared.0.get(name);
-                accepted.filter(|_| !claude.guessed)
+            declared = if claude.guessed {
+                Declarations::default()
+            } else {
+                default.declared.clone()
             };
-            declared
-                .0
-                .retain(|name, declaration| accepted(name) == Some(&*declaration));
             for (name, own) in personal.into_iter().flat_map(|own| &own.declared.0) {
-                let accepted = accepted(name).filter(|accepted| accepted.is_at(own));
-                declared
-                    .0
-                    .insert(name.clone(), accepted.unwrap_or(own).clone());
+                if !declared.0.get(name).is_some_and(|ours| ours.is_at(own)) {
+                    declared.0.insert(name.clone(), own.clone());
+                }
             }
         }
         Self::with_personal(project.pop_first(), &declared, personal)
@@ -1910,6 +1978,7 @@ mod tests {
             claude.default.as_ref().map(file),
             Inherited {
                 enabled: claude.base.enabled.clone(),
+                off: BTreeSet::new(),
                 declared: BTreeSet::new(),
                 present: claude.base.present,
             },
@@ -2837,10 +2906,12 @@ mod tests {
             session(&same, Some(&personal)).unwrap().origin(),
             Some(&origin(JOURNAL))
         );
-        let redirected = moved(accepted, accepted, (&[], &[("journal", "mallory/journal")]));
+        // A branch that declares it elsewhere leaves the default branch's in place.
+        let elsewhere = [("journal", "mallory/journal")];
+        let redirected = moved(accepted, accepted, (&[], &elsewhere));
         assert_eq!(
             session(&redirected, Some(&personal)).unwrap().origin(),
-            None
+            Some(&origin(JOURNAL))
         );
         // A guessed default branch may be the branch itself.
         let guessed = same.guessing();
@@ -3031,7 +3102,7 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_file_the_default_branch_deleted_leaves_old_branches_one_list() {
+    fn a_codex_file_the_default_branch_deleted_or_emptied_leaves_old_branches_one_list() {
         let here = |file: &str| listing(file, &["example@acme"]);
         let gone = || Listing::missing(Location::new("codex".into()));
         let claude = moved(
@@ -3042,14 +3113,24 @@ mod tests {
         let versions = |default: Listing, base: Listing, checkout: Listing| {
             Versions::new(Some(default), inherited(base), Vec::new(), checkout)
         };
-        let deleted = versions(gone(), here("codex"), here("codex"));
+        let off = || listing("codex", &[]).turning_off(["example@acme".to_owned()].into());
 
-        let selection = Selection::from_settings(&claude, &deleted, None).unwrap();
-
-        assert_eq!(selected(&selection), ["example", "other"]);
+        for one in [
+            versions(gone(), here("codex"), here("codex")),
+            versions(listing("codex", &[]), here("codex"), here("codex")),
+            versions(listing("codex", &["tool@other"]), off(), off()),
+            // The branch empties it itself, which its merge would do.
+            versions(here("codex"), here("codex"), listing("codex", &[])),
+            versions(off(), off(), listing("codex", &["tool@other"])),
+        ] {
+            let selection = Selection::from_settings(&claude, &one, None).unwrap();
+            assert_eq!(selected(&selection), ["example", "other"]);
+        }
         // A branch that adds the file, or keeps it, still has two lists to agree.
         for two in [
             versions(gone(), gone(), here("codex")),
+            versions(listing("codex", &[]), listing("codex", &[]), off()),
+            versions(listing("codex", &[]), here("codex"), off()),
             versions(here("codex"), here("codex"), here("codex")),
         ] {
             assert!(matches!(

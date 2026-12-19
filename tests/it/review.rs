@@ -1310,6 +1310,31 @@ fn the_old_review_keys_are_refused_before_any_status() {
 }
 
 #[test]
+fn what_a_plugins_own_manifest_needs_from_another_marketplace_is_named() {
+    let mut forge = Forge::new();
+    let manifest = r#"{"name": "example", "dependencies": ["tool@team"]}"#;
+    forge.plugin(
+        "example",
+        'a',
+        &[
+            ("skills/conventions/x/SKILL.md", "One."),
+            (".claude-plugin/plugin.json", manifest),
+        ],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = &forge.comments()[0];
+    for expected in [
+        "Conventions: `example` at `aaaaaaaaaaaa`.",
+        "Not reviewed against, since TJ doesn't pin them: ` tool@team `.",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
+}
+
+#[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let mut forge = Forge::new();
     forge.plugin("example", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
@@ -1540,6 +1565,18 @@ fn a_filed_issues_marker_confirms_no_guess_at_a_plugin_only_the_clone_selects() 
     let guess = Uuid::new_v5(&Uuid::NAMESPACE_URL, guess.as_bytes()).simple();
     assert!(body.contains("tjreview"), "{body}");
     assert!(!body.contains(&guess.to_string()), "{body}");
+
+    // A secret TJ can't use stops the filing, and only the terminal says why.
+    let key = super::state(forge.path()).join("review-filing.key");
+    assert!(key.is_file());
+    fs::write(key, "no secret").unwrap();
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("tj review filed no more findings outside the change"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

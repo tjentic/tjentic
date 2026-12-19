@@ -86,7 +86,8 @@ pub struct Prepared {
     pub plugins: Vec<Plugin>,
     /// Those of them here only for the clone's personal layer, so nothing public may name them.
     pub private: BTreeSet<Name>,
-    /// The selected plugins the marketplace gives TJ no way to pin, left to the client.
+    /// The plugins selected or needed that the marketplace gives TJ no way to pin, left to the
+    /// client.
     pub unheld: Vec<Unheld>,
     /// Every plugin left to the client should its own settings enable it, selected or not.
     pub left: BTreeSet<Identity>,
@@ -701,19 +702,23 @@ mod tests {
 
     #[test]
     fn a_plugin_whose_own_manifest_tj_cant_follow_is_left_to_the_client() {
-        for (needs, nameless, reason) in [
+        for (needs, nameless, reason, noted) in [
             (
                 &[("example", &["tool@elsewhere"] as &[_])] as &[_],
                 &[] as &[_],
                 "tool@elsewhere",
+                // What the copy lacks is still named.
+                &[
+                    "TJ doesn't pin tool@elsewhere, so the client loads it as its own settings say: it comes from another marketplace, and example needs it",
+                ] as &[_],
             ),
-            (&[], &["example"], "doesn't name it example"),
+            (&[], &["example"], "doesn't name it example", &[]),
         ] {
             // Only Claude can't load such a copy: Codex and a review use it at its pin.
             for loader in [Loader::Codex, Loader::Review] {
                 let (held, unheld) = declaring(needs, nameless, loader);
                 assert_eq!(held, ["example"], "{loader:?}");
-                assert_eq!(unheld, Vec::<String>::new(), "{loader:?}");
+                assert_eq!(unheld, noted, "{loader:?}");
             }
             let (held, unheld) = declaring(needs, nameless, Loader::Claude);
 

@@ -2,8 +2,8 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Draft |
-| Level | Full, proposed ([blast radius](#6-blast-radius-and-level)) |
+| Status | Accepted by Tommy, 19 Dec 2026 |
+| Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Item | [#602](https://github.com/tjentic/tjentic/issues/602) |
 
 ### In 30 seconds
@@ -73,6 +73,6 @@
 
 - [x] **Does a broken part in one repository stop work in another?** *Decided by Tommy, 19 Dec 2026:* yes, for repositories whose settings name it.
 - [x] **What happens when the tracker can't be reached?** *Decided by Tommy, 19 Dec 2026:* start and warn.
-- [ ] **Who names the parts?** (owner: Tommy) Matching needs the same words on both sides. *Recommendation:* each repository lists its parts in its settings, and TJ refuses a part that isn't listed.
+- [x] **Who names the parts?** *Decided by Tommy, 19 Dec 2026:* each repository lists its parts in its settings, and TJ refuses a part that isn't listed.
 
 Sources: the linked issues and pull requests, read 19 Dec 2026. Decided by Tommy, 19 Dec 2026: TJ refuses unless a person says; agents mark while a person can overrule; items carry a priority and a blast radius, and work waits on what it needs. Related: [#542](https://github.com/tjentic/tjentic/issues/542).

@@ -2,8 +2,8 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 16 Dec 2026 |
-| Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) propose |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended |
+| Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) say, confirmed by Tommy on 19 Dec 2026 |
 | Requirements | [requirements.md](requirements.md) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308) and [#368](https://github.com/tjentic/tjentic/issues/368) |
 
@@ -280,7 +280,7 @@ What each state looks like, and what you do:
 
 ## 6. Decisions
 
-All are undecided until Tommy accepts this design.
+Accepted by Tommy with this design on 19 Dec 2026.
 
 <details>
 <summary>Why these choices, and what was given up</summary>
@@ -288,7 +288,7 @@ All are undecided until Tommy accepts this design.
 | Question | Chosen | Rejected, and why | Given up |
 | --- | --- | --- | --- |
 | Where the record lives | The end of TJ's comment | TJ's store: other machines can't see it, and a new baseline resets it. A file in the repository: the pull request would carry its own review state | Listing comments on each run |
-| How what changed is found | The last reviewed commit, moved onto today's base, diffed with the head | A plain diff from that commit: includes `main` when merged in | A rebase reads the whole pull request again ([open questions](#11-open-questions)) |
+| How what changed is found | The last reviewed commit, moved onto today's base, diffed with the head | A plain diff from that commit: includes `main` when merged in | A rebase reads the whole pull request again, as Tommy decided on 19 Dec 2026 ([requirements](requirements.md#7-open-questions)) |
 | A missing verdict | The review doesn't finish | Treating it as open or fixed hides a reviewer that skipped the list | A rerun when the reviewer slips |
 | When boxes appear | On every failing comment | Only at the handover: a blocker the author can't fix, such as one in code a later stage owns, would need two more pushes to reach a decision | A longer comment |
 | Small findings in the change | Tracked, with verdicts and boxes | Untracked: small things get merged around, which the maintainer rejected | Nothing: they still don't block ([the status](#44-the-status)) |
@@ -464,10 +464,10 @@ stateDiagram-v2
 - [ ] Does `/code-review` read a range given as a tree and a head? (owner: the builder, in the first real run)
 - [ ] Do reviewers' verdicts hold over real reviews? (owner: the builder, over the first week's pull requests)
 
-The [requirements](requirements.md#7-open-questions) hold Tommy's two.
+The [requirements](requirements.md#7-open-questions) hold Tommy's two, which he decided on 19 Dec 2026 as they recommend: the cap counts only failing rounds, and after a rebase the round reads the whole pull request.
 
 ---
 
 ## 12. Status
 
-Proposed, 16 Dec 2026. Not verified: the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026.
+Proposed 16 Dec 2026, accepted by Tommy on 19 Dec 2026. Not verified: the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026.

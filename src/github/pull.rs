@@ -25,7 +25,7 @@ use self::comment::{Comment, Note, Tail};
 use super::api::{RequestError, Stop, api, read, read_in};
 use crate::{
     domain::{
-        forge::{Oid, PullRef, Repository},
+        forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
         item::ports::Requests,
         review::{
             Base, Candidate, Report, Reviewer, Status,
@@ -64,37 +64,61 @@ pub enum Named {
 }
 
 /// The text names no pull request.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("{text:?} names no pull request: give a number, #N, OWNER/REPO#N or its address")]
-pub struct NamedError {
-    text: String,
+#[derive(Debug, Error)]
+pub enum NamedError {
+    /// It is in none of the forms that name one.
+    #[error("{text:?} names no pull request: give a number, #N, OWNER/REPO#N or its address")]
+    Form {
+        /// The text.
+        text: String,
+    },
+    /// It is an address, but not a pull request's.
+    #[error("{text:?} names no pull request")]
+    Address {
+        /// The text.
+        text: String,
+        /// Why.
+        #[source]
+        source: ReferenceError,
+    },
+    /// What comes before its `#` is no repository.
+    #[error("{text:?} names no pull request")]
+    Repository {
+        /// The text.
+        text: String,
+        /// Why.
+        #[source]
+        source: RepositoryError,
+    },
 }
 
 impl Named {
     /// Accept a number, `#N`, `owner/repo#N` or a pull request's address.
     pub fn parse(text: &str) -> Result<Self, NamedError> {
-        let refused = || NamedError {
-            text: text.to_owned(),
-        };
-        let number = |digits: &str| {
-            Some(digits)
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
-                .and_then(|digits| digits.parse::<NonZeroU32>().ok())
-        };
         if text.starts_with("https://") {
             return PullRef::parse(text)
                 .map(Self::Address)
-                .map_err(|_| refused());
+                .map_err(|source| NamedError::Address {
+                    text: text.to_owned(),
+                    source,
+                });
         }
-        match text.rsplit_once('#') {
-            None => number(text).map(Self::Number),
-            Some(("", digits)) => number(digits).map(Self::Number),
-            Some((repository, digits)) => Repository::parse(repository)
-                .ok()
-                .zip(number(digits))
-                .map(|(repository, number)| Self::In(repository, number)),
+        let (repository, digits) = text.rsplit_once('#').unwrap_or(("", text));
+        let number = Some(digits)
+            .filter(|digits| digits.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(|| NamedError::Form {
+                text: text.to_owned(),
+            })?;
+        if repository.is_empty() {
+            return Ok(Self::Number(number));
         }
-        .ok_or_else(refused)
+        Repository::parse(repository)
+            .map(|repository| Self::In(repository, number))
+            .map_err(|source| NamedError::Repository {
+                text: text.to_owned(),
+                source,
+            })
     }
 }
 
@@ -139,9 +163,15 @@ pub enum ReadError {
         /// `closed` or `merged`.
         state: &'static str,
     },
-    /// GitHub returned something other than a pull request with commits.
-    #[error("GitHub returned an unusable pull request: {0}")]
-    Unusable(&'static str),
+    /// GitHub returned a name for the clone's repository that isn't `owner/name`.
+    #[error("GitHub returned an unusable name for the clone's repository")]
+    Repository(#[source] RepositoryError),
+    /// GitHub returned an address for the pull request that isn't a pull request's.
+    #[error("GitHub returned an unusable address for the pull request")]
+    Address(#[source] ReferenceError),
+    /// GitHub returned something other than a full object ID for one of its commits.
+    #[error("GitHub returned an unusable commit for the pull request")]
+    Commit(#[source] OidError),
     /// The pull request belongs to another repository than the clone.
     #[error("run tj review from a clone of {pull}; this is a clone of {clone}")]
     Elsewhere {
@@ -241,8 +271,7 @@ impl Pull {
                 clone: clone.display().to_string(),
                 source: source.into(),
             })?;
-        let own = Repository::parse(&own.full_name)
-            .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
+        let own = Repository::parse(&own.full_name).map_err(ReadError::Repository)?;
         let asked = match named {
             Named::Number(number) => PullRef::new(own.clone(), *number),
             Named::In(repository, number) => PullRef::new(repository.clone(), *number),
@@ -275,8 +304,7 @@ impl Pull {
             })?;
         pull.base = Base::new(
             pull.base.name().to_owned(),
-            Oid::parse(&branch.object.sha)
-                .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?,
+            Oid::parse(&branch.object.sha).map_err(ReadError::Commit)?,
         );
         if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
@@ -347,7 +375,7 @@ impl Pull {
     fn set(
         &self,
         head: &Oid,
-        status: &str,
+        status: Status,
         description: &str,
         target: &str,
     ) -> Result<(), RequestError> {
@@ -493,7 +521,7 @@ impl Forge for Pull {
         );
         self.set(
             candidate.head(),
-            "pending",
+            Status::Pending,
             &description,
             &self.reference.to_string(),
         )
@@ -535,7 +563,7 @@ impl Forge for Pull {
         })?;
         self.set(
             report.candidate().head(),
-            &report.status().to_string(),
+            report.status(),
             &report.to_string(),
             comment.url(),
         )
@@ -549,8 +577,13 @@ impl Forge for Pull {
 
     fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError> {
         let description = format!("Review did not finish: {reason}");
-        self.set(head, "error", &description, &self.reference.to_string())
-            .map_err(|source| ForgeError::new("set the review status", source.into()))
+        self.set(
+            head,
+            Status::Error,
+            &description,
+            &self.reference.to_string(),
+        )
+        .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 
     fn record(&self) -> Result<Option<Posted>, ForgeError> {
@@ -578,7 +611,7 @@ impl Forge for Pull {
         };
         self.set(
             settlement.head(),
-            &settlement.status().to_string(),
+            settlement.status(),
             &settlement.to_string(),
             &url,
         )
@@ -681,9 +714,15 @@ impl str {
         if line.chars().count() <= DESCRIPTION_LIMIT {
             return line;
         }
-        let mut cut: String = line.chars().take(DESCRIPTION_LIMIT - 1).collect();
-        cut.push('…');
-        cut
+        line.cut(DESCRIPTION_LIMIT - 1)
+    }
+
+    /// The text's first `limit` characters, then `…` where it has more.
+    fn cut(&self, limit: usize) -> String {
+        match self.char_indices().nth(limit) {
+            Some((end, _)) => format!("{}…", &self[..end]),
+            None => self.to_owned(),
+        }
     }
 }
 
@@ -710,26 +749,6 @@ struct Returned {
     merged: bool,
     base: Side,
     head: Side,
-}
-
-#[cfg(test)]
-impl Returned {
-    /// An open pull request at `address`, from base `a…` to head `b…`.
-    fn open(address: &str) -> Self {
-        Self {
-            html_url: address.to_owned(),
-            state: State::Open,
-            merged: false,
-            base: Side {
-                branch: "main".to_owned(),
-                sha: "a".repeat(40),
-            },
-            head: Side {
-                branch: "feature".to_owned(),
-                sha: "b".repeat(40),
-            },
-        }
-    }
 }
 
 /// Whether a pull request is open, as GitHub says it.
@@ -792,17 +811,14 @@ impl TryFrom<Returned> for Pull {
     type Error = ReadError;
 
     fn try_from(returned: Returned) -> Result<Self, ReadError> {
-        let address = PullRef::parse(&returned.html_url)
-            .map_err(|_| ReadError::Unusable("its address isn't a pull request's"))?;
+        let address = PullRef::parse(&returned.html_url).map_err(ReadError::Address)?;
         if let State::Closed = returned.state {
             return Err(ReadError::NotOpen {
                 pull: address,
                 state: if returned.merged { "merged" } else { "closed" },
             });
         }
-        let commit = |sha: &str| {
-            Oid::parse(sha).map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))
-        };
+        let commit = |sha: &str| Oid::parse(sha).map_err(ReadError::Commit);
         Ok(Self {
             reference: address,
             base: Base::new(returned.base.branch, commit(&returned.base.sha)?),
@@ -816,6 +832,23 @@ impl TryFrom<Returned> for Pull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An open pull request at `address`, from base `a…` to head `b…`, as GitHub returns it.
+    pub(super) fn open(address: &str) -> Returned {
+        Returned {
+            html_url: address.to_owned(),
+            state: State::Open,
+            merged: false,
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        }
+    }
 
     #[test]
     fn reviewer_text_cannot_mention_link_or_embed() {
@@ -861,7 +894,7 @@ mod tests {
 
     #[test]
     fn a_windows_folder_is_hidden_in_each_spelling_it_reaches_text_in() {
-        let returned = Returned::open("https://github.com/O/R/pull/3");
+        let returned = open("https://github.com/O/R/pull/3");
         let pull = Pull::try_from(returned)
             .unwrap()
             .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
@@ -918,7 +951,7 @@ mod tests {
 
     #[test]
     fn a_root_folder_is_never_hidden() {
-        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+        let pull = Pull::try_from(open("https://github.com/O/R/pull/3"))
             .unwrap()
             .hiding(Path::new("/"), "~");
 
@@ -927,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_folder_given_with_a_trailing_separator_is_hidden_too() {
-        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+        let pull = Pull::try_from(open("https://github.com/O/R/pull/3"))
             .unwrap()
             .hiding(Path::new("/home/alice/"), "~");
 
@@ -940,7 +973,7 @@ mod tests {
             let error = Pull::try_from(Returned {
                 state: State::Closed,
                 merged,
-                ..Returned::open("https://github.com/O/R/pull/3")
+                ..open("https://github.com/O/R/pull/3")
             })
             .unwrap_err();
 

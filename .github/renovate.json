@@ -1,5 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>tjentic/renovate-config"],
+  "prBodyNotes": ["Refs #155, the Dependency Dashboard, which this repository's required item check links to every Renovate pull request."],
   "packageRules": [
     {
       "description": "Diesel 2.4 accepts libsqlite3-sys below 0.41, and only one crate may link SQLite. Raise this with Diesel",

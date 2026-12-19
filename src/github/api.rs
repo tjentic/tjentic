@@ -1,7 +1,7 @@
 //! One request to GitHub's REST API through the authenticated GitHub CLI, and what came back.
 
 use std::{
-    fmt, io,
+    fmt, io, iter,
     path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -15,11 +15,13 @@ use thiserror::Error;
 use crate::{
     command::{Group, Writing},
     excerpt::StrExt,
-    worktree::REPOSITORY_VARIABLES,
+    worktree::CommandExt as _,
 };
 
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
 const TIMEOUT: Duration = Duration::from_mins(1);
+/// The most entries GitHub returns on one page.
+const PAGE: usize = 100;
 /// How long the write to an exited CLI's stdin gets to end.
 const WRITE_RELEASE: Duration = Duration::from_secs(1);
 
@@ -29,6 +31,29 @@ pub(super) fn read<T: DeserializeOwned>(args: &[&str], stop: Stop<'_>) -> Result
     api(args, None, stop)
         .map_err(RequestError::Exchange)?
         .success()
+}
+
+/// Each page of the list at `path`, as `query`, such as `state=open`, filters and sorts it. A
+/// page GitHub doesn't fill is the last, and so is a request that fails.
+pub(super) fn pages<T: DeserializeOwned>(
+    path: &str,
+    query: &[&str],
+    stop: Stop<'_>,
+) -> impl Iterator<Item = Result<Vec<T>, RequestError>> {
+    let mut next = Some(1);
+    iter::from_fn(move || {
+        let page = next.take()?;
+        let (size, number) = (format!("per_page={PAGE}"), format!("page={page}"));
+        let mut args = vec!["--method", "GET", path];
+        for field in query.iter().copied().chain([size.as_str(), &number]) {
+            args.extend(["-f", field]);
+        }
+        let entries: Result<Vec<T>, _> = read(&args, stop);
+        if entries.as_ref().is_ok_and(|entries| entries.len() == PAGE) {
+            next = Some(page + 1);
+        }
+        Some(entries)
+    })
 }
 
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
@@ -47,12 +72,10 @@ pub(super) fn read_in<T: DeserializeOwned>(
     stop: Stop<'_>,
 ) -> Result<T, RequestError> {
     let mut command = Command::new("gh");
-    command.current_dir(clone).env_remove("GH_REPO");
-    // As inside a Git hook, an inherited repository location would make `gh` answer for another
-    // repository than the clone.
-    for variable in REPOSITORY_VARIABLES {
-        command.env_remove(variable);
-    }
+    command
+        .current_dir(clone)
+        .env_remove("GH_REPO")
+        .without_repository();
     exchange(command, args, None, stop)
         .map_err(RequestError::Exchange)?
         .success()
@@ -323,14 +346,16 @@ impl fmt::Display for Problem {
 /// One entry of a GitHub error reply's `errors`: text, an object naming what was invalid, or
 /// any other JSON, quoted as it came.
 #[derive(Deserialize)]
-#[serde(from = "serde_json::Value")]
+#[serde(untagged)]
 enum Violation {
     Text(String),
-    Described {
-        message: Option<String>,
+    Message {
+        message: String,
+    },
+    Coded {
         resource: Option<String>,
         field: Option<String>,
-        code: Option<String>,
+        code: String,
     },
     Other(serde_json::Value),
 }
@@ -338,53 +363,18 @@ enum Violation {
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Text(text)
-            | Self::Described {
-                message: Some(text),
-                ..
-            } => f.write_str(text),
-            Self::Described {
-                message: None,
+            Self::Text(text) | Self::Message { message: text } => f.write_str(text),
+            Self::Coded {
                 resource,
                 field,
                 code,
             } => {
-                let parts: Vec<&str> = [resource, field, code]
-                    .into_iter()
-                    .filter_map(Option::as_deref)
-                    .collect();
-                f.write_str(&parts.join(" "))
+                for part in [resource, field].into_iter().flatten() {
+                    write!(f, "{part} ")?;
+                }
+                f.write_str(code)
             }
             Self::Other(value) => write!(f, "{value}"),
-        }
-    }
-}
-
-impl From<serde_json::Value> for Violation {
-    fn from(value: serde_json::Value) -> Self {
-        if let serde_json::Value::String(text) = value {
-            return Self::Text(text);
-        }
-        let text = |key| {
-            value
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let described = Self::Described {
-            message: text("message"),
-            resource: text("resource"),
-            field: text("field"),
-            code: text("code"),
-        };
-        match described {
-            Self::Described {
-                message: None,
-                resource: None,
-                field: None,
-                code: None,
-            } => Self::Other(value),
-            described => described,
         }
     }
 }

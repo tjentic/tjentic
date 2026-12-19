@@ -2,8 +2,8 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 16 Dec 2026 |
-| Level | Full, proposed ([blast radius](#6-blast-radius-and-level)) |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended |
+| Level | Full, confirmed by Tommy on 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), the cap and handover, and [#368](https://github.com/tjentic/tjentic/issues/368), reviewing only what changed |
 | Design | [design.md](design.md) |
 
@@ -69,7 +69,7 @@
 
 ## 7. Open questions
 
-- [ ] **Should the cap also count rounds that pass with small findings open?** (owner: Tommy) *Recommendation:* no, only failing rounds: a passing pull request can merge.
-- [ ] **Should a rebase read only what changed?** (owner: Tommy) *Recommendation:* not yet. The whole pull request is slower and never misses anything.
+- [x] **Should the cap also count rounds that pass with small findings open?** (owner: Tommy) *Decided by Tommy on 19 Dec 2026:* no, the cap counts only failing rounds. *Earlier recommendation:* the same: a passing pull request can merge.
+- [x] **Should a rebase read only what changed?** (owner: Tommy) *Decided by Tommy on 19 Dec 2026:* not yet: after a rebase the round reads the whole pull request. *Earlier recommendation:* the same: the whole pull request is slower and never misses anything.
 
 Sources: the linked issues and pull requests, read 12 Dec 2026.

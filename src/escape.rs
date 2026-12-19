@@ -3,6 +3,10 @@ use icu_properties::{
     props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup},
 };
 
+/// What text a pull request or its reviewer controls shows in place of `@`, full-width, so that
+/// it mentions no one and attaches no file.
+pub(crate) const INERT_AT: char = '\u{ff20}';
+
 /// Text shown on the developer's terminal, or a name a pull request controls shown anywhere.
 ///
 /// The binary calls it, so it is exported, and sealed so that only `str` implements it.

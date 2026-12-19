@@ -98,6 +98,8 @@ mod imp {
         unistd::Pid,
     };
 
+    use sysinfo::System;
+
     use super::{Child, EndError, Ended, Group, Table};
     use crate::{
         domain::session::{
@@ -256,8 +258,18 @@ mod imp {
         /// be another group's. A member that was seen settles it, whatever else couldn't be read,
         /// unless `check` finds its ID taken.
         fn has_member(&self, check: Leader) -> Result<bool, EndError> {
-            let leader = self.group.leader();
             let (system, complete) = Table::all().map_err(|source| self.unread(source))?;
+            self.member_in(&system, complete, check)
+        }
+
+        /// [`Self::has_member`] as the processes listed in `system` show it.
+        fn member_in(
+            &self,
+            system: &System,
+            complete: Result<(), ProcessTableError>,
+            check: Leader,
+        ) -> Result<bool, EndError> {
+            let leader = self.group.leader();
             // A process can take the ID, and start a session of the same number, only once the
             // group has emptied, so its members are then another's. An exited one that nothing has
             // collected still shows when it started.
@@ -277,6 +289,16 @@ mod imp {
                     })
             });
             if seen {
+                // The list can miss whoever has the ID now, so a member counts only once the
+                // system says no process has it.
+                if check == Leader::Checked
+                    && system.process(sysinfo::Pid::from_u32(leader)).is_none()
+                    && kill(self.id()?, None) != Err(Errno::ESRCH)
+                {
+                    return Err(self.unread(ProcessTableError(
+                        "the process holding the group's ID is missing from the list".into(),
+                    )));
+                }
                 return Ok(true);
             }
             complete
@@ -595,6 +617,50 @@ mod imp {
             booted_at: Some(booted_at),
         }
         .run()
+    }
+
+    #[cfg(test)]
+    mod listed {
+        use std::{process::Command, thread, time::Duration};
+
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+        use super::{EndError, Group, Leader, ProcessExt, Table, Target};
+        use crate::processes::child::{Child, Seat};
+
+        #[test]
+        fn a_member_does_not_count_when_the_list_misses_the_holder_of_the_group_s_id() {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "sleep 600 & wait"]);
+            // It leads a session of its own, as a group does that has taken the recorded
+            // group's ID and started a session of that number.
+            let other = Child::start(shell, Seat::Apart).unwrap();
+            let group = other.group();
+            let member = loop {
+                let (system, _) = Table::all().unwrap();
+                let found = system.processes().values().find(|process| {
+                    process.group() == Some(group.leader())
+                        && process.pid().as_u32() != group.leader()
+                });
+                if let Some(found) = found {
+                    break found.pid();
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            let mut system = System::new().unwrap();
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[member]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            let recorded = Group::new(group.leader(), group.started_at(), Some(group.leader()));
+            let counted = Target::new(recorded, None).member_in(&system, Ok(()), Leader::Checked);
+            super::super::end(vec![other]).unwrap();
+            assert!(
+                matches!(counted, Err(EndError::Table { .. })),
+                "{counted:?}"
+            );
+        }
     }
 }
 

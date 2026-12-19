@@ -67,7 +67,7 @@ fn outside_session() -> Failure {
         session: None,
         tj_version: "0.1.0".to_owned(),
         client_version: None,
-        command: "gh api repos/tjentic/marketplace/commits/main".to_owned(),
+        command: "gh api repos/tommystandards/marketplace/commits/main".to_owned(),
         output: "HTTP 503".to_owned(),
     }
 }
@@ -116,7 +116,7 @@ output:
 Report 2
 recorded  2026-12-02T10:16:00.250Z
 tj        0.1.0
-command   gh api repos/tjentic/marketplace/commits/main
+command   gh api repos/tommystandards/marketplace/commits/main
 output:
   HTTP 503
 "

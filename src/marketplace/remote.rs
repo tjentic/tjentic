@@ -33,12 +33,12 @@ use crate::{
 };
 
 /// The marketplace's repository on GitHub.
-const REPOSITORY: &str = "repos/tjentic/marketplace";
+const REPOSITORY: &str = "repos/tommystandards/marketplace";
 
 /// How often a request waiting for GitHub checks whether it was stopped.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// `tjentic/marketplace` on GitHub, read through its REST API.
+/// `tommystandards/marketplace` on GitHub, read through its REST API.
 #[derive(Debug, Clone)]
 pub struct Remote {
     api: Url,

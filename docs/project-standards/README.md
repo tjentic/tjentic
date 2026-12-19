@@ -2,8 +2,8 @@
 
 A project selects its contributor plugins in its own settings, and every `tj claude` or `tj codex` session loads them. Nothing needs installing or updating by hand. Run `tj selection` to see what this project's sessions load and the commit each is pinned to.
 
-- **What loads.** TJ loads what the project and your clone's [personal layer](#personal-standards) select, and adds no standards plugin of its own: where neither selects one, a session gets none, and a Codex session in a folder Codex doesn't trust gets none from either. A Claude session still gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
-- **At their pins.** As the session starts, TJ reads the `tjentic` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
+- **What loads.** TJ loads what the project and your clone's [personal layer](#tommystandards/personal) select, and adds no standards plugin of its own: where neither selects one, a session gets none, and a Codex session in a folder Codex doesn't trust gets none from either. A Claude session still gets TJ's monitor plugin, which runs `tj watch` and holds no standards.
+- **At their pins.** As the session starts, TJ reads the `tommystandards` marketplace's pins from GitHub and loads each selected plugin from a copy it downloads at its pin. A session that selects no plugin reads no marketplace and doesn't ask `gh` for a token.
 - **Checked copies.** A copy that changed on disk is replaced from the pin, and a plugin that can't be had at its pin stops the start, naming it.
 - **Skills to every agent.** Each plugin's skills reach every agent through the client's own skill list, as [how standards reach agents](#how-standards-reach-agents) says.
 
@@ -11,27 +11,27 @@ A project selects its contributor plugins in its own settings, and every `tj cla
 
 A project names the plugins it uses and never holds a commit. It declares a marketplace under `marketplaces` in Codex (`.codex/config.toml`) or `extraKnownMarketplaces` in Claude (`.claude/settings.json`), then enables each `plugin@marketplace` ID in the same file. The marketplace pins the commit of every plugin it lists, and TJ requires the installed plugin to match that pin.
 
-Every plugin the tjentic organization publishes comes from one marketplace, [tjentic/marketplace](https://github.com/tjentic/marketplace). Its plugins are named `<plugin>@tjentic`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
+Every plugin the tjentic organization publishes comes from one marketplace, [tommystandards/marketplace](https://github.com/tommystandards/marketplace). Its plugins are named `<plugin>@tommystandards`. Claude installs the plugins a plugin needs, but Codex doesn't, so a project lists, in both settings files, each plugin a selected plugin needs.
 
 ```json
 {
   "extraKnownMarketplaces": {
-    "tjentic": { "source": { "source": "github", "repo": "tjentic/marketplace" } }
+    "tommystandards": { "source": { "source": "github", "repo": "tommystandards/marketplace" } }
   },
-  "enabledPlugins": { "<plugin>@tjentic": true }
+  "enabledPlugins": { "<plugin>@tommystandards": true }
 }
 ```
 
 ```toml
-[marketplaces.tjentic]
+[marketplaces.tommystandards]
 source_type = "git"
-source = "https://github.com/tjentic/marketplace.git"
+source = "https://github.com/tommystandards/marketplace.git"
 
-[plugins."<plugin>@tjentic"]
+[plugins."<plugin>@tommystandards"]
 enabled = true
 ```
 
-TJ reads only the `tjentic` marketplace. A session leaves out another marketplace's plugins and names them as it starts; whether a repository can name a marketplace of its own is still open. Run `tj selection` in a checkout to see its selection.
+TJ reads only the `tommystandards` marketplace. A session leaves out another marketplace's plugins and names them as it starts; whether a repository can name a marketplace of its own is still open. Run `tj selection` in a checkout to see its selection.
 
 ## What a session loads
 
@@ -48,7 +48,7 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 - A pull-request notice for a Codex session waits, pending, until TJ can check a Codex thread before waking it.
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
 
-Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the `tjentic` marketplace or one it replaced, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other copy of TJ's plugins turned off.
+Claude gets each plugin from TJ's copy with `--plugin-dir`, and TJ turns off, for that session only, every install of a plugin from the `tommystandards` marketplace or one it replaced, so an install in your profile never takes the place of the pin. Codex gets the copies TJ holds under its plugin cache, with every other copy of TJ's plugins turned off.
 
 A publisher's `SessionStart` hooks still run in both clients.
 

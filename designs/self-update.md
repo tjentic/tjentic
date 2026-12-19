@@ -22,7 +22,7 @@
 
 | Problem | Effect | Fixed by |
 | --- | --- | --- |
-| An installed `tj` stays at the commit it was built from until someone reinstalls it | On 30 Nov 2026 a `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` beside `rust@tjentic`, and agents checked step 2a against stale rules ([plan](../plans/migration/PLAN.md#step-2a-lanes-and-clients)). On 1 Dec 2026 the installed `tj` here was at `f2cfe3e` while `main` was at `8ec272b`. | Checking before every session and updating first ([the plan](#3-the-plan)) |
+| An installed `tj` stays at the commit it was built from until someone reinstalls it | On 30 Nov 2026 a `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` beside `rust@tommystandards`, and agents checked step 2a against stale rules ([plan](../plans/migration/PLAN.md#step-2a-lanes-and-clients)). On 1 Dec 2026 the installed `tj` here was at `f2cfe3e` while `main` was at `8ec272b`. | Checking before every session and updating first ([the plan](#3-the-plan)) |
 | Nothing tells you the build is old | Every session looks the same whichever build starts it | Starting nothing on a build that can't be checked or updated ([what tj prints](#5-what-tj-prints)) |
 
 The obvious shortcuts fail:
@@ -400,7 +400,7 @@ Given up on rollback: anything written to the database after the copy, such as n
 
 ## 11. Python and Rust checklists
 
-The answers to the [Python design checklist](https://github.com/tjentic/python-standards/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md):
+The answers to the [Python design checklist](https://github.com/tommystandards/python/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md):
 
 | Decision | Answer |
 | --- | --- |
@@ -423,7 +423,7 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 | Tests | [Section 7](#7-the-tests). The clock is passed in, and no test reaches the network. |
 | Toolchain | No change to the Python version, the dependencies or the gate |
 
-The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md), for the hand-over in `serve`:
+The [Rust design checklist](https://github.com/tommystandards/rust/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md), for the hand-over in `serve`:
 
 | Decision | Answer |
 | --- | --- |

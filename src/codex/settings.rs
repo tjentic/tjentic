@@ -44,7 +44,7 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tjentic` plugin, and
+    /// TJ's `copies` on, as Codex knows them, and every other copy of a `@tommystandards` plugin, and
     /// every plugin of a marketplace it replaced, that `configured` turns on, off. Plugins of
     /// other marketplaces stay as Codex's settings have them.
     pub fn new(
@@ -253,9 +253,9 @@ mod tests {
     #[test]
     fn tj_s_copies_are_on_and_every_other_copy_of_a_tjentic_or_replaced_plugin_is_off() {
         let configured = BTreeMap::from([
-            ("example@tjentic".to_owned(), setting(Some(true))),
-            ("omega@tjentic".to_owned(), setting(None)),
-            ("alpha@tjentic".to_owned(), setting(Some(false))),
+            ("example@tommystandards".to_owned(), setting(Some(true))),
+            ("omega@tommystandards".to_owned(), setting(None)),
+            ("alpha@tommystandards".to_owned(), setting(Some(false))),
             ("example@tjentic-rust".to_owned(), setting(Some(true))),
             ("tool@elsewhere".to_owned(), setting(Some(true))),
         ]);
@@ -265,9 +265,9 @@ mod tests {
         assert_eq!(
             loading.plugins,
             BTreeMap::from([
-                ("omega@tjentic".to_owned(), false),
+                ("omega@tommystandards".to_owned(), false),
                 ("example@tj-k-7".to_owned(), true),
-                ("example@tjentic".to_owned(), false),
+                ("example@tommystandards".to_owned(), false),
                 ("example@tjentic-rust".to_owned(), false),
             ])
         );

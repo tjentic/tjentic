@@ -83,7 +83,7 @@ fn compile(source: &str, output: &Path) {
     );
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tjentic marketplace and
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace and
 /// its publishers on a local GitHub API.
 struct Forge {
     root: TempDir,
@@ -247,8 +247,8 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin the clone loads, pinned at `commit` in the tjentic marketplace, whose publisher
-    /// holds `files` there. `name` is the plugin's identity, in the `tjentic` marketplace
+    /// A plugin the clone loads, pinned at `commit` in the tommystandards marketplace, whose publisher
+    /// holds `files` there. `name` is the plugin's identity, in the `tommystandards` marketplace
     /// unless it names another, which the base branch's Claude settings enable instead.
     fn plugin(&mut self, name: &str, commit: char, files: &[(&str, &str)]) {
         if name.contains('@') {
@@ -272,7 +272,7 @@ impl Forge {
         self.settle(".claude/settings.json", &settings);
     }
 
-    /// Pin `name` at `commit` in a new commit of the tjentic marketplace, and publish it there
+    /// Pin `name` at `commit` in a new commit of the tommystandards marketplace, and publish it there
     /// holding `files`.
     fn pin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let pin = commit.to_string().repeat(40);
@@ -288,7 +288,7 @@ impl Forge {
             .marketplace(&format!("{:040}", self.marketplace.get()), &plugins);
     }
 
-    /// Have the clone's sessions load `name` of the tjentic marketplace, through its personal
+    /// Have the clone's sessions load `name` of the tommystandards marketplace, through its personal
     /// layer.
     fn select(&self, name: &str) {
         let personal = self
@@ -305,7 +305,7 @@ impl Forge {
             .step_by(2)
             .map(str::to_owned)
             .collect();
-        let identity = format!("{name}@tjentic");
+        let identity = format!("{name}@tommystandards");
         if !selected.contains(&identity) {
             selected.push(identity);
         }
@@ -964,7 +964,8 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
     assert!(
-        stderr(&refused).contains("cannot read the tjentic marketplace, and TJ has never read it"),
+        stderr(&refused)
+            .contains("cannot read the tommystandards marketplace, and TJ has never read it"),
         "{}",
         stderr(&refused)
     );
@@ -977,7 +978,7 @@ fn offline_a_review_uses_the_marketplace_tj_last_read_and_never_read_refuses() {
 
     assert_eq!(code(&offline), 0, "{}", stderr(&offline));
     assert!(
-        stderr(&offline).contains("tj review used the tjentic marketplace at"),
+        stderr(&offline).contains("tj review used the tommystandards marketplace at"),
         "{}",
         stderr(&offline)
     );
@@ -1025,11 +1026,11 @@ fn the_selection_is_the_base_s_plus_what_the_pull_request_adds() {
             .concat();
         (json!({"enabledPlugins": claude}).to_string(), codex)
     };
-    let (claude, codex) = enable(&["example@tjentic"]);
+    let (claude, codex) = enable(&["example@tommystandards"]);
     forge.settle(".claude/settings.json", &claude);
     forge.settle(".codex/config.toml", &codex);
     // The pull request drops example and adds sample.
-    let (claude, codex) = enable(&["sample@tjentic"]);
+    let (claude, codex) = enable(&["sample@tommystandards"]);
     forge.publish(&[
         (".claude/settings.json", &claude),
         (".codex/config.toml", &codex),
@@ -1135,7 +1136,7 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
-    // In a repository that selects no plugin of the tjentic marketplace, none applies.
+    // In a repository that selects no plugin of the tommystandards marketplace, none applies.
     let mut forge = Forge::new();
     forge.plugin(
         "my_tool@team",

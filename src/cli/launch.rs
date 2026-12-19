@@ -319,7 +319,7 @@ pub(super) fn open<D: Driver>(
     if let Some(stale) = &prepared.stale {
         writeln!(
             io::stderr().lock(),
-            "tj: used the tjentic marketplace at {}, as last read, because GitHub couldn't be \
+            "tj: used the tommystandards marketplace at {}, as last read, because GitHub couldn't be \
              asked: {}",
             stale.commit.as_str(),
             stale.reason

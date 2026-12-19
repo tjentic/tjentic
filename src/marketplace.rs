@@ -1,4 +1,4 @@
-//! The `tjentic` marketplace's manifest.
+//! The `tommystandards` marketplace's manifest.
 //!
 //! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
 //! marketplace's own checks hold both clients' manifests to the same pins.
@@ -204,7 +204,7 @@ mod tests {
 
     /// The marketplace a manifest listing `plugins` gives.
     fn read(plugins: &str) -> Result<Marketplace, ManifestError> {
-        let text = format!(r#"{{"name": "tjentic", "plugins": [{plugins}]}}"#);
+        let text = format!(r#"{{"name": "tommystandards", "plugins": [{plugins}]}}"#);
         Marketplace::try_from(serde_json::from_str::<Manifest>(&text).unwrap())
     }
 

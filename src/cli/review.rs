@@ -379,7 +379,7 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    "tj review used the tommystandards marketplace at {}, as TJ last read it: {}",
                     stale.commit.as_str(),
                     stale.reason
                 )

@@ -142,7 +142,7 @@ impl Driver {
     }
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the tjentic marketplace, or of one it replaced, that the profile's
+    /// every other plugin of the tommystandards marketplace, or of one it replaced, that the profile's
     /// settings or a project's settings enable, in the folder or above it up to its
     /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     /// It also gives Claude's skill list room for `listing` characters with every description,
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
         let rig = Rig::new(
-            r#""example@tjentic": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+            r#""example@tommystandards": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
         );
 
         let screen = rig.screen(&rig.start(Conversation::New));
@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(
             settings,
             json!({
-                "enabledPlugins": {"example@tjentic": false, "old@tjentic-learning": false},
+                "enabledPlugins": {"example@tommystandards": false, "old@tjentic-learning": false},
                 // Claude's default 1%, and room for the 12,000 characters the start's skills
                 // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,

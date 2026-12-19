@@ -186,7 +186,7 @@ A publisher's rule wins on its own subject in every repository that selects it.
 | Hook | Code a client runs at fixed moments, such as session start. TJ uses none. |
 | Lane | A capability rung that sets a subagent's model and effort, from L1 for consequential design to L6 for clerical work |
 | Layer | One of the three `config.toml` files: repository, clone or you |
-| Marketplace | The list of plugins and where to get them. A repository declares the one it uses, and names each plugin `<plugin>@<marketplace>`. TJentic's own repositories use the one named `tjentic`. |
+| Marketplace | The list of plugins and where to get them. A repository declares the one it uses, and names each plugin `<plugin>@<marketplace>`. TJentic's own repositories use the one named `tommystandards`. |
 | Pin | The exact publisher commit the marketplace holds for a plugin. Every project that declares that marketplace uses it. |
 | Plugin | A package of skills a client loads, published by a publisher |
 | Publisher | A repository of standards plugins, which also works without TJ |

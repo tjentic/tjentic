@@ -29,7 +29,7 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those of the tjentic marketplace's plugins the base branch selects, \
+    - The conventions are those of the tommystandards marketplace's plugins the base branch selects, \
     plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
     the comment names a selected plugin of another marketplace as not reviewed against.";
 

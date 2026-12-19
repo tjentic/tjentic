@@ -473,7 +473,7 @@ fn stopped_at(
     let id = Request::id_for(fake.destination(), &draft);
     let mut request = Request::new(id, fake.destination().clone(), draft, at(0));
     if step != "recorded" {
-        request.attempt(at(0)).unwrap();
+        request.step(at(0));
     }
     if matches!(step, "sent" | "created" | "linked") {
         let reference = board.add(title, "Steps to reproduce", at(0));

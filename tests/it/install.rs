@@ -317,23 +317,31 @@ fn a_repository_url_holding_a_credential_is_refused_before_anything_runs() {
     let machine = Machine::new();
     let git = machine.path("stand-in/git");
     let log = machine.path("git.log");
-    // It fetches nothing, so an accepted URL ends at the fetch.
+    // It fetches nothing, so an accepted URL ends at the fetch, which repeats the URL as Git does.
     fs::write(
         &git,
         format!(
-            "#!/bin/sh\necho \"$*\" >>'{}'\n[ \"$1\" = init ]\n",
+            "#!/bin/sh\necho \"$*\" >>'{}'\n[ \"$1\" = init ] && exit 0\n\
+             echo \"fatal: unable to access $*\" >&2; exit 128\n",
             log.display()
         ),
     )
     .unwrap();
     git.make_executable();
-    for (url, accepted) in [
-        ("https://git.example/@a/tj.git", true),
-        ("ssh://git@git.example/tj.git", true),
-        ("git+ssh://git@git.example:22/tj.git", true),
-        ("https://s3cret@git.example/tj.git", false),
-        ("https://me:s3cret@git.example/tj.git", false),
-        ("ssh://git:s3cret@git.example/tj.git", false),
+    // Whether the script runs Git, and then whether it shows the URL.
+    for (url, accepted, shown) in [
+        ("ssh://git@git.example/tj.git", true, true),
+        ("git+ssh://git@git.example:22/tj.git", true, true),
+        ("ssh+git://git@git.example/tj.git", true, true),
+        // An @ after the address may end a password holding an unencoded /, ? or #.
+        ("https://git.example/@a/tj.git", true, false),
+        ("https://me:s3/cret@git.example/tj.git", true, false),
+        ("https://me:s3?cret@git.example/tj.git", true, false),
+        ("https://me:s3#cret@git.example/tj.git", true, false),
+        ("https://s3cret@git.example/tj.git", false, false),
+        ("https://me:s3cret@git.example/tj.git", false, false),
+        ("ssh://git:s3cret@git.example/tj.git", false, false),
+        ("ssh+git://git:s3cret@git.example/tj.git", false, false),
     ] {
         let output = machine
             .script(&[])
@@ -346,11 +354,21 @@ fn a_repository_url_holding_a_credential_is_refused_before_anything_runs() {
         assert_eq!(output.stdout, b"", "{url}");
         assert_eq!(log.exists(), accepted, "{url}: {said}");
         if accepted {
-            assert!(said.contains(&format!("from {url}")), "{url}: {said}");
             fs::remove_file(&log).unwrap();
         } else {
             assert!(said.contains("holds a credential"), "{url}: {said}");
-            assert!(!said.contains("s3cret"), "{said}");
+        }
+        if shown {
+            assert!(said.contains(&format!("from {url}")), "{url}: {said}");
+            assert!(said.contains("unable to access"), "{url}: {said}");
+        } else {
+            assert!(!said.contains("git.example"), "{url}: {said}");
+        }
+        if accepted && !shown {
+            assert!(
+                said.contains("not shown since it may hold"),
+                "{url}: {said}"
+            );
         }
     }
 }

@@ -38,10 +38,7 @@ pub enum ReadError {
         source: ParseError,
     },
     /// The followed source's URL holds a credential, which `cargo` would print.
-    #[error(
-        "the source's URL holds a credential. Install tj again from the URL without it, and keep \
-         the login in a Git credential helper"
-    )]
+    #[error("the source's URL holds a credential")]
     Credential,
     /// A Git source names no commit.
     #[error("{FILE_NAME} records tj's source as {id}, with no commit")]

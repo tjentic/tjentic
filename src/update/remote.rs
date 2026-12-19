@@ -29,7 +29,7 @@ impl Url {
         if url.cannot_be_a_base() {
             return Err(ParseError::Opaque);
         }
-        let ssh = matches!(url.scheme(), "ssh" | "git+ssh");
+        let ssh = matches!(url.scheme(), "ssh" | "git+ssh" | "ssh+git");
         if url.password().is_some() || !(ssh || url.username().is_empty()) {
             return Err(ParseError::Credential);
         }
@@ -58,6 +58,8 @@ mod tests {
             ("file:///srv/a.git", true),
             ("ssh://git@h.example/a", true),
             ("git+ssh://git@h.example/a", true),
+            ("ssh+git://git@h.example/a", true),
+            ("ssh+git://git:s3cret@h.example/a", false),
             ("ssh://git:s3cret@h.example/a", false),
             ("ssh://:s3cret@h.example/a", false),
             ("https://s3cret@h.example/a", false),

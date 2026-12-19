@@ -270,6 +270,10 @@ impl CheckError {
                 "Nothing started. Install it again over this one with: {reinstall}\nclaude and \
                  codex still run on their own."
             ),
+            (Audience::Person, Self::Record(ReadError::Credential)) => "Nothing started. Install \
+                tj again from the URL without the credential, and keep the login in a Git \
+                credential helper.\nclaude and codex still run on their own."
+                .to_owned(),
             _ => audience.advice().to_owned(),
         }
     }
@@ -302,16 +306,16 @@ impl Check<'_> {
         let install = Install::find(self.program);
         let origin = match &install {
             None => Origin::InPlace,
-            Some(install) => {
-                if let Ok(origin) = install.origin() {
-                    origin
-                } else {
-                    // Cargo rewrites its record as another `tj`'s update ends: read it again once
-                    // that update is done.
+            Some(install) => match install.origin() {
+                Ok(origin) => origin,
+                // Cargo rewrites its record as another `tj`'s update ends: read it again once
+                // that update is done. What the record says can't change that way.
+                Err(ReadError::Read(_) | ReadError::Json(_)) => {
                     drop(install.lock(messages).map_err(CheckError::Lock)?);
                     install.origin().map_err(CheckError::Record)?
                 }
-            }
+                Err(error) => return Err(CheckError::Record(error)),
+            },
         };
         let (install, source, build) = match (install, origin) {
             (None, _) | (_, Origin::InPlace) => return Ok(Next::Start),

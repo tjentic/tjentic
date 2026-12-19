@@ -24,18 +24,33 @@ pub(crate) impl str {
     }
 
     /// The text with every `scheme://userinfo@host` address as `scheme://host`, but for an SSH
-    /// user name that has no password.
+    /// user name that has no password. A password may hold an unencoded `/`, `?` or `#`, so
+    /// when what comes before the first of them has a `:` outside an IPv6 address's brackets,
+    /// the userinfo runs to the address's last `@`.
     fn without_userinfo(&self) -> String {
         let mut text = String::with_capacity(self.len());
         let mut rest = self;
         while let Some((before, address)) = rest.split_once("://") {
-            let end = address
-                .find(|c: char| c.is_whitespace() || "/?#".contains(c))
-                .unwrap_or(address.len());
-            rest = match address[..end].rsplit_once('@') {
-                Some((userinfo, _)) if !before.ends_with("ssh") || userinfo.contains(':') => {
-                    &address[userinfo.len() + 1..]
+            let whole = &address[..address.find(char::is_whitespace).unwrap_or(address.len())];
+            let authority = &whole[..whole.find(['/', '?', '#']).unwrap_or(whole.len())];
+            let unbracketed = authority
+                .rsplit_once(']')
+                .map_or(authority, |(_, after)| after);
+            let userinfo = match authority.rsplit_once('@') {
+                Some((userinfo, _)) => Some(userinfo),
+                None if unbracketed.contains(':') => {
+                    whole.rsplit_once('@').map(|(userinfo, _)| userinfo)
                 }
+                None => None,
+            };
+            let scheme = &before[before
+                .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
+                .len()..];
+            let ssh = ["ssh", "git+ssh", "ssh+git"]
+                .iter()
+                .any(|name| scheme.eq_ignore_ascii_case(name));
+            rest = match userinfo {
+                Some(userinfo) if !ssh || userinfo.contains(':') => &address[userinfo.len() + 1..],
                 _ => address,
             };
             text.push_str(before);
@@ -62,6 +77,18 @@ mod tests {
             ),
             ("ssh://git@h.example/a", "ssh://git@h.example/a"),
             ("git+ssh://git@h.example", "git+ssh://git@h.example"),
+            ("'ssh+git://git@h.example'", "'ssh+git://git@h.example'"),
+            ("ssh+git://git:s3cret@h.example", "ssh+git://h.example"),
+            ("git://git@h.example", "git://h.example"),
+            (
+                "unable to access 'https://me:s3/c?r#et@h.example/a.git/': rejected",
+                "unable to access 'https://h.example/a.git/': rejected",
+            ),
+            ("ssh://git:s3/cret@h.example/a", "ssh://h.example/a"),
+            (
+                "http://[::1]/@a/b http://[::1]:80/c",
+                "http://[::1]/@a/b http://[::1]:80/c",
+            ),
             (
                 "https://h.example/@a/b?c=d@e",
                 "https://h.example/@a/b?c=d@e",

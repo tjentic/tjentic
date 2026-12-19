@@ -14,6 +14,7 @@ repository=https://github.com/tjentic/tjentic.git
 branch=main
 commit=
 folder=
+hidden=
 
 fail() {
     printf 'install.sh: %s\n' "$*" >&2
@@ -36,13 +37,18 @@ case $repository in
         address=${repository#*://}
         address=${address%%[/?#]*}
         case ${repository%%://*}://$address in
-            ssh://*:*@* | git+ssh://*:*@*) login=1 ;;
-            ssh://* | git+ssh://*) login= ;;
+            ssh://*:*@* | git+ssh://*:*@* | ssh+git://*:*@*) login=1 ;;
+            ssh://* | git+ssh://* | ssh+git://*) login= ;;
             *@*) login=1 ;;
             *) login= ;;
         esac
         [ -z "$login" ] ||
             fail "the --repository URL holds a credential; give the URL without it, and keep the login in a Git credential helper"
+        # A password may hold an unencoded /, ? or #, which ends the address before its @, so
+        # neither this script nor Git shows a URL with an @ after its address.
+        case ${repository#*://"$address"} in
+            *@*) hidden="the --repository URL, not shown since it may hold a credential" ;;
+        esac
         ;;
 esac
 [ -n "${HOME:-}" ] || fail "HOME isn't set"
@@ -77,8 +83,10 @@ else
     rm -rf "$source"
     git init --quiet --bare --template= "$source"
     wanted=${commit:-refs/heads/$branch}
-    git --git-dir="$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" ||
-        fail "can't fetch $wanted from $repository"
+    if [ -n "$hidden" ]; then exec 3>/dev/null; else exec 3>&2; fi
+    git --git-dir="$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" 2>&3 ||
+        fail "can't fetch $wanted from ${hidden:-$repository}"
+    exec 3>&-
     expected=$(git --git-dir="$source" rev-parse FETCH_HEAD)
     show() { git --git-dir="$source" show "FETCH_HEAD:$1" 2>/dev/null; }
 fi

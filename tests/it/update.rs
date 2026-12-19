@@ -377,12 +377,15 @@ fn a_source_url_holding_a_credential_is_refused_and_reaches_neither_git_nor_carg
         "git",
         &format!("echo \"$*\" >> '{}'; exit 1", log.display()),
     );
-    let credential =
-        "the source's URL holds a credential. Install tj again from the URL without it";
+    let credential = "the source's URL holds a credential\nNothing started. Install tj again \
+                      from the URL without the credential";
+    // A lock that can't be taken doesn't hide a refusal it can't change.
+    fs::create_dir(install.path("root/.tj-update.lock")).unwrap();
     for (url, refusal) in [
         ("https://me:s3cret@git.example/tj.git", credential),
         ("https://s3cret@git.example/tj.git", credential),
         ("ssh://me:s3cret@git.example/tj.git", credential),
+        ("ssh+git://me:s3cret@git.example/tj.git", credential),
         (
             "https://me:s3cret@git.example:port/tj.git",
             "text that may hold a credential, which isn't a URL",
@@ -399,6 +402,44 @@ fn a_source_url_holding_a_credential_is_refused_and_reaches_neither_git_nor_carg
     let git = fs::read_to_string(&log).unwrap_or_default();
     assert!(!git.contains("git.example"), "{git}");
     assert_eq!(install.builds_run(), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_url_holding_a_credential_tells_an_agent_only_to_report_it() {
+    let install = Install::new(1);
+    install.record(&format!(
+        "git+https://me:s3cret@git.example/tj.git?branch=main#{BUILT}"
+    ));
+    let output = install.run(&REVIEW, &[("CLAUDECODE", "1")]);
+
+    let said = stderr(&output);
+    assert!(
+        said.ends_with(
+            "the source's URL holds a credential\nNothing started. Report this to the user. \
+             Don't start claude or codex directly or reinstall tj to get round it.\n"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("Install tj again"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ssh_user_name_in_the_source_url_is_no_credential() {
+    let install = Install::new(1);
+    install.record(&format!(
+        "git+ssh+git://git@git.example/tj.git?branch=main#{BUILT}"
+    ));
+    install.stand_in("ssh", "echo 'denied' >&2; exit 255");
+    let output = install.run(&REVIEW, &[("GIT_SSH_COMMAND", "ssh")]);
+
+    let said = stderr(&output);
+    assert!(!said.contains("credential"), "{said}");
+    assert!(
+        said.contains("git ls-remote -- ssh+git://git@git.example/tj.git refs/heads/main"),
+        "{said}"
+    );
 }
 
 #[cfg(unix)]

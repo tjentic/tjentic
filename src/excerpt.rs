@@ -33,15 +33,19 @@ pub(crate) impl str {
         while let Some((before, address)) = rest.split_once("://") {
             let whole = &address[..address.find(char::is_whitespace).unwrap_or(address.len())];
             let authority = &whole[..whole.find(['/', '?', '#']).unwrap_or(whole.len())];
-            let unbracketed = authority
-                .rsplit_once(']')
-                .map_or(authority, |(_, after)| after);
-            let userinfo = match authority.rsplit_once('@') {
-                Some((userinfo, _)) => Some(userinfo),
-                None if unbracketed.contains(':') => {
-                    whole.rsplit_once('@').map(|(userinfo, _)| userinfo)
-                }
-                None => None,
+            let (login, host) = authority
+                .rsplit_once('@')
+                .map_or((None, authority), |(login, host)| (Some(login), host));
+            let after_ipv6 = host
+                .strip_prefix('[')
+                .and_then(|literal| literal.split_once(']'))
+                .map_or(host, |(_, after)| after);
+            let password =
+                after_ipv6.contains(':') || login.is_some_and(|login| login.contains(':'));
+            let userinfo = if password {
+                whole.rsplit_once('@').map(|(userinfo, _)| userinfo)
+            } else {
+                login
             };
             let scheme = &before[before
                 .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
@@ -85,6 +89,11 @@ mod tests {
                 "unable to access 'https://h.example/a.git/': rejected",
             ),
             ("ssh://git:s3/cret@h.example/a", "ssh://h.example/a"),
+            (
+                "https://me:P@ss/w0rd@h.example/a https://me@corp.com:pa/ss@h.example/a",
+                "https://h.example/a https://h.example/a",
+            ),
+            ("'https://me:p]w/x@h.example/a'", "'https://h.example/a'"),
             (
                 "http://[::1]/@a/b http://[::1]:80/c",
                 "http://[::1]/@a/b http://[::1]:80/c",

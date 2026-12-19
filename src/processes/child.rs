@@ -86,6 +86,9 @@ pub struct Child {
     /// The terminal it holds the foreground of, until TJ takes it back.
     #[cfg(unix)]
     foreground: Option<Foreground>,
+    /// Whether an ending has run its course for it, which leaves a drop nothing to wait for.
+    #[cfg(unix)]
+    ended: bool,
 }
 
 impl Child {
@@ -159,6 +162,8 @@ impl Child {
             exited: None,
             #[cfg(unix)]
             foreground,
+            #[cfg(unix)]
+            ended: false,
         };
         #[cfg(unix)]
         if let Err(source) = handed {
@@ -297,6 +302,14 @@ impl Child {
         self.process.start_kill()
     }
 
+    /// Let it go once an ending has run its course: dropping it then neither kills it again nor
+    /// waits for it, since one that still runs after `SIGKILL`, as in uninterruptible sleep on a
+    /// hung mount, may never exit.
+    #[cfg(unix)]
+    pub(super) fn mark_ended(&mut self) {
+        self.ended = true;
+    }
+
     /// Take the terminal back, if its group holds it. A failure leaves nothing more to try.
     #[cfg(unix)]
     pub(super) fn give_back(&mut self) {
@@ -309,10 +322,11 @@ impl Child {
 impl Drop for Child {
     /// A child dropped without being ended is killed with its group, and its job on Windows
     /// closes. On Unix that is only while its leader runs: process-wrap's `KillOnDrop` would
-    /// signal the group's ID after the leader was collected, when it may name another group.
+    /// signal the group's ID after the leader was collected, when it may name another group. One
+    /// an ending has let go is only collected if it has exited.
     fn drop(&mut self) {
         #[cfg(unix)]
-        if matches!(self.try_collect(), Ok(None)) {
+        if matches!(self.try_collect(), Ok(None)) && !self.ended {
             let _ = self.kill();
             let _ = self.process.wait();
         }
@@ -323,7 +337,13 @@ impl Drop for Child {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::process::Command;
+    use std::{
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use nix::unistd::{Pid, getsid};
 
@@ -332,6 +352,42 @@ mod tests {
         domain::session::Wrapper,
         processes::ending::{Ended, end},
     };
+
+    /// A client that never exits, as one in uninterruptible sleep on a hung mount survives
+    /// `SIGKILL`: waiting for it would block for good, so this one only records that it was
+    /// waited for.
+    #[derive(Debug)]
+    struct NeverExits {
+        waited: Arc<AtomicBool>,
+    }
+
+    impl ChildWrapper for NeverExits {
+        // It wraps no process and answers all an ending asks of it itself.
+        fn inner(&self) -> &dyn ChildWrapper {
+            self
+        }
+
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self
+        }
+
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self
+        }
+
+        fn start_kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.waited.store(true, Ordering::SeqCst);
+            Err(io::Error::other("it never exits"))
+        }
+    }
 
     fn sleeper() -> Command {
         let mut command = Command::new("sleep");
@@ -362,5 +418,23 @@ mod tests {
         let running = Wrapper::running(group.leader(), &Table).unwrap().unwrap();
         assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Terminated]));
         assert!(!running.is_running(&Table).unwrap());
+    }
+
+    #[test]
+    fn an_ending_lets_go_of_a_child_that_never_exits_without_waiting_for_it() {
+        let waited = Arc::new(AtomicBool::new(false));
+        // Above every system's highest process ID, so no group has it and nothing is signalled.
+        let leader = u32::try_from(i32::MAX).unwrap();
+        let child = Child {
+            process: Box::new(NeverExits {
+                waited: Arc::clone(&waited),
+            }),
+            group: Group::new(leader, Utc::now(), None),
+            exited: None,
+            foreground: None,
+            ended: false,
+        };
+        assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Gone]));
+        assert!(!waited.load(Ordering::SeqCst));
     }
 }

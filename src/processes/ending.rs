@@ -102,7 +102,7 @@ mod imp {
     use crate::{
         domain::session::{
             Standing, Wrapper,
-            ports::{ProcessTableError, Processes as _},
+            ports::{ProcessTableError, Processes},
         },
         processes::ProcessExt,
     };
@@ -184,7 +184,7 @@ mod imp {
         /// meanwhile, whatever start time the table reads, as after a clock step.
         fn standing(
             &mut self,
-            table: &Table,
+            table: &impl Processes,
             booted_at: Option<DateTime<Utc>>,
         ) -> Result<Standing, EndError> {
             if let Some(child) = &mut self.child
@@ -196,6 +196,32 @@ mod imp {
                 .started_at(self.group.leader())
                 .map_err(|source| self.unread(source))?;
             Ok(self.group.standing(started_at, booted_at))
+        }
+
+        /// Whether the group is still this one, read before it is listed or signalled: its leader's
+        /// ID isn't another process's. When the leader can't be read, only a member seen in the
+        /// session recorded with the group confirms it.
+        fn confirmed(
+            &mut self,
+            table: &impl Processes,
+            booted_at: Option<DateTime<Utc>>,
+        ) -> Result<bool, EndError> {
+            match self.standing(table, booted_at) {
+                Ok(standing) => Ok(standing != Standing::Reused),
+                Err(error) => self.member_confirms(error),
+            }
+        }
+
+        /// Whether the group is still this one when its leader couldn't be read, for `error`: a
+        /// member seen in the session recorded with it says it is, and no member anywhere there
+        /// that it is gone. Anything else leaves it unconfirmed, so it gets no signal and no
+        /// listing, since its ID may be another group's.
+        fn member_confirms(&self, error: EndError) -> Result<bool, EndError> {
+            match (self.group.session(), self.has_member()) {
+                (Some(_), Ok(true)) => Ok(true),
+                (_, Ok(false)) => Ok(false),
+                (None, Ok(true)) | (_, Err(_)) => Err(error),
+            }
         }
 
         /// Whether a process of the group runs in the session recorded with it, if one was. Every
@@ -227,30 +253,40 @@ mod imp {
 
         /// Leave the group alone from now on unless the process table shows it is still this
         /// one: a group whose ID is another's gets no signal and no listing, nor does a group
-        /// whose leader has gone and that has no member left in its session. When that can't be
-        /// read, a recorded group waits for another try, and this process's own child's, which
-        /// nothing may try again, is taken as still this one.
-        fn settle(&mut self, table: &Table, booted_at: Option<DateTime<Utc>>) {
+        /// whose leader has gone and that has no member left in its session. When the leader can't
+        /// be read, a recorded group waits for another try, and this process's own child's, which
+        /// nothing may try again, goes on only while a member is seen in its session.
+        fn settle(&mut self, table: &impl Processes, booted_at: Option<DateTime<Utc>>) {
             let remains = match self.standing(table, booted_at) {
                 Ok(Standing::Led) => Ok(true),
                 Ok(Standing::Reused) => Ok(false),
                 // Recorded without its session, it is taken as this one.
                 Ok(Standing::Leaderless) if self.group.session().is_none() => Ok(true),
                 Ok(Standing::Leaderless) => self.has_member(),
+                Err(error) if self.child.is_some() => self.member_confirms(error),
                 Err(error) => Err(error),
             };
             match remains {
                 Ok(true) => {}
                 Ok(false) => self.state.finish(Ok(Ended::Gone)),
-                Err(error) if self.child.is_some() => self.state.fail(error),
                 Err(error) => self.state.finish(Err(error)),
             }
         }
 
         /// List every process descended from the group, by parent through the process table: from
         /// its leader, and from every process in it, but never a TJ runtime or what it started.
-        /// What can't be read is a failure, and the rest is listed all the same.
-        fn list(&mut self) {
+        /// Nothing is listed unless the group is still this one. What can't be read is a failure,
+        /// and the rest is listed all the same.
+        fn list(&mut self, table: &impl Processes, booted_at: Option<DateTime<Utc>>) {
+            match self.confirmed(table, booted_at) {
+                Ok(true) => {}
+                // Signalling it finds it gone too.
+                Ok(false) => return,
+                Err(error) => {
+                    self.state.fail(error);
+                    return;
+                }
+            }
             let system = match Table::all() {
                 Ok((system, complete)) => {
                     if let Err(source) = complete {
@@ -304,15 +340,15 @@ mod imp {
             }
         }
 
-        /// Send `signal` to the group if it is still this one; `false` when it is gone. Its leader
-        /// unread, it is taken as this one, as it was when it was settled.
+        /// Send `signal` to the group if it is still this one, as [`Self::confirmed`] reads it;
+        /// `false` when it is gone.
         fn signal(
             &mut self,
             signal: Option<Signal>,
-            table: &Table,
+            table: &impl Processes,
             booted_at: Option<DateTime<Utc>>,
         ) -> Result<bool, EndError> {
-            if matches!(self.standing(table, booted_at), Ok(Standing::Reused)) {
+            if !self.confirmed(table, booted_at)? {
                 return Ok(false);
             }
             match killpg(self.id()?, signal) {
@@ -329,7 +365,7 @@ mod imp {
 
         /// Send `SIGKILL` to each listed process that still runs, by its ID and start time, and
         /// fail with the first of them, or the first that couldn't be read or signalled.
-        fn kill_listed(&self, table: &Table) -> Result<(), EndError> {
+        fn kill_listed(&self, table: &impl Processes) -> Result<(), EndError> {
             let group = self.group.leader();
             let mut gone = Ok(());
             for process in &self.listed {
@@ -361,7 +397,7 @@ mod imp {
         /// has collected also keep a group there.
         fn emptied(
             &mut self,
-            table: &Table,
+            table: &impl Processes,
             booted_at: Option<DateTime<Utc>>,
         ) -> Result<(), EndError> {
             match self.signal(None, table, booted_at) {
@@ -376,10 +412,12 @@ mod imp {
             }
         }
 
-        /// How it ended, giving the terminal back if its child has it.
+        /// How it ended, giving the terminal back if its child has it and letting the child go
+        /// without waiting for it.
         fn into_outcome(mut self) -> Result<Ended, EndError> {
             if let Some(child) = &mut self.child {
                 child.give_back();
+                child.mark_ended();
             }
             match self.state {
                 State::Done(outcome) => outcome,
@@ -389,15 +427,15 @@ mod imp {
     }
 
     /// Groups being ended together.
-    struct Ending<'a> {
+    struct Ending<'a, P> {
         targets: Vec<Target>,
-        table: &'a Table,
+        table: &'a P,
         /// When the machine last booted, which tells a group recorded before it; `None` for this
         /// process's own children, which it started since.
         booted_at: Option<DateTime<Utc>>,
     }
 
-    impl Ending<'_> {
+    impl<P: Processes> Ending<'_, P> {
         /// The groups that may still be sent signals.
         fn left(&mut self) -> impl Iterator<Item = &mut Target> {
             self.targets
@@ -426,7 +464,7 @@ mod imp {
                 target.settle(table, booted_at);
             }
             for target in self.left() {
-                target.list();
+                target.list(table, booted_at);
             }
             for target in self.left() {
                 match target.signal(Some(Signal::SIGTERM), table, booted_at) {
@@ -450,7 +488,7 @@ mod imp {
                 }
             }
             for target in self.left() {
-                target.list();
+                target.list(table, booted_at);
             }
             for target in self.left() {
                 let there = target.signal(Some(Signal::SIGKILL), table, booted_at);
@@ -484,7 +522,10 @@ mod imp {
         }
     }
 
-    pub(super) fn end(children: Vec<Child>, table: &Table) -> Vec<Result<Ended, EndError>> {
+    pub(super) fn end(
+        children: Vec<Child>,
+        table: &impl Processes,
+    ) -> Vec<Result<Ended, EndError>> {
         Ending {
             targets: children
                 .into_iter()
@@ -498,7 +539,7 @@ mod imp {
 
     pub(super) fn end_recorded(
         groups: Vec<Group>,
-        table: &Table,
+        table: &impl Processes,
         booted_at: DateTime<Utc>,
     ) -> Vec<Result<Ended, EndError>> {
         Ending {
@@ -590,7 +631,51 @@ mod imp {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::{cell::Cell, process::Command};
+
+    use nix::unistd::getsid;
+
     use super::{imp::State, *};
+    use crate::{
+        domain::session::ports::Processes,
+        processes::child::{Child, Seat},
+    };
+
+    /// The process table as it reads after the first look at a group's leader, when this
+    /// process has run out of file handles: nothing more can be read of a leader.
+    #[derive(Default)]
+    struct ReadOnce(Cell<bool>);
+
+    impl Processes for ReadOnce {
+        fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            if self.0.replace(true) {
+                return Err(ProcessTableError("out of file handles".into()));
+            }
+            Table.started_at(pid)
+        }
+    }
+
+    #[test]
+    fn a_group_whose_leader_cannot_be_read_gets_no_signal_without_a_member_in_its_session() {
+        let mut sleeper = Command::new("sleep");
+        sleeper.arg("600");
+        // It leads a session of its own, so it stands for a group that has taken the recorded
+        // group's ID: the recorded session, this process's, has no member of it.
+        let mut other = Child::start(sleeper, Seat::Apart).unwrap();
+        let session = u32::try_from(getsid(None).unwrap().as_raw()).unwrap();
+        let group = other.group();
+        let recorded = Group::new(group.leader(), group.started_at(), Some(session));
+        let outcome = imp::end_recorded(
+            vec![recorded],
+            &ReadOnce::default(),
+            Table.booted_at().unwrap(),
+        );
+        let running = matches!(other.try_collect(), Ok(None));
+        let ended = end(vec![other]);
+        assert!(running, "{outcome:?}");
+        assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
+        assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
+    }
 
     #[test]
     fn the_first_failure_is_the_outcome_whether_it_came_before_or_after_the_group_ended() {

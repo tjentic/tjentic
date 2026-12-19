@@ -163,7 +163,8 @@ impl Entry {
     fn read(&mut self) -> Result<Option<&sysinfo::Process>, ProcessTableError> {
         let me = Pid::from_u32(std::process::id());
         // Asked to remove dead processes, sysinfo drops a PID no longer listed from `system`, so
-        // a later read sees it go.
+        // a later read sees it go. It drops a repeated ID from the list first, so `self.pid` may be
+        // `me`.
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[self.pid, me]),
             true,

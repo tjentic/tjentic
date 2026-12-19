@@ -8,8 +8,8 @@
 
 ### In 30 seconds
 
-- A fault in something every change passes through, such as the review gate, CI or TJ itself, is marked top priority by whoever finds it.
-- While one is open, TJ starts no other work unless you allow that one case.
+- Every item TJ creates has a priority and a blast radius: the parts it breaks or changes, and the parts it needs.
+- TJ refuses to start work that needs a part an open higher-priority item says is broken, unless you allow that one case.
 
 ---
 
@@ -25,17 +25,19 @@
 
 ## 2. Goals
 
-1. **Marked where it's found.** An agent that finds a fault in something every change passes through marks its item top priority, with a reason. A person can mark or unmark any item.
-2. **It comes first.** While a top item is open, TJ refuses to start or take other work, naming the top item and how to allow the one case.
-3. **Only a person allows it.** An agent can't allow its own start.
-4. **Nobody has to ask.** A session starts knowing what is top priority, and you can list it.
+1. **Stated at creation.** TJ creates no item without a priority and a blast radius.
+2. **Broken comes first.** While an item says a part is broken, TJ refuses to start or take work that needs that part, naming the item and how to allow the one case. Other work starts as usual.
+3. **No judgement to apply it.** Whether work waits follows only from what the items state.
+4. **Every change needs the gate.** A repository says which parts all its work needs, such as review and CI.
+5. **Only a person allows it.** An agent can't allow its own start. A person can change any item's priority or blast radius.
+6. **Nobody has to ask.** A session starts knowing what is broken and what waits on it, and you can list it.
 
 ---
 
 ## 3. Non-goals
 
-- Ranks below top, estimates or scheduling.
-- TJ deciding on its own, from measurements, what is top priority.
+- Estimates or scheduling.
+- TJ guessing priority or blast radius from code or measurements.
 - How work is designed, which stays the selected standards' business.
 
 ---
@@ -43,20 +45,21 @@
 ## 4. Constraints
 
 - TJ's code enforces it. No standard, skill or memory note has to be followed.
-- The mark lives in the item's tracker, GitHub or Azure Boards, so every machine sees it.
+- Priority and blast radius live in the item's tracker, GitHub or Azure Boards, so every machine sees them.
 - It works on Linux and Windows, in any repository that uses TJ.
 
 ---
 
 ## 5. Done when
 
-1. With a top item open, handing off or taking another item is refused, naming the top item and how to allow it.
-2. A person allows it once: that start goes ahead, the next is refused again, and who allowed it is recorded.
-3. An agent's attempt to allow it is refused.
-4. Work on the top item itself starts without question.
-5. A new `tj claude` or `tj codex` session shows the top items before its first prompt is sent.
-6. An agent marks an item top with a reason and a person unmarks it. After that, nothing is refused.
-7. With no top item, nothing behaves differently.
+1. Creating an item without a priority or a blast radius is refused, saying what is missing.
+2. With an item open that breaks a part, starting or taking an item that needs that part is refused, naming the broken item.
+3. An item that needs none of the broken parts starts as usual, and so does work on the broken item itself.
+4. A person allows one refused start: it goes ahead, the next is refused again, and who allowed it is recorded. An agent's attempt to allow it is refused.
+5. When the broken item is closed, or a person unmarks it, nothing is refused.
+6. A new `tj claude` or `tj codex` session shows what is broken before its first prompt is sent.
+7. In a repository whose settings name another, a broken part there stops work here that needs it.
+8. When the tracker can't be reached, work starts and TJ says priority couldn't be checked.
 
 ---
 
@@ -68,7 +71,8 @@
 
 ## 7. Open questions
 
-- [ ] **Does a top item in one repository stop work in another?** (owner: Tommy) A fault in TJ or a shared check affects every repository. *Recommendation:* yes, but only for repositories whose settings name that repository.
-- [ ] **What happens when the tracker can't be reached?** (owner: Tommy) *Recommendation:* start, and say that priority couldn't be checked.
+- [x] **Does a broken part in one repository stop work in another?** *Decided by Tommy, 19 Dec 2026:* yes, for repositories whose settings name it.
+- [x] **What happens when the tracker can't be reached?** *Decided by Tommy, 19 Dec 2026:* start and warn.
+- [ ] **Who names the parts?** (owner: Tommy) Matching needs the same words on both sides. *Recommendation:* each repository lists its parts in its settings, and TJ refuses a part that isn't listed.
 
-Sources: the linked issues and pull requests, read 19 Dec 2026. Decided by Tommy, 19 Dec 2026: TJ refuses unless a person says, and agents mark while a person can overrule. Related: [#542](https://github.com/tjentic/tjentic/issues/542).
+Sources: the linked issues and pull requests, read 19 Dec 2026. Decided by Tommy, 19 Dec 2026: TJ refuses unless a person says; agents mark while a person can overrule; items carry a priority and a blast radius, and work waits on what it needs. Related: [#542](https://github.com/tjentic/tjentic/issues/542).

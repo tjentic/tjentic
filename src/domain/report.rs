@@ -7,8 +7,7 @@ use chrono::{DateTime, Utc};
 
 use super::{id::Id, session::Handle};
 
-/// What a report says, before the store numbers it. It has no rule of its own, so its fields are
-/// public and named.
+/// What a report says, before the store numbers it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Failure {
     /// When it happened.

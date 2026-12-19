@@ -33,8 +33,8 @@ use tj::{
         endpoint::Endpoint,
         link::{Connector, Link},
         listener::{
-            AcceptError, GreetingError, Holding, ListenError, Listener, Lost, Peer, ReceiptError,
-            Request,
+            AcceptError, GreetingError, Holding, ListenError, Listener, Lost, Peer, Request,
+            RequestError,
         },
     },
     processes::{Table, signals::Endings},
@@ -719,7 +719,7 @@ impl Attendant {
                         let held = self.writer.hold(*holding).await;
                         peer.answer_hold(&held).await?;
                     }
-                    Err(ReceiptError::Closed) => return Ok(()),
+                    Err(RequestError::Closed) => return Ok(()),
                     Err(error) => return Err(error.into()),
                 },
                 _ = leaving.changed() => {

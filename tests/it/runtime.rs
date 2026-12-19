@@ -568,6 +568,30 @@ mod unix {
         assert!(!second.join("tjentic").read_dir().unwrap().any(|_| true));
     }
 
+    // macOS refuses a file name that isn't Unicode.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_in_a_folder_that_is_not_unicode_is_found_from_another_runtime_folder() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let root = TempDir::new().unwrap();
+        let _reaper = Reaper(root.path());
+        let state = super::super::state(root.path());
+        let first = root.path().join(OsStr::from_bytes(b"run-\xff"));
+        let second = root.path().join("run-2");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+
+        let ensured = [&first, &second].map(|runtime| {
+            tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", runtime)])
+                .output()
+                .unwrap()
+        });
+
+        assert!(ensured.iter().all(succeeded));
+        assert_eq!(starts(&state), 1);
+    }
+
     #[test]
     fn a_session_that_leaves_at_once_restarts_the_grace() {
         let rig = Rig::new();

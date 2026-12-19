@@ -3,6 +3,8 @@
 //! There is one runtime for each state folder, so each socket and lock name carries a key made
 //! from the state folder's path: a scratch state folder gets a runtime of its own, never yours.
 
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,17 @@ impl SocketPath {
     /// The path.
     pub fn as_path(&self) -> &Path {
         &self.0
+    }
+
+    /// The path as the lock file holds it, which [`Endpoint::recorded`] reads back: its own
+    /// bytes, because a Unix path needn't be Unicode.
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        #[cfg(unix)]
+        let bytes = self.0.as_os_str().as_bytes();
+        // A pipe's name is a security identifier and a key, so these bytes are ASCII.
+        #[cfg(windows)]
+        let bytes = self.0.as_os_str().as_encoded_bytes();
+        bytes
     }
 }
 
@@ -204,12 +217,16 @@ impl Endpoint {
     /// The socket the runtime recorded in its lock file, when it is another than this endpoint's:
     /// that runtime was started by a session whose environment names another runtime folder.
     pub fn recorded(&self) -> Option<SocketPath> {
-        let text = std::fs::read_to_string(&self.lock).ok()?;
-        let text = text.trim();
-        if text.is_empty() {
+        let bytes = std::fs::read(&self.lock).ok()?;
+        let bytes = bytes.trim_ascii();
+        if bytes.is_empty() {
             return None;
         }
-        let recorded = SocketPath::new(PathBuf::from(text)).ok()?;
+        #[cfg(unix)]
+        let path = std::ffi::OsStr::from_bytes(bytes);
+        #[cfg(windows)]
+        let path = std::str::from_utf8(bytes).ok()?;
+        let recorded = SocketPath::new(PathBuf::from(path)).ok()?;
         // Its name carries the state folder's key, so a lock file copied from another state
         // folder, which names that folder's runtime, is ignored.
         let same_key = recorded.as_path().file_name() == self.socket.as_path().file_name();

@@ -50,10 +50,14 @@ impl Inhibitor for System {
 
 /// The computer kept from idle-sleeping for as long as this lives. Dropping it ends the hold,
 /// however the review ended, and the operating system ends it if `tj` is killed outright.
-pub struct Awake {
-    /// Ends the thread that holds, which drops the hold. Nothing when no hold was taken.
-    release: Option<mpsc::Sender<()>>,
-    holder: Option<JoinHandle<()>>,
+/// `None` when no hold was taken.
+pub struct Awake(Option<Held>);
+
+/// A hold on sleep, which a thread of its own keeps.
+struct Held {
+    /// Dropped to end the thread, which drops the hold.
+    release: mpsc::Sender<()>,
+    holder: JoinHandle<()>,
 }
 
 impl Awake {
@@ -86,10 +90,7 @@ impl Awake {
         let failure = loop {
             match answered.recv_timeout(POLL) {
                 Ok(Ok(())) => {
-                    return Self {
-                        release: Some(release),
-                        holder: Some(holder),
-                    };
+                    return Self(Some(Held { release, holder }));
                 }
                 Ok(Err(error)) => break Some(error.to_string_full()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -115,17 +116,14 @@ impl Awake {
         }
         // The holder is left to end by itself, since it may be waiting on the computer; if it
         // still gets a hold, it sees `release` closed and drops it.
-        Self {
-            release: None,
-            holder: None,
-        }
+        Self(None)
     }
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        drop(self.release.take());
-        if let Some(holder) = self.holder.take() {
+        if let Some(Held { release, holder }) = self.0.take() {
+            drop(release);
             // Joined, so the hold is gone before `tj` exits.
             let _ = holder.join();
         }

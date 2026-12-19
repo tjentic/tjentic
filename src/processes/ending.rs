@@ -243,10 +243,10 @@ mod imp {
             let leader = self.group.leader();
             let (system, complete) = Table::all().map_err(|source| self.unread(source))?;
             // A process can take the ID, and start a session of the same number, only once the
-            // group has emptied, so its members are then another's.
+            // group has emptied, so its members are then another's. An exited one that nothing has
+            // collected still shows when it started.
             if check == Leader::Checked
                 && let Some(process) = system.process(sysinfo::Pid::from_u32(leader))
-                && !process.has_exited()
             {
                 let started = process.started_at().map_err(|source| self.unread(source))?;
                 if self.group.standing(Some(started), None) == Standing::Reused {
@@ -720,6 +720,26 @@ mod tests {
         let ended = end(vec![other]);
         assert!(running, "{outcome:?}");
         assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
+        assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
+    }
+
+    #[test]
+    fn an_exited_process_that_took_the_recorded_leader_s_id_leaves_its_group_alone() {
+        // It stands for a process that took the recorded group's ID, started a session of its
+        // own and a child in it, and exited with its parent yet to collect it.
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "sleep 600 & exit 0"]);
+        let other = Child::start(shell, Seat::Apart).unwrap();
+        let group = other.group();
+        let earlier = group.started_at() - chrono::TimeDelta::minutes(5);
+        let recorded = Group::new(group.leader(), earlier, group.session());
+        while Table.started_at(group.leader()).unwrap().is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let outcome = imp::end_recorded(vec![recorded], &Table, DateTime::UNIX_EPOCH);
+        let ended = end(vec![other]);
+        assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
+        // The child was still there to end.
         assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
     }
 

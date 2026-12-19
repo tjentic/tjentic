@@ -141,6 +141,16 @@ mod imp {
         }
     }
 
+    /// Whether a look for a group's members also asks who holds its leader's ID.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Leader {
+        /// The leader isn't this process's running child: a process that started at another time
+        /// under its ID has taken it.
+        Checked,
+        /// The leader may be this process's own child, whose start time a clock step can shift.
+        Unchecked,
+    }
+
     /// A group being ended, and the child that leads it when it is this process's own.
     struct Target {
         group: Group,
@@ -214,10 +224,11 @@ mod imp {
 
         /// Whether the group is still this one when its leader couldn't be read, for `error`: a
         /// member seen in the session recorded with it says it is, and no member anywhere there
-        /// that it is gone. Anything else leaves it unconfirmed, so it gets no signal and no
-        /// listing, since its ID may be another group's.
+        /// that it is gone, as does a whole table that shows another process holds its ID.
+        /// Anything else leaves it unconfirmed, so it gets no signal and no listing, since its ID
+        /// may be another group's.
         fn member_confirms(&self, error: EndError) -> Result<bool, EndError> {
-            match (self.group.session(), self.has_member()) {
+            match (self.group.session(), self.has_member(Leader::Checked)) {
                 (Some(_), Ok(true)) => Ok(true),
                 (_, Ok(false)) => Ok(false),
                 (None, Ok(true)) | (_, Err(_)) => Err(error),
@@ -226,10 +237,22 @@ mod imp {
 
         /// Whether a process of the group runs in the session recorded with it, if one was. Every
         /// member of a group is in its session, so a group with none there is gone, and its ID may
-        /// be another group's. A member that was seen settles it, whatever else couldn't be read.
-        fn has_member(&self) -> Result<bool, EndError> {
+        /// be another group's. A member that was seen settles it, whatever else couldn't be read,
+        /// unless `check` finds its ID taken.
+        fn has_member(&self, check: Leader) -> Result<bool, EndError> {
             let leader = self.group.leader();
             let (system, complete) = Table::all().map_err(|source| self.unread(source))?;
+            // A process can take the ID, and start a session of the same number, only once the
+            // group has emptied, so its members are then another's.
+            if check == Leader::Checked
+                && let Some(process) = system.process(sysinfo::Pid::from_u32(leader))
+                && !process.has_exited()
+            {
+                let started = process.started_at().map_err(|source| self.unread(source))?;
+                if self.group.standing(Some(started), None) == Standing::Reused {
+                    return Ok(false);
+                }
+            }
             let seen = system.processes().values().any(|process| {
                 process.group() == Some(leader)
                     && !process.has_exited()
@@ -248,7 +271,7 @@ mod imp {
         /// Whether the members left have all exited, after `killpg` answered `EPERM`: macOS does
         /// for such a group, and elsewhere it means a live member this user can't signal.
         fn only_exited(&self) -> bool {
-            cfg!(target_os = "macos") && matches!(self.has_member(), Ok(false))
+            cfg!(target_os = "macos") && matches!(self.has_member(Leader::Unchecked), Ok(false))
         }
 
         /// Leave the group alone from now on unless the process table shows it is still this
@@ -262,7 +285,7 @@ mod imp {
                 Ok(Standing::Reused) => Ok(false),
                 // Recorded without its session, it is taken as this one.
                 Ok(Standing::Leaderless) if self.group.session().is_none() => Ok(true),
-                Ok(Standing::Leaderless) => self.has_member(),
+                Ok(Standing::Leaderless) => self.has_member(Leader::Checked),
                 Err(error) if self.child.is_some() => self.member_confirms(error),
                 Err(error) => Err(error),
             };
@@ -402,7 +425,7 @@ mod imp {
         ) -> Result<(), EndError> {
             match self.signal(None, table, booted_at) {
                 Ok(false) => Ok(()),
-                Ok(true) if !self.has_member()? => Ok(()),
+                Ok(true) if !self.has_member(Leader::Unchecked)? => Ok(()),
                 Ok(true) => Err(EndError::Signal {
                     group: self.group.leader(),
                     source: io::Error::other("it still runs after SIGKILL"),
@@ -641,17 +664,16 @@ mod tests {
         processes::child::{Child, Seat},
     };
 
-    /// The process table as it reads after the first look at a group's leader, when this
-    /// process has run out of file handles: nothing more can be read of a leader.
-    #[derive(Default)]
-    struct ReadOnce(Cell<bool>);
+    /// A process table that answers one look at a group's leader, with when it started, and then,
+    /// as when this process has run out of file handles, can read nothing more of a leader.
+    struct ReadOnce(Cell<Option<DateTime<Utc>>>);
 
     impl Processes for ReadOnce {
-        fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            if self.0.replace(true) {
-                return Err(ProcessTableError("out of file handles".into()));
-            }
-            Table.started_at(pid)
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            self.0
+                .take()
+                .map(Some)
+                .ok_or_else(|| ProcessTableError("out of file handles".into()))
         }
     }
 
@@ -665,10 +687,34 @@ mod tests {
         let session = u32::try_from(getsid(None).unwrap().as_raw()).unwrap();
         let group = other.group();
         let recorded = Group::new(group.leader(), group.started_at(), Some(session));
+        let first = Table.started_at(group.leader()).unwrap().unwrap();
         let outcome = imp::end_recorded(
             vec![recorded],
-            &ReadOnce::default(),
+            &ReadOnce(Cell::new(Some(first))),
             Table.booted_at().unwrap(),
+        );
+        let running = matches!(other.try_collect(), Ok(None));
+        let ended = end(vec![other]);
+        assert!(running, "{outcome:?}");
+        assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
+        assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));
+    }
+
+    #[test]
+    fn a_member_of_a_group_whose_id_another_process_has_since_taken_gets_no_signal() {
+        let mut sleeper = Command::new("sleep");
+        sleeper.arg("600");
+        // It stands for a process that took the recorded group's ID and started a session of its
+        // own, so its session is that ID, as the recorded group's was.
+        let mut other = Child::start(sleeper, Seat::Apart).unwrap();
+        let group = other.group();
+        let earlier = group.started_at() - chrono::TimeDelta::minutes(5);
+        let recorded = Group::new(group.leader(), earlier, group.session());
+        // The one look finds the recorded leader, before its ID is taken.
+        let outcome = imp::end_recorded(
+            vec![recorded],
+            &ReadOnce(Cell::new(Some(earlier))),
+            DateTime::UNIX_EPOCH,
         );
         let running = matches!(other.try_collect(), Ok(None));
         let ended = end(vec![other]);

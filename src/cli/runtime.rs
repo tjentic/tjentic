@@ -390,9 +390,12 @@ fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
 }
 
 /// End every recorded group whose session process no longer runs, together, and forget each
-/// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
+/// that ended. A row that fails is logged and kept for the next sweep, and the others go on. Every
+/// row is kept while the machine's boot time can't be read, since the ID of a group recorded
+/// before it may be another's.
 fn sweep(store: &mut Store) -> Result<()> {
-    let found = session::service::orphans(&Table, Table.booted_at(), store.groups()?);
+    let booted_at = Table.booted_at()?;
+    let found = session::service::orphans(&Table, Some(booted_at), store.groups()?);
     for (owner, error) in found.unread {
         eprintln!(
             "whether session process {} still runs: {:#}",
@@ -402,7 +405,7 @@ fn sweep(store: &mut Store) -> Result<()> {
     }
     let orphans = found.groups;
     let groups = orphans.iter().map(|(_, group)| *group).collect();
-    for ((owner, group), ended) in orphans.iter().zip(Table.end(groups)) {
+    for ((owner, group), ended) in orphans.iter().zip(Table.end(groups, booted_at)) {
         match ended {
             Ok(ended) => {
                 eprintln!(

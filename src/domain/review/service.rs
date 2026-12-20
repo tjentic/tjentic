@@ -108,7 +108,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         let _ = forge.abandon(candidate.head(), &error.to_string());
         return Err(ReviewError::Start(error));
     }
-    let passed = run(
+    let mut passed = run(
         passes,
         checkout,
         backlog,
@@ -118,14 +118,15 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         ledger.record_mut(),
     );
     // Just before posting: a newer record wins, and boxes ticked on the comment read while the
-    // review ran are applied to the merged record, so no tick is lost.
+    // review ran are applied to the merged record, counting as if ticked before the round, so
+    // no tick is lost.
     let newest = forge.record();
     if let Ok(Some(newest)) = &newest {
         if ledger.is_behind(newest) {
             return yielded(forge, newest.clone(), candidate);
         }
-        if matches!(&passed, Ok((_, _, Some(_)))) {
-            ledger.tick_late(newest, |tracked, comment, origin| {
+        if let Ok((_, _, Some(progress))) = &mut passed {
+            ledger.tick_late(newest, Some(progress), |tracked, comment, origin| {
                 backlog.follow_up(tracked, comment, origin)
             });
         }
@@ -203,7 +204,7 @@ pub fn conclude(
         Ok(Some(newest)) if ledger.is_behind(&newest) => {
             return yielded(forge, newest, candidate);
         }
-        Ok(Some(newest)) => ledger.tick_late(&newest, |tracked, comment, origin| {
+        Ok(Some(newest)) => ledger.tick_late(&newest, None, |tracked, comment, origin| {
             backlog.follow_up(tracked, comment, origin)
         }),
         Ok(None) => {}
@@ -625,6 +626,29 @@ mod tests {
 
         assert_eq!(concluded.status, Status::Success, "{}", concluded.verdict);
         assert_eq!(*forge.calls.borrow(), ["pending", "success"]);
+    }
+
+    #[test]
+    fn a_box_ticked_while_the_review_runs_counts_before_its_round() {
+        let backlog = Numbered::default();
+        let ledger = decide(&backlog, posted(Decisions::default()));
+        let waive = FindingId::parse("R1-1").unwrap();
+        let forge = Recorded {
+            newest: Some(posted(Decisions::new(false, vec![waive], Vec::new()))),
+            ..Recorded::default()
+        };
+        // Without the waive, this round fixed none of the blockers it began with and raised a
+        // new one, so it would hand over.
+        let mut passes = Told::new(false, vec![defect()]);
+        passes.verdicts = vec![(waive, false)];
+
+        let concluded = reviewed_on(&backlog, &forge, &passes, 2, ledger).unwrap();
+
+        assert_eq!(concluded.status, Status::Failure);
+        assert_eq!(
+            concluded.verdict,
+            "1 blocking finding in aaaaaaa..bbbbbbb after round 2"
+        );
     }
 
     #[test]

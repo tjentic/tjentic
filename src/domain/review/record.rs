@@ -675,11 +675,18 @@ pub enum Next {
     Proceed,
 }
 
-/// What one review did to the record, for its comment.
+/// What one review did to the record, for its comment, and how the record stood when it began,
+/// so boxes ticked while it ran count before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Progress {
     earlier: Vec<FindingId>,
     stalled: bool,
+    /// The blocking findings open when it began.
+    started: Vec<FindingId>,
+    /// Whether it raised a new blocking finding.
+    raised_blocking: bool,
+    /// The failing reviews before it.
+    failing_before: u32,
 }
 
 impl Progress {
@@ -1122,18 +1129,40 @@ impl Record {
         self.head = candidate.head().clone();
         candidate.base().clone_into(&mut self.base);
         self.merge_base = candidate.merge_base().clone();
+        let mut progress = Progress {
+            earlier,
+            stalled: false,
+            started,
+            raised_blocking,
+            failing_before: self.failing,
+        };
+        self.count(&mut progress);
+        Ok(progress)
+    }
+
+    /// Count the round `progress` began, the record's last, from its findings as they stand:
+    /// whether it failed, stalled and hands over. A finding a decision waived or filed since
+    /// it began no longer counts as one it began with, so boxes ticked while it ran count as
+    /// if ticked before it.
+    fn count(&mut self, progress: &mut Progress) {
         let failing = self.blockers().next().is_some();
-        if failing {
-            self.failing += 1;
-        }
-        let stalled = failing
-            && !started.is_empty()
-            && raised_blocking
-            && started
-                .iter()
-                .all(|id| self.find(*id).is_some_and(Tracked::is_open));
-        self.handover = failing && (self.failing >= self.limit() || stalled);
-        Ok(Progress { earlier, stalled })
+        self.failing = progress.failing_before + u32::from(failing);
+        let mut started = progress
+            .started
+            .iter()
+            .filter_map(|id| self.find(*id))
+            .filter(|tracked| {
+                !matches!(
+                    tracked.standing,
+                    Standing::Waived { .. } | Standing::Filed { .. }
+                )
+            })
+            .peekable();
+        progress.stalled = failing
+            && progress.raised_blocking
+            && started.peek().is_some()
+            && started.all(Tracked::is_open);
+        self.handover = failing && (self.failing >= self.limit() || progress.stalled);
     }
 
     /// Track each of `findings` outside the change that this round couldn't file, so none is
@@ -1344,9 +1373,14 @@ impl Ledger {
     /// Apply the boxes ticked on the comment this ledger read since it was read, as `newest`,
     /// that comment read again, shows them, filing with `follow_up`, so a tick made during a
     /// review isn't lost when its comment stops counting.
+    ///
+    /// When `round` is the progress of a round merged since, they count as if ticked before
+    /// it: the round is counted again, and "Allow another round" is ignored, since it answered
+    /// a handover that had already been lifted for the round to run.
     pub(crate) fn tick_late(
         &mut self,
         newest: &Posted,
+        round: Option<&mut Progress>,
         mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
     ) {
         if self
@@ -1356,7 +1390,10 @@ impl Ledger {
         {
             return;
         }
-        let late = newest.decisions().since(&self.ticked);
+        let mut late = newest.decisions().since(&self.ticked);
+        if round.is_some() {
+            late.another_round = false;
+        }
         if late.is_empty() {
             return;
         }
@@ -1365,6 +1402,9 @@ impl Ledger {
         let decided = self
             .record
             .apply(&late, |tracked| follow_up(tracked, comment, origin));
+        if let Some(progress) = round {
+            self.record.count(progress);
+        }
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
     }
@@ -2158,6 +2198,91 @@ mod tests {
         assert!(!decided.another_round(), "only at a handover");
         assert_eq!(record.limit(), 3);
         assert_eq!(record.status(), Status::Success);
+    }
+
+    #[test]
+    fn a_box_ticked_while_a_round_runs_counts_as_ticked_before_it() {
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let mut first = record();
+        merge(&mut first, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+        let read = || {
+            Ledger::kept(Posted::new(
+                first.clone(),
+                Decisions::default(),
+                comment.clone(),
+            ))
+        };
+        let late = Posted::new(
+            first.clone(),
+            Decisions::new(false, vec![id("R1-1")], Vec::new()),
+            comment.clone(),
+        );
+        let follow_up = |_: &Tracked, _: &Comment, _: u64| -> Result<Filed, FileError> {
+            unreachable!("nothing is followed up")
+        };
+
+        // Waived, R1-1 no longer blocks, so the round that left it open didn't fail.
+        let mut ledger = read();
+        let (mut progress, _) =
+            merge(ledger.record_mut(), 'c', Vec::new(), &[("R1-1", false)]).unwrap();
+        ledger.tick_late(&late, Some(&mut progress), follow_up);
+        assert_eq!(ledger.record().failing(), 1);
+        assert_eq!(ledger.record().status(), Status::Success);
+
+        // A round that also raised a blocker didn't stall: once R1-1 is waived, it began with
+        // no blocker to fix.
+        let mut ledger = read();
+        let (mut progress, _) = merge(
+            ledger.record_mut(),
+            'c',
+            vec![high("b.rs", 1)],
+            &[("R1-1", false)],
+        )
+        .unwrap();
+        assert!(progress.stalled() && ledger.record().handover());
+        ledger.tick_late(&late, Some(&mut progress), follow_up);
+        assert!(!progress.stalled());
+        assert!(!ledger.record().handover());
+        assert_eq!(ledger.record().failing(), 2);
+    }
+
+    #[test]
+    fn another_round_ticked_while_a_round_runs_leaves_that_round_s_handover() {
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let mut first = Record::new(
+            NonZeroU32::new(7).unwrap(),
+            Cap::new(1).unwrap(),
+            &candidate('b'),
+        );
+        merge(&mut first, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+        assert!(first.handover());
+        let follow_up = |_: &Tracked, _: &Comment, _: u64| -> Result<Filed, FileError> {
+            unreachable!("nothing is followed up")
+        };
+        // Waiving R1-1 lifts the handover, so round 2 runs, fails and hands over itself.
+        let mut ledger = Ledger::decided(
+            Posted::new(
+                first.clone(),
+                Decisions::new(false, vec![id("R1-1")], Vec::new()),
+                comment.clone(),
+            ),
+            follow_up,
+        );
+        let (mut progress, _) =
+            merge(ledger.record_mut(), 'c', vec![high("b.rs", 1)], &[]).unwrap();
+        assert!(ledger.record().handover());
+
+        // The tick answered round 1's handover, which nothing waits on any more.
+        let late = Posted::new(
+            first,
+            Decisions::new(true, vec![id("R1-1")], Vec::new()),
+            comment,
+        );
+        ledger.tick_late(&late, Some(&mut progress), follow_up);
+
+        assert!(ledger.record().handover());
+        assert_eq!(ledger.record().limit(), 1);
+        assert!(!ledger.decisions_applied().another_round());
     }
 
     #[test]

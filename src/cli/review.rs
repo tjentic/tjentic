@@ -165,6 +165,19 @@ impl Review {
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
         let pull = hide(pull.hiding(checkout.root(), pull::CHECKOUT));
+        let change = checkout
+            .change(&candidate)
+            .context("cannot list the paths the pull request changes")?;
+        // Before any status: an empty range would pass with nothing reviewed, or carry a record
+        // to a head no reviewer read, and its status would mark a head another pull request
+        // may share.
+        ensure!(
+            !change.is_empty(),
+            "pull request {} changes nothing against its base branch's tip {}: there is \
+             nothing to review",
+            pull.reference(),
+            pull.base_head().as_str()
+        );
         // Where findings are filed, and TJ's record of what it files there, which the item
         // service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
@@ -231,19 +244,7 @@ impl Review {
                 None => {}
             }
         }
-        let change = checkout
-            .change(&candidate)
-            .context("cannot list the paths the pull request changes")?;
         let change = checkout.render(&candidate, change)?;
-        // An empty range would pass with nothing reviewed, and its status would mark a head
-        // another pull request may share.
-        ensure!(
-            !change.is_empty(),
-            "pull request {} changes nothing against its base branch's tip {}: there is \
-             nothing to review",
-            pull.reference(),
-            pull.base_head().as_str()
-        );
         // The base's, so the pull request can't choose its own review.
         let settings = project::review::settings(checkout.repository(), pull.base_head())?;
         let subjects = change.subjects(&settings.paths);

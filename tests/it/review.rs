@@ -2107,6 +2107,55 @@ fn a_pull_request_its_base_branch_already_holds_is_refused_before_pending() {
     assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
+/// Neither a record carried to the new head, ticks applied nor a handover's wait marks a head
+/// no reviewer read.
+#[test]
+fn a_pull_request_its_base_branch_already_holds_is_refused_after_a_record_too() {
+    for record in ["passed, then pushed", "ticked", "handed over"] {
+        let mut forge = Forge::new();
+        match record {
+            "passed, then pushed" => {
+                assert_eq!(code(&forge.review(&[])), 0);
+                forge.publish(&[("b.txt", "z = 1\n")]);
+            }
+            "ticked" => {
+                forge.answer("findings.json", &findings(&[DEFECT]));
+                assert_eq!(code(&forge.review(&[])), 1);
+                forge.tick("Waive R1-1");
+            }
+            _ => {
+                forge.answer("findings.json", &findings(&[DEFECT]));
+                assert_eq!(code(&forge.review(&[])), 1);
+                forge.publish(&[("b.txt", "z = 1\n")]);
+                forge.verdicts(
+                    &[("R1-1", false)],
+                    &[&found("b.txt", 1, "HIGH", "change", false)],
+                );
+                assert_eq!(code(&forge.review(&[])), 1);
+                assert!(forge.comments()[1].contains("waiting for your decision"));
+            }
+        }
+        let author = forge.author();
+        git(&author, &["checkout", "--quiet", "main"]);
+        git(&author, &["merge", "--quiet", "--no-edit", "feature"]);
+        git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+        forge.base = git(&author, &["rev-parse", "main"]).trim().to_owned();
+        forge.write_pull();
+        let (statuses, comments) = (forge.statuses().len(), forge.comments().len());
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 2, "{record}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("changes nothing"),
+            "{record}: {}",
+            stderr(&output)
+        );
+        assert_eq!(forge.statuses().len(), statuses, "{record}");
+        assert_eq!(forge.comments().len(), comments, "{record}");
+    }
+}
+
 #[test]
 fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
     for unread in [".git/tj-review.diff", "src/app.rs"] {

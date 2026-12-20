@@ -414,7 +414,7 @@ Learning lives in tommystandards/learning. Its [design](https://github.com/tommy
 | C++ | New `tommystandards/cpp` | [tj-agents/cpp](https://github.com/tj-agents/cpp/tree/5b116c470c951760f668825814cef0a5df11d763) |
 | Bash | New `tommystandards/bash` | [tj-agents/bash](https://github.com/tj-agents/bash/tree/de83012929d49cfb7eb91c8fb40fc30c587540bf) |
 | .NET | New `tommystandards/dotnet`, with an `aspire` plugin | tj-agents/dotnet `8aadd89` (private) · [tj-agents/aspire](https://github.com/tj-agents/aspire/tree/17fbb2ed7d6324bf0a57c3e08c824bc44cd8e045) |
-| React | `react` plugin in a new `typescript-standards` | [tj-agents/react](https://github.com/tj-agents/react/tree/3b3b7fa09f703a5711e9d5b53fd4a4733437ee53) |
+| React | `react` plugin in a new `tommystandards/typescript` | [tj-agents/react](https://github.com/tj-agents/react/tree/3b3b7fa09f703a5711e9d5b53fd4a4733437ee53) |
 
 ### How to continue a capability
 

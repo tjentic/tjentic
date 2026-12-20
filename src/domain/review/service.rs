@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
@@ -180,12 +182,16 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
 
 /// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
 /// `ledger`'s record: one that waits for a decision, or finds nothing new since the record.
+/// When another review posted a newer record first, that record's status stands instead.
 pub fn restate(
     forge: &impl Forge,
     settled: Settled,
     ledger: &Ledger,
     candidate: &Candidate,
 ) -> Result<Concluded, ReviewError> {
+    if let ControlFlow::Break(concluded) = reread(forge, ledger, candidate)? {
+        return Ok(concluded);
+    }
     settle(forge, Settlement::new(settled, ledger, candidate, false))
 }
 
@@ -200,27 +206,42 @@ pub fn conclude(
     ledger: &mut Ledger,
     candidate: &Candidate,
 ) -> Result<Concluded, ReviewError> {
-    match forge.record() {
-        Ok(Some(newest)) if ledger.is_behind(&newest) => {
-            return yielded(forge, newest, candidate);
-        }
-        Ok(Some(newest)) => ledger.tick_late(&newest, None, |tracked, comment, origin| {
-            backlog.follow_up(tracked, comment, origin)
-        }),
-        Ok(None) => {}
-        Err(source) => {
-            let _ = forge.abandon(candidate.head(), &source.to_string());
-            return Err(ReviewError::Finish {
-                source,
-                unfinished: None,
+    match reread(forge, ledger, candidate)? {
+        ControlFlow::Break(concluded) => return Ok(concluded),
+        ControlFlow::Continue(Some(newest)) => {
+            ledger.tick_late(&newest, None, |tracked, comment, origin| {
+                backlog.follow_up(tracked, comment, origin)
             });
         }
+        ControlFlow::Continue(None) => {}
     }
     let follows_up = follows_up(backlog, ledger);
     settle(
         forge,
         Settlement::new(settled, ledger, candidate, follows_up),
     )
+}
+
+/// The newest record on GitHub, read again just before a run that reviewed nothing reports, so
+/// a record another review posted meanwhile wins: the run then ends as [`yielded`] ends it.
+fn reread(
+    forge: &impl Forge,
+    ledger: &Ledger,
+    candidate: &Candidate,
+) -> Result<ControlFlow<Concluded, Option<Posted>>, ReviewError> {
+    match forge.record() {
+        Ok(Some(newest)) if ledger.is_behind(&newest) => {
+            yielded(forge, newest, candidate).map(ControlFlow::Break)
+        }
+        Ok(newest) => Ok(ControlFlow::Continue(newest)),
+        Err(source) => {
+            let _ = forge.abandon(candidate.head(), &source.to_string());
+            Err(ReviewError::Finish {
+                source,
+                unfinished: None,
+            })
+        }
+    }
 }
 
 /// Report `settlement` on GitHub.
@@ -901,6 +922,40 @@ mod tests {
                 .starts_with("Another review finished first.")
         );
         assert_eq!(*forge.calls.borrow(), ["pending", "failure"]);
+    }
+
+    #[test]
+    fn a_rerun_that_finds_a_newer_record_leaves_that_record_s_status() {
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
+        let mut passing = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
+        let mut findings = Findings::new(Vec::new(), Vec::new(), Vec::new());
+        passing.merge(&candidate, &mut findings, &[]).unwrap();
+        let ledger = Ledger::kept(Posted::new(
+            passing,
+            Decisions::default(),
+            Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned()),
+        ));
+        // Another machine's review of the same head found a blocker and posted after this run
+        // read its record.
+        let newer = Posted::new(
+            posted(Decisions::default()).record().clone(),
+            Decisions::default(),
+            Comment::new(2, "https://github.com/o/r/pull/7#issuecomment-2".to_owned()),
+        );
+        let forge = Recorded {
+            newest: Some(newer),
+            ..Recorded::default()
+        };
+
+        let concluded = restate(&forge, Settled::Again, &ledger, &candidate).unwrap();
+
+        assert_eq!(concluded.status, Status::Failure);
+        assert!(
+            concluded
+                .verdict
+                .starts_with("Another review finished first.")
+        );
+        assert_eq!(*forge.calls.borrow(), ["failure"]);
     }
 
     #[test]

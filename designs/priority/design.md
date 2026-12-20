@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 20 Dec 2026, with each open question decided as recommended, and on condition that every value is typed and each work-item system is an adapter behind one interface ([4.13](#413-in-the-code)) |
+| Status | Accepted by Tommy, 20 Dec 2026, with each open question decided as recommended, on condition that every value is typed and each work-item system is an adapter behind one interface ([4.13](#413-in-the-code)), and with parts named in a plain list, without descriptions ([4.3](#43-parts)) |
 | Level | Full ([requirements](requirements.md#6-blast-radius-and-level)) |
 | Requirements | [What comes first](requirements.md), accepted by Tommy on 19 Dec 2026 with his additions of 19 and 20 Dec. This page links them and doesn't repeat them. |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
@@ -248,7 +248,7 @@ What each priority means, from the [requirements](requirements.md#7-open-questio
 
 How a work item is created and changed:
 
-- **TJ's `create_item` tool and `tj item create`** both require every field but the optional ones, and list this repository's parts with what each covers.
+- **TJ's `create_item` tool and `tj item create`** both require every field but the optional ones, and list this repository's parts by name.
 - **On the command line,** `--needs none` says the work needs no part. A priority given as a word, such as `urgent`, is refused, naming P1, P2 and P3. `--description` is refused, naming `--problem`, `--done-when` and `--details`.
 - **`tj item edit REF`** gives an existing work item its fields. One without them needs every field. One with them changes only the fields given, such as `--design PATH` or `--priority P1`.
 - **Created once.** TJ records each creation in its database before sending it, as it does today, so repeating the same command never creates a second work item.
@@ -307,22 +307,18 @@ On 19 Dec 2026 `type:Bug` found two issues in `tjentic`, and `field.priority:Urg
 
 ```toml
 # .tjentic/config.toml
+parts = ["review", "ci", "items"]       # this repository's parts
 needs = ["review", "ci", "tj:review"]   # what every change here needs
-
-[parts]                                  # this repository's parts, each with what it covers
-review = "tj review: its passes, comment and required status"
-ci = "The CI jobs the ruleset requires"
-items = "Creating and reading work items"
 
 [other-repositories]                     # each by the short name parts here use for it
 tj = "tjentic/tjentic"
 ```
 
 - **Names.** A part is lowercase letters, digits and `-`, at most 30 characters, and not `none`. A short name for another repository is the same, at most 12, so `needs:REPO:PART` fits GitHub's 50-character labels.
-- **Descriptions.** Each part's is one line of visible text, which `create_item` shows the agent.
+- **Names only.** A part has no description: TJ shows its name wherever it lists parts. Tommy's decision, 20 Dec 2026, since descriptions added nothing.
 - **What is refused.** An unlisted part, an unknown short name, a short name for this repository, and a `needs` entry the parts don't list.
 - **Read from the main branch,** as TJ reads which plugins a repository selects, so a branch can't loosen its own check. A part a pull request adds can be used once it merges.
-- **No parts listed.** Creating a work item is refused, saying to add `[parts]`, since every work item affects at least one part. Nothing is checked at a handoff.
+- **No parts listed.** Creating a work item is refused, saying to add `parts`, since every work item affects at least one part. Nothing is checked at a handoff.
 
 ### 4.4 The rule
 
@@ -543,7 +539,7 @@ There is one `Item` type in `domain::item`. A draft is a work item not yet sent.
 | --- | --- |
 | An agent forges a go-ahead, or removes a broken mark or lowers a priority with `gh` | Accepted until TJ's own view or App ([4.6](#46-a-person-allows-one-start)); the plan records it. The check stops mistakes. |
 | One broad broken work item stops too much | Only lower-priority work waits, and a fault per part goes in its own work item. A person allows a start or removes the mark. |
-| A repository lists no parts and can't create work items | The refusal says to add `[parts]`. [Rolling it out](#8-rolling-it-out) adds them where TJ files work items. |
+| A repository lists no parts and can't create work items | The refusal says to add `parts`. [Rolling it out](#8-rolling-it-out) adds them where TJ files work items. |
 | GitHub silently drops a value TJ sent | The checks refuse without push access or the field. Reading back adds what is missing, or leaves the request open to retry. |
 | An Azure DevOps Server can't store Markdown | Azure refuses the work item, so nothing half-filled is created. The plan records the gap. |
 | The Priority field is hidden from some readers (`tjentic`'s is for organisation members only) | Their work items read as incomplete and block nothing. Accepted: Tommy reads as a member. |
@@ -563,7 +559,7 @@ Integration tests in `tests/it` use the fake `gh` and Azure server they use toda
 
 | Done when | Passes when | Where |
 | --- | --- | --- |
-| 1. Missing fields refused | `tj item create` without `--priority` names `--priority`, and nothing is recorded. `--priority urgent` and `--priority P4` name P1, P2 and P3. `create_item` without `affects` names `affects`, and an unlisted part names the listed ones. A repository with no `[parts]` is refused. | Unit tests for each value, `items.rs`, `mcp.rs` |
+| 1. Missing fields refused | `tj item create` without `--priority` names `--priority`, and nothing is recorded. `--priority urgent` and `--priority P4` name P1, P2 and P3. `create_item` without `affects` names `affects`, and an unlisted part names the listed ones. A repository with no `parts` is refused. | Unit tests for each value, `items.rs`, `mcp.rs` |
 | 2. A broken part refuses | With #374 P1, broken, affecting `items`: `tj handoff '#546' --next`, P2 and needing `items`, exits non-zero naming #374, records no handoff and opens no tab. `--to` is refused the same way. | Unit tests for the rule, `handoff.rs` |
 | 3. Others start | #550, needing only `ci`, starts, and so does `tj handoff '#374' --next`. Equal priority starts. | Unit tests, `handoff.rs` |
 | 4. A person allows one | `tj priority allow ID` in tmux, answered `374`, records the account and computer. The repeated handoff starts, and the next is refused. With `CLAUDECODE=1`, under a recorded session's process, or with piped input, it is refused and records nothing. | `priority.rs`, `processes.rs` |
@@ -589,7 +585,7 @@ Unit tests beside the code:
    - Old requests stay only in the copy TJ keeps. Their drafts lack the new fields, so nothing converts them; a repeated old command is a new request, checked like any other.
    - Step 2's table of refused starts, and step 5's design kept with each handoff, start a new database again.
 2. **Rename `tjentic`'s Priority options** to `P1`, `P2` and `P3` and remove the fourth, as the organisation's owner, before step 1 merges. No issue had a value on 20 Dec 2026. Any other owner whose repositories create work items does the same, or uses `priority = "labels"`.
-3. **Merge step 1** with this repository's `[parts]` and `needs`. Add `[parts]` to every repository that creates work items or files review findings, and the `types` table to any Azure Boards entry.
+3. **Merge step 1** with this repository's `parts` and `needs`. Add `parts` to every repository that creates work items or files review findings, and the `types` table to any Azure Boards entry.
 4. **Complete the open work items that matter** with `tj item edit`, #374 first, and record each accepted design on its work item.
 5. **Merge steps 2 to 5 in order.** Each reaches every installed `tj` through its self-update. Add `[other-repositories] tj = "tjentic/tjentic"` and `"tj:review"` to `needs` where other repositories need TJ's review.
 
@@ -604,7 +600,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | Step | Ships | Done when | Docs | State |
 | --- | --- | --- | --- | --- |
 | This design | The design, and the requirements' additions of 19 and 20 Dec 2026 | Tommy's acceptance | — | [#603](https://github.com/tjentic/tjentic/pull/603), accepted |
-| 1. The fields | `Item` and `State`, P1 to P3, `Design`, `handoff::Work`, `[parts]` and `needs`, `tj item create`, `edit` and `show`, `create_item`, writing and reading the fields in GitHub and Azure Boards, reading back, review's filing | 1, 9 | `docs/items/README.md`, `azure.md`, `docs/workflows/README.md` | Not started |
+| 1. The fields | `Item` and `State`, P1 to P3, `Design`, `handoff::Work`, `parts` and `needs`, `tj item create`, `edit` and `show`, `create_item`, writing and reading the fields in GitHub and Azure Boards, reading back, review's filing | 1, 9 | `docs/items/README.md`, `azure.md`, `docs/workflows/README.md` | Not started |
 | 2. The check | The rule, `tj handoff`'s check, `tj priority` and `tj priority allow`, the table of refused starts, the plan's gap | 2, 3, 4, 5, 8 | `docs/workflows/README.md`, `docs/architecture/README.md` | After step 1 |
 | 3. Sessions show it | The lines a session prints and its instructions | 6 | `docs/sessions/README.md` | After step 2 |
 | 4. Other repositories | `[other-repositories]`, reading another repository's settings | 7 | `docs/workflows/README.md` | After step 2 |
@@ -617,7 +613,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing package `tj` |
-| Modules | `domain::item` holds `Item`, `State`, `Kind`, `Description` with `Problem`, `DoneWhen`, `Design` and `Details`, `Placement`, `Found` and `Incomplete`. `domain::item::description` writes and reads the Markdown sections. `domain::item::service` holds `Item::submit` and `resolve`. `domain::item::handoff`'s handoff keeps the design's path and text. `domain::part` holds `Part`, `PartName`, `ShortName`, `Parts`, `Affects` and `Needs`. `domain::priority` holds `Priority`, `Work`, `Blocker`, `Unchecked`, `Verdict`, `Refusal`, `Person`, the `Refusals` port and `service::admit` and `allow`. `domain::review::Kind` gains `Design`, and `headless::claude::brief::Brief` the work items' designs. `project::parts` reads `needs`, `[parts]` and `[other-repositories]`; `project` gains choosing where to read work items. `github::issues` and `azure` gain the fields; `github::files` reads another repository's committed file. `cli::priority` is new, and `cli::review` finds the pull request's work items. `handoff::Item` becomes `handoff::Work`. |
+| Modules | `domain::item` holds `Item`, `State`, `Kind`, `Description` with `Problem`, `DoneWhen`, `Design` and `Details`, `Placement`, `Found` and `Incomplete`. `domain::item::description` writes and reads the Markdown sections. `domain::item::service` holds `Item::submit` and `resolve`. `domain::item::handoff`'s handoff keeps the design's path and text. `domain::part` holds `Part`, `PartName`, `ShortName`, `Parts`, `Affects` and `Needs`. `domain::priority` holds `Priority`, `Work`, `Blocker`, `Unchecked`, `Verdict`, `Refusal`, `Person`, the `Refusals` port and `service::admit` and `allow`. `domain::review::Kind` gains `Design`, and `headless::claude::brief::Brief` the work items' designs. `project::parts` reads `parts`, `needs` and `[other-repositories]`; `project` gains choosing where to read work items. `github::issues` and `azure` gain the fields; `github::files` reads another repository's committed file. `cli::priority` is new, and `cli::review` finds the pull request's work items. `handoff::Item` becomes `handoff::Work`. |
 | Visibility | As the crate does: library items the binary uses are `pub`, the rest `pub(crate)` or private |
 | Wiring | `cli::handoff` reads the main branch's settings, builds the GitHub and Azure Boards adapters here and in other repositories, and passes them, the database as `Refusals`, and the clock to `priority::service::admit`. `cli::priority` checks the caller, the processes and the terminal, then builds `Person` and calls `allow`. `cli::launch` passes what is broken and the design to both clients' instructions. |
 | Names | `Item` is the domain's work item, the module's own name. TJ's local record of who holds work is `handoff::Work`, since it may name a task with no work item. `Found` is what reading a work item gives. `Placement` is where a new work item goes. `Parts` is a repository's list of parts, and `ShortName` the name it gives another repository. |
@@ -659,7 +655,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | Incomplete | A work item missing a field TJ needs: readable, but never blocking |
 | Needs | The parts a work item depends on, plus what every change in the repository needs |
 | Other repository | A repository whose broken parts can stop work here, named in `[other-repositories]` |
-| Part | A named piece of a repository, listed in its `[parts]` |
+| Part | A named piece of a repository, listed in its `parts` |
 | Priority | P1, P2 or P3, as the [requirements](requirements.md#7-open-questions) define them |
 | Work item | A GitHub issue or an Azure Boards work item |
 

@@ -1105,6 +1105,8 @@ impl Record {
                         .reopen(finding, checkout)
                         .map_err(RoundError::Transition)?;
                     finding.tracked = Some(named);
+                    // A fixed blocker brought back is a new one, as far as progress goes.
+                    raised_blocking |= finding.blocks();
                     continue;
                 }
                 named_unfixed = true;
@@ -1872,6 +1874,26 @@ mod tests {
         assert_eq!(findings.kept[0].tracked, Some(id("R3-1")));
         assert_eq!(findings.kept[1].tracked, Some(id("R3-2")));
         assert_eq!(record.status(), Status::Failure);
+    }
+
+    #[test]
+    fn a_round_that_fixes_nothing_and_brings_a_fixed_blocker_back_hands_over_early() {
+        let mut record = Record::new(
+            NonZeroU32::new(7).unwrap(),
+            Cap::new(5).unwrap(),
+            &candidate('b'),
+        );
+        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+        merge(&mut record, 'c', vec![high("b.rs", 1)], &[("R1-1", true)]).unwrap();
+        assert!(!record.handover());
+        let mut back = high("a.rs", 1);
+        back.reopens = Some(id("R1-1"));
+
+        let (progress, _) = merge(&mut record, 'd', vec![back], &[("R2-1", false)]).unwrap();
+
+        assert!(progress.stalled());
+        assert!(record.handover());
+        assert_eq!(record.failing(), 3);
     }
 
     #[test]

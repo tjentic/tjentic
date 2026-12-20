@@ -428,9 +428,10 @@ fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
 #[test]
 fn a_signed_out_cli_sends_nothing_and_the_same_request_then_creates_one_issue() {
     let project = Project::new(Some(SELECTION));
-    // Larger than any pipe buffer, so the write fails when the CLI exits without reading it,
-    // and within what the system takes on a command line.
-    let long = "x".repeat(if cfg!(windows) { 30_000 } else { 100_000 });
+    // Larger than any pipe buffer in bytes, so the write fails when the CLI exits without
+    // reading it, and within GitHub's 65,536 characters and what the system takes on a
+    // command line: each `é` is two bytes.
+    let long = "é".repeat(if cfg!(windows) { 30_000 } else { 50_000 });
     let create = || {
         let mut args = with("--title", "Attach the trace");
         args.extend(["--details", &long]);
@@ -621,6 +622,24 @@ fn an_edit_a_priority_field_refuses_changes_nothing() {
     assert!(error.contains("Urgent, High"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
     assert_eq!(project.issue(1)["type"]["name"], "Bug");
+
+    // A title GitHub would refuse is refused before anything is written, the priority too.
+    fs::remove_file(project.fixture().join("fields.json")).unwrap();
+    let posts = project.calls("POST ");
+    let long = "x".repeat(300);
+    let error = failure(&project.run(&["edit", "#1", "--priority", "P1", "--title", &long]));
+    assert!(error.contains("at most 256 characters"), "{error}");
+    assert_eq!(project.calls("POST "), posts);
+    assert_eq!(project.calls("PATCH "), 0);
+    assert_eq!(
+        project.issue(1)["issue_field_values"][0]["single_select_option"]["name"],
+        "P2"
+    );
+    fs::write(
+        project.fixture().join("fields.json"),
+        r#"[{"id":42,"name":"Priority","options":[{"name":"Urgent"},{"name":"High"}]}]"#,
+    )
+    .unwrap();
 
     // GitHub refusing the priority value itself changes nothing either.
     fs::remove_file(project.fixture().join("fields.json")).unwrap();

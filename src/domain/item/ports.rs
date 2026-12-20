@@ -39,6 +39,14 @@ pub enum CheckError {
         /// The most characters a title may have.
         limit: usize,
     },
+    /// The description, as TJ writes it, is longer than the tracker accepts.
+    #[error("{tracker} descriptions are at most {limit} characters")]
+    DescriptionLength {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// The most characters a description may have.
+        limit: usize,
+    },
     /// The parent is not an item this destination can link, or does not exist.
     #[error("{parent} cannot be the parent of a new {tracker} item in this destination")]
     Parent {

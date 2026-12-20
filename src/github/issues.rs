@@ -30,6 +30,8 @@ use crate::domain::{
 
 const TRACKER: &str = "GitHub";
 const TITLE_LIMIT: usize = 256;
+/// The most characters GitHub takes in an issue's body.
+const BODY_LIMIT: usize = 65_536;
 /// The name of the owner's issue field that holds a work item's priority.
 const PRIORITY: &str = "Priority";
 /// The colour of a label TJ creates.
@@ -328,6 +330,69 @@ struct NewLabel<'a> {
     color: &'a str,
 }
 
+impl Issues {
+    /// Check that `repository` takes `item` as TJ writes it, before anything is written: its
+    /// title and description within GitHub's limits, push access, without which GitHub
+    /// silently drops an issue's type, labels and fields, its type among the repository's,
+    /// and the owner's Priority field when the priority goes there.
+    fn writable(&self, repository: &Repository, item: &Item) -> Result<(), CheckError> {
+        if item.title().as_str().chars().count() > TITLE_LIMIT {
+            return Err(CheckError::TitleLength {
+                tracker: TRACKER,
+                limit: TITLE_LIMIT,
+            });
+        }
+        if item.description().render().chars().count() > BODY_LIMIT {
+            return Err(CheckError::DescriptionLength {
+                tracker: TRACKER,
+                limit: BODY_LIMIT,
+            });
+        }
+        let settings: Settings = self
+            .read(&[&format!("repos/{repository}")])
+            .map_err(|error| CheckError::Unread {
+                tracker: TRACKER,
+                what: "the repository's settings",
+                source: error.into(),
+            })?;
+        if !settings
+            .permissions
+            .is_some_and(|permissions| permissions.push)
+        {
+            return Err(CheckError::Push {
+                tracker: TRACKER,
+                destination: repository.to_string(),
+            });
+        }
+        let types: Vec<IssueType> = self
+            .read(&[&format!("repos/{repository}/issue-types")])
+            .map_err(|error| CheckError::Unread {
+                tracker: TRACKER,
+                what: "the repository's issue types",
+                source: error.into(),
+            })?;
+        let offered: Vec<String> = types
+            .into_iter()
+            .filter(|kind| kind.is_enabled)
+            .map(|kind| kind.name)
+            .collect();
+        if !offered
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(item.kind().as_str()))
+        {
+            return Err(CheckError::Kind {
+                tracker: TRACKER,
+                kind: item.kind(),
+                offered,
+            });
+        }
+        if self.priority == PriorityPlace::Field {
+            self.priority_field().map_err(CheckError::PriorityField)?;
+        }
+        Ok(())
+    }
+}
+
 impl Tracker for Issues {
     fn destination(&self) -> &Destination {
         &self.destination
@@ -342,12 +407,6 @@ impl Tracker for Issues {
                     .keys()
                     .map(|name| name.as_str().to_owned())
                     .collect(),
-            });
-        }
-        if item.title().as_str().chars().count() > TITLE_LIMIT {
-            return Err(CheckError::TitleLength {
-                tracker: TRACKER,
-                limit: TITLE_LIMIT,
             });
         }
         let unconfirmed = |source| CheckError::Unconfirmed {
@@ -386,49 +445,7 @@ impl Tracker for Issues {
                 Err(error) => return Err(unconfirmed(error.into())),
             }
         }
-        // Without push access GitHub silently drops an issue's type, labels and fields.
-        let settings: Settings = self
-            .read(&[&format!("repos/{}", self.repository)])
-            .map_err(|error| CheckError::Unread {
-                tracker: TRACKER,
-                what: "the repository's settings",
-                source: error.into(),
-            })?;
-        if !settings
-            .permissions
-            .is_some_and(|permissions| permissions.push)
-        {
-            return Err(CheckError::Push {
-                tracker: TRACKER,
-                destination: self.repository.to_string(),
-            });
-        }
-        let types: Vec<IssueType> = self
-            .read(&[&format!("repos/{}/issue-types", self.repository)])
-            .map_err(|error| CheckError::Unread {
-                tracker: TRACKER,
-                what: "the repository's issue types",
-                source: error.into(),
-            })?;
-        let offered: Vec<String> = types
-            .into_iter()
-            .filter(|kind| kind.is_enabled)
-            .map(|kind| kind.name)
-            .collect();
-        if !offered
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(item.kind().as_str()))
-        {
-            return Err(CheckError::Kind {
-                tracker: TRACKER,
-                kind: item.kind(),
-                offered,
-            });
-        }
-        if self.priority == PriorityPlace::Field {
-            self.priority_field().map_err(CheckError::PriorityField)?;
-        }
-        Ok(())
+        self.writable(&self.repository, item)
     }
 
     fn create(&self, item: &Item, _: &Placement) -> Result<Created, SendError> {
@@ -576,19 +593,10 @@ impl Tracker for Issues {
         };
         let issue = Issue::from_reference(item, self.stop.as_ref())
             .ok_or_else(|| failed(Foreign(item.clone()).into()))?;
-        // Without push access GitHub silently ignores the type and labels.
-        let settings: Settings = self
-            .read(&[&format!("repos/{}", issue.repository)])
-            .map_err(|error| failed(error.into()))?;
-        if !settings
-            .permissions
-            .is_some_and(|permissions| permissions.push)
-        {
-            return Err(failed(Box::new(CheckError::Push {
-                tracker: TRACKER,
-                destination: issue.repository.to_string(),
-            })));
-        }
+        // Everything GitHub would refuse in the request itself, before anything is written, so
+        // a refusal leaves the issue as it was and the edit can't succeed only in part.
+        self.writable(&issue.repository, to)
+            .map_err(|error| failed(Box::new(error)))?;
         // Before anything changes, so a Priority field TJ can't use leaves the issue as it was.
         let values = self
             .field_values(to)

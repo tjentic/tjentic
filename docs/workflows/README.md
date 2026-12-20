@@ -174,7 +174,7 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `pending` | The passes are running | |
 | `success` | The record holds no blocking finding open | 0 |
 | `failure` | It holds at least one, from this round or an earlier one: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file, that isn't fixed, waived or filed | 1 |
-| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, left out a verdict on an open finding, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or TJ couldn't read the record or GitHub refused the comment | 2 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, left out a verdict on an open finding, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or TJ couldn't read the pull request's comments again just before posting or GitHub refused the comment | 2 |
 
 A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment lists the blocking findings the [record](#re-reviews) holds open, whichever round found them, and marks each of this round's other findings:
 
@@ -182,7 +182,7 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own.
 - **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status. TJ keeps each finding it didn't file in its [record](#re-reviews), open and not blocking, so it isn't lost. Where TJ can file, the comment offers a File box for it: tick it and run `tj review` again to file it as its own item. TJ doesn't retry on its own. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
 
-`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved or the pull request is closed or merged, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved, the pull request is closed or merged, it changes nothing against its base branch's tip, or its newest record was written by a newer `tj`, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
 
 While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
 
@@ -197,7 +197,11 @@ The status is set with your own `gh` login. A Claude session that `tj claude` st
 
 ### Re-reviews
 
-TJ keeps a record of each pull request's findings in a hidden block that ends its comment, so every machine sees it. It reads only the newest record from someone with write access to the repository, and skips one it can't read, saying so in its next comment; when it can read none, the review starts again at round 1. One review of a pull request runs at a time on a machine, and a review that finds a newer record posted while it ran posts nothing and keeps that record.
+TJ keeps a record of each pull request's findings in a hidden block that ends its comment, so every machine sees it.
+
+- It reads only the newest record from someone with write access to the repository.
+- It skips a record it can't read, saying so in its next comment; when it can read none, the review starts again at round 1. A record a newer `tj` wrote stops the review before it starts: update `tj`.
+- One review of a pull request runs at a time on a machine. A review that finds a newer record posted while it ran posts nothing and keeps that record.
 
 - **Round 1** reads the whole pull request. Each finding about the pull request's change that blocks, or that sits on lines the round read, gets an ID, such as `R1-2`, and is tracked. A finding about code the pull request didn't change is filed as before; one TJ couldn't file is tracked, open and not blocking, until someone ticks to file or waive it.
 - **A later round** reads only what the author changed since the last reviewed commit: that commit moved onto today's base with `git merge-tree`, diffed with the head, so a merge of the base branch drops out.
@@ -209,6 +213,16 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
 - **Only the base branch merged in** since the last round: no reviewer runs, and the record moves to the new head with its status.
 - **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again.
 
-Every comment with an open finding offers a box to waive it and, where TJ can file and the finding can't expose a secret, a box to file it as its own tracker item. Only the newest comment's boxes count; a box ticked on it while a review runs is applied before that review posts. Ticking runs nothing: run `tj review` again, and TJ applies the ticks first, whether or not anything was pushed. When both are ticked for one finding, it's filed. A filing that fails leaves the finding open, and the comment says why.
+Every comment with an open finding offers a box to waive it and, where TJ can file and the finding can't expose a secret, a box to file it as its own tracker item.
 
-After 3 failing rounds, or a round that fixed none of the blockers it started with and found a new one, TJ hands over: the comment recommends what to do with each open finding and adds an "Allow another round" box. While it waits, no reviewer runs and the status stays `failure`, waiting for a decision. Boxes ticked during a run that chose to wait don't pass what changed since, a push or a retarget: its status stays `failure` until the next `tj review` reads it. Ticking "Allow another round" lets exactly one more failing round run, however many failed before. The status is `failure` while a blocker is open; a small finding still open doesn't fail it.
+- Only the newest comment's boxes count. A box ticked on it while a review runs is applied before that review posts, and counts as if ticked before that round.
+- Ticking runs nothing: run `tj review` again, and TJ applies the ticks first, whether or not anything was pushed.
+- When both are ticked for one finding, it's filed. A filing that fails leaves the finding open, and the comment says why.
+
+After 3 failing rounds, or a round that fixed none of the blockers it started with and found a new one, TJ hands over: the comment recommends what to do with each open finding and adds an "Allow another round" box.
+
+- While it waits, no reviewer runs and the status stays `failure`, waiting for a decision.
+- Boxes ticked during a run that chose to wait don't pass what changed since, a push or a retarget: its status stays `failure` until the next `tj review` reads it.
+- Ticking "Allow another round" lets exactly one more failing round run, however many failed before.
+
+The status is `failure` while a blocker is open; a small finding still open doesn't fail it.

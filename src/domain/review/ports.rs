@@ -296,7 +296,7 @@ pub trait Forge {
 
     /// The newest record posted by someone with write access, with the boxes ticked in its
     /// comment, which has them while any finding is open. A record that doesn't parse is
-    /// skipped.
+    /// skipped, but one a newer TJ wrote is an error, since this TJ can't tell what it holds.
     fn record(&self) -> Result<Option<Posted>, ForgeError>;
 
     /// Report a run that reviewed nothing: post a comment with the record when the run changed

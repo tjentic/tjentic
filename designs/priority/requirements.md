@@ -5,7 +5,7 @@
 | Status | Accepted by Tommy, 19 Dec 2026, with his additions of 19 and 20 Dec 2026: the same fields on every work item ([goal 7](#2-goals)), the names "affects" and "needs", priorities P1 to P3, a work item's design ([goal 8](#2-goals); [open questions](#7-open-questions)), and, on 20 Dec, every value typed and each work-item system an adapter behind one interface ([constraints](#4-constraints)) |
 | Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
-| Design | None. Dropped by Tommy, 20 Dec 2026: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611) and described in [`docs/items`](../../docs/items/README.md); each later step is designed when it is built. The dropped design and its decisions are in [#603](https://github.com/tjentic/tjentic/pull/603). |
+| Design | None. Dropped by Tommy, 20 Dec 2026: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611), whose changes to [`docs/items`](../../docs/items/README.md) describe it; each later step is designed when it is built, against these requirements and the [dropped design's decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions), D1 to D16, which stand. |
 | Serves | [Vision §5, how work happens](../../VISION.md#5-how-work-happens), and [§6, what TJ never does](../../VISION.md#6-what-tj-never-does) |
 
 ### In 30 seconds
@@ -73,7 +73,7 @@
 
 ## 6. Blast radius and level
 
-**Full.** It changes what agents may start (control), in every repository that uses TJ (reach). Code and docs revert cleanly.
+**Full.** It changes what agents may start (control), in every repository that uses TJ (reach). Code and docs revert, but step 1 starts TJ's database again and adds tracker settings earlier builds refuse, so going back follows the [dropped design's order](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#8-rolling-it-out): revert `.tjentic/tracker.toml`'s `priority` and `types` first, then install the earlier build and restore the database copy.
 
 ---
 
@@ -89,6 +89,11 @@
   - **P2:** do it next: it matters, but nothing is stopped while it waits.
   - **P3:** do it when nothing above it is waiting.
 - [x] **Does a work item carry its design?** *Decided by Tommy, 20 Dec 2026:* yes. A work item records its accepted design, TJ puts it in front of whoever picks the work item up, and `tj review` checks the code against it ([goal 8](#2-goals)).
+- [x] **Is a session that names no work refused while a part every change needs is broken?** *Decided by Tommy, 20 Dec 2026:* no. TJ can't see work typed into a session, so it shows what is broken instead (done when 6), and this is revisited when TJ's own view sees the first prompt.
+- [x] **Does a sub-issue of the broken work item count as work on it?** *Decided by Tommy, 20 Dec 2026:* yes, direct sub-issues only, so a fix split into sub-issues isn't stopped by its own parent (done when 3).
+- [x] **Is "stops mistakes, not forgery" enough for "only a person allows"?** *Decided by Tommy, 20 Dec 2026:* yes, until TJ's own view or its GitHub App gives a channel an agent's shell can't reach; the plan records the gap beside the review status's (goal 5, done when 4).
+- [x] **May only a person record a work item's design?** *Decided by Tommy, 20 Dec 2026:* no. Anyone records it through TJ, and only a file on the main branch can be recorded (goal 8).
+- [x] **Before step 1 merges.** tjentic's organisation Priority field was renamed to `P1`, `P2` and `P3` on 20 Dec 2026. Each machine finishes its unfinished item requests first, since step 1 starts TJ's database again, and each repository that creates work items or files review findings adds `parts` to `.tjentic/config.toml`.
 - [x] **Plain words.** *Decided by Tommy, 20 Dec 2026:* these pages say "work items" (GitHub Issues or Azure Boards), "other repositories", and other words a reader understands without a glossary.
 
 Sources: the linked issues and pull requests, read 19 Dec 2026. Decided by Tommy, 19 Dec 2026: TJ refuses unless a person says; agents mark while a person can overrule; work items carry a priority and the parts they affect and need, and work waits on what it needs. Decided by Tommy, 20 Dec 2026: priorities P1 to P3, a work item's design, and plain words. Related: [#542](https://github.com/tjentic/tjentic/issues/542).

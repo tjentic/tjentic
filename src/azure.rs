@@ -838,7 +838,8 @@ impl Tracker for Boards {
             .filter(|tag| !Mark::claims(tag, self.priority.is_label(), parts))
             .collect();
         let mut operations = self.fields(to, kept);
-        // Only a change of kind changes the type, so a type `types` doesn't map is kept.
+        // An unchanged mapped type isn't sent again. An unmapped one never reaches here
+        // unasked: it reads as none of TJ's kinds, so an edit needs `--type`.
         if !current
             .fields
             .work_item_type

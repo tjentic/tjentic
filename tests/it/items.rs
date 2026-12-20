@@ -74,6 +74,8 @@ struct Board {
     unreachable: std::sync::atomic::AtomicBool,
     /// When set, the tracker drops a new item's labels, until they are written again.
     drops: std::sync::atomic::AtomicBool,
+    /// When set, someone has given each item a type that is none of TJ's.
+    retyped: std::sync::atomic::AtomicBool,
     edits: AtomicUsize,
 }
 
@@ -203,6 +205,9 @@ impl Tracker for Fake {
         let mut saved = super::holding(&remote.item, Self::created(number));
         if self.board.drops.load(Ordering::SeqCst) {
             saved.labels.clear();
+        }
+        if self.board.retyped.load(Ordering::SeqCst) {
+            saved.kind = Some(Err("Epic".to_owned()));
         }
         Ok(saved)
     }
@@ -833,6 +838,23 @@ fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
         "Fix the login"
     );
     assert_eq!(board.links.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_type_someone_set_that_is_none_of_tj_s_is_left_as_it_is() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    board.drops.store(true, Ordering::SeqCst);
+    board.retyped.store(true, Ordering::SeqCst);
+    let fake = Fake::new(&board);
+
+    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
 }
 
 #[test]

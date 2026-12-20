@@ -2617,6 +2617,24 @@ fn a_comment_github_may_have_posted_is_not_called_unposted() {
     assert_eq!(forge.comments().len(), 1);
 }
 
+/// The same holds for a comment that applies ticks without a review.
+#[test]
+fn a_decision_comment_github_may_have_posted_is_not_called_unposted() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    assert_eq!(code(&forge.review(&[])), 1);
+    forge.tick("Waive R1-1");
+    fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    let said = stderr(&output);
+    assert!(said.contains("may not have posted its comment"), "{said}");
+    assert!(!said.contains("could not post its comment"), "{said}");
+    assert_eq!(forge.comments().len(), 2);
+}
+
 #[test]
 fn a_closed_or_merged_pull_request_is_refused_before_any_status() {
     for state in ["closed", "merged"] {

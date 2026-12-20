@@ -22,7 +22,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::{Comment, Note, Tail};
-use super::api::{RequestError, Stop, api, read, read_in};
+use super::api::{RequestError, Response, Stop, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
@@ -401,8 +401,9 @@ impl Pull {
             .map(drop)
     }
 
-    /// Post `body` as a new comment.
-    fn comment(&self, body: &str) -> Result<kept::Comment, RequestError> {
+    /// Post `body` as a new review comment. A failure carries `body` for the terminal, as
+    /// unconfirmed when the request reached GitHub, which may have posted it all the same.
+    fn comment(&self, body: &str) -> Result<kept::Comment, ForgeError> {
         let path = format!(
             "repos/{}/issues/{}/comments",
             self.repository(),
@@ -413,8 +414,17 @@ impl Pull {
             Some(body),
             Stop::Apart(&AtomicBool::new(false)),
         )
-        .map_err(RequestError::Exchange)?
-        .success()?;
+        .map_err(RequestError::Exchange)
+        .and_then(Response::success)
+        .map_err(|source| {
+            let sent = source.sent();
+            let error = ForgeError::new("post the review comment", source.into());
+            if sent {
+                error.unconfirmed(body.to_owned())
+            } else {
+                error.unposted(body.to_owned())
+            }
+        })?;
         Ok(kept::Comment::new(posted.id, posted.html_url))
     }
 
@@ -552,15 +562,7 @@ impl Forge for Pull {
                 reviewed.as_str()
             );
         }
-        let comment = self.comment(&body).map_err(|source| {
-            let sent = source.sent();
-            let error = ForgeError::new("post the review comment", source.into());
-            if sent {
-                error.unconfirmed(body.clone())
-            } else {
-                error.unposted(body.clone())
-            }
-        })?;
+        let comment = self.comment(&body)?;
         self.set(
             report.candidate().head(),
             report.status(),
@@ -597,12 +599,7 @@ impl Forge for Pull {
                     ForgeError::new("fit the review record in a comment", source.into())
                 })?;
             let body = Note::new(*settlement, &self.hidden, &tail).to_string();
-            self.comment(&body)
-                .map_err(|source| {
-                    ForgeError::new("post the review comment", source.into()).unposted(body.clone())
-                })?
-                .url()
-                .to_owned()
+            self.comment(&body)?.url().to_owned()
         } else {
             settlement.previous().map_or_else(
                 || self.reference.to_string(),

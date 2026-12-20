@@ -1282,8 +1282,8 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 | Idea | Source | Decision |
 | --- | --- | --- |
-| The one list of plugins, their sources, dependencies and file-match selection rules | [`catalog.toml` at `a150d4f`](https://github.com/tjentic/plugin-template/blob/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards/catalog.toml) | **Moved** into `tommystandards/marketplace` |
-| `repo-standards`' writer of a project's host settings | [`src/repo_standards` at `a150d4f`](https://github.com/tjentic/plugin-template/tree/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards) | **Dropped**: it and `tj plugins` both wrote host settings, so a plugin had two identities (`python@tjentic-python` and `python@tjentic-project`). TJ is the one reader of a project's names. |
+| The one list of plugins, their sources, dependencies and file-match selection rules | [`catalog.toml` at `a150d4f`](https://github.com/tommystandards/plugin-template/blob/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards/catalog.toml) | **Moved** into `tommystandards/marketplace` |
+| `repo-standards`' writer of a project's host settings | [`src/repo_standards` at `a150d4f`](https://github.com/tommystandards/plugin-template/tree/a150d4fd2d651a0ea3c4a419941789f48433de28/src/repo_standards) | **Dropped**: it and `tj plugins` both wrote host settings, so a plugin had two identities (`python@tjentic-python` and `python@tjentic-project`). TJ is the one reader of a project's names. |
 
 ---
 

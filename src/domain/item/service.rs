@@ -190,6 +190,13 @@ pub enum FinishError {
     /// It could not be linked to its parent.
     #[error(transparent)]
     Link(LinkError),
+    /// It holds another title or description than the request sent, so it is another work
+    /// item, such as one `tj item resolve --created` named by mistake, or one a person has
+    /// changed since. TJ leaves it as it is.
+    #[error(
+        "it holds another title or description than this request sent, so TJ left it unchanged: check it"
+    )]
+    Other,
 }
 
 /// Read back what the tracker created as `sent`, add any field it dropped, and link `parent`.
@@ -201,6 +208,9 @@ fn finish<T: Tracker + ?Sized>(
 ) -> Result<(), FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
+    if !saved.is_of(sent) {
+        return Err(FinishError::Other);
+    }
     if !saved.holds(sent) {
         tracker.edit(reference, sent).map_err(FinishError::Edit)?;
     }

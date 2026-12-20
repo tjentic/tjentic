@@ -35,7 +35,7 @@ use crate::domain::{
     },
     tracker::Reference,
 };
-use crate::escape::INERT_AT;
+use crate::escape::{INERT_AT, StrExt as _};
 use crate::excerpt::StrExt as _;
 use crate::github::issues::Issues;
 
@@ -316,7 +316,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let problem = Problem::new(&problem).map_err(|error| refused(error.into()))?;
         let done_when = DoneWhen::new(&[format!(
             "A review no longer reports this at {}",
-            self.path(first).unmarked().inline()
+            self.path(first).visible().unmarked().inline()
         )])
         .map_err(|error| refused(error.into()))?;
         let bare = Description::new(problem, done_when, None, None);
@@ -508,22 +508,32 @@ impl<'a, R: Requests> Filing<'a, R> {
                 requests: &mut *recorded,
                 interrupted: &self.interrupted,
             };
-            let Outcome { request, source } = item
-                .submit(
-                    &mut stoppable,
-                    tracker,
-                    Placement::default(),
-                    None,
-                    self.clock,
-                )
-                .map_err(|error| match error {
-                    // Only the wait for another request stops for Ctrl-C; any other
-                    // failure keeps its cause for the terminal.
-                    CreateError::Lock(_) if self.interrupted.load(Ordering::SeqCst) => {
-                        FileError::Interrupted(None)
-                    }
-                    error => FileError::Refused(error.into()),
-                })?;
+            let submitted = item.submit(
+                &mut stoppable,
+                tracker,
+                Placement::default(),
+                None,
+                self.clock,
+            );
+            let Outcome { request, source } = match submitted {
+                Ok(outcome) => outcome,
+                // The item exists, so the review names it; reading it back failed or was
+                // stopped, which only the terminal hears, and a later request finishes it.
+                Err(error @ CreateError::Finish { .. }) => {
+                    let CreateError::Finish { item, .. } = &error else {
+                        unreachable!("the arm matched a finish failure");
+                    };
+                    let filed = Filed::new(item.to_string(), None);
+                    *self.detail.borrow_mut() = Some(error.to_string_full());
+                    return Ok(filed);
+                }
+                // Only the wait for another request stops for Ctrl-C; any other failure keeps
+                // its cause for the terminal.
+                Err(CreateError::Lock(_)) if self.interrupted.load(Ordering::SeqCst) => {
+                    return Err(FileError::Interrupted(None));
+                }
+                Err(error) => return Err(FileError::Refused(error.into())),
+            };
             let item = request
                 .progress()
                 .item()

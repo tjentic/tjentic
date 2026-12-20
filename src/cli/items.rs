@@ -222,9 +222,15 @@ impl Given {
         if !missing.is_empty() {
             return Err(MissingError(missing).into());
         }
-        let details = match self.details {
-            Some(text) => Details::new(&text),
-            None => keep.and_then(Details::new),
+        // An earlier description is kept whole, after any details given now.
+        let details = match (
+            self.details.as_deref().and_then(Details::new),
+            keep.and_then(Details::new),
+        ) {
+            (Some(given), Some(kept)) => {
+                Details::new(&format!("{}\n\n{}", given.as_str(), kept.as_str()))
+            }
+            (given, kept) => given.or(kept),
         };
         Ok(Item::new(
             Title::parse(&title)?,
@@ -787,6 +793,7 @@ impl Items {
                     Found::Incomplete(incomplete) => {
                         let given = Given {
                             title: given.title.or_else(|| Some(incomplete.title().to_owned())),
+                            broken: given.broken.or(Some(incomplete.is_broken())),
                             ..given
                         };
                         given

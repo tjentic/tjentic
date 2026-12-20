@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use self::description::Description;
 use super::{
-    part::{Affects, Needs, Part, Parts},
+    part::{self, Affects, Needs, Part, Parts},
     priority::Priority,
     tracker::{Reference, Selection},
 };
@@ -345,13 +345,24 @@ impl Mark {
     const NEEDS: &str = "needs:";
     const BROKEN: &str = "broken";
 
-    /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it.
-    /// `priority` says whether the tracker keeps priority as a label.
+    /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it: a
+    /// part's mark, `broken` in any case, or, where `priority` says the tracker keeps priority
+    /// as a label, `P1`, `P2` or `P3`. A label that only shares a prefix, such as
+    /// `needs:Triage`, isn't TJ's, so an edit keeps it.
     pub fn claims(label: &str, priority: bool) -> bool {
-        label.starts_with(Self::AFFECTS)
-            || label.starts_with(Self::NEEDS)
-            || label == Self::BROKEN
+        Self::part(label).is_some()
+            || label.eq_ignore_ascii_case(Self::BROKEN)
             || (priority && Priority::parse(label).is_ok())
+    }
+
+    /// The part a part's mark names, and whether it is `affects:` rather than `needs:`.
+    fn part(label: &str) -> Option<(bool, &str)> {
+        let (affects, name) = if let Some(name) = label.strip_prefix(Self::AFFECTS) {
+            (true, name)
+        } else {
+            (false, label.strip_prefix(Self::NEEDS)?)
+        };
+        part::Name::parse(name).ok().map(|_| (affects, name))
     }
 }
 
@@ -459,10 +470,20 @@ impl Saved {
         self.title == item.title.as_str()
             && self.kind.as_deref() == Some(item.kind.as_str())
             && self.priority.as_deref() == Some(item.priority.as_str())
-            && item
-                .marks()
-                .iter()
-                .all(|mark| self.labels.contains(&mark.to_string()))
+            && item.marks().iter().all(|mark| {
+                let mark = mark.to_string();
+                self.labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(&mark))
+            })
+            && self.is_of(item)
+    }
+
+    /// Whether this is the work item TJ sent as `item`: the same title and description, which
+    /// no tracker drops. Anything else is another work item, or one a person has changed since,
+    /// which TJ doesn't overwrite.
+    pub fn is_of(&self, item: &Item) -> bool {
+        self.title == item.title.as_str()
             && same_text(&self.description, &item.description.render())
     }
 
@@ -493,19 +514,20 @@ impl Saved {
         let mut affected = Vec::new();
         let mut needed = Vec::new();
         for label in &self.labels {
-            if let Some(part) = label.strip_prefix(Mark::AFFECTS) {
-                match parts.part(part) {
-                    Ok(part) => affected.push(part),
-                    Err(_) => invalid(Field::Affects, label),
-                }
-            } else if let Some(part) = label.strip_prefix(Mark::NEEDS) {
-                match parts.part(part) {
-                    Ok(part) => needed.push(part),
-                    Err(_) => invalid(Field::Needs, label),
-                }
+            let Some((affects, name)) = Mark::part(label) else {
+                continue;
+            };
+            match (affects, parts.part(name)) {
+                (true, Ok(part)) => affected.push(part),
+                (false, Ok(part)) => needed.push(part),
+                (true, Err(_)) => invalid(Field::Affects, label),
+                (false, Err(_)) => invalid(Field::Needs, label),
             }
         }
-        let broken = self.labels.iter().any(|label| label == Mark::BROKEN);
+        let broken = self
+            .labels
+            .iter()
+            .any(|label| label.eq_ignore_ascii_case(Mark::BROKEN));
         if kind.is_none() && self.kind.is_none() {
             gaps.push(Gap::Missing(Field::Type));
         }
@@ -1187,7 +1209,6 @@ pub(crate) mod tests {
         description::{DoneWhen, Problem},
         *,
     };
-    use crate::domain::part;
 
     /// A repository's parts for tests: `review`, `ci` and `items`.
     pub(crate) fn parts() -> Parts {

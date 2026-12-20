@@ -24,6 +24,9 @@ pub enum ProblemError {
     /// It holds a heading TJ reads as the start of another section.
     #[error("a work item's problem can't hold a `## {0}` heading, which starts another section")]
     Section(&'static str),
+    /// It leaves a code fence or HTML comment open, which would swallow the sections after it.
+    #[error("a work item's problem leaves a code fence or HTML comment open: close it")]
+    Unclosed,
 }
 
 impl Problem {
@@ -37,6 +40,11 @@ impl Problem {
         }
         if let Some((section, _)) = sections(text).first() {
             return Err(ProblemError::Section(section.heading()));
+        }
+        // The section TJ writes after it must still read as one.
+        let next = format!("{text}\n\n## {}\n", Section::DoneWhen.heading());
+        if sections(&next).is_empty() {
+            return Err(ProblemError::Unclosed);
         }
         Ok(Self(text.to_owned()))
     }
@@ -343,7 +351,15 @@ impl Description {
                 }
             }
         };
-        let details = body(Section::Details).and_then(Details::new);
+        // Text someone put above the first section is kept, as the start of the details.
+        let before = found
+            .first()
+            .map_or("", |(_, heading)| text[..heading.start].trim());
+        let details = match (before, body(Section::Details)) {
+            ("", details) => details.and_then(Details::new),
+            (before, None | Some("")) => Details::new(before),
+            (before, Some(details)) => Details::new(&format!("{before}\n\n{details}")),
+        };
         match (problem, done_when) {
             (Some(problem), Some(done_when)) if gaps.is_empty() => {
                 Ok(Self::new(problem, done_when, design, details))
@@ -518,5 +534,26 @@ mod tests {
             };
             assert_eq!(found, kind, "{text}");
         }
+    }
+
+    #[test]
+    fn a_problem_that_leaves_a_fence_or_comment_open_is_refused() {
+        assert_eq!(Problem::new("```\nlog"), Err(ProblemError::Unclosed));
+        assert_eq!(Problem::new("<!-- note"), Err(ProblemError::Unclosed));
+        assert!(Problem::new("```\nlog\n```").is_ok());
+    }
+
+    #[test]
+    fn text_above_the_first_section_is_kept_as_details() {
+        let read = Description::read(
+            "See the thread.\n\n## Problem\n\nIt fails.\n\n## Done when\n\n- It works.\n",
+        )
+        .unwrap();
+        assert_eq!(read.details().unwrap().as_str(), "See the thread.");
+        let both = Description::read(
+            "Top.\n\n## Problem\n\nIt fails.\n\n## Done when\n\n- It works.\n\n## Details\n\nMore.\n",
+        )
+        .unwrap();
+        assert_eq!(both.details().unwrap().as_str(), "Top.\n\nMore.");
     }
 }

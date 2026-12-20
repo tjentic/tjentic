@@ -575,6 +575,19 @@ impl Tracker for Issues {
         };
         let issue = Issue::from_reference(item, self.stop.as_ref())
             .ok_or_else(|| failed(Foreign(item.clone()).into()))?;
+        // Without push access GitHub silently ignores the type and labels.
+        let settings: Settings = self
+            .read(&[&format!("repos/{}", issue.repository)])
+            .map_err(|error| failed(error.into()))?;
+        if !settings
+            .permissions
+            .is_some_and(|permissions| permissions.push)
+        {
+            return Err(failed(Box::new(CheckError::Push {
+                tracker: TRACKER,
+                destination: issue.repository.to_string(),
+            })));
+        }
         let current = issue.fetch().map_err(|error| failed(error.into()))?;
         // Keep every label TJ doesn't write, and replace those it does.
         let mut labels: Vec<String> = current

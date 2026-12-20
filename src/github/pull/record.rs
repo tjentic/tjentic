@@ -168,7 +168,7 @@ pub(super) fn boxes(record: &Record, files: bool) -> Vec<String> {
 }
 
 /// `record`'s block, written after `skipped` newer records that couldn't be read, with each
-/// `hidden` folder shown as its placeholder. Every `-` in it is the JSON escape `-`, so
+/// `hidden` folder shown as its placeholder. Every `-` in it is the JSON escape `\u002d`, so
 /// nothing it holds can end the block.
 pub(super) fn block(record: &Record, skipped: usize, hidden: &Hidden) -> String {
     let kept = Kept::new(record, skipped, hidden);

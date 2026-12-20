@@ -24,6 +24,7 @@ use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
         item::ports::Requests,
+        part::Parts,
         review::{
             Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
@@ -240,19 +241,21 @@ impl Pull {
         self
     }
 
-    /// Where the review files its findings outside the change: `target`, recording each
+    /// Where the review files its findings outside the change, each work item affecting one of
+    /// the base branch's `parts`: `target`, recording each
     /// request in `requests`, without which it files nothing, so a retry never files it twice,
     /// holding the file `lock` while it searches and files and reading the time from `clock`,
     /// until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
+        parts: Parts,
         target: filing::Target,
         requests: Option<R>,
         lock: PathBuf,
         clock: fn() -> DateTime<Utc>,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
-        filing::Filing::new(self, target, requests, lock, clock, interrupted)
+        filing::Filing::new(self, parts, target, requests, lock, clock, interrupted)
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than

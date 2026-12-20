@@ -22,16 +22,20 @@ use serde_json::Value;
 use tj::{
     domain::{
         client::Client,
-        item::{FieldName, Request},
+        item::{FieldName, Kind, Request},
+        part::Parts,
+        priority::Priority,
         session::Caller,
     },
+    project::parts::Settings,
     sqlite::Store,
+    worktree::Worktree,
 };
 use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    items::{Creation, Description},
+    items::{Creation, DesignArg, Given, Spelling},
     tokio,
 };
 
@@ -93,9 +97,10 @@ const WATCH: &str = "When the user authorizes finishing an item on merge and its
 /// `create_item`'s description.
 const CREATE: &str = "Create one tracker item when the user asks for a new issue or work item. \
                       It goes to the GitHub repository or Azure Boards project that this project \
-                      selects in .tjentic/tracker.toml. Repeating the same request returns its \
-                      recorded result. If a write was interrupted, the tool reports how to check \
-                      its outcome before retrying.";
+                      selects in .tjentic/tracker.toml, with every field: its type, priority, the \
+                      parts it affects and needs, its problem and when it is done. Repeating the \
+                      same request returns its recorded result. If a write was interrupted, the \
+                      tool reports how to check its outcome before retrying.";
 
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,8 +132,21 @@ impl Name {
         Self::ALL.into_iter().find(|tool| tool.as_str() == name)
     }
 
-    /// The tool as `tools/list` describes it.
-    fn tool(self) -> Tool {
+    /// The tool as `tools/list` describes it, naming the repository's `parts` where it takes
+    /// them.
+    fn tool(self, parts: &Parts) -> Tool {
+        let names: Vec<String> = parts.names();
+        let mut needed = names.clone();
+        needed.push(tj::domain::part::Needs::NONE.to_owned());
+        let part = |names: Vec<String>| {
+            if names.is_empty() {
+                serde_json::json!({"type": "string"})
+            } else {
+                serde_json::json!({"type": "string", "enum": names})
+            }
+        };
+        let affected = part(names);
+        let needed = part(needed);
         let (description, schema) = match self {
             Self::Watch => (
                 WATCH,
@@ -148,7 +166,46 @@ impl Name {
                     "type": "object",
                     "properties": {
                         "title": {"type": "string", "minLength": 1},
-                        "description": {"type": "string", "description": "Plain text"},
+                        "type": {
+                            "type": "string",
+                            "enum": Kind::ALL.map(Kind::as_str),
+                            "description": "What kind of work it is",
+                        },
+                        "priority": {
+                            "type": "string",
+                            "enum": Priority::ALL.map(Priority::as_str),
+                            "description": "P1: do it now, it stops other work or harms users. \
+                                            P2: do it next. P3: when nothing above it waits.",
+                        },
+                        "affects": {
+                            "type": "array",
+                            "items": affected,
+                            "minItems": 1,
+                            "description": "The parts of this repository it breaks or changes",
+                        },
+                        "broken": {
+                            "type": "boolean",
+                            "description": "Whether the parts it affects are broken now",
+                        },
+                        "needs": {
+                            "type": "array",
+                            "items": needed,
+                            "minItems": 1,
+                            "description": "The parts its work depends on, or [\"none\"]",
+                        },
+                        "problem": {"type": "string", "minLength": 1, "description": "What is wrong"},
+                        "done_when": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1},
+                            "minItems": 1,
+                            "description": "Each result that finishes it, one line each",
+                        },
+                        "design": {
+                            "type": "string",
+                            "description": "The path of its accepted design on the main branch, \
+                                            such as designs/NAME/design.md",
+                        },
+                        "details": {"type": "string", "description": "Anything else"},
                         "request_id": {
                             "type": "string",
                             "format": "uuid",
@@ -171,7 +228,9 @@ impl Name {
                                             or provider:scope:id",
                         },
                     },
-                    "required": ["title"],
+                    "required": [
+                        "title", "type", "priority", "affects", "needs", "problem", "done_when"
+                    ],
                     "additionalProperties": false,
                 }),
             ),
@@ -194,7 +253,16 @@ struct WatchArguments {
 #[serde(deny_unknown_fields)]
 struct CreateArguments {
     title: String,
-    description: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+    priority: String,
+    affects: Vec<String>,
+    broken: Option<bool>,
+    needs: Vec<String>,
+    problem: String,
+    done_when: Vec<String>,
+    design: Option<String>,
+    details: Option<String>,
     request_id: Option<String>,
     tracker: Option<String>,
     #[serde(default)]
@@ -213,14 +281,29 @@ impl CreateArguments {
     fn into_creation(self) -> Result<Creation> {
         Ok(Creation {
             tracker: self.tracker,
-            title: self.title,
             request_id: self
                 .request_id
                 .as_deref()
                 .map(Request::parse_id)
                 .transpose()?,
-            description: Description::text(self.description.unwrap_or_default()),
-            fields: self
+            given: Given {
+                title: Some(self.title),
+                kind: Some(Kind::parse(&self.kind)?),
+                priority: Some(Priority::parse(&self.priority)?),
+                affects: self.affects,
+                broken: self.broken,
+                needs: self.needs,
+                problem: Some(self.problem),
+                done_when: self.done_when,
+                design: self
+                    .design
+                    .as_deref()
+                    .map(str::parse::<DesignArg>)
+                    .transpose()?,
+                details: self.details,
+            },
+            spelling: Spelling::Tool,
+            declared: self
                 .fields
                 .into_iter()
                 .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
@@ -231,6 +314,17 @@ impl CreateArguments {
 }
 
 impl Tools {
+    /// The parts the main branch of the session's repository lists, which `create_item` names.
+    /// None where they can't be read: the call then says why.
+    fn parts(&self) -> Parts {
+        self.invocation
+            .directory()
+            .ok()
+            .and_then(|directory| Worktree::discover(directory).ok())
+            .and_then(|worktree| Settings::read(&worktree).ok())
+            .map_or_default(|settings| settings.parts().clone())
+    }
+
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
     /// the request's `_meta` and Claude in the server's environment, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
@@ -288,13 +382,17 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
+        let parts = self.0.parts();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            Name::ALL.into_iter().map(Name::tool).collect(),
+            Name::ALL
+                .into_iter()
+                .map(|tool| tool.tool(&parts))
+                .collect(),
         )))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        Name::parse(name).map(Name::tool)
+        Name::parse(name).map(|tool| tool.tool(&self.0.parts()))
     }
 
     async fn call_tool(

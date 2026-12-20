@@ -33,6 +33,7 @@ use thiserror::Error;
 
 use crate::{
     command::Reading,
+    domain::part::{self, NameError, Parts},
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError, Said},
@@ -65,25 +66,36 @@ const RELEASE: Duration = Duration::from_secs(10);
 
 /// The shape of what the second pass returns, as a JSON schema, with no convention named.
 /// Every property is required.
-const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes","part"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"},"part":{"description":"The part of the repository the finding affects, one of those its base branch lists","type":["string","null"],"enum":[null]}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
 
 /// What the second pass must return: TJ's findings, as a JSON schema the client enforces. A
 /// finding names a convention the review applies, by its tag's name, or none, so a later
-/// review names it the same way.
+/// review names it the same way, and the part it affects, from those the base branch lists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Schema {
     text: String,
     conventions: Vec<String>,
+    parts: Parts,
 }
 
-/// A finding names a convention the review doesn't apply, which its schema refuses.
+/// A finding names what the review's schema refuses.
 #[derive(Debug, Error)]
-#[error("a finding names {0:?}, a convention the review doesn't apply")]
-pub(crate) struct UnknownConvention(String);
+pub(crate) enum Unlisted {
+    /// A convention the review doesn't apply.
+    #[error("a finding names {0:?}, a convention the review doesn't apply")]
+    Convention(String),
+    /// A part the base branch doesn't list.
+    #[error("a finding names the part {0}, which the base branch doesn't list")]
+    Part(part::Name),
+    /// No part, where the base branch lists some.
+    #[error("a finding names no part, though the base branch lists some")]
+    NoPart,
+}
 
 impl Schema {
-    /// The schema for a review that applies `conventions`.
-    pub(crate) fn new(conventions: &Skills) -> Self {
+    /// The schema for a review that applies `conventions` to a repository whose base branch
+    /// lists `parts`. A finding must name one of them, or none where it lists none.
+    pub(crate) fn new(conventions: &Skills, parts: &Parts) -> Self {
         let mut schema: serde_json::Value =
             serde_json::from_str(SHAPE).expect("the shape is valid JSON");
         let conventions: Vec<String> = conventions.names().collect();
@@ -92,26 +104,41 @@ impl Schema {
             .map(|name| serde_json::Value::from(name.as_str()))
             .chain([serde_json::Value::Null])
             .collect();
-        schema["properties"]["findings"]["items"]["properties"]["convention"]["enum"] =
-            serde_json::Value::Array(named);
+        let finding = &mut schema["properties"]["findings"]["items"]["properties"];
+        finding["convention"]["enum"] = serde_json::Value::Array(named);
+        if !parts.is_empty() {
+            finding["part"]["type"] = "string".into();
+            finding["part"]["enum"] = parts
+                .names()
+                .into_iter()
+                .map(serde_json::Value::from)
+                .collect();
+        }
         Self {
             text: schema.to_string(),
             conventions,
+            parts: parts.clone(),
         }
     }
 
-    /// Refuse `findings` when one names a convention this schema doesn't list: a client that
-    /// let it through didn't keep to the schema.
-    pub(crate) fn check(&self, findings: &Findings) -> Result<(), UnknownConvention> {
-        match findings
-            .blocking()
-            .chain(findings.others())
-            .filter_map(Finding::convention)
-            .find(|name| !self.conventions.iter().any(|known| known == name))
-        {
-            Some(unknown) => Err(UnknownConvention(unknown.to_owned())),
-            None => Ok(()),
+    /// Refuse `findings` when one names a convention or part this schema doesn't list, or no
+    /// part where it lists some: a client that let it through didn't keep to the schema.
+    pub(crate) fn check(&self, findings: &Findings) -> Result<(), Unlisted> {
+        for finding in findings.blocking().chain(findings.others()) {
+            if let Some(name) = finding.convention()
+                && !self.conventions.iter().any(|known| known == name)
+            {
+                return Err(Unlisted::Convention(name.to_owned()));
+            }
+            match finding.part() {
+                Some(part) if !self.parts.lists(part) => {
+                    return Err(Unlisted::Part(part.clone()));
+                }
+                None if !self.parts.is_empty() => return Err(Unlisted::NoPart),
+                _ => {}
+            }
         }
+        Ok(())
     }
 }
 
@@ -128,6 +155,8 @@ pub struct Pass {
     scratch: PathBuf,
     deadline: Duration,
     interrupted: Arc<AtomicBool>,
+    /// The parts the base branch lists, one of which each finding names.
+    parts: Parts,
 }
 
 impl Pass {
@@ -144,7 +173,19 @@ impl Pass {
             scratch: scratch.to_owned(),
             deadline,
             interrupted,
+            parts: Parts::default(),
         }
+    }
+
+    /// These passes, for a repository whose base branch lists `parts`.
+    #[must_use]
+    pub fn listing(self, parts: Parts) -> Self {
+        Self { parts, ..self }
+    }
+
+    /// The parts the base branch lists.
+    fn parts(&self) -> &Parts {
+        &self.parts
     }
 
     /// `program` in the checkout, without a session's identity, and with its own TJ state,
@@ -348,6 +389,8 @@ struct Reported {
     native: Option<u32>,
     scope: Reached,
     exposes: bool,
+    #[serde(deserialize_with = "present")]
+    part: Option<String>,
 }
 
 /// Whether the change brought a finding, as [`Schema`] names it.
@@ -423,12 +466,29 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::deserialize(deserializer)
 }
 
-impl TryFrom<Reported> for Finding {
-    type Error = Blank;
+/// A finding TJ can't read.
+#[derive(Debug, Error)]
+pub(crate) enum ReportError {
+    /// It leaves a field blank.
+    #[error(transparent)]
+    Blank(Blank),
+    /// It names a part no repository could list.
+    #[error("a finding names a part no repository could list")]
+    Part(#[source] NameError),
+}
 
-    fn try_from(reported: Reported) -> Result<Self, Blank> {
+impl TryFrom<Reported> for Finding {
+    type Error = ReportError;
+
+    fn try_from(reported: Reported) -> Result<Self, ReportError> {
+        let part = reported
+            .part
+            .as_deref()
+            .map(part::Name::parse)
+            .transpose()
+            .map_err(ReportError::Part)?;
         Finding::new(
-            Location::new(reported.file, reported.line)?,
+            Location::new(reported.file, reported.line).map_err(ReportError::Blank)?,
             reported.kind.into(),
             reported.severity.into(),
             reported.convention,
@@ -436,14 +496,19 @@ impl TryFrom<Reported> for Finding {
             reported.consequence,
             reported.native,
         )
-        .map(|finding| finding.reaching(reported.scope.into(), reported.exposes))
+        .map(|finding| {
+            finding
+                .reaching(reported.scope.into(), reported.exposes)
+                .affecting(part)
+        })
+        .map_err(ReportError::Blank)
     }
 }
 
 impl TryFrom<Returned> for Findings {
-    type Error = Blank;
+    type Error = ReportError;
 
-    fn try_from(returned: Returned) -> Result<Self, Blank> {
+    fn try_from(returned: Returned) -> Result<Self, ReportError> {
         let findings = returned
             .findings
             .into_iter()
@@ -481,7 +546,7 @@ mod tests {
 
     /// The schema of a review that applies no convention.
     fn schema() -> Schema {
-        Schema::new(&Skills::new([]))
+        Schema::new(&Skills::new([]), &Parts::default())
     }
 
     impl Schema {
@@ -518,7 +583,7 @@ mod tests {
     /// finding's.
     fn document(finding: &str) -> String {
         format!(
-            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
+            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false,"part":null{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
     }
 
@@ -539,7 +604,7 @@ mod tests {
             let without = document("").replace(&format!(r#""{field}":"#), r#""removed":"#);
             assert!(parse(&without).is_err(), "{field}");
         }
-        assert_eq!(finding.len(), 10);
+        assert_eq!(finding.len(), 11);
         assert_eq!(
             set(&schema.properties.dismissed.items.required),
             set(&["native", "reason"].map(str::to_owned))
@@ -627,7 +692,7 @@ mod tests {
             "N".to_owned(),
         )
         .unwrap()]);
-        let applies = Schema::new(&conventions);
+        let applies = Schema::new(&conventions, &Parts::default());
         assert_eq!(
             applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
             serde_json::json!(["example:naming", null])
@@ -650,5 +715,39 @@ mod tests {
             applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
             serde_json::json!([null])
         );
+    }
+
+    #[test]
+    fn a_finding_names_a_part_the_base_branch_lists_or_none_where_it_lists_none() {
+        let parts = crate::domain::item::tests::parts();
+        let lists = Schema::new(&Skills::new([]), &parts);
+        assert_eq!(
+            lists.value()["properties"]["findings"]["items"]["properties"]["part"]["enum"],
+            serde_json::json!(["ci", "items", "review"])
+        );
+        let naming = |part: &str| {
+            Findings::try_from(
+                parse(&document("").replacen(r#""part":null"#, &format!(r#""part":{part}"#), 1))
+                    .unwrap(),
+            )
+        };
+        assert!(lists.check(&naming(r#""review""#).unwrap()).is_ok());
+        assert!(matches!(
+            lists.check(&naming(r#""docs""#).unwrap()),
+            Err(Unlisted::Part(_))
+        ));
+        assert!(matches!(
+            lists.check(&naming("null").unwrap()),
+            Err(Unlisted::NoPart)
+        ));
+        assert!(matches!(
+            naming(r#""Not A Part""#),
+            Err(ReportError::Part(_))
+        ));
+        assert!(schema().check(&naming("null").unwrap()).is_ok());
+        assert!(matches!(
+            schema().check(&naming(r#""review""#).unwrap()),
+            Err(Unlisted::Part(_))
+        ));
     }
 }

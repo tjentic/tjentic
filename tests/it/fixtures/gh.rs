@@ -1,9 +1,14 @@
-//! A GitHub CLI stand-in serving GitHub's issue and sub-issue REST endpoints from files, for the
-//! item creation tests, and an issue's closing pull requests from `forge.json`, the GraphQL reply
-//! a wait reads. `once-create` or `once-link` beside the executable makes the next request
-//! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`. While
-//! a `signed-out` file exists, every call exits with status 4 before reading its input, as an
-//! unauthenticated CLI does.
+//! A GitHub CLI stand-in serving GitHub's issue, sub-issue, label, type and issue field REST
+//! endpoints from files, for the item tests, and an issue's closing pull requests from
+//! `forge.json`, the GraphQL reply a wait reads. `once-create` or `once-link` beside the
+//! executable makes the next request of that kind `deny`, `fail` (HTTP 502), `lose` (create,
+//! then lose the reply), `drop` (create without type, labels and fields, as GitHub does without
+//! push access) or `pause`. `repository.json` and `fields.json` replace what the repository and
+//! its owner's issue fields reply; `labels` lists the repository's labels, one a line. While a
+//! `signed-out` file exists, every call, or only each call with input when the file says
+//! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
+
+mod json;
 
 use std::{
     env, fs,
@@ -13,56 +18,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-fn quote(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+use json::{Json, object, text};
 
-/// The JSON string value of `key` in a flat object, as serde_json writes it.
-fn string_field(json: &str, key: &str) -> Option<String> {
-    let start = json.find(&format!("\"{key}\":\""))? + key.len() + 4;
-    let mut chars = json[start..].chars();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let code: String = chars.by_ref().take(4).collect();
-                    out.push(char::from_u32(u32::from_str_radix(&code, 16).ok()?)?);
-                }
-                other => out.push(other),
-            },
-            c => out.push(c),
-        }
-    }
-    None
-}
-
-fn number_field(json: &str, key: &str) -> Option<u64> {
-    let start = json.find(&format!("\"{key}\":"))? + key.len() + 3;
-    json[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()
-}
+/// The id of the owner's Priority field.
+const PRIORITY_FIELD: &str = "42";
 
 fn now() -> String {
     let seconds = SystemTime::now()
@@ -125,6 +84,38 @@ fn issues(directory: &Path) -> Vec<(u64, String)> {
     found
 }
 
+/// The labels `names`, as an issue holds them.
+fn labelled(names: &Json) -> Json {
+    Json::Array(
+        names
+            .items()
+            .iter()
+            .map(|name| object([("name", name.clone())]))
+            .collect(),
+    )
+}
+
+/// The issue field values `values` set, as an issue holds them.
+fn field_values(values: &Json) -> Json {
+    Json::Array(
+        values
+            .items()
+            .iter()
+            .map(|value| {
+                assert!(
+                    matches!(value.get("field_id"), Some(Json::Number(id)) if id == PRIORITY_FIELD),
+                    "only the Priority field is set: {value}"
+                );
+                let option = value.get("value").expect("a field value").clone();
+                object([
+                    ("issue_field_name", text("Priority")),
+                    ("single_select_option", object([("name", option)])),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn main() {
     let executable = env::current_exe().unwrap();
     let directory = executable.parent().unwrap();
@@ -144,7 +135,9 @@ fn main() {
             other => path = other.to_owned(),
         }
     }
-    if directory.join("signed-out").exists() {
+    if fs::read_to_string(directory.join("signed-out")).is_ok_and(|scope| {
+        scope.trim() != "input" || args.iter().any(|arg| arg == "--input")
+    }) {
         eprintln!("To get started with GitHub CLI, please run:  gh auth login");
         process::exit(4);
     }
@@ -168,6 +161,45 @@ fn main() {
             print!("{}", fs::read_to_string(directory.join("forge.json")).unwrap());
             process::exit(0)
         }
+        ("GET", ["repos", _, _]) => {
+            let settings = fs::read_to_string(directory.join("repository.json")).unwrap_or_else(|_| {
+                r#"{"has_issues":true,"permissions":{"push":true},"owner":{"type":"Organization"}}"#
+                    .to_owned()
+            });
+            respond("200 OK", &settings)
+        }
+        ("GET", ["repos", _, _, "issue-types"]) => respond(
+            "200 OK",
+            r#"[{"name":"Bug"},{"name":"Task"},{"name":"Feature"}]"#,
+        ),
+        ("GET", ["orgs", _, "issue-fields"]) => {
+            let fields = fs::read_to_string(directory.join("fields.json")).unwrap_or_else(|_| {
+                format!(
+                    r#"[{{"id":{PRIORITY_FIELD},"name":"Priority","options":[{{"name":"P1"}},{{"name":"P2"}},{{"name":"P3"}}]}}]"#
+                )
+            });
+            respond("200 OK", &fields)
+        }
+        ("GET", ["repos", _, _, "labels"]) => {
+            let labels = fs::read_to_string(directory.join("labels")).unwrap_or_default();
+            let list: Vec<String> = labels
+                .lines()
+                .filter(|_| page == "1")
+                .map(|name| object([("name", text(name))]).to_string())
+                .collect();
+            respond("200 OK", &format!("[{}]", list.join(",")))
+        }
+        ("POST", ["repos", _, _, "labels"]) => {
+            let label = Json::parse(&input);
+            let name = label.get("name").and_then(Json::as_str).expect("a label name");
+            let mut labels = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("labels"))
+                .unwrap();
+            writeln!(labels, "{name}").unwrap();
+            respond("201 Created", &label.to_string())
+        }
         ("POST", ["repos", owner, repo, "issues"]) => {
             let mode = once(directory, "create");
             match mode.as_deref() {
@@ -181,15 +213,35 @@ fn main() {
             }
             fs::create_dir_all(directory.join("issues")).unwrap();
             let number = issues(directory).first().map_or(1, |(n, _)| n + 1);
-            let title = string_field(&input, "title").expect("a title");
-            let body = string_field(&input, "body").unwrap_or_default();
-            let issue = format!(
-                r#"{{"number":{number},"id":{},"html_url":"https://github.com/{owner}/{repo}/issues/{number}","title":{},"body":{},"created_at":"{}"}}"#,
-                1000 + number,
-                quote(&title),
-                if body.is_empty() { "null".to_owned() } else { quote(&body) },
-                now()
-            );
+            let sent = Json::parse(&input);
+            let title = sent.get("title").expect("a title").clone();
+            let body = sent
+                .get("body")
+                .filter(|body| body.as_str().is_some_and(|body| !body.is_empty()));
+            let mut issue = object([
+                ("number", Json::Number(number.to_string())),
+                ("id", Json::Number((1000 + number).to_string())),
+                (
+                    "html_url",
+                    text(&format!("https://github.com/{owner}/{repo}/issues/{number}")),
+                ),
+                ("title", title),
+                ("body", body.cloned().unwrap_or(Json::Null)),
+                ("created_at", text(&now())),
+                ("state", text("open")),
+            ]);
+            if mode.as_deref() != Some("drop") {
+                if let Some(kind) = sent.get("type") {
+                    issue.set("type", object([("name", kind.clone())]));
+                }
+                if let Some(labels) = sent.get("labels") {
+                    issue.set("labels", labelled(labels));
+                }
+                if let Some(values) = sent.get("issue_field_values") {
+                    issue.set("issue_field_values", field_values(values));
+                }
+            }
+            let issue = issue.to_string();
             fs::write(directory.join(format!("issues/{number}.json")), &issue).unwrap();
             if mode.as_deref() == Some("lose") {
                 eprintln!("connection reset by peer");
@@ -199,6 +251,27 @@ fn main() {
                 respond("202 Accepted", "{}");
             }
             respond("201 Created", &issue)
+        }
+        ("PATCH", ["repos", _, _, "issues", number]) => {
+            let path = directory.join(format!("issues/{number}.json"));
+            let mut issue = Json::parse(&fs::read_to_string(&path).unwrap());
+            let sent = Json::parse(&input);
+            issue.set("title", sent.get("title").expect("a title").clone());
+            issue.set("body", sent.get("body").expect("a body").clone());
+            let kind = sent.get("type").expect("a type").clone();
+            issue.set("type", object([("name", kind)]));
+            issue.set("labels", labelled(sent.get("labels").expect("labels")));
+            fs::write(&path, issue.to_string()).unwrap();
+            respond("200 OK", &issue.to_string())
+        }
+        ("POST", ["repos", _, _, "issues", number, "issue-field-values"]) => {
+            let path = directory.join(format!("issues/{number}.json"));
+            let mut issue = Json::parse(&fs::read_to_string(&path).unwrap());
+            let sent = Json::parse(&input);
+            let values = sent.get("issue_field_values").expect("field values");
+            issue.set("issue_field_values", field_values(values));
+            fs::write(&path, issue.to_string()).unwrap();
+            respond("200 OK", "[]")
         }
         ("GET", ["repos", _, _, "issues"]) => {
             if page != "1" {
@@ -227,7 +300,10 @@ fn main() {
             if once(directory, "link").as_deref() == Some("fail") {
                 respond("502 Bad Gateway", r#"{"message":"Server Error"}"#);
             }
-            let id = number_field(&input, "sub_issue_id").expect("a sub-issue id");
+            let sent = Json::parse(&input);
+            let Some(Json::Number(id)) = sent.get("sub_issue_id") else {
+                panic!("a sub-issue id: {input}");
+            };
             let mut subs = fs::OpenOptions::new()
                 .create(true)
                 .append(true)

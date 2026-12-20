@@ -17,7 +17,7 @@ use crate::local_github::GitHub;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
-const DEFECT: &str = r#"{"file":"app.txt","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false}"#;
+const DEFECT: &str = r#"{"file":"app.txt","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false,"part":null}"#;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
@@ -383,7 +383,8 @@ impl Forge {
 
     fn merge_base(&self) -> String {
         git(
-            &self.path().join("clone"),
+            // The author's repository holds every commit, those the clone never fetched too.
+            &self.author(),
             &["merge-base", &self.base, &self.head],
         )
     }
@@ -1253,7 +1254,7 @@ fn rated(findings: &[(&str, &str, bool)]) -> String {
         .iter()
         .map(|(severity, scope, exposes)| {
             format!(
-                r#"{{"file":"app.txt","line":1,"kind":"defect","severity":"{severity}","convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes}}}"#
+                r#"{{"file":"app.txt","line":1,"kind":"defect","severity":"{severity}","convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes},"part":"app"}}"#
             )
         })
         .collect();
@@ -1263,7 +1264,17 @@ fn rated(findings: &[(&str, &str, bool)]) -> String {
     )
 }
 
+/// The base branch's settings that list its parts, one of which each finding names.
+const PARTS: &str = "parts = [\"app\"]\n";
+
 impl Forge {
+    /// A forge whose base branch lists its parts, so TJ can file findings.
+    fn with_parts() -> Self {
+        let mut forge = Self::new();
+        forge.configure(PARTS);
+        forge
+    }
+
     /// Each issue filed, as its JSON body.
     fn issues(&self) -> Vec<Value> {
         self.lines("gh/log")
@@ -1275,7 +1286,7 @@ impl Forge {
 
 #[test]
 fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("MEDIUM", "change", false), ("LOW", "outside", false)]),
@@ -1315,6 +1326,17 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
         body.contains("- Finding: ` LOW outside @team #1 `"),
         "{body}"
     );
+    // The item is a work item with every field.
+    assert!(body.starts_with("## Problem\n\n"), "{body}");
+    assert!(
+        body.contains("\n## Done when\n\n- A review no longer reports this at "),
+        "{body}"
+    );
+    assert_eq!(issue["type"], "Bug");
+    assert_eq!(issue["labels"], json!(["affects:app"]));
+    assert_eq!(issue["issue_field_values"][0]["value"], "P3");
+    let schema = after(&strings(&forge.calls()[1], "args"), "--json-schema").to_owned();
+    assert!(schema.contains(r#""enum":["app"]"#), "{schema}");
     let [comment] = forge.comments().try_into().unwrap();
     assert!(comment.contains("| fix in this PR |"), "{comment}");
     assert!(
@@ -1324,8 +1346,33 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
 }
 
 #[test]
-fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rule() {
+fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)]).replace(r#""part":"app""#, r#""part":null"#),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(".tjentic/config.toml on the base branch lists no parts"),
+        "{comment}"
+    );
+    assert!(
+        stdout(&output).contains("0 filed, 1 not filed"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rule() {
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     assert_eq!(code(&forge.review(&[])), 0);
     // The next review words the same finding differently, and finds one more elsewhere.
@@ -1365,7 +1412,7 @@ fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rul
 
 #[test]
 fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", true)]));
 
     let output = forge.review(&[]);
@@ -1377,7 +1424,7 @@ fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
 
 #[test]
 fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("HIGH", "change", false), ("LOW", "outside", false)]),
@@ -1401,7 +1448,7 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
 
 #[test]
 fn a_marker_in_reviewer_text_does_not_capture_another_finding() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     assert_eq!(code(&forge.review(&[])), 0);
     let [issue] = forge.issues().try_into().unwrap();
@@ -1435,7 +1482,7 @@ fn a_marker_in_reviewer_text_does_not_capture_another_finding() {
 
 #[test]
 fn findings_on_one_file_and_rule_are_filed_once() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)]),
@@ -1464,7 +1511,7 @@ fn findings_on_one_file_and_rule_are_filed_once() {
 
 #[test]
 fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
@@ -1485,7 +1532,7 @@ fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
 
 #[test]
 fn a_file_spelled_with_the_brief_s_at_sign_is_the_same_file() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
@@ -1510,7 +1557,7 @@ fn a_file_spelled_with_the_brief_s_at_sign_is_the_same_file() {
 
 #[test]
 fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
 
@@ -1528,7 +1575,7 @@ fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
 
 #[test]
 fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     assert_eq!(code(&forge.review(&[])), 0);
     // Its issue is closed, and the next review at the same head words the finding the same.
@@ -1550,11 +1597,11 @@ fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
 
 #[test]
 fn a_review_with_nothing_to_file_asks_nothing_of_the_tracker() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
-        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\ncreate = \"allow\"\n\n[trackers.boards.types]\nBug = \"Bug\"\nTask = \"Task\"\n",
     );
 
     let output = forge.review(&[]);
@@ -1571,7 +1618,7 @@ fn a_review_with_nothing_to_file_asks_nothing_of_the_tracker() {
 
 #[test]
 fn a_filed_title_holds_no_local_folder_or_control_character() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &rated(&[("LOW", "outside", false)])
@@ -1589,7 +1636,7 @@ fn a_filed_title_holds_no_local_folder_or_control_character() {
 
 #[test]
 fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     let selection = |repository: &str| {
         format!(
@@ -1618,7 +1665,7 @@ fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
 
 #[test]
 fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
@@ -1645,7 +1692,7 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
 
 #[test]
 fn a_selected_repository_without_issues_files_nothing() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
@@ -1666,11 +1713,11 @@ fn a_selected_repository_without_issues_files_nothing() {
 
 #[test]
 fn an_unapproved_server_files_nothing() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
-        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\ncreate = \"allow\"\n\n[trackers.boards.types]\nBug = \"Bug\"\nTask = \"Task\"\n",
     );
 
     let output = forge.review(&[]);
@@ -1714,11 +1761,11 @@ fn a_state_tj_cannot_open_is_refused_before_any_status() {
 
 #[test]
 fn a_tracker_that_needs_fields_files_nothing() {
-    let mut forge = Forge::new();
+    let mut forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
-        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\ncreate = \"allow\"\n\n[trackers.boards.types]\nBug = \"Bug\"\nTask = \"Task\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
     );
 
     let output = forge.review(&[]);
@@ -1738,7 +1785,7 @@ fn a_tracker_that_needs_fields_files_nothing() {
 
 #[test]
 fn a_repository_without_issues_and_no_selection_files_nothing() {
-    let forge = Forge::new();
+    let forge = Forge::with_parts();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     fs::write(forge.path().join("gh/no-issues"), "").unwrap();
 

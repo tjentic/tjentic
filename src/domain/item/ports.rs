@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use newtype_uuid::TypedUuid;
 
-use super::{Created, Destination, Draft, Request};
+use super::{Created, Destination, Item, Kind, Placement, Request, Saved};
 use crate::domain::tracker::Reference;
 
 /// What a tracker adapter met, kept as an error's source so its own explanation survives.
@@ -56,11 +56,96 @@ pub enum CheckError {
         #[source]
         source: Cause,
     },
+    /// What the check needs from the tracker could not be read; nothing was recorded or sent.
+    #[error("could not read {what} in {tracker}")]
+    Unread {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// What the check needed, such as the repository's issue types.
+        what: &'static str,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
     /// No credential for the tracker could be obtained; nothing was recorded or sent.
     #[error("no {tracker} credential is available")]
     Credential {
         /// The tracker's name, as messages show it.
         tracker: &'static str,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// Your credential may read the destination but not set a work item's type, labels and
+    /// fields there, which the tracker would silently drop.
+    #[error(
+        "your {tracker} sign-in can't set a work item's type, labels and fields in {destination}: it needs push access"
+    )]
+    Push {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// Where the item would be created.
+        destination: String,
+    },
+    /// The destination offers no work item type of the item's kind.
+    #[error("{tracker} offers no type {kind} here; it offers {}", .offered.join(", "))]
+    Kind {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// The kind asked for.
+        kind: Kind,
+        /// The types it offers.
+        offered: Vec<String>,
+    },
+    /// The owner's Priority field can't hold P1, P2 and P3.
+    #[error(transparent)]
+    PriorityField(PriorityFieldError),
+}
+
+/// Why the destination's Priority field can't hold a work item's priority. Each says what a
+/// person does about it, since TJ never renames an owner's field.
+#[derive(Debug, Error)]
+pub enum PriorityFieldError {
+    /// The owner has no field named Priority.
+    #[error(
+        "{owner} has no Priority issue field: an owner of {owner} adds one with the options P1, P2 and P3, or the tracker's entry in .tjentic/tracker.toml sets priority = \"labels\""
+    )]
+    Missing {
+        /// The account that owns the repository.
+        owner: String,
+    },
+    /// The owner's Priority field has options other than P1, P2 and P3.
+    #[error(
+        "{owner}'s Priority field has the options {}, not P1, P2 and P3: an owner of {owner} renames them to P1, P2 and P3 in its issue field settings, or the tracker's entry in .tjentic/tracker.toml sets priority = \"labels\"",
+        .options.join(", ")
+    )]
+    Options {
+        /// The account that owns the repository.
+        owner: String,
+        /// The field's options.
+        options: Vec<String>,
+    },
+    /// A personal account's fields need a scope your sign-in lacks.
+    #[error(
+        "reading {owner}'s issue fields needs the read:user scope: run `gh auth refresh -s read:user`, or set priority = \"labels\" in the tracker's entry in .tjentic/tracker.toml"
+    )]
+    Scope {
+        /// The account that owns the repository.
+        owner: String,
+    },
+    /// Another person's account, whose fields only they can read.
+    #[error(
+        "only {owner} can read {owner}'s issue fields: set priority = \"labels\" in the tracker's entry in .tjentic/tracker.toml"
+    )]
+    Personal {
+        /// The account that owns the repository.
+        owner: String,
+    },
+    /// The owner's fields couldn't be read.
+    #[error("could not read {owner}'s issue fields")]
+    Unread {
+        /// The account that owns the repository.
+        owner: String,
         /// Why.
         #[source]
         source: Cause,
@@ -138,6 +223,54 @@ pub struct MarkedError {
     pub source: Cause,
 }
 
+/// A work item could not be read.
+#[derive(Debug, Error)]
+pub enum ReadError {
+    /// The tracker has no such item, or not one this destination holds.
+    #[error("{tracker} has no work item {item} here")]
+    NotFound {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// The item asked for.
+        item: Reference,
+    },
+    /// Your credential may not read it.
+    #[error("{tracker} denied reading {item}")]
+    Denied {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// The item asked for.
+        item: Reference,
+        /// The tracker's explanation.
+        #[source]
+        source: Cause,
+    },
+    /// The tracker couldn't be reached, or its reply couldn't be read.
+    #[error("could not read {item} from {tracker}")]
+    Unreachable {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// The item asked for.
+        item: Reference,
+        /// What failed.
+        #[source]
+        source: Cause,
+    },
+}
+
+/// A work item's fields could not be written.
+#[derive(Debug, Error)]
+#[error("could not write {item}'s fields in {tracker}")]
+pub struct EditError {
+    /// The tracker's name, as messages show it.
+    pub tracker: &'static str,
+    /// The item.
+    pub item: Reference,
+    /// What failed.
+    #[source]
+    pub source: Cause,
+}
+
 /// The new item could not be linked to its parent; it remains recorded and the link is retried.
 #[derive(Debug, Error)]
 #[error("could not link it to its parent in {tracker}")]
@@ -149,27 +282,36 @@ pub struct LinkError {
     pub source: Cause,
 }
 
-/// A tracker that can create items at one destination. Each tracker's adapter owns its API,
-/// required fields and the scoped reference of what it creates.
+/// A work-item system at one destination, such as GitHub Issues in a repository or Azure Boards
+/// in a project. Each system is an adapter behind this one interface: it owns its API, where it
+/// keeps each of a work item's fields, its own required fields, and the scoped reference of what
+/// it creates, so another system is one more adapter.
 pub trait Tracker {
     /// Where this adapter creates items.
     fn destination(&self) -> &Destination;
 
-    /// Check the draft against the destination's declared fields and limits before it is sent. It
-    /// may read the parent from the tracker and obtain a credential, so a request that cannot
-    /// succeed is refused before an attempt is recorded.
-    fn check(&self, draft: &Draft) -> Result<(), CheckError>;
+    /// Check the work item and its placement against the destination before it is sent: its
+    /// declared fields and limits, that it can hold the item's type and priority, and that your
+    /// credential can set them. It may read from the tracker and obtain a credential, so a
+    /// request that cannot succeed is refused before an attempt is recorded.
+    fn check(&self, item: &Item, placement: &Placement) -> Result<(), CheckError>;
 
-    /// Send one create request.
-    fn create(&self, draft: &Draft) -> Result<Created, SendError>;
+    /// Send one create request, with every field of `item`.
+    fn create(&self, item: &Item, placement: &Placement) -> Result<Created, SendError>;
 
     /// Find items with matching content at the destination created at or after `since`.
     /// These are candidates to inspect when the outcome of a create request is unknown.
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
+    fn find(&self, item: &Item, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
 
     /// The open items you created whose description holds `marker`, one word of ASCII
     /// letters and digits that a caller puts there to find its item again.
     fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError>;
+
+    /// The work item `item` as the tracker holds it, unchecked.
+    fn read(&self, item: &Reference) -> Result<Saved, ReadError>;
+
+    /// Write every field of `to` onto `item`, keeping any label or tag TJ doesn't write.
+    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError>;
 
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError>;

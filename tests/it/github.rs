@@ -14,6 +14,47 @@ use tempfile::TempDir;
 const SELECTION: &str =
     "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n";
 
+/// The repository's parts, which every work item names.
+const PARTS: &str = "parts = [\"review\", \"ci\", \"items\"]\n";
+
+/// `tj item create` with every field.
+const CREATE: [&str; 15] = [
+    "create",
+    "--title",
+    "Fix the login",
+    "--type",
+    "Bug",
+    "--priority",
+    "P2",
+    "--affects",
+    "review",
+    "--needs",
+    "none",
+    "--problem",
+    "Steps:\n1. \"Sign in\"",
+    "--done-when",
+    "It signs in",
+];
+
+/// The description [`CREATE`] sends.
+const BODY: &str = "## Problem\n\nSteps:\n1. \"Sign in\"\n\n## Done when\n\n- It signs in\n";
+
+/// [`CREATE`] without `option` and its value.
+fn without(option: &str) -> Vec<&'static str> {
+    let at = CREATE.iter().position(|arg| *arg == option).unwrap();
+    let mut args = CREATE.to_vec();
+    args.drain(at..at + 2);
+    args
+}
+
+/// [`CREATE`] with `value` for `option`.
+fn with<'a>(option: &str, value: &'a str) -> Vec<&'a str> {
+    let mut args: Vec<&str> = CREATE.to_vec();
+    let at = args.iter().position(|arg| *arg == option).unwrap();
+    args[at + 1] = value;
+    args
+}
+
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
@@ -47,8 +88,9 @@ impl Project {
                 .unwrap()
                 .success()
         );
+        fs::create_dir(checkout.join(".tjentic")).unwrap();
+        fs::write(checkout.join(".tjentic/config.toml"), PARTS).unwrap();
         if let Some(selection) = selection {
-            fs::create_dir(checkout.join(".tjentic")).unwrap();
             fs::write(checkout.join(".tjentic/tracker.toml"), selection).unwrap();
         }
         Self { root }
@@ -76,15 +118,31 @@ impl Project {
     }
 
     fn create(&self, extra: &[&str]) -> Output {
-        let mut args = vec![
-            "create",
-            "--title",
-            "Fix the login",
-            "--description",
-            "Steps:\n1. \"Sign in\"",
-        ];
+        let mut args = CREATE.to_vec();
         args.extend_from_slice(extra);
-        self.command(&args).output().unwrap()
+        self.run(&args)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// The issue numbered `number`, as the stand-in holds it.
+    fn issue(&self, number: u64) -> Value {
+        let path = self.fixture().join(format!("issues/{number}.json"));
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// How many item requests TJ's store records.
+    fn requests(&self) -> i64 {
+        use diesel::{RunQueryDsl, dsl, sql_types::BigInt};
+        let state = super::state(self.root.path());
+        if !state.join("store.sqlite3").exists() {
+            return 0;
+        }
+        dsl::sql::<BigInt>("SELECT count(*) FROM item_requests")
+            .get_result(&mut super::sql(&state))
+            .unwrap()
     }
 
     fn calls(&self, prefix: &str) -> usize {
@@ -177,11 +235,7 @@ fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
     assert_eq!(created["native_id"], "1");
     assert_eq!(created["tracker"], "issues");
     assert_eq!(created["url"], "https://github.com/paper/widget/issues/1");
-    let stored = fs::read_to_string(project.fixture().join("issues/1.json")).unwrap();
-    assert!(
-        stored.contains(r#""body":"Steps:\n1. \"Sign in\"""#),
-        "{stored}"
-    );
+    assert_eq!(project.issue(1)["body"], BODY);
     let again = json(&project.create(&[]));
     assert_eq!(again["outcome"], "recorded");
     assert_eq!(again["request"], created["request"]);
@@ -205,8 +259,10 @@ fn a_lost_github_reply_can_be_resolved_in_its_original_tracker_scope() {
             .output()
             .unwrap(),
     );
-    assert_eq!(resolved["state"], "complete");
+    // Reading the item back remains, which repeating the request does.
+    assert_eq!(resolved["state"], "created");
     let again = json(&project.create(&[]));
+    assert_eq!(again["state"], "complete");
     assert_eq!(again["outcome"], "recorded");
     assert_eq!(again["ref"], candidate);
     assert_eq!(project.calls(POST), 1);
@@ -276,10 +332,12 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     let project = Project::new(Some(&twice));
     let error = failure(&project.create(&[]));
     assert!(error.contains("name one as the tracker"), "{error}");
+    assert_eq!(project.calls(""), 0);
     assert_eq!(
         json(&project.create(&["--tracker", "other"]))["ref"],
         "github:github.com/paper/other:1"
     );
+    assert_eq!(project.calls("POST repos/paper/other/issues "), 1);
     let denied = Project::new(Some(&SELECTION.replace("allow", "deny")));
     let error = failure(&denied.create(&[]));
     assert!(
@@ -289,7 +347,6 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     let fields = Project::new(Some(SELECTION));
     let error = failure(&fields.create(&["--field", "area=web"]));
     assert!(error.contains("GitHub declares no field area"), "{error}");
-    assert_eq!(project.calls(""), 1);
     assert_eq!(none.calls(""), 0);
     assert_eq!(denied.calls(""), 0);
     assert_eq!(fields.calls(""), 0);
@@ -301,13 +358,7 @@ fn concurrent_processes_creating_the_same_item_send_one_request() {
     project.once("create", "pause");
     let spawn = || {
         project
-            .command(&[
-                "create",
-                "--title",
-                "Fix the login",
-                "--description",
-                "Steps:\n1. \"Sign in\"",
-            ])
+            .command(&CREATE)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -342,7 +393,10 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
         error.contains("created github:github.com/paper/widget:8"),
         "{error}"
     );
-    assert!(error.contains("retry only the parent link"), "{error}");
+    assert!(
+        error.contains("retry only reading it back and linking its parent"),
+        "{error}"
+    );
     let linked = json(&project.create(&["--parent", "#7"]));
     assert_eq!(linked["parent"], "github:github.com/paper/widget:7");
     assert_eq!(linked["state"], "complete");
@@ -374,22 +428,24 @@ fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
 #[test]
 fn a_signed_out_cli_sends_nothing_and_the_same_request_then_creates_one_issue() {
     let project = Project::new(Some(SELECTION));
-    // Larger than any pipe buffer, so the write fails when the CLI exits without reading it.
-    let long = project.root.path().join("trace.txt");
-    fs::write(&long, "x".repeat(1 << 20)).unwrap();
+    // Larger than any pipe buffer, so the write fails when the CLI exits without reading it,
+    // and within what the system takes on a command line.
+    let long = "x".repeat(if cfg!(windows) { 30_000 } else { 100_000 });
     let create = || {
-        project
-            .command(&[
-                "create",
-                "--title",
-                "Attach the trace",
-                "--description-file",
-                long.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap()
+        let mut args = with("--title", "Attach the trace");
+        args.extend(["--details", &long]);
+        project.run(&args)
     };
+    // Signed out, TJ finds out while it checks, and records nothing.
     fs::write(project.fixture().join("signed-out"), "").unwrap();
+    let error = failure(&create());
+    assert!(error.contains("gh auth login"), "{error}");
+    assert!(error.contains("Nothing was sent"), "{error}");
+    assert_eq!(project.requests(), 0);
+    // Signed out between the check and the send, where the label already exists, so the issue
+    // is the first request with input.
+    fs::write(project.fixture().join("labels"), "affects:review\n").unwrap();
+    fs::write(project.fixture().join("signed-out"), "input").unwrap();
     for _ in 0..2 {
         let error = failure(&create());
         assert!(error.contains("gh auth login"), "{error}");
@@ -434,18 +490,7 @@ fn a_recorded_item_is_returned_even_after_its_parent_is_gone() {
 fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
     let project = Project::new(Some(SELECTION));
     // CRLF text that a text-mode pipe on Windows translated once more.
-    let create = || {
-        project
-            .command(&[
-                "create",
-                "--title",
-                "Fix the login",
-                "--description",
-                "Steps:\r\r\n1. Sign in\r\r\n",
-            ])
-            .output()
-            .unwrap()
-    };
+    let create = || project.run(&with("--problem", "Steps:\r\r\n1. Sign in\r\r\n"));
     project.once("create", "deny");
     let refused = failure(&create());
     assert!(refused.contains("Nothing was created"), "{refused}");
@@ -454,4 +499,208 @@ fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
     assert_eq!(json(&create())["outcome"], "recorded");
     assert_eq!(project.calls(POST), 2);
     assert_eq!(project.issues(), 1);
+}
+
+#[test]
+fn every_field_is_required_and_a_wrong_one_says_what_is_accepted() {
+    let project = Project::new(Some(SELECTION));
+    let error = failure(&project.run(&without("--priority")));
+    assert!(error.contains("--priority"), "{error}");
+    for priority in ["urgent", "P4"] {
+        let error = failure(&project.run(&with("--priority", priority)));
+        assert!(error.contains("give P1, P2 or P3"), "{priority}: {error}");
+    }
+    let error = failure(&project.run(&with("--affects", "pins")));
+    assert!(
+        error.contains("`pins` is not one of this repository's parts: ci, items, review"),
+        "{error}"
+    );
+    let error = failure(&project.create(&["--description", "Steps"]));
+    assert!(error.contains("--problem"), "{error}");
+    assert!(error.contains("--done-when"), "{error}");
+    fs::remove_file(project.checkout().join(".tjentic/config.toml")).unwrap();
+    let error = failure(&project.create(&[]));
+    assert!(error.contains("this repository lists no parts"), "{error}");
+    assert_eq!(project.calls(""), 0);
+    assert_eq!(project.requests(), 0);
+}
+
+/// The names of `issue`'s labels.
+fn labels(issue: &Value) -> Vec<&str> {
+    issue["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| label["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_new_issue_carries_its_type_priority_parts_and_sections() {
+    let project = Project::new(Some(SELECTION));
+    fs::create_dir(project.checkout().join("designs")).unwrap();
+    fs::write(project.checkout().join("designs/login.md"), "# Login\n").unwrap();
+    let mut args = with("--needs", "ci");
+    args.extend([
+        "--affects",
+        "items",
+        "--broken",
+        "--design",
+        "designs/login.md",
+        "--details",
+        "Seen twice.",
+    ]);
+
+    json(&project.run(&args));
+
+    let issue = project.issue(1);
+    assert_eq!(issue["type"]["name"], "Bug");
+    assert_eq!(
+        issue["issue_field_values"],
+        serde_json::json!([
+            {"issue_field_name": "Priority", "single_select_option": {"name": "P2"}}
+        ])
+    );
+    assert_eq!(
+        labels(&issue),
+        ["affects:items", "affects:review", "needs:ci", "broken"]
+    );
+    assert_eq!(
+        issue["body"],
+        format!("{BODY}\n## Design\n\n`designs/login.md`\n\n## Details\n\nSeen twice.\n")
+    );
+    // The repository lacked the labels, so TJ created each before sending the issue.
+    assert_eq!(project.calls("POST repos/paper/widget/labels "), 4);
+}
+
+#[test]
+fn where_priority_is_a_label_the_issue_carries_it_as_one() {
+    let project = Project::new(Some(&format!("{SELECTION}priority = \"labels\"\n")));
+
+    json(&project.create(&[]));
+
+    let issue = project.issue(1);
+    assert_eq!(labels(&issue), ["affects:review", "P2"]);
+    assert_eq!(issue["issue_field_values"], Value::Null);
+    assert_eq!(project.calls("GET orgs/"), 0);
+    let shown = json(&project.run(&["show", "#1"]));
+    assert_eq!(shown["priority"], "P2");
+}
+
+#[test]
+fn a_priority_field_with_other_options_is_refused_before_anything_is_recorded() {
+    let project = Project::new(Some(SELECTION));
+    fs::write(
+        project.fixture().join("fields.json"),
+        r#"[{"id":42,"name":"Priority","options":[{"name":"Urgent"},{"name":"High"},{"name":"Medium"},{"name":"Low"}]}]"#,
+    )
+    .unwrap();
+
+    let error = failure(&project.create(&[]));
+
+    assert!(error.contains("Urgent, High, Medium, Low"), "{error}");
+    assert!(error.contains("renames them to P1, P2 and P3"), "{error}");
+    assert!(error.contains("priority = \"labels\""), "{error}");
+    assert_eq!(project.requests(), 0);
+    assert_eq!(project.calls("POST "), 0);
+    assert_eq!(project.issues(), 0);
+}
+
+#[test]
+fn what_github_dropped_is_written_again_before_the_request_completes() {
+    let project = Project::new(Some(SELECTION));
+    project.once("create", "drop");
+
+    let created = json(&project.create(&[]));
+
+    assert_eq!(created["state"], "complete");
+    let issue = project.issue(1);
+    assert_eq!(issue["type"]["name"], "Bug");
+    assert_eq!(labels(&issue), ["affects:review"]);
+    assert_eq!(
+        issue["issue_field_values"][0]["single_select_option"]["name"],
+        "P2"
+    );
+    assert_eq!(project.calls("PATCH repos/paper/widget/issues/1 "), 1);
+    assert_eq!(project.calls(POST), 1);
+}
+
+#[test]
+fn show_prints_a_complete_work_item_and_what_an_incomplete_one_lacks() {
+    let project = Project::new(Some(SELECTION));
+    json(&project.create(&[]));
+    project.seed(5);
+
+    let complete = json(&project.run(&["show", "#1"]));
+    let incomplete = json(&project.run(&["show", "#5"]));
+
+    assert_eq!(
+        complete,
+        serde_json::json!({
+            "ref": "github:github.com/paper/widget:1",
+            "url": "https://github.com/paper/widget/issues/1",
+            "state": "open",
+            "title": "Fix the login",
+            "complete": true,
+            "broken": false,
+            "type": "Bug",
+            "priority": "P2",
+            "affects": ["review"],
+            "needs": [],
+            "problem": "Steps:\n1. \"Sign in\"",
+            "done_when": ["It signs in"],
+        })
+    );
+    assert_eq!(incomplete["complete"], false);
+    assert_eq!(incomplete["title"], "Parent");
+    assert_eq!(
+        incomplete["missing"],
+        serde_json::json!(["type", "priority", "affects", "problem", "done when"])
+    );
+}
+
+#[test]
+fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    fs::write(
+        issues.join("5.json"),
+        r#"{"number":5,"id":1005,"html_url":"https://github.com/paper/widget/issues/5","title":"Login fails","body":"Old report: it fails.","created_at":"2026-11-27T12:00:00Z","labels":[{"name":"good first issue"}]}"#,
+    )
+    .unwrap();
+
+    let error = failure(&project.run(&["edit", "#5", "--priority", "P2"]));
+    assert!(error.contains("lacks type, priority, affects"), "{error}");
+    for option in ["--type", "--affects", "--needs", "--problem", "--done-when"] {
+        assert!(error.contains(option), "{option}: {error}");
+    }
+    assert_eq!(project.calls("PATCH "), 0);
+    let mut args = without("--title");
+    args[0] = "edit";
+    args.insert(1, "#5");
+
+    let edited = json(&project.run(&args));
+
+    assert_eq!(edited["complete"], true);
+    assert_eq!(edited["details"], "Old report: it fails.");
+    let issue = project.issue(5);
+    assert_eq!(issue["title"], "Login fails");
+    assert_eq!(
+        issue["body"],
+        format!("{BODY}\n## Details\n\nOld report: it fails.\n")
+    );
+    assert_eq!(labels(&issue), ["good first issue", "affects:review"]);
+    assert_eq!(issue["type"]["name"], "Bug");
+    assert_eq!(
+        issue["issue_field_values"][0]["single_select_option"]["name"],
+        "P2"
+    );
+
+    // A complete item changes only what is given.
+    let raised = json(&project.run(&["edit", "#5", "--priority", "P1"]));
+
+    assert_eq!(raised["priority"], "P1");
+    assert_eq!(raised["details"], "Old report: it fails.");
+    assert_eq!(json(&project.run(&["show", "#5"])), raised);
 }

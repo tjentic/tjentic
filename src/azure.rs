@@ -4,6 +4,7 @@
 pub mod servers;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt, io,
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
@@ -28,11 +29,13 @@ use crate::{
     command::ChildExt,
     domain::{
         item::{
-            Created, Destination, Draft, FieldName,
+            Created, Destination, FieldName, Item, Kind, Mark, Placement, PriorityPlace, Saved,
             ports::{
-                CheckError, FindError, LinkError, MarkedError, NotCreated, SendError, Tracker,
+                Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
+                ReadError as ItemReadError, SendError, Tracker,
             },
         },
+        priority::Priority,
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
     excerpt::StrExt,
@@ -46,6 +49,10 @@ const TITLE_LIMIT: usize = 255;
 /// The Microsoft Entra resource that identifies Azure DevOps.
 const RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const CHILD_TO_PARENT: &str = "System.LinkTypes.Hierarchy-Reverse";
+/// The field that holds a work item's priority, 1 to 4 in every process.
+const PRIORITY: &str = "Microsoft.VSTS.Common.Priority";
+/// The fields TJ reads back from a work item.
+const READ_FIELDS: &str = "System.Title,System.WorkItemType,System.State,System.Tags,System.Description,Microsoft.VSTS.Common.Priority";
 const PATCH: &str = "application/json-patch+json";
 const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
@@ -98,12 +105,27 @@ impl Field {
     }
 }
 
+/// Where work items go: an organization's project, and the area they are filed under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Place {
+    /// The organization.
+    pub organization: String,
+    /// The project in it.
+    pub project: String,
+    /// The area path, the project's default when unset.
+    pub area_path: Option<String>,
+    /// The organization's base URL, `https://dev.azure.com/{organization}` when unset.
+    pub url: Option<String>,
+}
+
 /// Where and what to create.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Settings {
     organization: String,
     project: String,
-    work_item_type: String,
+    /// The work item type of each kind of work item, since each process names its own.
+    types: BTreeMap<Kind, String>,
+    priority: PriorityPlace,
     area_path: Option<String>,
     fields: Vec<Field>,
     /// The organization's base address.
@@ -113,25 +135,30 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Items of `work_item_type` in `project` of `organization`, filed under `area_path` (the
-    /// project's default when unset) and carrying `fields`. `url` is the organization's base
-    /// URL, `https://dev.azure.com/{organization}` when unset.
+    /// Work items at `place`, each kind created as the type `types` maps it to, keeping its
+    /// priority in `priority` and carrying `fields`.
     pub fn new(
-        organization: String,
-        project: String,
-        work_item_type: String,
-        area_path: Option<String>,
-        url: Option<String>,
+        place: Place,
+        types: BTreeMap<Kind, String>,
+        priority: PriorityPlace,
         fields: Vec<Field>,
     ) -> Result<Self, SettingsError> {
-        for (name, value) in [
-            ("organization", &organization),
-            ("project", &project),
-            ("work item type", &work_item_type),
-        ] {
+        let Place {
+            organization,
+            project,
+            area_path,
+            url,
+        } = place;
+        for (name, value) in [("organization", &organization), ("project", &project)] {
             if value.trim().is_empty() {
                 return Err(SettingsError::Empty(name));
             }
+        }
+        if types.is_empty() {
+            return Err(SettingsError::NoTypes);
+        }
+        if types.values().any(|name| name.trim().is_empty()) {
+            return Err(SettingsError::Empty("work item type"));
         }
         let cloud = Selection::new(
             Provider::AZURE_DEVOPS,
@@ -155,7 +182,8 @@ impl Settings {
         Ok(Self {
             organization,
             project,
-            work_item_type,
+            types,
+            priority,
             area_path: area_path.filter(|path| !path.trim().is_empty()),
             fields,
             collection,
@@ -209,6 +237,11 @@ pub enum SettingsError {
     /// A required setting is empty.
     #[error("the Azure DevOps {0} must not be empty")]
     Empty(&'static str),
+    /// No kind of work item is mapped to a type.
+    #[error(
+        "an Azure Boards tracker needs a types table naming the work item type for each kind: [trackers.NAME.types] with Bug = \"...\", Task = \"...\" and Feature = \"...\""
+    )]
+    NoTypes,
     /// The organization cannot scope work item references.
     #[error("`{organization}` is not a valid Azure DevOps organization")]
     Organization {
@@ -239,12 +272,14 @@ pub enum ServerError {
     Approvals(servers::ReadError),
 }
 
-/// Azure Boards work items in one project, created as one work item type.
+/// Azure Boards work items in one project, each kind created as the type its settings map it
+/// to.
 pub struct Boards {
     destination: Destination,
     base: Url,
     project: String,
-    work_item_type: String,
+    types: BTreeMap<Kind, String>,
+    priority: PriorityPlace,
     area_path: Option<String>,
     fields: Vec<Field>,
     credential: Credential,
@@ -273,7 +308,8 @@ impl Boards {
         let base = settings.collection(approved)?.url().clone();
         let Settings {
             project,
-            work_item_type,
+            types,
+            priority,
             area_path,
             fields,
             selection,
@@ -294,10 +330,11 @@ impl Boards {
             config = config.proxy(None);
         }
         Ok(Self {
-            destination: Destination::new(selection, &format!("{project}/{work_item_type}")),
+            destination: Destination::new(selection, &project),
             base,
             project,
-            work_item_type,
+            types,
+            priority,
             area_path,
             fields,
             credential,
@@ -314,18 +351,12 @@ impl Boards {
         )
     }
 
-    /// The states of the work item type in which a work item is finished: those in the
+    /// The states of `work_item_type` in which a work item is finished: those in the
     /// `Completed` or `Removed` category, whatever a custom process names them.
-    fn closed_states(&self) -> Result<Vec<String>, ReadError> {
+    fn closed_states(&self, work_item_type: &str) -> Result<Vec<String>, ReadError> {
         let url = self.endpoint(
             true,
-            &[
-                "_apis",
-                "wit",
-                "workitemtypes",
-                &self.work_item_type,
-                "states",
-            ],
+            &["_apis", "wit", "workitemtypes", work_item_type, "states"],
             API_VERSION,
         );
         let reply = self.get(&url).map_err(ReadError::Exchange)?;
@@ -492,35 +523,85 @@ impl Boards {
         self.call::<()>(Method::GET, url, None)
     }
 
-    /// The JSON Patch that creates the item: only caller- and project-supplied fields.
-    fn creation(&self, draft: &Draft) -> Patch {
-        let set = |field: &str, value: &str| {
-            PatchOperation::Add(AddOperation {
-                path: PointerBuf::from_tokens(["fields", field]),
-                value: value.into(),
+    /// The type `kind` is created as, or the check's refusal naming the kinds this project maps.
+    fn work_item_type(&self, kind: Kind) -> Result<&str, CheckError> {
+        self.types
+            .get(&kind)
+            .map(String::as_str)
+            .ok_or_else(|| CheckError::Kind {
+                tracker: TRACKER,
+                kind,
+                offered: self
+                    .types
+                    .keys()
+                    .map(|kind| kind.as_str().to_owned())
+                    .collect(),
             })
-        };
-        let mut operations = vec![set("System.Title", draft.title().as_str())];
-        if !draft.description().is_empty() {
-            // Azure Boards stores a description as HTML. The draft keeps a carriage return
-            // inside a line, which HTML would show as a space.
-            let text = draft
-                .description()
-                .replace("\r\n", "\n")
-                .replace('\r', "\n");
-            let html = html_escape::encode_text(&text).replace('\n', "<br>");
-            operations.push(set("System.Description", &html));
+    }
+
+    /// The tags `item` carries here: its marks, and its priority where work items keep it as a
+    /// tag.
+    fn tags(&self, item: &Item) -> Vec<String> {
+        let mut marks = item.marks();
+        if self.priority.is_label() {
+            marks.push(Mark::Priority(item.priority()));
         }
+        marks.iter().map(ToString::to_string).collect()
+    }
+
+    /// The operations that write each of `item`'s fields TJ owns, keeping `kept` tags.
+    fn fields(&self, item: &Item, kept: Vec<String>) -> Vec<PatchOperation> {
+        let mut operations = vec![
+            set("System.Title", item.title().as_str().into()),
+            set("System.Description", item.description().render().into()),
+            // Azure Boards stores the description as Markdown, not HTML, so it reads back as
+            // it was written.
+            PatchOperation::Add(AddOperation {
+                path: PointerBuf::from_tokens(["multilineFieldsFormat", "System.Description"]),
+                value: "Markdown".into(),
+            }),
+        ];
+        if self.priority == PriorityPlace::Field {
+            operations.push(set(PRIORITY, item.priority().number().into()));
+        }
+        let mut tags = kept;
+        tags.extend(self.tags(item));
+        operations.push(set("System.Tags", tags.join("; ").into()));
+        operations
+    }
+
+    /// The JSON Patch that creates the item: every field TJ owns, and the caller- and
+    /// project-supplied ones.
+    fn creation(&self, item: &Item, placement: &Placement) -> Patch {
+        let mut operations = self.fields(item, Vec::new());
         if let Some(area) = &self.area_path {
-            operations.push(set("System.AreaPath", area));
+            operations.push(set("System.AreaPath", area.as_str().into()));
         }
         for field in &self.fields {
-            if let Some(value) = draft.fields().get(&field.name) {
-                operations.push(set(&field.path, value));
+            if let Some(value) = placement.fields().get(&field.name) {
+                operations.push(set(&field.path, value.as_str().into()));
             }
         }
         Patch(operations)
     }
+
+    /// The work item `id`'s fields TJ reads.
+    fn fetch(&self, id: &str) -> Result<Reply, Failure> {
+        let url = self.endpoint(
+            false,
+            &["_apis", "wit", "workitems", id],
+            &format!("fields={READ_FIELDS}&{API_VERSION}"),
+        );
+        self.get(&url)
+    }
+}
+
+/// An operation that sets `field` to `value`.
+fn set(field: &str, value: serde_json::Value) -> PatchOperation {
+    PatchOperation::Add(AddOperation {
+        path: PointerBuf::from_tokens(["fields", field]),
+        value,
+    })
 }
 
 impl Tracker for Boards {
@@ -528,8 +609,8 @@ impl Tracker for Boards {
         &self.destination
     }
 
-    fn check(&self, draft: &Draft) -> Result<(), CheckError> {
-        let names: Vec<String> = draft
+    fn check(&self, item: &Item, placement: &Placement) -> Result<(), CheckError> {
+        let names: Vec<String> = placement
             .fields()
             .keys()
             .filter(|name| self.fields.iter().all(|field| field.name != **name))
@@ -545,7 +626,7 @@ impl Tracker for Boards {
             .fields
             .iter()
             .filter(|field| {
-                draft
+                placement
                     .fields()
                     .get(&field.name)
                     .is_none_or(|value| !field.accepts(value))
@@ -558,17 +639,18 @@ impl Tracker for Boards {
                 usage,
             });
         }
-        if draft.title().as_str().chars().count() > TITLE_LIMIT {
+        if item.title().as_str().chars().count() > TITLE_LIMIT {
             return Err(CheckError::TitleLength {
                 tracker: TRACKER,
                 limit: TITLE_LIMIT,
             });
         }
+        self.work_item_type(item.kind())?;
         let refused = |parent: &Reference| CheckError::Parent {
             tracker: TRACKER,
             parent: parent.clone(),
         };
-        if let Some(parent) = draft.parent()
+        if let Some(parent) = placement.parent()
             && !self.destination.tracker().contains(parent)
         {
             return Err(refused(parent));
@@ -580,7 +662,7 @@ impl Tracker for Boards {
                 tracker: TRACKER,
                 source: error.into(),
             })?;
-        let Some(parent) = draft.parent() else {
+        let Some(parent) = placement.parent() else {
             return Ok(());
         };
         // A mistyped parent would otherwise surface only after the work item exists.
@@ -603,19 +685,24 @@ impl Tracker for Boards {
         }
     }
 
-    fn create(&self, draft: &Draft) -> Result<Created, SendError> {
+    fn create(&self, item: &Item, placement: &Placement) -> Result<Created, SendError> {
+        let work_item_type = self.work_item_type(item.kind()).map_err(|error| {
+            SendError::NotCreated(NotCreated::Refused {
+                tracker: TRACKER,
+                source: error.into(),
+            })
+        })?;
         let url = self.endpoint(
             true,
-            &[
-                "_apis",
-                "wit",
-                "workitems",
-                &format!("${}", self.work_item_type),
-            ],
+            &["_apis", "wit", "workitems", &format!("${work_item_type}")],
             API_VERSION,
         );
         let reply = self
-            .call(Method::POST, &url, Some((PATCH, &self.creation(draft))))
+            .call(
+                Method::POST,
+                &url,
+                Some((PATCH, &self.creation(item, placement))),
+            )
             .map_err(Failure::into_send)?;
         if reply.status != StatusCode::OK {
             return Err(reply.rejection().into_send());
@@ -630,7 +717,7 @@ impl Tracker for Boards {
             .map_err(|error| lost(error.into()))
     }
 
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+    fn find(&self, item: &Item, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
         let failed = |source| FindError {
             tracker: TRACKER,
             source,
@@ -640,7 +727,7 @@ impl Tracker for Boards {
             &["_apis", "wit", "wiql"],
             &format!("{API_VERSION}&timePrecision=true"),
         );
-        let wiql = Wiql::created(&self.work_item_type, draft, since);
+        let wiql = Wiql::created(self.types.values(), item.title().as_str(), since);
         let ids = self
             .query(&url, &wiql)
             .map_err(|error| failed(error.into()))?;
@@ -662,7 +749,7 @@ impl Tracker for Boards {
                     .fields
                     .as_ref()
                     .and_then(|fields| fields.title.as_deref())
-                    == Some(draft.title().as_str());
+                    == Some(item.title().as_str());
                 if same {
                     found.push(
                         self.item(work.id, work.links.as_ref())
@@ -679,14 +766,87 @@ impl Tracker for Boards {
             tracker: TRACKER,
             source,
         };
-        let closed = self.closed_states().map_err(|error| failed(error.into()))?;
+        let mut closed = BTreeSet::new();
+        for work_item_type in self.types.values() {
+            closed.extend(
+                self.closed_states(work_item_type)
+                    .map_err(|error| failed(error.into()))?,
+            );
+        }
         let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
-            .query(&url, &Wiql::marked(&self.work_item_type, marker, &closed))
+            .query(&url, &Wiql::marked(self.types.values(), marker, &closed))
             .map_err(|error| failed(error.into()))?;
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
             .collect()
+    }
+
+    fn read(&self, item: &Reference) -> Result<Saved, ItemReadError> {
+        let unreachable = |source: Cause| ItemReadError::Unreachable {
+            tracker: TRACKER,
+            item: item.clone(),
+            source,
+        };
+        let not_found = || ItemReadError::NotFound {
+            tracker: TRACKER,
+            item: item.clone(),
+        };
+        let id = item.native_id().as_str();
+        if !self.destination.tracker().contains(item) {
+            return Err(not_found());
+        }
+        let reply = self.fetch(id).map_err(|error| unreachable(error.into()))?;
+        if reply.status == StatusCode::NOT_FOUND {
+            return Err(not_found());
+        }
+        if matches!(reply.status.as_u16(), 203 | 401 | 403) {
+            return Err(ItemReadError::Denied {
+                tracker: TRACKER,
+                item: item.clone(),
+                source: reply.rejection().into(),
+            });
+        }
+        let read: ReadBack = reply.read().map_err(|error| unreachable(error.into()))?;
+        let closed = self
+            .closed_states(&read.fields.work_item_type)
+            .map_err(|error| unreachable(error.into()))?;
+        let created = self
+            .item(read.id, None)
+            .map_err(|error| unreachable(error.into()))?;
+        Ok(read.saved(created, &closed, &self.types, self.priority))
+    }
+
+    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError> {
+        let failed = |source: Cause| EditError {
+            tracker: TRACKER,
+            item: item.clone(),
+            source,
+        };
+        if !self.destination.tracker().contains(item) {
+            return Err(failed(Conflict::Outside.into()));
+        }
+        let work_item_type = self
+            .work_item_type(to.kind())
+            .map_err(|error| failed(error.into()))?;
+        let id = item.native_id().as_str();
+        let reply = self.fetch(id).map_err(|error| failed(error.into()))?;
+        let current: ReadBack = reply.read().map_err(|error| failed(error.into()))?;
+        // Keep every tag TJ doesn't write, and replace those it does.
+        let kept: Vec<String> = tags(current.fields.tags.as_deref())
+            .filter(|tag| !Mark::claims(tag, self.priority.is_label()))
+            .collect();
+        let mut operations = self.fields(to, kept);
+        operations.push(set("System.WorkItemType", work_item_type.into()));
+        let url = self.endpoint(false, &["_apis", "wit", "workitems", id], API_VERSION);
+        let reply = self
+            .call(Method::PATCH, &url, Some((PATCH, &Patch(operations))))
+            .map_err(|error| failed(error.into()))?;
+        if reply.succeeded() {
+            Ok(())
+        } else {
+            Err(failed(reply.rejection().into()))
+        }
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -750,6 +910,15 @@ impl Tracker for Boards {
             Err(failed(reply.rejection().into()))
         }
     }
+}
+
+/// The tags in `text`, as Azure Boards joins them with `;`.
+fn tags(text: Option<&str>) -> impl Iterator<Item = String> + '_ {
+    text.unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
 }
 
 /// The Azure CLI could not issue a token.
@@ -1066,9 +1235,13 @@ struct Wiql {
 }
 
 impl Wiql {
-    /// The work items of `work_item_type` the signed-in user created whose description holds
+    /// The work items of any of `types` the signed-in user created whose description holds
     /// `marker`, in none of the `closed` states.
-    fn marked(work_item_type: &str, marker: &str, closed: &[String]) -> Self {
+    fn marked<'a>(
+        types: impl IntoIterator<Item = &'a String>,
+        marker: &str,
+        closed: &BTreeSet<String>,
+    ) -> Self {
         let open = if closed.is_empty() {
             String::new()
         } else {
@@ -1078,27 +1251,40 @@ impl Wiql {
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.WorkItemType] = {} AND [System.Description] CONTAINS WORDS {}{open} \
+                 AND [System.WorkItemType] IN ({}) AND [System.Description] CONTAINS WORDS {}{open} \
                  AND [System.CreatedBy] = @Me",
-                Self::literal(work_item_type),
+                Self::list(types),
                 Self::literal(marker)
             ),
         }
     }
 
-    /// The work items of `work_item_type` titled as `draft` that the signed-in user created at or
+    /// The work items of any of `types` titled `title` that the signed-in user created at or
     /// after `since`.
-    fn created(work_item_type: &str, draft: &Draft, since: DateTime<Utc>) -> Self {
+    fn created<'a>(
+        types: impl IntoIterator<Item = &'a String>,
+        title: &str,
+        since: DateTime<Utc>,
+    ) -> Self {
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.WorkItemType] = {} AND [System.Title] = {} \
+                 AND [System.WorkItemType] IN ({}) AND [System.Title] = {} \
                  AND [System.CreatedDate] >= {} AND [System.CreatedBy] = @Me",
-                Self::literal(work_item_type),
-                Self::literal(draft.title().as_str()),
+                Self::list(types),
+                Self::literal(title),
                 Self::literal(&since.to_rfc3339_opts(SecondsFormat::Secs, true))
             ),
         }
+    }
+
+    /// `texts` as a WIQL list of quoted strings.
+    fn list<'a>(texts: impl IntoIterator<Item = &'a String>) -> String {
+        texts
+            .into_iter()
+            .map(|text| Self::literal(text))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// `text` as a quoted WIQL string.
@@ -1173,6 +1359,76 @@ struct Titled {
     title: Option<String>,
 }
 
+/// A work item's fields TJ reads back, as Azure DevOps returns them.
+#[derive(Deserialize)]
+struct ReadBack {
+    id: u64,
+    fields: ReadFields,
+}
+
+#[derive(Deserialize)]
+struct ReadFields {
+    #[serde(rename = "System.Title")]
+    title: String,
+    #[serde(rename = "System.WorkItemType")]
+    work_item_type: String,
+    #[serde(rename = "System.State")]
+    state: String,
+    #[serde(rename = "System.Tags")]
+    tags: Option<String>,
+    #[serde(rename = "System.Description")]
+    description: Option<String>,
+    #[serde(rename = "Microsoft.VSTS.Common.Priority")]
+    priority: Option<i64>,
+}
+
+impl ReadBack {
+    /// The work item's fields, unchecked: its type as the kind `types` maps to it, its priority
+    /// from `priority`, and open unless its state is one of `closed`.
+    fn saved(
+        self,
+        created: Created,
+        closed: &[String],
+        types: &BTreeMap<Kind, String>,
+        priority: PriorityPlace,
+    ) -> Saved {
+        let ReadFields {
+            title,
+            work_item_type,
+            state,
+            tags: tagged,
+            description,
+            priority: number,
+        } = self.fields;
+        let labels: Vec<String> = tags(tagged.as_deref()).collect();
+        let priority = match priority {
+            PriorityPlace::Labels => labels
+                .iter()
+                .find(|label| Priority::parse(label).is_ok())
+                .cloned(),
+            PriorityPlace::Field => number.map(|number| {
+                Priority::from_number(number).map_or_else(
+                    || number.to_string(),
+                    |priority| priority.as_str().to_owned(),
+                )
+            }),
+        };
+        let kind = types
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(&work_item_type))
+            .map_or(work_item_type, |(kind, _)| kind.as_str().to_owned());
+        Saved {
+            created,
+            open: !closed.contains(&state),
+            title,
+            kind: Some(kind),
+            priority,
+            labels,
+            description: description.unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Linked {
     rev: u64,
@@ -1202,13 +1458,23 @@ mod tests {
         }
     }
 
+    fn types() -> BTreeMap<Kind, String> {
+        BTreeMap::from([
+            (Kind::Bug, "Bug".to_owned()),
+            (Kind::Task, "Product Backlog Item".to_owned()),
+        ])
+    }
+
     fn settings_at(url: Option<&str>) -> Result<Settings, SettingsError> {
         Settings::new(
-            "Contoso".to_owned(),
-            "Web App".to_owned(),
-            "Product Backlog Item".to_owned(),
-            Some("Web App\\Ops".to_owned()),
-            url.map(str::to_owned),
+            Place {
+                organization: "Contoso".to_owned(),
+                project: "Web App".to_owned(),
+                area_path: Some("Web App\\Ops".to_owned()),
+                url: url.map(str::to_owned),
+            },
+            types(),
+            PriorityPlace::Field,
             vec![attribution()],
         )
     }
@@ -1224,43 +1490,47 @@ mod tests {
         .unwrap()
     }
 
-    fn draft(title: &str, fields: &[(&str, &str)], parent: Option<&str>) -> Draft {
-        Draft::new(
-            crate::domain::item::Title::parse(title).unwrap(),
-            "",
+    fn placement(fields: &[(&str, &str)], parent: Option<&str>) -> Placement {
+        Placement::new(
             fields.iter().map(|(n, v)| (name(n), (*v).to_owned())),
             parent.map(|text| Reference::parse(text, None).unwrap()),
         )
         .unwrap()
     }
 
+    fn work(title: &str) -> Item {
+        crate::domain::item::tests::work(title)
+    }
+
     #[test]
-    fn creation_sends_only_supplied_fields_and_an_escaped_description() {
+    fn creation_sends_every_field_and_a_markdown_description() {
         let boards = boards();
-        let bare = draft("Fix it", &[("attribution", "TechOps")], None);
+        let item = work("Fix it");
+        let fields = placement(&[("attribution", "TechOps")], None);
         assert_eq!(
-            serde_json::to_value(boards.creation(&bare)).unwrap(),
+            serde_json::to_value(boards.creation(&item, &fields)).unwrap(),
             serde_json::json!([
                 {"op": "add", "path": "/fields/System.Title", "value": "Fix it"},
+                {"op": "add", "path": "/fields/System.Description", "value": item.description().render()},
+                {"op": "add", "path": "/multilineFieldsFormat/System.Description", "value": "Markdown"},
+                {"op": "add", "path": "/fields/Microsoft.VSTS.Common.Priority", "value": 2},
+                {"op": "add", "path": "/fields/System.Tags", "value": "affects:review; needs:ci"},
                 {"op": "add", "path": "/fields/System.AreaPath", "value": "Web App\\Ops"},
                 {"op": "add", "path": "/fields/Custom.Attribution", "value": "TechOps"},
             ])
         );
-        let described = Draft::new(
-            bare.title().clone(),
-            "a < b & \"c\" > 'd'\r\nnext\rthen",
-            [(name("attribution"), "TechOps".to_owned())],
-            None,
+        // Where the priority is a tag, it is sent as one.
+        let tagged = Boards::new(
+            Settings {
+                priority: PriorityPlace::Labels,
+                ..settings()
+            },
+            Credential::Pat("secret".to_owned()),
+            || Ok(Vec::new()),
         )
         .unwrap();
-        assert_eq!(
-            serde_json::to_value(&boards.creation(&described).0[1]).unwrap(),
-            serde_json::json!({
-                "op": "add",
-                "path": "/fields/System.Description",
-                "value": "a &lt; b &amp; \"c\" &gt; 'd'<br>next<br>then"
-            })
-        );
+        let patch = serde_json::to_value(tagged.creation(&item, &fields)).unwrap();
+        assert_eq!(patch[3]["value"], "affects:review; needs:ci; P2");
         // A field reference name is one JSON Pointer token, escaped.
         let slashed = Boards::new(
             Settings {
@@ -1275,8 +1545,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            slashed.creation(&bare).0[2].path().as_str(),
+            slashed.creation(&item, &fields).0[6].path().as_str(),
             "/fields/Custom~1A~0B"
+        );
+    }
+
+    #[test]
+    fn a_work_item_reads_back_with_its_kind_and_priority() {
+        let read = |priority: Option<i64>, tags: &str, state: &str| {
+            ReadBack {
+                id: 7,
+                fields: ReadFields {
+                    title: "Fix it".to_owned(),
+                    work_item_type: "Product Backlog Item".to_owned(),
+                    state: state.to_owned(),
+                    tags: Some(tags.to_owned()),
+                    description: Some(work("Fix it").description().render()),
+                    priority,
+                },
+            }
+            .saved(
+                boards().item(7, None).unwrap(),
+                &["Done".to_owned()],
+                &types(),
+                PriorityPlace::Field,
+            )
+        };
+        let saved = read(Some(2), "affects:review; needs:ci; ops", "Active");
+        assert_eq!(saved.kind.as_deref(), Some("Task"));
+        assert_eq!(saved.priority.as_deref(), Some("P2"));
+        assert_eq!(saved.labels, ["affects:review", "needs:ci", "ops"]);
+        assert!(saved.open);
+        assert_eq!(read(Some(4), "", "Done").priority.as_deref(), Some("4"));
+        assert!(!read(None, "", "Done").open);
+    }
+
+    #[test]
+    fn a_kind_the_project_maps_to_no_type_is_refused() {
+        let item = crate::domain::item::Item::new(
+            work("t").title().clone(),
+            Kind::Feature,
+            work("t").priority(),
+            work("t").affects().clone(),
+            work("t").needs().clone(),
+            work("t").description().clone(),
+        );
+        let error = boards()
+            .check(&item, &placement(&[("attribution", "TechOps")], None))
+            .unwrap_err();
+        assert!(matches!(error, CheckError::Kind { .. }), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "Azure Boards offers no type Feature here; it offers Bug, Task"
         );
     }
 
@@ -1285,7 +1605,7 @@ mod tests {
         let boards = boards();
         assert!(
             boards
-                .check(&draft("t", &[("attribution", "Platform")], None))
+                .check(&work("t"), &placement(&[("attribution", "Platform")], None))
                 .is_ok()
         );
         for fields in [
@@ -1294,7 +1614,7 @@ mod tests {
             &[("attribution", " ")],
         ] {
             assert!(matches!(
-                boards.check(&draft("t", fields, None)),
+                boards.check(&work("t"), &placement(fields, None)),
                 Err(CheckError::Missing { tracker: TRACKER, usage })
                     if usage == ["attribution=<TechOps|Platform>"]
             ));
@@ -1313,11 +1633,11 @@ mod tests {
         )
         .unwrap();
         assert!(
-            open.check(&draft("t", &[("attribution", "whatever")], None))
+            open.check(&work("t"), &placement(&[("attribution", "whatever")], None))
                 .is_ok()
         );
         assert!(matches!(
-            open.check(&draft("t", &[], None)),
+            open.check(&work("t"), &placement(&[], None)),
             Err(CheckError::Missing { tracker: TRACKER, usage })
                 if usage == ["attribution=<value>"]
         ));
@@ -1327,16 +1647,18 @@ mod tests {
     fn undeclared_fields_titles_and_parents_are_checked() {
         let boards = boards();
         assert!(matches!(
-            boards.check(&draft(
-                "t",
-                &[("attribution", "TechOps"), ("area", "x")],
-                None
-            )),
+            boards.check(
+                &work("t"),
+                &placement(&[("attribution", "TechOps"), ("area", "x")], None)
+            ),
             Err(CheckError::Undeclared { tracker: TRACKER, names }) if names == ["area"]
         ));
         let long = "x".repeat(256);
         assert!(matches!(
-            boards.check(&draft(&long, &[("attribution", "TechOps")], None)),
+            boards.check(
+                &work(&long),
+                &placement(&[("attribution", "TechOps")], None)
+            ),
             Err(CheckError::TitleLength {
                 tracker: TRACKER,
                 limit: 255,
@@ -1344,11 +1666,10 @@ mod tests {
         ));
         assert!(
             boards
-                .check(&draft(
-                    &"é".repeat(255),
-                    &[("attribution", "TechOps")],
-                    None
-                ))
+                .check(
+                    &work(&"é".repeat(255)),
+                    &placement(&[("attribution", "TechOps")], None)
+                )
                 .is_ok()
         );
         // A parent in the organization is confirmed over the network (tests/it/azure.rs).
@@ -1358,18 +1679,18 @@ mod tests {
             "github:github.com/paper/widget:7",
         ] {
             assert!(matches!(
-                boards.check(&draft("t", &fields, Some(other))),
+                boards.check(&work("t"), &placement(&fields, Some(other))),
                 Err(CheckError::Parent { .. })
             ));
         }
     }
 
     #[test]
-    fn the_destination_names_the_organization_project_and_type() {
+    fn the_destination_names_the_organization_and_project() {
         let boards = boards();
         assert_eq!(
             boards.destination().to_string(),
-            "azure-devops:dev.azure.com/contoso (Web App/Product Backlog Item)"
+            "azure-devops:dev.azure.com/contoso (Web App)"
         );
     }
 
@@ -1523,14 +1844,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_must_name_an_organization_project_and_type() {
+    fn settings_must_name_an_organization_project_and_types() {
         let with = |organization: &str, project: &str, work_item_type: &str| {
             Settings::new(
-                organization.to_owned(),
-                project.to_owned(),
-                work_item_type.to_owned(),
-                None,
-                None,
+                Place {
+                    organization: organization.to_owned(),
+                    project: project.to_owned(),
+                    area_path: None,
+                    url: None,
+                },
+                BTreeMap::from([(Kind::Task, work_item_type.to_owned())]),
+                PriorityPlace::Field,
                 Vec::new(),
             )
             .map(|_| ())
@@ -1694,24 +2018,24 @@ mod tests {
 
     #[test]
     fn wiql_literals_double_single_quotes() {
-        let wiql = Wiql::created(
-            "Bob's type",
-            &draft("it's 'x'", &[], None),
-            DateTime::from_timestamp(0, 0).unwrap(),
+        let types = ["Bob's type".to_owned(), "Bug".to_owned()];
+        let wiql = Wiql::created(&types, "it's 'x'", DateTime::from_timestamp(0, 0).unwrap());
+        assert!(
+            wiql.query
+                .contains("[System.WorkItemType] IN ('Bob''s type', 'Bug')")
         );
-        assert!(wiql.query.contains("[System.WorkItemType] = 'Bob''s type'"));
         assert!(wiql.query.contains("[System.Title] = 'it''s ''x'''"));
     }
 
     #[test]
     fn a_marked_query_finds_open_items_by_a_word_of_their_description() {
         let wiql = Wiql::marked(
-            "Bob's type",
+            &["Bob's type".to_owned()],
             "tjreview0a1b",
-            &["Shipped".to_owned(), "Won't do".to_owned()],
+            &BTreeSet::from(["Shipped".to_owned(), "Won't do".to_owned()]),
         );
         for expected in [
-            "[System.WorkItemType] = 'Bob''s type'",
+            "[System.WorkItemType] IN ('Bob''s type')",
             "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
             "[System.State] NOT IN ('Shipped', 'Won''t do')",
             "[System.CreatedBy] = @Me",

@@ -6,9 +6,10 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Draft, Mismatch, Progress, Request, ScopeError, Step, TransitionError,
+    Created, Item, Mismatch, Placement, Progress, Request, ScopeError, Step, TransitionError,
     ports::{
-        CheckError, FindError, LinkError, NotCreated, Requests, SendError, StoreError, Tracker,
+        CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
+        StoreError, Tracker,
     },
 };
 use crate::domain::tracker::Reference;
@@ -42,6 +43,15 @@ pub struct Outcome {
     pub request: Request,
     /// Where its item came from.
     pub source: Source,
+}
+
+impl Outcome {
+    /// The work item, open in its tracker.
+    pub fn item(&self) -> Item {
+        self.request
+            .created()
+            .expect("a completed request has created its item")
+    }
 }
 
 /// An attempt whose outcome the tracker's records could not establish.
@@ -82,12 +92,12 @@ impl fmt::Display for Unresolved {
 /// An item request could not be completed.
 #[derive(Debug, Error)]
 pub enum CreateError {
-    /// The draft does not meet the destination's rules, or the tracker could not confirm its
+    /// The work item does not meet the destination's rules, or the tracker could not confirm its
     /// parent or issue a credential; nothing was sent.
     #[error(transparent)]
     Check(#[from] CheckError),
-    /// The caller reused a request ID for a different destination or draft.
-    #[error("item request {0} already identifies a different destination or draft")]
+    /// The caller reused a request ID for a different destination or work item.
+    #[error("item request {0} already identifies a different destination or work item")]
     ConflictingRequest(TypedUuid<Request>),
     /// The recorded request could not be read.
     #[error("could not read item request {request}")]
@@ -154,138 +164,187 @@ pub enum CreateError {
         #[source]
         source: FindError,
     },
-    /// The item was created and recorded, but its parent link failed; repeating the request
-    /// retries only the link.
+    /// The item was created and recorded, but reading it back, adding a field the tracker
+    /// dropped or linking its parent failed; repeating the request retries only that.
     #[error("item request {request} created {item}")]
-    Link {
+    Finish {
         /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// The recorded item.
         item: Reference,
-        /// Why the link failed.
+        /// What failed.
         #[source]
-        source: LinkError,
+        source: Box<FinishError>,
     },
 }
 
-/// Create the draft at the tracker's destination and retain an interrupted attempt for resolution.
-///
-/// The request is recorded before the tracker is contacted, and the returned reference before
-/// any later step. Repeating the same request, from a restart or another caller, waits for any
-/// caller already working on it, then returns the recorded item, finishes a remaining step, or
-/// reports matching items for inspection. Only an explicit resolution can settle an unknown write.
-pub fn create<R: Requests, T: Tracker + ?Sized>(
-    requests: &mut R,
+/// A created item could not be finished.
+#[derive(Debug, Error)]
+pub enum FinishError {
+    /// It could not be read back.
+    #[error(transparent)]
+    Read(ReadError),
+    /// A field the tracker dropped could not be added.
+    #[error(transparent)]
+    Edit(EditError),
+    /// It could not be linked to its parent.
+    #[error(transparent)]
+    Link(LinkError),
+}
+
+/// Read back what the tracker created as `sent`, add any field it dropped, and link `parent`.
+fn finish<T: Tracker + ?Sized>(
     tracker: &T,
-    draft: Draft,
-    request_id: Option<TypedUuid<Request>>,
-    clock: impl Fn() -> DateTime<Utc>,
-) -> Result<Outcome, CreateError> {
-    let destination = tracker.destination().clone();
-    let id = request_id.unwrap_or_else(|| Request::id_for(&destination, &draft));
-    let read = |source| CreateError::Read {
-        request: id,
-        source,
-    };
-    let recorded = |source| CreateError::Record {
-        request: id,
-        source,
-    };
-    // The checks guard a send and can read from the tracker. A request already past its send
-    // repeats without them, so its recorded result needs neither the network nor a credential.
-    // A request recorded between this read and the lock was checked by its own caller.
-    let sent = requests
-        .request(id)
-        .map_err(read)?
-        .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
-    if !sent {
-        tracker.check(&draft)?;
+    created: &Created,
+    sent: &Item,
+    parent: Option<&Reference>,
+) -> Result<(), FinishError> {
+    let reference = created.reference();
+    let saved = tracker.read(reference).map_err(FinishError::Read)?;
+    if !saved.holds(sent) {
+        tracker.edit(reference, sent).map_err(FinishError::Edit)?;
     }
-    let _guard = requests.exclusive().map_err(CreateError::Lock)?;
-    let (mut request, mut source) = match requests.request(id).map_err(read)? {
-        Some(request) if request.destination() != &destination || request.draft() != &draft => {
-            return Err(CreateError::ConflictingRequest(id));
+    if let Some(parent) = parent {
+        tracker
+            .link_parent(reference, parent)
+            .map_err(FinishError::Link)?;
+    }
+    Ok(())
+}
+
+impl Item {
+    /// Create this work item at the tracker's destination, with `placement`, and retain an
+    /// interrupted attempt for resolution. The returned request holds the work item, open.
+    ///
+    /// The request is recorded before the tracker is contacted, and the returned reference
+    /// before any later step. Repeating the same request, from a restart or another caller,
+    /// waits for any caller already working on it, then returns the recorded item, finishes a
+    /// remaining step, or reports matching items for inspection. Only an explicit resolution
+    /// can settle an unknown write.
+    pub fn submit<R: Requests, T: Tracker + ?Sized>(
+        self,
+        requests: &mut R,
+        tracker: &T,
+        placement: Placement,
+        request_id: Option<TypedUuid<Request>>,
+        clock: impl Fn() -> DateTime<Utc>,
+    ) -> Result<Outcome, CreateError> {
+        let destination = tracker.destination().clone();
+        let id = request_id.unwrap_or_else(|| Request::id_for(&destination, &self, &placement));
+        let read = |source| CreateError::Read {
+            request: id,
+            source,
+        };
+        let recorded = |source| CreateError::Record {
+            request: id,
+            source,
+        };
+        // The checks guard a send and can read from the tracker. A request already past its
+        // send repeats without them, so its recorded result needs neither the network nor a
+        // credential. A request recorded between this read and the lock was checked by its own
+        // caller.
+        let sent = requests
+            .request(id)
+            .map_err(read)?
+            .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
+        if !sent {
+            tracker.check(&self, &placement)?;
         }
-        Some(request) => (request, Source::Recorded),
-        None => {
-            let request = Request::new(id, destination, draft, clock());
-            requests.record(&request).map_err(recorded)?;
-            (request, Source::Created)
-        }
-    };
-    loop {
-        match request.step(clock()) {
-            Step::Send(sending) => {
-                requests.record(sending.request()).map_err(recorded)?;
-                source = Source::Created;
-                match tracker.create(sending.request().draft()) {
-                    Ok(item) => {
-                        sending.created(item).map_err(|source| CreateError::Scope {
-                            request: id,
-                            source: Box::new(source),
-                        })?;
-                    }
-                    // Keep the attempt; the next pass consults the tracker's records.
-                    Err(error @ SendError::Unknown { .. }) => {
-                        sending.interrupted(&error.to_string_full());
-                    }
-                    Err(SendError::NotCreated(error)) => {
-                        sending.refused(&error.to_string_full());
-                        requests.record(&request).map_err(recorded)?;
-                        return Err(CreateError::NotCreated {
-                            request: id,
-                            source: error,
-                        });
-                    }
-                }
+        let _guard = requests.exclusive().map_err(CreateError::Lock)?;
+        let (mut request, mut source) = match requests.request(id).map_err(read)? {
+            Some(request)
+                if request.destination() != &destination
+                    || request.item() != &self
+                    || request.placement() != &placement =>
+            {
+                return Err(CreateError::ConflictingRequest(id));
+            }
+            Some(request) => (request, Source::Recorded),
+            None => {
+                let request = Request::new(id, destination, self, placement, clock());
                 requests.record(&request).map_err(recorded)?;
+                (request, Source::Created)
             }
-            Step::Search { at, detail } => {
-                let found = tracker.find(request.draft(), at - SKEW).map_err(|source| {
-                    CreateError::Search {
-                        request: id,
-                        source,
+        };
+        loop {
+            match request.step(clock()) {
+                Step::Send(sending) => {
+                    requests.record(sending.request()).map_err(recorded)?;
+                    source = Source::Created;
+                    let sent = sending.request();
+                    match tracker.create(sent.item(), sent.placement()) {
+                        Ok(item) => {
+                            sending.created(item).map_err(|source| CreateError::Scope {
+                                request: id,
+                                source: Box::new(source),
+                            })?;
+                        }
+                        // Keep the attempt; the next pass consults the tracker's records.
+                        Err(error @ SendError::Unknown { .. }) => {
+                            sending.interrupted(&error.to_string_full());
+                        }
+                        Err(SendError::NotCreated(error)) => {
+                            sending.refused(&error.to_string_full());
+                            requests.record(&request).map_err(recorded)?;
+                            return Err(CreateError::NotCreated {
+                                request: id,
+                                source: error,
+                            });
+                        }
                     }
-                })?;
-                let mut candidates = Vec::new();
-                for item in found {
-                    if requests
-                        .owner(item.reference())
-                        .map_err(|source| CreateError::Owner {
-                            item: item.reference().clone(),
-                            source,
-                        })?
-                        .is_none_or(|owner| owner == id)
-                    {
-                        candidates.push(item);
-                    }
-                }
-                return Err(CreateError::Unresolved {
-                    request: id,
-                    unresolved: Unresolved {
-                        attempted: at,
-                        detail,
-                        candidates,
-                    },
-                });
-            }
-            Step::Link(linking) => {
-                if let Err(error) =
-                    tracker.link_parent(linking.item().reference(), linking.parent())
-                {
-                    let item = linking.item().reference().clone();
-                    linking.stalled(&error.to_string_full());
                     requests.record(&request).map_err(recorded)?;
-                    return Err(CreateError::Link {
+                }
+                Step::Search { at, detail } => {
+                    let found = tracker.find(request.item(), at - SKEW).map_err(|source| {
+                        CreateError::Search {
+                            request: id,
+                            source,
+                        }
+                    })?;
+                    let mut candidates = Vec::new();
+                    for item in found {
+                        if requests
+                            .owner(item.reference())
+                            .map_err(|source| CreateError::Owner {
+                                item: item.reference().clone(),
+                                source,
+                            })?
+                            .is_none_or(|owner| owner == id)
+                        {
+                            candidates.push(item);
+                        }
+                    }
+                    return Err(CreateError::Unresolved {
                         request: id,
-                        item,
-                        source: error,
+                        unresolved: Unresolved {
+                            attempted: at,
+                            detail,
+                            candidates,
+                        },
                     });
                 }
-                linking.linked();
-                requests.record(&request).map_err(recorded)?;
+                Step::Finish(finishing) => {
+                    let outcome = finish(
+                        tracker,
+                        finishing.item(),
+                        finishing.sent(),
+                        finishing.parent(),
+                    );
+                    if let Err(error) = outcome {
+                        let item = finishing.item().reference().clone();
+                        finishing.stalled(&error.to_string_full());
+                        requests.record(&request).map_err(recorded)?;
+                        return Err(CreateError::Finish {
+                            request: id,
+                            item,
+                            source: Box::new(error),
+                        });
+                    }
+                    finishing.finished();
+                    requests.record(&request).map_err(recorded)?;
+                }
+                Step::Done => return Ok(Outcome { request, source }),
             }
-            Step::Done => return Ok(Outcome { request, source }),
         }
     }
 }
@@ -403,7 +462,7 @@ pub fn resolve<R: Requests>(
             }
             let reference = item.reference().clone();
             request
-                .created(item)
+                .created_item(item)
                 .map_err(|source| ResolveError::Mismatch {
                     request: id,
                     item: reference,

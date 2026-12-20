@@ -1,5 +1,8 @@
-//! Creating tracker work items: what to create, where, and what is known about each attempt.
+//! Work items: the same fields on every one, created once and read back, in whichever tracker a
+//! project selects.
 
+/// A work item's description, as Markdown sections.
+pub mod description;
 /// Handing an item's work to another session.
 pub mod handoff;
 /// The tracker and storage boundaries item creation needs.
@@ -14,7 +17,12 @@ use newtype_uuid::{GenericUuid, TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::tracker::{Reference, Selection};
+use self::description::Description;
+use super::{
+    part::{Affects, Needs, Part, Parts},
+    priority::Priority,
+    tracker::{Reference, Selection},
+};
 
 /// A work item's single-line title.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,6 +58,51 @@ impl Title {
     }
 }
 
+/// What kind of work an item is, as GitHub's default issue types and Azure Boards' work item
+/// types name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    /// Something is wrong.
+    Bug,
+    /// A piece of work.
+    Task,
+    /// Something new.
+    Feature,
+}
+
+/// The text is not a kind of work item.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` is not a work item type: give Bug, Task or Feature")]
+pub struct KindError(pub String);
+
+impl Kind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Bug, Self::Task, Self::Feature];
+
+    /// Accept `Bug`, `Task` or `Feature`, in any case.
+    pub fn parse(text: &str) -> Result<Self, KindError> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(text.trim()))
+            .ok_or_else(|| KindError(text.to_owned()))
+    }
+
+    /// The kind's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bug => "Bug",
+            Self::Task => "Task",
+            Self::Feature => "Feature",
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A field name the destination declares, such as `attribution`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldName(String);
@@ -80,7 +133,7 @@ impl FieldName {
 }
 
 /// Where a new item is created: the selected tracker scope, plus the adapter's own
-/// destination within it, such as an Azure Boards project and work item type.
+/// destination within it, such as an Azure Boards project.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Destination {
     tracker: Selection,
@@ -117,74 +170,6 @@ impl fmt::Display for Destination {
     }
 }
 
-/// What to create: its title, description, declared fields and optional parent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Draft {
-    title: Title,
-    description: String,
-    fields: BTreeMap<FieldName, String>,
-    parent: Option<Reference>,
-}
-
-/// The same field was supplied twice.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("field `{}` is supplied more than once", .0.as_str())]
-pub struct DuplicateFieldError(pub FieldName);
-
-impl Draft {
-    /// Describe an item; the destination's adapter checks fields and limits. Carriage returns
-    /// ending a line of the description are dropped, so a request's identity does not depend on
-    /// the platform or the path that supplied the text. A stored draft is rebuilt here, so this
-    /// must leave already normalised text unchanged.
-    pub fn new(
-        title: Title,
-        description: &str,
-        fields: impl IntoIterator<Item = (FieldName, String)>,
-        parent: Option<Reference>,
-    ) -> Result<Self, DuplicateFieldError> {
-        let mut collected = BTreeMap::new();
-        for (name, value) in fields {
-            if collected.contains_key(&name) {
-                return Err(DuplicateFieldError(name));
-            }
-            collected.insert(name, value);
-        }
-        Ok(Self {
-            title,
-            description: description
-                .split('\n')
-                .map(|line| line.trim_end_matches('\r'))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            fields: collected,
-            parent,
-        })
-    }
-
-    /// What the new item is called.
-    pub fn title(&self) -> &Title {
-        &self.title
-    }
-
-    /// The description, with `\n` line endings.
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-
-    /// The supplied fields, ordered by name.
-    pub fn fields(&self) -> &BTreeMap<FieldName, String> {
-        &self.fields
-    }
-
-    /// The item to create this one under.
-    pub fn parent(&self) -> Option<&Reference> {
-        self.parent.as_ref()
-    }
-}
-
-/// Namespace for request ids, so they never coincide with another kind of UUID.
-const REQUESTS: Uuid = Uuid::from_u128(0x6d0c_1a3e_5f1b_4c2e_9a47_2f8e_d1c0_b7a5);
-
 /// An item the tracker created: its scoped reference and, when the tracker supplies one, its URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Created {
@@ -209,6 +194,480 @@ impl Created {
     }
 }
 
+/// Where a work item is: not yet sent, or in its tracker, open or closed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum State {
+    /// Not sent to a tracker.
+    Unsent,
+    /// In its tracker, open.
+    Open(Created),
+    /// In its tracker, closed.
+    Closed(Created),
+}
+
+impl State {
+    /// The tracker's item, once it has one.
+    pub fn created(&self) -> Option<&Created> {
+        match self {
+            Self::Unsent => None,
+            Self::Open(created) | Self::Closed(created) => Some(created),
+        }
+    }
+}
+
+/// A work item, with every field TJ requires. Each field is a checked value, so a work item
+/// without its fields can't be built.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Item {
+    title: Title,
+    kind: Kind,
+    priority: Priority,
+    affects: Affects,
+    needs: Needs,
+    description: Description,
+    state: State,
+}
+
+impl Item {
+    /// A work item not yet sent.
+    pub fn new(
+        title: Title,
+        kind: Kind,
+        priority: Priority,
+        affects: Affects,
+        needs: Needs,
+        description: Description,
+    ) -> Self {
+        Self {
+            title,
+            kind,
+            priority,
+            affects,
+            needs,
+            description,
+            state: State::Unsent,
+        }
+    }
+
+    /// What it is called.
+    pub fn title(&self) -> &Title {
+        &self.title
+    }
+
+    /// What kind of work it is.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// How soon its work comes.
+    pub fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// The parts it breaks or changes.
+    pub fn affects(&self) -> &Affects {
+        &self.affects
+    }
+
+    /// The parts its work depends on.
+    pub fn needs(&self) -> &Needs {
+        &self.needs
+    }
+
+    /// Its problem, when it is done, its design and details.
+    pub fn description(&self) -> &Description {
+        &self.description
+    }
+
+    /// Where it is.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The same work item, at `state`.
+    #[must_use]
+    pub fn at(self, state: State) -> Self {
+        Self { state, ..self }
+    }
+
+    /// The marks a tracker keeps as labels or tags: each part it affects and needs, and
+    /// whether it is broken. A tracker that keeps priority as a label adds
+    /// [`Mark::Priority`] itself.
+    pub fn marks(&self) -> Vec<Mark> {
+        let mut marks: Vec<Mark> = self
+            .affects
+            .parts()
+            .iter()
+            .cloned()
+            .map(Mark::Affects)
+            .collect();
+        marks.extend(self.needs.parts().iter().cloned().map(Mark::Needs));
+        if self.affects.is_broken() {
+            marks.push(Mark::Broken);
+        }
+        marks
+    }
+}
+
+/// Where a tracker keeps a work item's priority, as a project's tracker selection says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PriorityPlace {
+    /// The tracker's own Priority field: GitHub's owner's issue field, or Azure Boards'
+    /// Priority.
+    #[default]
+    Field,
+    /// A label or tag named `P1`, `P2` or `P3`, for an owner without a Priority field.
+    Labels,
+}
+
+impl PriorityPlace {
+    /// Whether the priority is a label or tag.
+    pub fn is_label(self) -> bool {
+        self == Self::Labels
+    }
+}
+
+/// A label or tag through which a tracker keeps one of a work item's fields.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mark {
+    /// `affects:PART`.
+    Affects(Part),
+    /// `needs:PART`.
+    Needs(Part),
+    /// `broken`.
+    Broken,
+    /// `P1`, `P2` or `P3`, for a tracker that keeps priority as a label.
+    Priority(Priority),
+}
+
+impl Mark {
+    const AFFECTS: &str = "affects:";
+    const NEEDS: &str = "needs:";
+    const BROKEN: &str = "broken";
+
+    /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it.
+    /// `priority` says whether the tracker keeps priority as a label.
+    pub fn claims(label: &str, priority: bool) -> bool {
+        label.starts_with(Self::AFFECTS)
+            || label.starts_with(Self::NEEDS)
+            || label == Self::BROKEN
+            || (priority && Priority::parse(label).is_ok())
+    }
+}
+
+impl fmt::Display for Mark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Affects(part) => write!(f, "{}{part}", Self::AFFECTS),
+            Self::Needs(part) => write!(f, "{}{part}", Self::NEEDS),
+            Self::Broken => f.write_str(Self::BROKEN),
+            Self::Priority(priority) => f.write_str(priority.as_str()),
+        }
+    }
+}
+
+/// One of the fields TJ requires on a work item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Field {
+    /// Its title.
+    Title,
+    /// Its type.
+    Type,
+    /// Its priority.
+    Priority,
+    /// The parts it affects.
+    Affects,
+    /// The parts it needs.
+    Needs,
+    /// Its problem.
+    Problem,
+    /// When it is done.
+    DoneWhen,
+    /// Its design.
+    Design,
+}
+
+impl Field {
+    /// The field's name, as TJ shows it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Type => "type",
+            Self::Priority => "priority",
+            Self::Affects => "affects",
+            Self::Needs => "needs",
+            Self::Problem => "problem",
+            Self::DoneWhen => "done when",
+            Self::Design => "design",
+        }
+    }
+}
+
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a work item read back lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Gap {
+    /// The field isn't there.
+    Missing(Field),
+    /// The field holds a value TJ doesn't accept, such as an unlisted part or a priority
+    /// option still named `Urgent`.
+    Invalid {
+        /// The field.
+        field: Field,
+        /// What it holds.
+        value: String,
+    },
+}
+
+impl fmt::Display for Gap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(field) => write!(f, "{field}"),
+            Self::Invalid { field, value } => write!(f, "{field} (`{value}`)"),
+        }
+    }
+}
+
+/// A work item as its tracker holds it, before TJ checks its fields: what the adapter read from
+/// the tracker's own type, priority, labels or tags and description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The tracker's item.
+    pub created: Created,
+    /// Whether it is open.
+    pub open: bool,
+    /// Its title.
+    pub title: String,
+    /// The name of its type, if it has one.
+    pub kind: Option<String>,
+    /// Its priority's name, such as `P1`, or what the tracker holds instead, if anything.
+    pub priority: Option<String>,
+    /// Its labels or tags.
+    pub labels: Vec<String>,
+    /// Its description.
+    pub description: String,
+}
+
+impl Saved {
+    /// Whether the tracker holds every field of `item` as TJ sent it, so nothing was dropped.
+    pub fn holds(&self, item: &Item) -> bool {
+        self.title == item.title.as_str()
+            && self.kind.as_deref() == Some(item.kind.as_str())
+            && self.priority.as_deref() == Some(item.priority.as_str())
+            && item
+                .marks()
+                .iter()
+                .all(|mark| self.labels.contains(&mark.to_string()))
+            && same_text(&self.description, &item.description.render())
+    }
+
+    /// Check its fields against the repository's `parts`.
+    pub fn check(self, parts: &Parts) -> Found {
+        let mut gaps = Vec::new();
+        let mut invalid = |field, value: &str| {
+            gaps.push(Gap::Invalid {
+                field,
+                value: value.to_owned(),
+            });
+        };
+        let title = Title::parse(&self.title)
+            .map_err(|_| invalid(Field::Title, &self.title))
+            .ok();
+        let kind = match &self.kind {
+            None => None,
+            Some(text) => Kind::parse(text)
+                .map_err(|_| invalid(Field::Type, text))
+                .ok(),
+        };
+        let priority = match &self.priority {
+            None => None,
+            Some(text) => Priority::parse(text)
+                .map_err(|_| invalid(Field::Priority, text))
+                .ok(),
+        };
+        let mut affected = Vec::new();
+        let mut needed = Vec::new();
+        for label in &self.labels {
+            if let Some(part) = label.strip_prefix(Mark::AFFECTS) {
+                match parts.part(part) {
+                    Ok(part) => affected.push(part),
+                    Err(_) => invalid(Field::Affects, label),
+                }
+            } else if let Some(part) = label.strip_prefix(Mark::NEEDS) {
+                match parts.part(part) {
+                    Ok(part) => needed.push(part),
+                    Err(_) => invalid(Field::Needs, label),
+                }
+            }
+        }
+        let broken = self.labels.iter().any(|label| label == Mark::BROKEN);
+        if kind.is_none() && self.kind.is_none() {
+            gaps.push(Gap::Missing(Field::Type));
+        }
+        if priority.is_none() && self.priority.is_none() {
+            gaps.push(Gap::Missing(Field::Priority));
+        }
+        let affects = Affects::new(affected.into_iter().collect(), broken).ok();
+        if affects.is_none()
+            && !gaps.iter().any(|gap| {
+                matches!(
+                    gap,
+                    Gap::Invalid {
+                        field: Field::Affects,
+                        ..
+                    }
+                )
+            })
+        {
+            gaps.push(Gap::Missing(Field::Affects));
+        }
+        let needs = needed.into_iter().collect();
+        let description = Description::read(&self.description)
+            .map_err(|lacks| gaps.extend(lacks))
+            .ok();
+        let state = if self.open {
+            State::Open(self.created.clone())
+        } else {
+            State::Closed(self.created.clone())
+        };
+        match (title, kind, priority, affects, description) {
+            (Some(title), Some(kind), Some(priority), Some(affects), Some(description))
+                if gaps.is_empty() =>
+            {
+                Found::Complete(
+                    Item::new(
+                        title,
+                        kind,
+                        priority,
+                        affects,
+                        Needs::new(needs),
+                        description,
+                    )
+                    .at(state),
+                )
+            }
+            _ => {
+                gaps.sort_by_key(|gap| match gap {
+                    Gap::Missing(field) | Gap::Invalid { field, .. } => *field,
+                });
+                Found::Incomplete(Incomplete {
+                    state,
+                    title: self.title,
+                    broken,
+                    gaps,
+                    description: self.description,
+                })
+            }
+        }
+    }
+}
+
+/// Whether two descriptions are the same text, as a tracker may store line endings or trailing
+/// blank space differently from what was sent.
+fn same_text(stored: &str, sent: &str) -> bool {
+    let normalised = |text: &str| text.replace("\r\n", "\n").trim_end().to_owned();
+    normalised(stored) == normalised(sent)
+}
+
+/// A work item read back from its tracker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// It has every field TJ requires.
+    Complete(Item),
+    /// It lacks a field, or holds one TJ doesn't accept.
+    Incomplete(Incomplete),
+}
+
+/// A work item that lacks a field, or holds one TJ doesn't accept. It is readable, but has no
+/// priority to compare, so it never blocks work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incomplete {
+    state: State,
+    title: String,
+    broken: bool,
+    gaps: Vec<Gap>,
+    description: String,
+}
+
+impl Incomplete {
+    /// Where it is: open or closed in its tracker.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Its title, as the tracker holds it.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Whether it is marked broken.
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// What it lacks, in the order of the fields.
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    /// Its description, as the tracker holds it, which completing it keeps as its details.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+}
+
+/// What creating a work item needs besides the work item: values for the fields the
+/// destination's settings declare, and the item to create it under. A work item read back has
+/// neither, so they stay off [`Item`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Placement {
+    fields: BTreeMap<FieldName, String>,
+    parent: Option<Reference>,
+}
+
+/// The same field was supplied twice.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("field `{}` is supplied more than once", .0.as_str())]
+pub struct DuplicateFieldError(pub FieldName);
+
+impl Placement {
+    /// Values for the declared `fields`, each given once, and the `parent`.
+    pub fn new(
+        fields: impl IntoIterator<Item = (FieldName, String)>,
+        parent: Option<Reference>,
+    ) -> Result<Self, DuplicateFieldError> {
+        let mut collected = BTreeMap::new();
+        for (name, value) in fields {
+            if collected.contains_key(&name) {
+                return Err(DuplicateFieldError(name));
+            }
+            collected.insert(name, value);
+        }
+        Ok(Self {
+            fields: collected,
+            parent,
+        })
+    }
+
+    /// The supplied fields, ordered by name.
+    pub fn fields(&self) -> &BTreeMap<FieldName, String> {
+        &self.fields
+    }
+
+    /// The item to create this one under.
+    pub fn parent(&self) -> Option<&Reference> {
+        self.parent.as_ref()
+    }
+}
+
+/// Namespace for request ids, so they never coincide with another kind of UUID.
+const REQUESTS: Uuid = Uuid::from_u128(0x6d0c_1a3e_5f1b_4c2e_9a47_2f8e_d1c0_b7a5);
+
 /// What is known about a request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Progress {
@@ -225,11 +684,12 @@ pub enum Progress {
         /// What interrupted it, when known.
         detail: Option<String>,
     },
-    /// The tracker created the item; a later step, such as linking the parent, remains.
+    /// The tracker created the item; finishing it, by reading it back and linking its parent,
+    /// remains.
     Created {
         /// The item the tracker reported, with its address.
         item: Created,
-        /// Why the remaining step last failed.
+        /// Why finishing it last failed.
         pending: Option<String>,
     },
     /// The item exists and every step finished.
@@ -315,14 +775,16 @@ pub enum RestoreError {
     Scope(ScopeError),
 }
 
-/// One request to create an item, persisted before the tracker is contacted. Its id is derived
-/// from everything it asks for, so repeating the same request (after a lost reply, a restart or
-/// from another caller) finds the earlier one; a caller may also choose a fresh id to ask again.
+/// One request to create a work item, persisted before the tracker is contacted. It owns its
+/// unsent work item and placement. Its id is derived from everything it asks for, so repeating
+/// the same request (after a lost reply, a restart or from another caller) finds the earlier
+/// one; a caller may also choose a fresh id to ask again.
 #[derive(Debug, Clone)]
 pub struct Request {
     id: TypedUuid<Self>,
     destination: Destination,
-    draft: Draft,
+    item: Item,
+    placement: Placement,
     requested_at: DateTime<Utc>,
     progress: Progress,
 }
@@ -334,6 +796,23 @@ impl TypedUuidKind for Request {
     }
 }
 
+/// What a stored request holds, unchecked until [`Request::restore`].
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    /// The request's id.
+    pub id: TypedUuid<Request>,
+    /// Where the item is created.
+    pub destination: Destination,
+    /// The work item, unsent.
+    pub item: Item,
+    /// Its declared fields and parent.
+    pub placement: Placement,
+    /// When the request was first recorded.
+    pub requested_at: DateTime<Utc>,
+    /// What is known about it.
+    pub progress: Progress,
+}
+
 impl Request {
     /// Parse a request id an earlier command printed; surrounding whitespace is ignored.
     pub fn parse_id(text: &str) -> Result<TypedUuid<Self>, IdError> {
@@ -343,8 +822,13 @@ impl Request {
         })
     }
 
-    /// The id of a request to create `draft` at `destination`.
-    pub fn id_for(destination: &Destination, draft: &Draft) -> TypedUuid<Self> {
+    /// The id of a request to create `item` at `destination` with `placement`. Every field
+    /// counts, so any difference asks for another work item.
+    pub fn id_for(
+        destination: &Destination,
+        item: &Item,
+        placement: &Placement,
+    ) -> TypedUuid<Self> {
         let mut canonical = String::new();
         let mut part = |text: &str| {
             canonical.push_str(&text.len().to_string());
@@ -354,14 +838,28 @@ impl Request {
         part(destination.tracker.provider().as_str());
         part(destination.tracker.scope().as_str());
         part(&destination.detail);
-        part(draft.title.as_str());
-        part(&draft.description);
-        part(&draft.fields.len().to_string());
-        for (name, value) in &draft.fields {
+        part(item.title.as_str());
+        part(item.kind.as_str());
+        part(item.priority.as_str());
+        let marks = item.marks();
+        part(&marks.len().to_string());
+        for mark in &marks {
+            part(&mark.to_string());
+        }
+        // The rendered description holds the problem, done when, design and details, each
+        // under its own heading.
+        part(&item.description.render());
+        part(&placement.fields.len().to_string());
+        for (name, value) in &placement.fields {
             part(name.as_str());
             part(value);
         }
-        part(&draft.parent.as_ref().map_or_default(ToString::to_string));
+        part(
+            &placement
+                .parent
+                .as_ref()
+                .map_or_default(ToString::to_string),
+        );
         TypedUuid::from_untyped_uuid(Uuid::new_v5(&REQUESTS, canonical.as_bytes()))
     }
 
@@ -369,29 +867,32 @@ impl Request {
     pub fn new(
         id: TypedUuid<Self>,
         destination: Destination,
-        draft: Draft,
+        item: Item,
+        placement: Placement,
         now: DateTime<Utc>,
     ) -> Self {
         Self {
             id,
             destination,
-            draft,
+            item: item.at(State::Unsent),
+            placement,
             requested_at: now,
             progress: Progress::Requested { refusal: None },
         }
     }
 
     /// Rebuild a stored request. Its progress is replayed through the transitions live requests
-    /// make, so a stored item outside the request's tracker, or a state its draft cannot reach,
-    /// is refused as it would be live.
-    pub fn restore(
-        id: TypedUuid<Self>,
-        destination: Destination,
-        draft: Draft,
-        requested_at: DateTime<Utc>,
-        progress: Progress,
-    ) -> Result<Self, RestoreError> {
-        let mut request = Self::new(id, destination, draft, requested_at);
+    /// make, so a stored item outside the request's tracker is refused as it would be live.
+    pub fn restore(recorded: Recorded) -> Result<Self, RestoreError> {
+        let Recorded {
+            id,
+            destination,
+            item,
+            placement,
+            requested_at,
+            progress,
+        } = recorded;
+        let mut request = Self::new(id, destination, item, placement, requested_at);
         let refused = RestoreError::Transition;
         match progress {
             Progress::Requested { refusal: None } => {}
@@ -409,11 +910,6 @@ impl Request {
             }
             Progress::Created { item, pending } => {
                 request.created_first(item).map_err(RestoreError::Scope)?;
-                if !matches!(request.progress, Progress::Created { .. }) {
-                    return Err(refused(
-                        request.refuse("wait for a later step without a parent"),
-                    ));
-                }
                 if let Some(reason) = pending {
                     request.stalled(&reason).map_err(refused)?;
                 }
@@ -436,9 +932,14 @@ impl Request {
         &self.destination
     }
 
-    /// What is created.
-    pub fn draft(&self) -> &Draft {
-        &self.draft
+    /// The work item it creates, unsent.
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
+    /// Its declared fields and parent.
+    pub fn placement(&self) -> &Placement {
+        &self.placement
     }
 
     /// When the request was first recorded.
@@ -449,6 +950,13 @@ impl Request {
     /// What is known about it.
     pub fn progress(&self) -> &Progress {
         &self.progress
+    }
+
+    /// The work item, open in its tracker, once the request created it.
+    pub fn created(&self) -> Option<Item> {
+        self.progress
+            .item()
+            .map(|created| self.item.clone().at(State::Open(created.clone())))
     }
 
     fn refuse(&self, change: &'static str) -> TransitionError {
@@ -504,9 +1012,9 @@ impl Request {
         }
     }
 
-    /// Record the item the tracker created, from its reply or its records. A request without
-    /// a parent is then complete.
-    pub fn created(&mut self, item: Created) -> Result<(), Mismatch> {
+    /// Record the item the tracker created, from its reply or its records. Finishing it
+    /// remains.
+    pub fn created_item(&mut self, item: Created) -> Result<(), Mismatch> {
         if !self.destination.tracker.contains(&item.reference) {
             return Err(Mismatch::Scope(ScopeError {
                 item: item.reference,
@@ -525,27 +1033,23 @@ impl Request {
                 };
             }
         }
-        self.progress = if self.draft.parent.is_some() {
-            Progress::Created {
-                item,
-                pending: None,
-            }
-        } else {
-            Progress::Complete { item }
+        self.progress = Progress::Created {
+            item,
+            pending: None,
         };
         Ok(())
     }
 
-    /// [`Self::created`] for a request known to have no item yet, so only the item's scope can
-    /// be wrong.
+    /// [`Self::created_item`] for a request known to have no item yet, so only the item's
+    /// scope can be wrong.
     fn created_first(&mut self, item: Created) -> Result<(), ScopeError> {
-        self.created(item).map_err(|error| match error {
+        self.created_item(item).map_err(|error| match error {
             Mismatch::Scope(error) => error,
             Mismatch::Recorded { .. } => unreachable!("the request has no item yet"),
         })
     }
 
-    /// A later step failed after the item was created; it is retried on the next attempt.
+    /// Finishing failed after the item was created; it is retried on the next attempt.
     fn stalled(&mut self, reason: &str) -> Result<(), TransitionError> {
         match &mut self.progress {
             Progress::Created { pending, .. } => {
@@ -574,7 +1078,7 @@ impl Request {
 /// allows can be made.
 #[derive(Debug)]
 pub enum Step<'a> {
-    /// An attempt has started: record it, then send the draft.
+    /// An attempt has started: record it, then send the work item.
     Send(Sending<'a>),
     /// An attempt started at `at` may have reached the tracker, so its records must be searched.
     Search {
@@ -583,14 +1087,14 @@ pub enum Step<'a> {
         /// What interrupted it, when known.
         detail: Option<String>,
     },
-    /// The item exists; link it to its parent.
-    Link(Linking<'a>),
+    /// The item exists; read it back, add any field the tracker dropped, and link its parent.
+    Finish(Finishing<'a>),
     /// Every step finished.
     Done,
 }
 
 const ATTEMPTED: &str = "a request being sent is attempted";
-const CREATED: &str = "a request being linked is created";
+const CREATED: &str = "a request being finished is created";
 
 /// A request whose attempt has started, for what the tracker replied to recording.
 #[derive(Debug)]
@@ -602,8 +1106,7 @@ impl Sending<'_> {
         self.0
     }
 
-    /// The tracker created `item`, which the request records. A request without a parent is
-    /// then complete.
+    /// The tracker created `item`, which the request records; finishing it remains.
     pub fn created(self, item: Created) -> Result<(), ScopeError> {
         self.0.created_first(item)
     }
@@ -619,32 +1122,36 @@ impl Sending<'_> {
     }
 }
 
-/// A created request whose item is to be linked to its parent.
+/// A created request whose item is to be read back and linked to its parent.
 #[derive(Debug)]
-pub struct Linking<'a> {
+pub struct Finishing<'a> {
     request: &'a mut Request,
     item: Created,
-    parent: Reference,
 }
 
-impl Linking<'_> {
+impl Finishing<'_> {
     /// The created item.
     pub fn item(&self) -> &Created {
         &self.item
     }
 
-    /// The item's parent.
-    pub fn parent(&self) -> &Reference {
-        &self.parent
+    /// The work item as it was sent.
+    pub fn sent(&self) -> &Item {
+        &self.request.item
     }
 
-    /// The link failed, for `reason`; it is retried on the next attempt.
+    /// The item's parent, if it has one.
+    pub fn parent(&self) -> Option<&Reference> {
+        self.request.placement.parent.as_ref()
+    }
+
+    /// Finishing failed, for `reason`; it is retried on the next attempt.
     pub fn stalled(self, reason: &str) {
         self.request.stalled(reason).expect(CREATED);
     }
 
-    /// The link finished, so the request is complete.
-    pub fn linked(self) {
+    /// Finishing succeeded, so the request is complete.
+    pub fn finished(self) {
         self.request.complete().expect(CREATED);
     }
 }
@@ -664,15 +1171,9 @@ impl Request {
             },
             Progress::Created { item, .. } => {
                 let item = item.clone();
-                let parent = self
-                    .draft
-                    .parent
-                    .clone()
-                    .expect("a request without a parent completes when its item is created");
-                Step::Link(Linking {
+                Step::Finish(Finishing {
                     request: self,
                     item,
-                    parent,
                 })
             }
             Progress::Complete { .. } => Step::Done,
@@ -681,8 +1182,47 @@ impl Request {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod tests {
+    use super::{
+        description::{DoneWhen, Problem},
+        *,
+    };
+    use crate::domain::part;
+
+    /// A repository's parts for tests: `review`, `ci` and `items`.
+    pub(crate) fn parts() -> Parts {
+        Parts::new(["review", "ci", "items"].map(|name| part::Name::parse(name).unwrap()))
+    }
+
+    /// A complete work item called `title`.
+    pub(crate) fn work(title: &str) -> Item {
+        Item::new(
+            Title::parse(title).unwrap(),
+            Kind::Bug,
+            Priority::P2,
+            parts().affects(&["review"], false).unwrap(),
+            parts().needs(&["ci"]).unwrap(),
+            Description::new(
+                Problem::new("Steps:\n1. Sign in").unwrap(),
+                DoneWhen::new(&["It signs in"]).unwrap(),
+                None,
+                None,
+            ),
+        )
+    }
+
+    /// What a tracker holding exactly `item`, as `created`, reads back.
+    pub(crate) fn holding(item: &Item, created: Created) -> Saved {
+        Saved {
+            created,
+            open: true,
+            title: item.title().as_str().to_owned(),
+            kind: Some(item.kind().as_str().to_owned()),
+            priority: Some(item.priority().as_str().to_owned()),
+            labels: item.marks().iter().map(ToString::to_string).collect(),
+            description: item.description().render(),
+        }
+    }
 
     fn destination() -> Destination {
         Destination::new(
@@ -691,14 +1231,8 @@ mod tests {
         )
     }
 
-    fn draft(parent: Option<&str>) -> Draft {
-        Draft::new(
-            Title::parse("Fix the login").unwrap(),
-            "Steps",
-            [],
-            parent.map(|text| Reference::parse(text, None).unwrap()),
-        )
-        .unwrap()
+    fn placement(parent: Option<&str>) -> Placement {
+        Placement::new([], parent.map(|text| Reference::parse(text, None).unwrap())).unwrap()
     }
 
     fn now() -> DateTime<Utc> {
@@ -714,6 +1248,18 @@ mod tests {
         )
     }
 
+    fn saved(labels: &[&str], priority: Option<&str>) -> Saved {
+        Saved {
+            created: item("7"),
+            open: true,
+            title: "Fix the login".to_owned(),
+            kind: Some("Bug".to_owned()),
+            priority: priority.map(str::to_owned),
+            labels: labels.iter().map(|label| (*label).to_owned()).collect(),
+            description: work("Fix the login").description().render(),
+        }
+    }
+
     #[test]
     fn titles_are_one_visible_line() {
         assert_eq!(Title::parse("  Fix it ").unwrap().as_str(), "Fix it");
@@ -722,55 +1268,104 @@ mod tests {
     }
 
     #[test]
-    fn windows_line_endings_do_not_change_a_requests_identity() {
-        let text = |description: &str| {
-            Draft::new(Title::parse("Fix").unwrap(), description, [], None).unwrap()
-        };
-        let unix = Request::id_for(&destination(), &text("one\ntwo\n"));
-        // Windows text, and Windows text through a pipe that translates `\n` again.
-        for windows in ["one\r\ntwo\r\n", "one\r\r\ntwo\r\r\n"] {
-            let draft = text(windows);
-            assert_eq!(draft.description(), "one\ntwo\n");
-            assert_eq!(Request::id_for(&destination(), &draft), unix);
-            // Rebuilding a stored draft leaves it unchanged.
-            assert_eq!(text(draft.description()), draft);
-        }
-        // A carriage return inside a line is text.
-        assert_eq!(text("a\rb\r").description(), "a\rb");
+    fn kinds_are_bug_task_or_feature() {
+        assert_eq!(Kind::parse("bug"), Ok(Kind::Bug));
+        assert_eq!(Kind::parse("Feature"), Ok(Kind::Feature));
+        let error = Kind::parse("Epic").unwrap_err();
+        assert!(
+            error.to_string().contains("Bug, Task or Feature"),
+            "{error}"
+        );
     }
 
     #[test]
-    fn the_same_request_has_the_same_id_and_any_difference_changes_it() {
-        let base = Request::id_for(&destination(), &draft(None));
-        assert_eq!(base, Request::id_for(&destination(), &draft(None)));
-        let other_place = Destination::new(
-            Selection::new("github", "github.com/paper/other").unwrap(),
-            "paper/other",
+    fn a_work_items_marks_name_its_parts_and_whether_it_is_broken() {
+        let broken = Item::new(
+            Title::parse("t").unwrap(),
+            Kind::Bug,
+            Priority::P1,
+            parts().affects(&["review", "ci"], true).unwrap(),
+            parts().needs(&["items"]).unwrap(),
+            work("t").description().clone(),
         );
-        let with_field = Draft::new(
-            Title::parse("Fix the login").unwrap(),
-            "Steps",
-            [(FieldName::parse("kind").unwrap(), "bug".to_owned())],
-            None,
-        )
-        .unwrap();
-        // Length prefixes keep a title/description split from colliding with another.
-        let shifted =
-            Draft::new(Title::parse("Fix the loginS").unwrap(), "teps", [], None).unwrap();
-        for different in [
-            Request::id_for(&other_place, &draft(None)),
-            Request::id_for(
-                &destination(),
-                &draft(Some("github:github.com/paper/widget:1")),
+        let marks: Vec<String> = broken.marks().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            marks,
+            ["affects:ci", "affects:review", "needs:items", "broken"]
+        );
+        assert!(Mark::claims("needs:anything", false));
+        assert!(Mark::claims("P1", true));
+        assert!(!Mark::claims("P1", false));
+        assert!(!Mark::claims("good first issue", true));
+    }
+
+    #[test]
+    fn every_field_changes_a_requests_identity() {
+        let id =
+            |item: &Item, placement: &Placement| Request::id_for(&destination(), item, placement);
+        let base = work("Fix the login");
+        let first = id(&base, &placement(None));
+        assert_eq!(first, id(&base, &placement(None)));
+        let other = |change: fn(Item) -> Item| id(&change(base.clone()), &placement(None));
+        let changed = [
+            other(|item| Item {
+                title: Title::parse("Other").unwrap(),
+                ..item
+            }),
+            other(|item| Item {
+                kind: Kind::Task,
+                ..item
+            }),
+            other(|item| Item {
+                priority: Priority::P1,
+                ..item
+            }),
+            other(|item| Item {
+                affects: parts().affects(&["ci"], false).unwrap(),
+                ..item
+            }),
+            other(|item| Item {
+                affects: parts().affects(&["review"], true).unwrap(),
+                ..item
+            }),
+            other(|item| Item {
+                needs: Needs::none(),
+                ..item
+            }),
+            other(|item| {
+                let description = item
+                    .description
+                    .clone()
+                    .with_design(Some(description::Design::parse("designs/a.md").unwrap()));
+                Item {
+                    description,
+                    ..item
+                }
+            }),
+            id(&base, &placement(Some("github:github.com/paper/widget:1"))),
+            id(
+                &base,
+                &Placement::new(
+                    [(FieldName::parse("kind").unwrap(), "bug".to_owned())],
+                    None,
+                )
+                .unwrap(),
             ),
-            Request::id_for(&destination(), &with_field),
-            Request::id_for(&destination(), &shifted),
-        ] {
-            assert_ne!(base, different);
+            Request::id_for(
+                &Destination::new(
+                    Selection::new("github", "github.com/paper/other").unwrap(),
+                    "paper/other",
+                ),
+                &base,
+                &placement(None),
+            ),
+        ];
+        for different in changed {
+            assert_ne!(first, different);
         }
         assert_eq!(
-            base.to_string().parse::<TypedUuid<Request>>().unwrap(),
-            base
+            first.to_string().parse::<TypedUuid<Request>>().unwrap(),
+            first
         );
     }
 
@@ -778,9 +1373,7 @@ mod tests {
     fn duplicate_fields_are_refused() {
         let name = FieldName::parse("kind").unwrap();
         assert!(
-            Draft::new(
-                Title::parse("t").unwrap(),
-                "",
+            Placement::new(
                 [(name.clone(), "a".to_owned()), (name, "b".to_owned())],
                 None
             )
@@ -790,12 +1383,13 @@ mod tests {
     }
 
     fn request(parent: Option<&str>) -> Request {
-        let draft = draft(parent);
-        let destination = destination();
+        let item = work("Fix the login");
+        let placement = placement(parent);
         Request::new(
-            Request::id_for(&destination, &draft),
-            destination,
-            draft,
+            Request::id_for(&destination(), &item, &placement),
+            destination(),
+            item,
+            placement,
             now(),
         )
     }
@@ -807,10 +1401,10 @@ mod tests {
         }
     }
 
-    fn linking(request: &mut Request) -> Linking<'_> {
+    fn finishing(request: &mut Request) -> Finishing<'_> {
         match request.step(now()) {
-            Step::Link(linking) => linking,
-            step => panic!("expected to link, got {step:?}"),
+            Step::Finish(finishing) => finishing,
+            step => panic!("expected to finish, got {step:?}"),
         }
     }
 
@@ -835,22 +1429,30 @@ mod tests {
             request.step(now()),
             Step::Search { at, detail: Some(detail) } if at == now() && detail == "connection reset"
         ));
-        request.created(item("7")).unwrap();
+        request.created_item(item("7")).unwrap();
         assert_eq!(request.progress().item(), Some(&item("7")));
+        // Every created request is read back before it completes.
+        finishing(&mut request).finished();
         assert!(matches!(request.progress(), Progress::Complete { .. }));
+        assert_eq!(request.created().unwrap().state(), &State::Open(item("7")));
         // Recording the same item again is harmless; a different one is refused.
-        request.created(item("7")).unwrap();
+        request.created_item(item("7")).unwrap();
         assert!(matches!(
-            request.created(item("8")),
+            request.created_item(item("8")),
             Err(Mismatch::Recorded { .. })
         ));
     }
 
     #[test]
-    fn a_parent_keeps_the_request_open_until_it_is_linked() {
+    fn a_failed_finish_keeps_the_request_open_until_it_succeeds() {
         let mut request = request(Some("github:github.com/paper/widget:1"));
         sending(&mut request).created(item("9")).unwrap();
-        linking(&mut request).stalled("HTTP 502");
+        let finish = finishing(&mut request);
+        assert_eq!(
+            finish.parent().map(ToString::to_string).as_deref(),
+            Some("github:github.com/paper/widget:1")
+        );
+        finish.stalled("HTTP 502");
         assert_eq!(
             request.progress(),
             &Progress::Created {
@@ -858,7 +1460,7 @@ mod tests {
                 pending: Some("HTTP 502".to_owned()),
             }
         );
-        linking(&mut request).linked();
+        finishing(&mut request).finished();
         assert_eq!(request.progress(), &Progress::Complete { item: item("9") });
         assert!(matches!(request.step(now()), Step::Done));
     }
@@ -871,7 +1473,7 @@ mod tests {
             None,
         );
         assert!(matches!(
-            request.created(elsewhere),
+            request.created_item(elsewhere),
             Err(Mismatch::Scope(_))
         ));
         assert!(request.absent().is_err());
@@ -879,7 +1481,7 @@ mod tests {
 
     #[test]
     fn a_printed_request_id_is_parsed_without_its_surrounding_whitespace() {
-        let id = Request::id_for(&destination(), &draft(None));
+        let id = request(None).id();
         assert_eq!(Request::parse_id(&format!(" {id}\n")).unwrap(), id);
         let error = Request::parse_id("item-7").unwrap_err();
         assert_eq!(error.to_string(), "`item-7` is not an item request id");
@@ -887,64 +1489,100 @@ mod tests {
 
     #[test]
     fn a_stored_request_is_replayed_through_the_live_transitions() {
-        let restore = |parent: Option<&str>, progress: Progress| {
-            let draft = draft(parent);
-            let destination = destination();
-            Request::restore(
-                Request::id_for(&destination, &draft),
-                destination,
-                draft,
-                now(),
+        let restore = |progress: Progress| {
+            let base = request(None);
+            Request::restore(Recorded {
+                id: base.id(),
+                destination: destination(),
+                item: base.item().clone(),
+                placement: placement(None),
+                requested_at: now(),
                 progress,
-            )
+            })
         };
-        let parent = Some("github:github.com/paper/widget:1");
-        for (parent, progress) in [
-            (None, Progress::Requested { refusal: None }),
-            (
-                None,
-                Progress::Requested {
-                    refusal: Some("HTTP 403".to_owned()),
-                },
-            ),
-            (
-                None,
-                Progress::Attempted {
-                    at: now(),
-                    detail: Some("reset".to_owned()),
-                },
-            ),
-            (
-                parent,
-                Progress::Created {
-                    item: item("4"),
-                    pending: Some("HTTP 502".to_owned()),
-                },
-            ),
-            (parent, Progress::Complete { item: item("4") }),
+        for progress in [
+            Progress::Requested { refusal: None },
+            Progress::Requested {
+                refusal: Some("HTTP 403".to_owned()),
+            },
+            Progress::Attempted {
+                at: now(),
+                detail: Some("reset".to_owned()),
+            },
+            Progress::Created {
+                item: item("4"),
+                pending: Some("HTTP 502".to_owned()),
+            },
+            Progress::Created {
+                item: item("4"),
+                pending: None,
+            },
+            Progress::Complete { item: item("4") },
         ] {
-            let restored = restore(parent, progress.clone()).expect("a reachable state");
+            let restored = restore(progress.clone()).expect("a reachable state");
             assert_eq!(restored.progress(), &progress);
+            assert_eq!(restored.item(), &work("Fix the login"));
         }
-        // A request without a parent completes when its item is created.
-        assert!(matches!(
-            restore(
-                None,
-                Progress::Created {
-                    item: item("4"),
-                    pending: None
-                }
-            ),
-            Err(RestoreError::Transition(_))
-        ));
         // An item outside the request's tracker is refused as it would be live.
         let elsewhere = Created::new(
             Reference::new("github", "github.com/paper/other", "4").unwrap(),
             None,
         );
         assert!(matches!(
-            restore(None, Progress::Complete { item: elsewhere }),
+            restore(Progress::Complete { item: elsewhere }),
             Err(RestoreError::Scope(_))
         ));
+    }
+
+    #[test]
+    fn a_work_item_read_back_with_every_field_is_complete() {
+        let found = saved(&["affects:review", "needs:ci", "bug-bash"], Some("P2")).check(&parts());
+        assert_eq!(
+            found,
+            Found::Complete(work("Fix the login").at(State::Open(item("7"))))
+        );
+    }
+
+    #[test]
+    fn an_incomplete_work_item_lists_each_gap() {
+        let found = Saved {
+            kind: None,
+            open: false,
+            description: "Old text".to_owned(),
+            ..saved(&["affects:pins", "broken"], Some("Urgent"))
+        }
+        .check(&parts());
+        let Found::Incomplete(incomplete) = found else {
+            panic!("expected an incomplete work item");
+        };
+        assert!(incomplete.is_broken());
+        assert!(matches!(incomplete.state(), State::Closed(_)));
+        assert_eq!(incomplete.description(), "Old text");
+        let gaps: Vec<String> = incomplete.gaps().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            gaps,
+            [
+                "type",
+                "priority (`Urgent`)",
+                "affects (`affects:pins`)",
+                "problem",
+                "done when"
+            ]
+        );
+    }
+
+    #[test]
+    fn reading_back_finds_a_dropped_label_or_field() {
+        let sent = work("Fix the login");
+        assert!(saved(&["affects:review", "needs:ci"], Some("P2")).holds(&sent));
+        assert!(!saved(&["affects:review"], Some("P2")).holds(&sent));
+        assert!(!saved(&["affects:review", "needs:ci"], None).holds(&sent));
+        assert!(
+            !Saved {
+                kind: None,
+                ..saved(&["affects:review", "needs:ci"], Some("P2"))
+            }
+            .holds(&sent)
+        );
     }
 }

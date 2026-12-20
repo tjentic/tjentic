@@ -174,7 +174,7 @@ impl Passes for Claude {
         standards: &Standards,
     ) -> Result<Findings, PassError> {
         let brief = Brief::new(candidate, change, native, standards);
-        let schema = Schema::new(standards.conventions());
+        let schema = Schema::new(standards.conventions(), self.pass.parts());
         let output = self.ask(
             &["--json-schema", &schema.to_string()],
             Some(&brief.to_string()),

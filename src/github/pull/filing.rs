@@ -22,12 +22,15 @@ use uuid::Uuid;
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
-        Draft, Request, Title,
+        Item, Kind as ItemKind, Placement, Request, Title,
+        description::{Description, Details, DoneWhen, Problem},
         ports::{Requests, StoreError, Tracker},
-        service::{self, CreateError, Outcome, Source},
+        service::{CreateError, Outcome, Source},
     },
+    part::{Needs, Parts},
+    priority::Priority,
     review::{
-        Candidate, Filed, Finding,
+        Candidate, Filed, Finding, Kind,
         ports::{Backlog, FileError},
     },
     tracker::Reference,
@@ -52,6 +55,14 @@ const MARK: &str = "tjreview";
 const GROUPED: &str = "a review groups the findings it files by subject, each group from its first";
 /// The room a description keeps to say how many findings it left out.
 const LEFT_OUT_ROOM: usize = 100;
+
+/// The room the Details heading takes in a description.
+const DETAILS_ROOM: usize = 20;
+
+/// A finding to file names no part of the repository, which its work item needs.
+#[derive(Debug, Error)]
+#[error("the reviewer named no part of the repository for a finding TJ files")]
+struct Unparted;
 
 /// Where a review files its findings outside the change.
 pub enum Target {
@@ -91,6 +102,8 @@ impl Target {
 /// reviews already filed, on the same file and rule, is linked to its open item instead.
 pub struct Filing<'a, R> {
     pull: &'a Pull,
+    /// The parts the base branch lists, one of which each filed work item affects.
+    parts: Parts,
     /// Checked when the review first files, so a review with nothing to file asks nothing of
     /// the tracker.
     target: RefCell<Target>,
@@ -112,6 +125,7 @@ pub struct Filing<'a, R> {
 impl<'a, R: Requests> Filing<'a, R> {
     pub(super) fn new(
         pull: &'a Pull,
+        parts: Parts,
         target: Target,
         requests: Option<R>,
         lock: PathBuf,
@@ -120,6 +134,7 @@ impl<'a, R: Requests> Filing<'a, R> {
     ) -> Self {
         Self {
             pull,
+            parts,
             target: RefCell::new(target),
             checked: Cell::new(false),
             requests: requests.map(RefCell::new),
@@ -181,14 +196,13 @@ impl<'a, R: Requests> Filing<'a, R> {
         let Target::Tracker(tracker) = &*target else {
             return;
         };
-        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
-            match Title::parse(&self.pull.title(&"x".repeat(TITLE_ROOM + 1))) {
-                Ok(title) => match Draft::new(title, "", [], None) {
-                    Ok(draft) => tracker.check(&draft).err().map(Into::into),
-                    Err(error) => Some(error.into()),
-                },
-                Err(error) => Some(error.into()),
-            };
+        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> = match self.sample() {
+            Ok(item) => tracker
+                .check(&item, &Placement::default())
+                .err()
+                .map(Into::into),
+            Err(error) => Some(error),
+        };
         if let Some(refusal) = refusal {
             *target = Target::unavailable(
                 "the tracker can't take the items TJ files from this machine",
@@ -197,10 +211,23 @@ impl<'a, R: Requests> Filing<'a, R> {
         }
     }
 
-    /// The word TJ writes into the item for `finding`, the same for each finding of this pull
-    /// request with the same subject, so a later review finds the item and files no other.
-    fn marker(&self, finding: &Finding) -> String {
-        let (file, rule) = finding.subject();
+    /// A work item as long as any TJ files, with every field, for the tracker to check.
+    fn sample(&self) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
+        let part = self.parts.names().into_iter().take(1).collect::<Vec<_>>();
+        Ok(Item::new(
+            Title::parse(&self.pull.title(&"x".repeat(TITLE_ROOM + 1)))?,
+            ItemKind::Bug,
+            Priority::P3,
+            self.parts.affects(&part, false)?,
+            Needs::none(),
+            Description::new(Problem::new("x")?, DoneWhen::new(&["x"])?, None, None),
+        ))
+    }
+
+    /// `finding`'s file as the marker and the work item name it: without the local folders TJ
+    /// hides or the checkout's own folder, and with `/` between folders.
+    fn path(&self, finding: &Finding) -> String {
+        let (file, _) = finding.subject();
         // A reviewer may name the file by its path in the checkout, which differs each review.
         // The brief shows each `@` as `INERT_AT`, so a reviewer may spell the file either way.
         let file = self
@@ -213,7 +240,16 @@ impl<'a, R: Requests> Filing<'a, R> {
             .strip_prefix(CHECKOUT)
             .and_then(|path| path.strip_prefix('/'))
             .unwrap_or(&file);
-        let file = file.trim_start_matches("./");
+        file.trim_start_matches("./").to_owned()
+    }
+
+    /// The word TJ writes into the item for `finding`, the same for each finding of this pull
+    /// request with the same subject, so a later review finds the item and files no other.
+    fn marker(&self, finding: &Finding) -> String {
+        let (_, rule) = finding.subject();
+        let file = self.path(finding);
+        // A reviewer may name the file by its path in the checkout, which differs each review.
+        // The brief shows each `@` as `INERT_AT`, so a reviewer may spell the file either way.
         // The pull request as `owner/repo#N`: no reader sees the key.
         let subject = format!(
             "{}#{}\n{file}\n{rule}",
@@ -226,19 +262,64 @@ impl<'a, R: Requests> Filing<'a, R> {
         )
     }
 
-    /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
-    /// for them, which its search no longer finds open. Reviewer text is shown as code, as in the comment, since the pull
-    /// request can steer it and the item is filed as you.
-    fn draft(
+    /// The work item for `findings`, which share a file and rule, naming the `earlier` item TJ
+    /// filed for them, which its search no longer finds open: a Bug for a defect and a Task
+    /// otherwise, P2 for a `MEDIUM` finding and P3 for a `LOW` one, affecting the parts the
+    /// reviewer named and needing none. Its problem is the first finding's summary and
+    /// consequence, and its details today's text with the marker. Reviewer text is shown as
+    /// code, as in the comment, since the pull request can steer it and the item is filed as
+    /// you.
+    fn work_item(
         &self,
         candidate: &Candidate,
         findings: &[&Finding],
         marker: &str,
         earlier: Option<&str>,
-    ) -> Result<Draft, FileError> {
+    ) -> Result<Item, FileError> {
+        let refused = FileError::Refused;
         let first = findings.first().expect(GROUPED);
         let title = Title::parse(&self.pull.title(first.summary()))
-            .map_err(|error| FileError::Refused(error.into()))?;
+            .map_err(|error| refused(error.into()))?;
+        let kind = if findings
+            .iter()
+            .any(|finding| finding.kind() == Kind::Defect)
+        {
+            ItemKind::Bug
+        } else {
+            ItemKind::Task
+        };
+        let priority = findings
+            .iter()
+            .filter_map(|finding| finding.severity().priority())
+            .max()
+            .expect("only findings that don't block are filed, and those are MEDIUM or LOW");
+        let parts = findings
+            .iter()
+            .map(|finding| finding.part().map(|part| part.as_str().to_owned()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| refused(Box::new(Unparted)))?;
+        let affects = self
+            .parts
+            .affects(&parts, false)
+            .map_err(|error| refused(error.into()))?;
+        let shown = |text: &str| self.pull.hidden.apply(text).cut(2_000).unmarked().inline();
+        let mut problem = shown(first.summary());
+        if !first.consequence().trim().is_empty() {
+            problem = format!("{problem}\n\n{}", shown(first.consequence()));
+        }
+        if findings.len() > 1 {
+            problem = format!(
+                "{problem}\n\nThe details name {} more findings on this file and rule.",
+                findings.len() - 1
+            );
+        }
+        let problem = Problem::new(&problem).map_err(|error| refused(error.into()))?;
+        let done_when = DoneWhen::new(&[format!(
+            "A review no longer reports this at {}",
+            self.path(first).unmarked().inline()
+        )])
+        .map_err(|error| refused(error.into()))?;
+        let bare = Description::new(problem, done_when, None, None);
         let earlier = earlier
             .map_or_default(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
         let lead = format!(
@@ -253,10 +334,27 @@ impl<'a, R: Requests> Filing<'a, R> {
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n"
         );
-        let room = DESCRIPTION_LIMIT.saturating_sub(lead.chars().count() + close.chars().count());
+        let room = DESCRIPTION_LIMIT.saturating_sub(
+            bare.render().chars().count()
+                + DETAILS_ROOM
+                + lead.chars().count()
+                + close.chars().count(),
+        );
         let body = self.described(findings, room);
-        let description = format!("{lead}{body}\n{close}");
-        Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
+        let details = Details::new(&format!("{lead}{body}\n{close}"));
+        Ok(Item::new(
+            title,
+            kind,
+            priority,
+            affects,
+            Needs::none(),
+            Description::new(
+                bare.problem().clone(),
+                bare.done_when().clone(),
+                None,
+                details,
+            ),
+        ))
     }
 
     /// `findings` described within `room` characters, each summary and consequence on one
@@ -404,23 +502,28 @@ impl<'a, R: Requests> Filing<'a, R> {
             if self.interrupted.load(Ordering::SeqCst) {
                 return Err(FileError::Interrupted(None));
             }
-            let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
+            let item = self.work_item(candidate, findings, marker, earlier.as_deref())?;
             let mut recorded = requests.borrow_mut();
             let mut stoppable = Stoppable {
                 requests: &mut *recorded,
                 interrupted: &self.interrupted,
             };
-            let Outcome { request, source } =
-                service::create(&mut stoppable, tracker, draft, None, self.clock).map_err(
-                    |error| match error {
-                        // Only the wait for another request stops for Ctrl-C; any other
-                        // failure keeps its cause for the terminal.
-                        CreateError::Lock(_) if self.interrupted.load(Ordering::SeqCst) => {
-                            FileError::Interrupted(None)
-                        }
-                        error => FileError::Refused(error.into()),
-                    },
-                )?;
+            let Outcome { request, source } = item
+                .submit(
+                    &mut stoppable,
+                    tracker,
+                    Placement::default(),
+                    None,
+                    self.clock,
+                )
+                .map_err(|error| match error {
+                    // Only the wait for another request stops for Ctrl-C; any other
+                    // failure keeps its cause for the terminal.
+                    CreateError::Lock(_) if self.interrupted.load(Ordering::SeqCst) => {
+                        FileError::Interrupted(None)
+                    }
+                    error => FileError::Refused(error.into()),
+                })?;
             let item = request
                 .progress()
                 .item()
@@ -574,22 +677,26 @@ mod tests {
     use crate::domain::{
         forge::Oid,
         item::{
-            Created, Destination,
-            ports::{CheckError, FindError, LinkError, MarkedError, SendError},
+            Created, Destination, Saved,
+            ports::{
+                CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
+            },
+            tests::{holding, parts},
         },
-        review::{Kind, Location, Scope, Severity},
+        part,
+        review::{Location, Scope, Severity},
         tracker::Selection,
     };
     use crate::sqlite::Store;
 
-    /// A tracker that finds no item and records the description of each it creates.
+    /// A tracker that finds no item and records each it creates.
     struct Recording {
         destination: Destination,
-        created: Rc<RefCell<Vec<String>>>,
+        created: Rc<RefCell<Vec<Item>>>,
     }
 
     impl Recording {
-        fn new(created: &Rc<RefCell<Vec<String>>>) -> Self {
+        fn new(created: &Rc<RefCell<Vec<Item>>>) -> Self {
             Self {
                 destination: Destination::new(
                     Selection::new("github", "github.com/o/r").unwrap(),
@@ -605,21 +712,31 @@ mod tests {
             &self.destination
         }
 
-        fn check(&self, _: &Draft) -> Result<(), CheckError> {
+        fn check(&self, _: &Item, _: &Placement) -> Result<(), CheckError> {
             Ok(())
         }
 
-        fn create(&self, draft: &Draft) -> Result<Created, SendError> {
+        fn create(&self, item: &Item, _: &Placement) -> Result<Created, SendError> {
             let mut created = self.created.borrow_mut();
-            created.push(draft.description().to_owned());
+            created.push(item.clone());
             Ok(Created::new(
                 Reference::new("github", "github.com/o/r", &created.len().to_string()).unwrap(),
                 None,
             ))
         }
 
-        fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+        fn find(&self, _: &Item, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
             Ok(Vec::new())
+        }
+
+        fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
+            let created = self.created.borrow();
+            let at: usize = item.native_id().as_str().parse().unwrap();
+            Ok(holding(&created[at - 1], Created::new(item.clone(), None)))
+        }
+
+        fn edit(&self, _: &Reference, _: &Item) -> Result<(), EditError> {
+            panic!("a work item read back as sent needs no edit")
         }
 
         fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
@@ -631,11 +748,12 @@ mod tests {
         }
     }
 
-    /// What `pull`'s filing of `findings` describes, through the tracker.
-    fn filed(pull: &Pull, findings: &[Finding]) -> String {
+    /// The work item `pull`'s filing of `findings` creates, through the tracker.
+    fn filed(pull: &Pull, findings: &[Finding]) -> Item {
         let state = tempfile::tempdir().unwrap();
         let created = Rc::new(RefCell::new(Vec::new()));
         let filing = pull.filing(
+            parts(),
             Target::Tracker(Box::new(Recording::new(&created))),
             Some(Store::open(state.path()).unwrap()),
             state.path().join("review.lock"),
@@ -662,16 +780,24 @@ mod tests {
             &self.0
         }
 
-        fn check(&self, _: &Draft) -> Result<(), CheckError> {
+        fn check(&self, _: &Item, _: &Placement) -> Result<(), CheckError> {
             Ok(())
         }
 
-        fn create(&self, _: &Draft) -> Result<Created, SendError> {
+        fn create(&self, _: &Item, _: &Placement) -> Result<Created, SendError> {
             panic!("a stopped review created an item")
         }
 
-        fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+        fn find(&self, _: &Item, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
             Ok(Vec::new())
+        }
+
+        fn read(&self, _: &Reference) -> Result<Saved, ReadError> {
+            panic!("a stopped review read an item")
+        }
+
+        fn edit(&self, _: &Reference, _: &Item) -> Result<(), EditError> {
+            panic!("a stopped review edited an item")
         }
 
         fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
@@ -681,6 +807,70 @@ mod tests {
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
             Ok(())
         }
+    }
+
+    fn review() -> part::Name {
+        part::Name::parse("review").unwrap()
+    }
+
+    fn finding(kind: Kind, severity: Severity) -> Finding {
+        Finding::new(
+            Location::new("./src/app.rs".to_owned(), Some(3)).unwrap(),
+            kind,
+            severity,
+            None,
+            "The cache never expires".to_owned(),
+            "Stale pages are served".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false)
+        .affecting(Some(review()))
+    }
+
+    #[test]
+    fn a_filed_finding_becomes_a_work_item_with_every_field() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let defect = filed(&pull, &[finding(Kind::Defect, Severity::Medium)]);
+        assert_eq!(defect.kind(), ItemKind::Bug);
+        assert_eq!(defect.priority(), Priority::P2);
+        assert_eq!(defect.affects().parts().len(), 1);
+        assert!(!defect.affects().is_broken());
+        assert!(defect.needs().parts().is_empty());
+        let description = defect.description();
+        assert_eq!(
+            description.problem().as_str(),
+            "` The cache never expires `\n\n` Stale pages are served `"
+        );
+        assert_eq!(
+            description.done_when().lines(),
+            ["A review no longer reports this at ` src/app.rs `"]
+        );
+        assert!(description.details().unwrap().as_str().contains("tjreview"));
+        let preference = filed(&pull, &[finding(Kind::Preference, Severity::Low)]);
+        assert_eq!(preference.kind(), ItemKind::Task);
+        assert_eq!(preference.priority(), Priority::P3);
+    }
+
+    #[test]
+    fn a_base_branch_without_parts_files_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Parts::default(),
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let finding = finding(Kind::Defect, Severity::Low);
+        assert!(matches!(
+            filing.file(&candidate(), &[&finding]),
+            Err(FileError::Unavailable(_))
+        ));
+        assert!(created.borrow().is_empty());
     }
 
     fn pull(address: &str) -> Pull {
@@ -738,12 +928,13 @@ mod tests {
                     )
                     .unwrap()
                     .reaching(Scope::Outside, false)
+                    .affecting(Some(review()))
                 })
                 .collect()
         };
 
         for (count, short) in [(40, 0), (40, 20), (2_000, 0)] {
-            let description = filed(&pull, &findings(count, short));
+            let description = filed(&pull, &findings(count, short)).description().render();
 
             let size = description.chars().count();
             assert!(size <= DESCRIPTION_LIMIT, "{count}");
@@ -789,10 +980,11 @@ mod tests {
                 )
                 .unwrap()
                 .reaching(Scope::Outside, false)
+                .affecting(Some(review()))
             })
             .collect();
 
-        let description = filed(&pull, &findings);
+        let description = filed(&pull, &findings).description().render();
 
         assert!(
             description.contains("- Finding: ` ~/file y"),
@@ -810,6 +1002,7 @@ mod tests {
         let pull = pull("https://github.com/o/r/pull/7");
         let interrupted = Arc::new(AtomicBool::new(false));
         let filing = pull.filing(
+            parts(),
             Target::Tracker(Box::new(Untouched(Destination::new(
                 Selection::new("github", "github.com/o/r").unwrap(),
                 "o/r",
@@ -830,7 +1023,8 @@ mod tests {
             None,
         )
         .unwrap()
-        .reaching(Scope::Outside, false);
+        .reaching(Scope::Outside, false)
+        .affecting(Some(review()));
         let started = Instant::now();
 
         let (filed, waited) = thread::scope(|scope| {

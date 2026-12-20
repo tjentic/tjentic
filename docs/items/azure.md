@@ -1,6 +1,6 @@
 # Azure Boards organizations and credentials
 
-The checkout selects the organization, project, work item type and fields in `.tjentic/tracker.toml`. TJ uses the operator's `AZURE_DEVOPS_EXT_PAT` when supplied. Otherwise it obtains an Azure DevOps access token from the signed-in Azure CLI. Creating items requires work item write permission. [Azure DevOps work item creation](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/create?view=azure-devops-rest-7.1)
+The checkout selects the organization, project, the work item type for each kind of work item and the fields in `.tjentic/tracker.toml`. TJ writes the description as Markdown, with the format set on the work item, and keeps parts and the broken mark as tags. Searches for an interrupted creation or a review's earlier work item cover every type the `types` table maps. TJ uses the operator's `AZURE_DEVOPS_EXT_PAT` when supplied. Otherwise it obtains an Azure DevOps access token from the signed-in Azure CLI. Creating items requires work item write permission. [Azure DevOps work item creation](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/create?view=azure-devops-rest-7.1)
 
 For Azure DevOps Services, `organization = "Contoso"` selects `https://dev.azure.com/Contoso`. Its legacy name `https://contoso.visualstudio.com` addresses the same organization. Both yield references such as `azure-devops:dev.azure.com/contoso:42`. [Microsoft's organization URL forms](https://learn.microsoft.com/en-us/azure/devops/extend/develop/work-with-urls?view=azure-devops)
 

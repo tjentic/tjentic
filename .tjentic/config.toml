@@ -2,6 +2,10 @@
 merge = "agents"
 # Whether every pull request must link an issue: "required", or "optional", the default.
 items = "required"
+# This repository's parts, which each work item says it affects or needs, read from `main`.
+parts = ["review", "ci", "items", "sessions", "handoff", "plugins", "store", "install", "docs"]
+# What every change here needs.
+needs = ["review", "ci"]
 
 # The procedure `tj review` follows for each kind of change: a selected plugin's task skill,
 # read from the base branch. Critical code takes `code`'s procedure, on a more capable lane, and

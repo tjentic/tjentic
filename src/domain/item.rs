@@ -484,6 +484,26 @@ impl Saved {
             && self.is_of(item)
     }
 
+    /// Whether a field reads back with a value other than `item`'s, as a person's change leaves
+    /// it, rather than absent, as a dropped write leaves it: another type or priority, a mark of
+    /// a part `parts` lists or `broken` that `item` doesn't carry.
+    pub fn differs(&self, item: &Item, parts: &Parts) -> bool {
+        let marks: Vec<String> = item.marks().iter().map(ToString::to_string).collect();
+        let foreign_mark = self.labels.iter().any(|label| {
+            let ours = label.eq_ignore_ascii_case(Mark::BROKEN)
+                || Mark::part(label).is_some_and(|(_, name)| parts.part(name).is_ok());
+            ours && !marks.iter().any(|mark| mark.eq_ignore_ascii_case(label))
+        });
+        self.kind
+            .as_ref()
+            .is_some_and(|kind| *kind != Ok(item.kind))
+            || self
+                .priority
+                .as_deref()
+                .is_some_and(|priority| priority != item.priority.as_str())
+            || foreign_mark
+    }
+
     /// Whether this is the work item TJ sent as `item`: the same title and description, which
     /// no tracker drops. Anything else is another work item, or one a person has changed since,
     /// which TJ doesn't overwrite.
@@ -1621,6 +1641,32 @@ pub(crate) mod tests {
                 "problem",
                 "done when"
             ]
+        );
+    }
+
+    #[test]
+    fn a_value_that_reads_back_changed_differs_and_a_dropped_one_does_not() {
+        let sent = work("Fix the login");
+        assert!(!saved(&["affects:review"], None).differs(&sent, &parts()));
+        assert!(
+            !saved(&["affects:review", "needs:ci", "team"], Some("P2")).differs(&sent, &parts())
+        );
+        assert!(saved(&["affects:review", "needs:ci"], Some("P1")).differs(&sent, &parts()));
+        assert!(saved(&["affects:review", "affects:items"], Some("P2")).differs(&sent, &parts()));
+        assert!(saved(&["affects:review", "broken"], Some("P2")).differs(&sent, &parts()));
+        assert!(
+            Saved {
+                kind: Some(Ok(Kind::Feature)),
+                ..saved(&["affects:review", "needs:ci"], Some("P2"))
+            }
+            .differs(&sent, &parts())
+        );
+        assert!(
+            Saved {
+                kind: Some(Err("Epic".to_owned())),
+                ..saved(&[], None)
+            }
+            .differs(&sent, &parts())
         );
     }
 

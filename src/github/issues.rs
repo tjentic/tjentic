@@ -611,33 +611,34 @@ impl Tracker for Issues {
             kind: to.kind().as_str(),
             labels: &labels,
         };
+        // The priority first, so a refused value leaves the title, text, type and labels as
+        // they were, and the same edit run again composes the same issue.
+        if !values.is_empty() {
+            let response = issue
+                .api(
+                    &[
+                        "--method",
+                        "POST",
+                        &format!("{}/issue-field-values", issue.path()),
+                        "--input",
+                        "-",
+                    ],
+                    Some(
+                        &serde_json::to_string(&FieldValues {
+                            issue_field_values: values,
+                        })
+                        .expect("field values serialize"),
+                    ),
+                )
+                .map_err(|error| failed(error.into()))?;
+            if !response.status.is_success() {
+                return Err(failed(response.rejection().into()));
+            }
+        }
         let response = issue
             .api(
                 &["--method", "PATCH", &issue.path(), "--input", "-"],
                 Some(&serde_json::to_string(&body).expect("an issue edit serializes")),
-            )
-            .map_err(|error| failed(error.into()))?;
-        if !response.status.is_success() {
-            return Err(failed(response.rejection().into()));
-        }
-        if values.is_empty() {
-            return Ok(());
-        }
-        let response = issue
-            .api(
-                &[
-                    "--method",
-                    "POST",
-                    &format!("{}/issue-field-values", issue.path()),
-                    "--input",
-                    "-",
-                ],
-                Some(
-                    &serde_json::to_string(&FieldValues {
-                        issue_field_values: values,
-                    })
-                    .expect("field values serialize"),
-                ),
             )
             .map_err(|error| failed(error.into()))?;
         if response.status.is_success() {

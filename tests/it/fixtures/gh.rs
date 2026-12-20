@@ -4,7 +4,8 @@
 //! executable makes the next request of that kind `deny`, `fail` (HTTP 502), `lose` (create,
 //! then lose the reply), `drop` (create without type, labels and fields, as GitHub does without
 //! push access) or `pause`. `repository.json` and `fields.json` replace what the repository and
-//! its owner's issue fields reply; `labels` lists the repository's labels, one a line. While a
+//! its owner's issue fields reply; `refuse-field-values` refuses each issue field value with a 422;
+//! `labels` lists the repository's labels, one a line. While a
 //! `signed-out` file exists, every call, or only each call with input when the file says
 //! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
 
@@ -265,6 +266,9 @@ fn main() {
             respond("200 OK", &issue.to_string())
         }
         ("POST", ["repos", _, _, "issues", number, "issue-field-values"]) => {
+            if directory.join("refuse-field-values").exists() {
+                respond("422 Unprocessable Entity", r#"{"message":"Validation Failed"}"#);
+            }
             let path = directory.join(format!("issues/{number}.json"));
             let mut issue = Json::parse(&fs::read_to_string(&path).unwrap());
             let sent = Json::parse(&input);

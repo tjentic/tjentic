@@ -621,6 +621,13 @@ fn an_edit_a_priority_field_refuses_changes_nothing() {
     assert!(error.contains("Urgent, High"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
     assert_eq!(project.issue(1)["type"]["name"], "Bug");
+
+    // GitHub refusing the priority value itself changes nothing either.
+    fs::remove_file(project.fixture().join("fields.json")).unwrap();
+    fs::write(project.fixture().join("refuse-field-values"), "").unwrap();
+    failure(&project.run(&["edit", "#1", "--type", "Task", "--priority", "P1"]));
+    assert_eq!(project.calls("PATCH "), 0);
+    assert_eq!(project.issue(1)["type"]["name"], "Bug");
 }
 
 #[test]

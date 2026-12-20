@@ -193,10 +193,10 @@ pub enum FinishError {
 }
 
 /// Read back what the tracker created as `sent`, add any field it dropped for the repository's
-/// `parts`, and link `parent`. An item that holds another title or description than `sent`, or
-/// a type that is none of TJ's, one a person has changed since or one `tj item resolve
-/// --created` named, is left as it is:
-/// TJ can't tell what was changed on purpose, and `tj item show` reports any field it lacks.
+/// `parts`, and link `parent`. A dropped field reads back absent; a field that reads back with
+/// another value than `sent`'s, or another title or description, is a person's change or
+/// another work item, such as one `tj item resolve --created` named, so TJ leaves the item as
+/// it is, and `tj item show` reports any field it lacks.
 fn finish<T: Tracker + ?Sized>(
     tracker: &T,
     parts: &Parts,
@@ -206,9 +206,7 @@ fn finish<T: Tracker + ?Sized>(
 ) -> Result<(), FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
-    // A type someone set that is none of TJ's is theirs too.
-    let retyped = matches!(saved.kind, Some(Err(_)));
-    if saved.is_of(sent) && !retyped && !saved.holds(sent) {
+    if saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent) {
         tracker
             .edit(reference, sent, parts)
             .map_err(FinishError::Edit)?;

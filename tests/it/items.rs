@@ -27,6 +27,7 @@ use tj::{
             service::{self, CreateError, FinishError, Outcome, Resolution, Source, Unresolved},
         },
         part::Parts,
+        priority::Priority,
         tracker::{Reference, Selection},
     },
     sqlite::{ReadError, Store},
@@ -837,6 +838,52 @@ fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
         board.items.lock().unwrap()[0].item.title().as_str(),
         "Fix the login"
     );
+    assert_eq!(board.links.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_priority_someone_changed_before_a_retry_is_kept() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // A teammate raises it to P1, and the tracker drops its labels before the retry.
+    {
+        let mut items = board.items.lock().unwrap();
+        let triaged = &mut items[0].item;
+        *triaged = Item::new(
+            triaged.title().clone(),
+            triaged.kind(),
+            Priority::P1,
+            triaged.affects().clone(),
+            triaged.needs().clone(),
+            triaged.description().clone(),
+        );
+    }
+    board.drops.store(true, Ordering::SeqCst);
+
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    assert_eq!(board.items.lock().unwrap()[0].item.priority(), Priority::P1);
     assert_eq!(board.links.lock().unwrap().len(), 1);
 }
 

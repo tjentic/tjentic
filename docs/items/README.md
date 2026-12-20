@@ -79,13 +79,13 @@ In a `tj claude` or `tj codex` session, ask the agent to create the item. It use
 
 | Field | GitHub Issues | Azure Boards |
 | --- | --- | --- |
-| Type | The issue type of that name | The work item type `types` maps it to |
+| Type | The issue type of that name: `Bug`, `Task` and `Feature` are GitHub's defaults, which organizations and personal accounts both have | The work item type `types` maps it to |
 | Priority | The owner's Priority issue field, whose options must be `P1`, `P2` and `P3` | The Priority field: P1 is 1, P2 is 2, P3 is 3 |
 | Priority, with `priority = "labels"` | Label `P1`, `P2` or `P3` | Tag `P1`, `P2` or `P3` |
-| Affects, needs, broken | Labels `affects:PART`, `needs:PART` and `broken` | Tags of the same names |
+| Affects, needs, broken | Labels `affects:PART`, `needs:PART` and `broken`, for the parts `.tjentic/config.toml` lists | Tags of the same names |
 | Problem, done when, design, details | Markdown sections of the description | Markdown sections of the description |
 
-TJ creates a label the repository lacks before it creates the issue. Before recording anything it checks that you can push to the repository, since GitHub silently drops the type, labels and field values otherwise, that the type is one of the repository's issue types, and that the owner's Priority field has the options `P1`, `P2` and `P3`. When it doesn't, TJ refuses and says to rename the options in the owner's issue field settings or to set `priority = "labels"`. A personal account's issue fields need `gh auth refresh -s read:user`. After creating it, TJ reads the work item back and adds any field the tracker dropped.
+TJ creates a label the repository lacks before it creates the issue. Before recording anything it checks that you can push to the repository, since GitHub silently drops the type, labels and field values otherwise, that the type is one of the repository's issue types, and that the owner's Priority field has the options `P1`, `P2` and `P3`. When it doesn't, TJ refuses and says to rename the options in the owner's issue field settings or to set `priority = "labels"`. A personal account's issue fields need `gh auth refresh -s read:user`. After creating it, TJ reads the work item back and adds any field the tracker dropped. A label or tag that only looks like TJ's, such as `needs:triage` where no part is called `triage`, is your team's own: TJ neither reads nor removes it.
 
 Find work items with the tracker's own search: `gh issue list --label broken`, `--label affects:review`, `gh search issues -- 'type:Bug field.priority:P1'`, or in Azure Boards `[System.Tags] CONTAINS 'broken'`.
 
@@ -96,7 +96,7 @@ tj item show '#42'
 tj item edit '#42' --priority P2 --design designs/login/design.md
 ```
 
-`tj item show` prints a work item's fields as JSON, or, for one without TJ's fields, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`. `tj item edit` changes only the fields you give. A work item without the fields needs every one, and keeps its old text under Details. `--design none` removes a design, and `--broken=false` the broken mark. To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
+`tj item show` prints a work item's fields as JSON, or, for one without TJ's fields, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`. `tj item edit` changes only the fields you give, and changes nothing when the tracker refuses a field, such as a Priority field without `P1` to `P3`. A work item without all the fields keeps those it has and needs the rest; text without the Problem and Done when sections is kept under Details. On Azure Boards, a work item whose type `types` doesn't map has none of TJ's types until you give `--type`, so an edit never converts it unasked. `--design none` removes a design, and `--broken=false` the broken mark. To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
 
 By default the destination and draft identify the request. Repeating it in the same TJ store returns the recorded item. To create two separate items with identical content, supply a different UUID for each with `--request-id` (tool field `request_id`). Reuse each UUID with its original draft and destination for retries. A Git clone carries the tracker selection. A different machine with a separate TJ database has its own request records.
 
@@ -105,7 +105,7 @@ By default the destination and draft identify the request. Repeating it in the s
 Use the outcome TJ reports to decide whether to retry.
 
 - **Nothing was created**, for example when the tracker denied the write, `gh` is not signed in, or the parent does not exist. Fix the cause and run the same command again. A different parent is a new request.
-- **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back, adding what the tracker dropped, and the link.
+- **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back, adding what the tracker dropped, and the link. If someone changed its title or description in the meantime, or `--created` named another item, TJ leaves its fields as they are, still links the parent and finishes; `tj item show` then says what it lacks.
 - **Unresolved.** The tracker may have created the item before the reply was lost. Repeating the request can list candidates for inspection. It stays pending until you check the tracker and resolve it, even if there is one match or time has passed.
 
 If you found the item, record its scoped reference or a bare ID in the original tracker scope. These commands are equivalent for a request in `OWNER/REPO`.

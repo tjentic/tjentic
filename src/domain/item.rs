@@ -10,7 +10,10 @@ pub mod ports;
 /// Create an item once, recovering an interrupted attempt; resolve an unresolved one.
 pub mod service;
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use chrono::{DateTime, Utc};
 use newtype_uuid::{GenericUuid, TypedUuid, TypedUuidKind, TypedUuidTag};
@@ -345,12 +348,13 @@ impl Mark {
     const NEEDS: &str = "needs:";
     const BROKEN: &str = "broken";
 
-    /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it: a
-    /// part's mark, `broken` in any case, or, where `priority` says the tracker keeps priority
-    /// as a label, `P1`, `P2` or `P3`. A label that only shares a prefix, such as
-    /// `needs:Triage`, isn't TJ's, so an edit keeps it.
-    pub fn claims(label: &str, priority: bool) -> bool {
-        Self::part(label).is_some()
+    /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it: the
+    /// mark of a part the repository lists in `parts`, `broken` in any case, or, where
+    /// `priority` says the tracker keeps priority as a label, `P1`, `P2` or `P3`. Any other
+    /// label, such as `needs:triage` where no part is called `triage`, or `needs:Triage`, isn't
+    /// TJ's, so an edit keeps it.
+    pub fn claims(label: &str, priority: bool, parts: &Parts) -> bool {
+        Self::part(label).is_some_and(|(_, name)| parts.part(name).is_ok())
             || label.eq_ignore_ascii_case(Self::BROKEN)
             || (priority && Priority::parse(label).is_ok())
     }
@@ -454,8 +458,9 @@ pub struct Saved {
     pub open: bool,
     /// Its title.
     pub title: String,
-    /// The name of its type, if it has one.
-    pub kind: Option<String>,
+    /// Its type, if it has one: the kind it is, or the tracker's name for a type that is none
+    /// of TJ's kinds.
+    pub kind: Option<Result<Kind, String>>,
     /// Its priority's name, such as `P1`, or what the tracker holds instead, if anything.
     pub priority: Option<String>,
     /// Its labels or tags.
@@ -468,7 +473,7 @@ impl Saved {
     /// Whether the tracker holds every field of `item` as TJ sent it, so nothing was dropped.
     pub fn holds(&self, item: &Item) -> bool {
         self.title == item.title.as_str()
-            && self.kind.as_deref() == Some(item.kind.as_str())
+            && self.kind == Some(Ok(item.kind))
             && self.priority.as_deref() == Some(item.priority.as_str())
             && item.marks().iter().all(|mark| {
                 let mark = mark.to_string();
@@ -501,9 +506,11 @@ impl Saved {
             .ok();
         let kind = match &self.kind {
             None => None,
-            Some(text) => Kind::parse(text)
-                .map_err(|_| invalid(Field::Type, text))
-                .ok(),
+            Some(Ok(kind)) => Some(*kind),
+            Some(Err(name)) => {
+                invalid(Field::Type, name);
+                None
+            }
         };
         let priority = match &self.priority {
             None => None,
@@ -513,15 +520,17 @@ impl Saved {
         };
         let mut affected = Vec::new();
         let mut needed = Vec::new();
+        // A part's mark for a part the repository doesn't list is someone else's label.
         for label in &self.labels {
-            let Some((affects, name)) = Mark::part(label) else {
+            let Some((affects, Ok(part))) =
+                Mark::part(label).map(|(affects, name)| (affects, parts.part(name)))
+            else {
                 continue;
             };
-            match (affects, parts.part(name)) {
-                (true, Ok(part)) => affected.push(part),
-                (false, Ok(part)) => needed.push(part),
-                (true, Err(_)) => invalid(Field::Affects, label),
-                (false, Err(_)) => invalid(Field::Needs, label),
+            if affects {
+                affected.push(part);
+            } else {
+                needed.push(part);
             }
         }
         let broken = self
@@ -535,20 +544,10 @@ impl Saved {
             gaps.push(Gap::Missing(Field::Priority));
         }
         let affects = Affects::new(affected.into_iter().collect(), broken).ok();
-        if affects.is_none()
-            && !gaps.iter().any(|gap| {
-                matches!(
-                    gap,
-                    Gap::Invalid {
-                        field: Field::Affects,
-                        ..
-                    }
-                )
-            })
-        {
+        if affects.is_none() {
             gaps.push(Gap::Missing(Field::Affects));
         }
-        let needs = needed.into_iter().collect();
+        let needs = Needs::new(needed.into_iter().collect());
         let description = Description::read(&self.description)
             .map_err(|lacks| gaps.extend(lacks))
             .ok();
@@ -562,26 +561,23 @@ impl Saved {
                 if gaps.is_empty() =>
             {
                 Found::Complete(
-                    Item::new(
-                        title,
-                        kind,
-                        priority,
-                        affects,
-                        Needs::new(needs),
-                        description,
-                    )
-                    .at(state),
+                    Item::new(title, kind, priority, affects, needs, description).at(state),
                 )
             }
-            _ => {
+            (_, kind, priority, affects, description) => {
                 gaps.sort_by_key(|gap| match gap {
                     Gap::Missing(field) | Gap::Invalid { field, .. } => *field,
                 });
                 Found::Incomplete(Incomplete {
                     state,
                     title: self.title,
+                    kind,
+                    priority,
+                    affected: affects.map_or_default(|affects| affects.parts().clone()),
                     broken,
+                    needs,
                     gaps,
+                    sections: description,
                     description: self.description,
                 })
             }
@@ -611,8 +607,15 @@ pub enum Found {
 pub struct Incomplete {
     state: State,
     title: String,
+    /// The fields TJ could read, which an edit keeps unless it gives others.
+    kind: Option<Kind>,
+    priority: Option<Priority>,
+    affected: BTreeSet<Part>,
     broken: bool,
+    needs: Needs,
     gaps: Vec<Gap>,
+    /// Its description's sections, when it has them.
+    sections: Option<Description>,
     description: String,
 }
 
@@ -627,9 +630,34 @@ impl Incomplete {
         &self.title
     }
 
+    /// Its kind, if it has one of TJ's.
+    pub fn kind(&self) -> Option<Kind> {
+        self.kind
+    }
+
+    /// Its priority, if it has a valid one.
+    pub fn priority(&self) -> Option<Priority> {
+        self.priority
+    }
+
+    /// The listed parts it affects.
+    pub fn affected(&self) -> &BTreeSet<Part> {
+        &self.affected
+    }
+
     /// Whether it is marked broken.
     pub fn is_broken(&self) -> bool {
         self.broken
+    }
+
+    /// The listed parts it needs, none when it marks none.
+    pub fn needs(&self) -> &Needs {
+        &self.needs
+    }
+
+    /// Its description's sections, when it has its problem and what finishes it.
+    pub fn sections(&self) -> Option<&Description> {
+        self.sections.as_ref()
     }
 
     /// What it lacks, in the order of the fields.
@@ -637,7 +665,8 @@ impl Incomplete {
         &self.gaps
     }
 
-    /// Its description, as the tracker holds it, which completing it keeps as its details.
+    /// Its description, as the tracker holds it, which completing it keeps as its details when
+    /// it has no sections.
     pub fn description(&self) -> &str {
         &self.description
     }
@@ -1238,7 +1267,7 @@ pub(crate) mod tests {
             created,
             open: true,
             title: item.title().as_str().to_owned(),
-            kind: Some(item.kind().as_str().to_owned()),
+            kind: Some(Ok(item.kind())),
             priority: Some(item.priority().as_str().to_owned()),
             labels: item.marks().iter().map(ToString::to_string).collect(),
             description: item.description().render(),
@@ -1274,7 +1303,7 @@ pub(crate) mod tests {
             created: item("7"),
             open: true,
             title: "Fix the login".to_owned(),
-            kind: Some("Bug".to_owned()),
+            kind: Some(Ok(Kind::Bug)),
             priority: priority.map(str::to_owned),
             labels: labels.iter().map(|label| (*label).to_owned()).collect(),
             description: work("Fix the login").description().render(),
@@ -1314,10 +1343,13 @@ pub(crate) mod tests {
             marks,
             ["affects:ci", "affects:review", "needs:items", "broken"]
         );
-        assert!(Mark::claims("needs:anything", false));
-        assert!(Mark::claims("P1", true));
-        assert!(!Mark::claims("P1", false));
-        assert!(!Mark::claims("good first issue", true));
+        assert!(Mark::claims("needs:items", false, &parts()));
+        assert!(Mark::claims("Broken", false, &parts()));
+        assert!(!Mark::claims("needs:triage", false, &parts()));
+        assert!(!Mark::claims("affects:Review", false, &parts()));
+        assert!(Mark::claims("P1", true, &parts()));
+        assert!(!Mark::claims("P1", false, &parts()));
+        assert!(!Mark::claims("good first issue", true, &parts()));
     }
 
     #[test]
@@ -1567,10 +1599,10 @@ pub(crate) mod tests {
     #[test]
     fn an_incomplete_work_item_lists_each_gap() {
         let found = Saved {
-            kind: None,
+            kind: Some(Err("Epic".to_owned())),
             open: false,
             description: "Old text".to_owned(),
-            ..saved(&["affects:pins", "broken"], Some("Urgent"))
+            ..saved(&["affects:pins", "needs:triage", "broken"], Some("Urgent"))
         }
         .check(&parts());
         let Found::Incomplete(incomplete) = found else {
@@ -1583,9 +1615,9 @@ pub(crate) mod tests {
         assert_eq!(
             gaps,
             [
-                "type",
+                "type (`Epic`)",
                 "priority (`Urgent`)",
-                "affects (`affects:pins`)",
+                "affects",
                 "problem",
                 "done when"
             ]

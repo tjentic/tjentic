@@ -12,7 +12,7 @@ use super::{
         StoreError, Tracker,
     },
 };
-use crate::domain::tracker::Reference;
+use crate::domain::{part::Parts, tracker::Reference};
 
 /// How far before an attempt the tracker is searched, for a tracker clock behind this machine's.
 pub const SKEW: TimeDelta = TimeDelta::minutes(5);
@@ -190,29 +190,25 @@ pub enum FinishError {
     /// It could not be linked to its parent.
     #[error(transparent)]
     Link(LinkError),
-    /// It holds another title or description than the request sent, so it is another work
-    /// item, such as one `tj item resolve --created` named by mistake, or one a person has
-    /// changed since. TJ leaves it as it is.
-    #[error(
-        "it holds another title or description than this request sent, so TJ left it unchanged: check it"
-    )]
-    Other,
 }
 
-/// Read back what the tracker created as `sent`, add any field it dropped, and link `parent`.
+/// Read back what the tracker created as `sent`, add any field it dropped for the repository's
+/// `parts`, and link `parent`. An item that holds another title or description than `sent`,
+/// one a person has changed since or one `tj item resolve --created` named, is left as it is:
+/// TJ can't tell what was changed on purpose, and `tj item show` reports any field it lacks.
 fn finish<T: Tracker + ?Sized>(
     tracker: &T,
+    parts: &Parts,
     created: &Created,
     sent: &Item,
     parent: Option<&Reference>,
 ) -> Result<(), FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
-    if !saved.is_of(sent) {
-        return Err(FinishError::Other);
-    }
-    if !saved.holds(sent) {
-        tracker.edit(reference, sent).map_err(FinishError::Edit)?;
+    if saved.is_of(sent) && !saved.holds(sent) {
+        tracker
+            .edit(reference, sent, parts)
+            .map_err(FinishError::Edit)?;
     }
     if let Some(parent) = parent {
         tracker
@@ -230,11 +226,13 @@ impl Item {
     /// before any later step. Repeating the same request, from a restart or another caller,
     /// waits for any caller already working on it, then returns the recorded item, finishes a
     /// remaining step, or reports matching items for inspection. Only an explicit resolution
-    /// can settle an unknown write.
+    /// can settle an unknown write. `parts` are those the repository lists, which say which
+    /// labels or tags are TJ's when it adds a field the tracker dropped.
     pub fn submit<R: Requests, T: Tracker + ?Sized>(
         self,
         requests: &mut R,
         tracker: &T,
+        parts: &Parts,
         placement: Placement,
         request_id: Option<TypedUuid<Request>>,
         clock: impl Fn() -> DateTime<Utc>,
@@ -336,6 +334,7 @@ impl Item {
                 Step::Finish(finishing) => {
                     let outcome = finish(
                         tracker,
+                        parts,
                         finishing.item(),
                         finishing.sent(),
                         finishing.parent(),

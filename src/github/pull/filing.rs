@@ -524,6 +524,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             let submitted = item.submit(
                 &mut stoppable,
                 tracker,
+                &self.parts,
                 Placement::default(),
                 None,
                 self.clock,
@@ -965,7 +966,7 @@ mod tests {
             Ok(holding(&created[at - 1], Created::new(item.clone(), None)))
         }
 
-        fn edit(&self, _: &Reference, _: &Item) -> Result<(), EditError> {
+        fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
             panic!("a work item read back as sent needs no edit")
         }
 
@@ -1041,7 +1042,7 @@ mod tests {
             panic!("a stopped review read an item")
         }
 
-        fn edit(&self, _: &Reference, _: &Item) -> Result<(), EditError> {
+        fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
             panic!("a stopped review edited an item")
         }
 

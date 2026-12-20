@@ -4,7 +4,7 @@ The checkout selects the organization, project, the work item type for each kind
 
 For Azure DevOps Services, `organization = "Contoso"` selects `https://dev.azure.com/Contoso`. Its legacy name `https://contoso.visualstudio.com` addresses the same organization. Both yield references such as `azure-devops:dev.azure.com/contoso:42`. [Microsoft's organization URL forms](https://learn.microsoft.com/en-us/azure/devops/extend/develop/work-with-urls?view=azure-devops)
 
-For Azure DevOps Server, set the tracker's `url` to its collection URL. The tracker file can be committed or excluded from Git. For example, a collection at `https://boards.example:8443/tfs/Contoso` yields `azure-devops:https://boards.example:8443/tfs/Contoso:42`. This keeps work item 42 on different servers or collections distinct. A trailing slash is optional.
+For Azure DevOps Server, set the tracker's `url` to its collection URL. The tracker file can be committed or excluded from Git. For example, a collection at `https://boards.example:8443/tfs/Contoso` yields `azure-devops:https://boards.example:8443/tfs/Contoso:42`. This keeps work item 42 on different servers or collections distinct. A trailing slash is optional. The server must store Markdown descriptions, as Azure DevOps Services does. TJ hasn't been checked against a server yet; one that refuses the Markdown format refuses the work item, so nothing half-filled is created, and TJ shows the server's reason.
 
 ## Approve a server
 

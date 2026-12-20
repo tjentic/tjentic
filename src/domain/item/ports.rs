@@ -6,7 +6,7 @@ use thiserror::Error;
 use newtype_uuid::TypedUuid;
 
 use super::{Created, Destination, Item, Kind, Placement, Request, Saved};
-use crate::domain::tracker::Reference;
+use crate::domain::{part::Parts, tracker::Reference};
 
 /// What a tracker adapter met, kept as an error's source so its own explanation survives.
 pub type Cause = Box<dyn Error + Send + Sync>;
@@ -310,8 +310,9 @@ pub trait Tracker {
     /// The work item `item` as the tracker holds it, unchecked.
     fn read(&self, item: &Reference) -> Result<Saved, ReadError>;
 
-    /// Write every field of `to` onto `item`, keeping any label or tag TJ doesn't write.
-    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError>;
+    /// Write every field of `to` onto `item`, keeping any label or tag TJ doesn't write for
+    /// the repository's `parts`.
+    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError>;
 
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError>;

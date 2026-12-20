@@ -607,6 +607,23 @@ fn a_priority_field_with_other_options_is_refused_before_anything_is_recorded() 
 }
 
 #[test]
+fn an_edit_a_priority_field_refuses_changes_nothing() {
+    let project = Project::new(Some(SELECTION));
+    json(&project.create(&[]));
+    fs::write(
+        project.fixture().join("fields.json"),
+        r#"[{"id":42,"name":"Priority","options":[{"name":"Urgent"},{"name":"High"}]}]"#,
+    )
+    .unwrap();
+
+    let error = failure(&project.run(&["edit", "#1", "--type", "Task", "--problem", "Other"]));
+
+    assert!(error.contains("Urgent, High"), "{error}");
+    assert_eq!(project.calls("PATCH "), 0);
+    assert_eq!(project.issue(1)["type"]["name"], "Bug");
+}
+
+#[test]
 fn what_github_dropped_is_written_again_before_the_request_completes() {
     let project = Project::new(Some(SELECTION));
     project.once("create", "drop");
@@ -672,9 +689,11 @@ fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details(
 
     let error = failure(&project.run(&["edit", "#5", "--priority", "P2"]));
     assert!(error.contains("lacks type, priority, affects"), "{error}");
-    for option in ["--type", "--affects", "--needs", "--problem", "--done-when"] {
+    for option in ["--type", "--affects", "--problem", "--done-when"] {
         assert!(error.contains(option), "{option}: {error}");
     }
+    // It marks no need, so it needs none.
+    assert!(!error.contains("--needs"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
     let mut args = without("--title");
     args[0] = "edit";
@@ -703,4 +722,34 @@ fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details(
     assert_eq!(raised["priority"], "P1");
     assert_eq!(raised["details"], "Old report: it fails.");
     assert_eq!(json(&project.run(&["show", "#5"])), raised);
+}
+
+#[test]
+fn edit_fixes_one_bad_field_and_keeps_the_rest_and_a_team_s_own_labels() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    let body = serde_json::to_string(BODY).unwrap();
+    fs::write(
+        issues.join("6.json"),
+        format!(
+            r#"{{"number":6,"id":1006,"html_url":"https://github.com/paper/widget/issues/6","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}},{{"name":"needs:triage"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"Urgent"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+    let shown = json(&project.run(&["show", "#6"]));
+    // A label naming no listed part is the team's own, not a field TJ reads.
+    assert_eq!(shown["missing"], serde_json::json!(["priority (`Urgent`)"]));
+
+    let edited = json(&project.run(&["edit", "#6", "--priority", "P1"]));
+
+    assert_eq!(edited["complete"], true);
+    assert_eq!(edited["details"], Value::Null);
+    let issue = project.issue(6);
+    assert_eq!(issue["body"], BODY);
+    assert_eq!(labels(&issue), ["needs:triage", "affects:review"]);
+    assert_eq!(
+        issue["issue_field_values"][0]["single_select_option"]["name"],
+        "P1"
+    );
 }

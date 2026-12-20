@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeSet, fmt, str::FromStr};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -21,7 +21,7 @@ use tj::{
             ports::{CheckError, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
         },
-        part::{Part, Parts},
+        part::{Needs, Part, Parts},
         priority::Priority,
         tracker::Reference,
     },
@@ -245,6 +245,51 @@ impl Given {
                 details,
             ),
         ))
+    }
+
+    /// These fields, with each one not given taken from what `incomplete` holds: its title,
+    /// any of its fields TJ could read, and its sections when it has them.
+    fn filling(self, incomplete: &Incomplete) -> Self {
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
+        let needs = if self.needs.is_empty() {
+            let needs: Vec<String> = names(incomplete.needs().parts());
+            if needs.is_empty() {
+                vec![Needs::NONE.to_owned()]
+            } else {
+                needs
+            }
+        } else {
+            self.needs
+        };
+        let sections = incomplete.sections();
+        Self {
+            title: self.title.or_else(|| Some(incomplete.title().to_owned())),
+            kind: self.kind.or(incomplete.kind()),
+            priority: self.priority.or(incomplete.priority()),
+            affects: if self.affects.is_empty() {
+                names(incomplete.affected())
+            } else {
+                self.affects
+            },
+            broken: self.broken.or(Some(incomplete.is_broken())),
+            needs,
+            problem: self
+                .problem
+                .or_else(|| sections.map(|sections| sections.problem().as_str().to_owned())),
+            done_when: if self.done_when.is_empty() {
+                sections.map_or_default(|sections| sections.done_when().lines().to_vec())
+            } else {
+                self.done_when
+            },
+            design: self
+                .design
+                .or_else(|| sections.map(|sections| DesignArg(sections.design().cloned()))),
+            details: self.details.or_else(|| {
+                sections
+                    .and_then(Description::details)
+                    .map(|details| details.as_str().to_owned())
+            }),
+        }
     }
 
     /// `item` with these fields in place of its own, its parts among `parts`.
@@ -502,9 +547,7 @@ impl Shown {
 
     fn complete(item: &Item) -> Self {
         let (state, created) = Self::state(item.state());
-        let names = |parts: &std::collections::BTreeSet<tj::domain::part::Part>| {
-            parts.iter().map(ToString::to_string).collect()
-        };
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
         let description = item.description();
         Self {
             reference: created.map_or_default(|created| created.reference().to_string()),
@@ -659,6 +702,13 @@ impl Place {
         )?)
     }
 
+    /// The work item `item` names, as its tracker holds it now.
+    fn found(&self, item: &str) -> Result<(Reference, Found)> {
+        let reference = self.reference(item)?;
+        let saved = self.tracker.read(&reference)?;
+        Ok((reference, saved.check(&self.parts)))
+    }
+
     /// Refuse `item`'s design unless it is on the main branch.
     fn committed(&self, item: &Item) -> Result<()> {
         if let Some(path) = item.description().design() {
@@ -714,6 +764,7 @@ impl Creation {
             .submit(
                 &mut Store::open(invocation.folders.state()?)?,
                 place.tracker.as_ref(),
+                &place.parts,
                 placement,
                 request_id,
                 clock,
@@ -730,13 +781,6 @@ impl Creation {
         }
         .line())
     }
-}
-
-/// The work item `item` names, as its tracker holds it now.
-fn found(place: &Place, item: &str) -> Result<(Reference, Found)> {
-    let reference = place.reference(item)?;
-    let saved = place.tracker.read(&reference)?;
-    Ok((reference, saved.check(&place.parts)))
 }
 
 impl fmt::Debug for Place {
@@ -786,22 +830,19 @@ impl Items {
                 let given = Given::try_from(fields)?;
                 let place =
                     Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
-                let (reference, found) = found(&place, &item)?;
+                let (reference, found) = place.found(&item)?;
                 let edited = match found {
                     Found::Complete(item) => given.onto(&item, &place.parts)?,
-                    // An item without TJ's fields needs every one, and keeps its text.
+                    // An item without TJ's fields keeps those it has and needs the rest. Text
+                    // without its sections is kept as the details.
                     Found::Incomplete(incomplete) => {
-                        let given = Given {
-                            title: given.title.or_else(|| Some(incomplete.title().to_owned())),
-                            broken: given.broken.or(Some(incomplete.is_broken())),
-                            ..given
-                        };
+                        let keep = incomplete
+                            .sections()
+                            .is_none()
+                            .then(|| incomplete.description());
                         given
-                            .complete(
-                                &place.parts,
-                                Spelling::Command,
-                                Some(incomplete.description()),
-                            )
+                            .filling(&incomplete)
+                            .complete(&place.parts, Spelling::Command, keep)
                             .with_context(|| {
                                 format!(
                                     "{reference} lacks {}",
@@ -817,12 +858,12 @@ impl Items {
                     }
                 };
                 place.committed(&edited)?;
-                place.tracker.edit(&reference, &edited)?;
+                place.tracker.edit(&reference, &edited, &place.parts)?;
                 Shown::complete(&edited).line()
             }
             Command::Show { item, tracker } => {
                 let place = Place::open(invocation, tracker.as_deref(), Purpose::Read, credential)?;
-                match found(&place, &item)?.1 {
+                match place.found(&item)?.1 {
                     Found::Complete(item) => Shown::complete(&item).line(),
                     Found::Incomplete(item) => Shown::incomplete(&item).line(),
                 }

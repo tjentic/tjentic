@@ -202,9 +202,14 @@ fn connect(name: &str) -> SqliteConnection {
     db
 }
 
+/// The parts `review` and `ci`, which [`work`]'s items affect and need.
+fn parts() -> Parts {
+    Parts::new(["review", "ci"].map(|name| Name::parse(name).expect("a part's name")))
+}
+
 /// A complete work item of `kind` called `title`, affecting `review` and needing `ci`.
 fn work(title: &str, kind: Kind) -> Item {
-    let parts = Parts::new(["review", "ci"].map(|name| Name::parse(name).expect("a part's name")));
+    let parts = parts();
     Item::new(
         Title::parse(title).expect("a title"),
         kind,
@@ -226,7 +231,7 @@ fn holding(item: &Item, created: Created) -> Saved {
         created,
         open: true,
         title: item.title().as_str().to_owned(),
-        kind: Some(item.kind().as_str().to_owned()),
+        kind: Some(Ok(item.kind())),
         priority: Some(item.priority().as_str().to_owned()),
         labels: item.marks().iter().map(ToString::to_string).collect(),
         description: item.description().render(),

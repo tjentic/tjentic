@@ -19,12 +19,14 @@ use tj::{
     domain::{
         item::{
             Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Saved, Step,
+            Title,
             ports::{
                 CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
                 ReadError as ItemReadError, Requests, SendError, Tracker,
             },
             service::{self, CreateError, FinishError, Outcome, Resolution, Source, Unresolved},
         },
+        part::Parts,
         tracker::{Reference, Selection},
     },
     sqlite::{ReadError, Store},
@@ -205,7 +207,7 @@ impl Tracker for Fake {
         Ok(saved)
     }
 
-    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError> {
+    fn edit(&self, item: &Reference, to: &Item, _: &Parts) -> Result<(), EditError> {
         let number: usize = item.native_id().as_str().parse().unwrap();
         self.board.items.lock().unwrap()[number - 1].item = to.clone();
         self.board.drops.store(false, Ordering::SeqCst);
@@ -250,7 +252,7 @@ fn submit<T: Tracker>(
     key: Option<TypedUuid<Request>>,
     clock: impl Fn() -> DateTime<Utc>,
 ) -> Result<Outcome, CreateError> {
-    work(title).submit(store, tracker, under(parent), key, clock)
+    work(title).submit(store, tracker, &super::parts(), under(parent), key, clock)
 }
 
 fn open(state: &Path) -> Store {
@@ -368,7 +370,14 @@ fn an_item_the_destination_rejects_records_nothing() {
     .unwrap();
     let mut store = open(state.path());
     assert!(matches!(
-        work("Fix").submit(&mut store, &Fake::new(&board), fields, None, || at(0)),
+        work("Fix").submit(
+            &mut store,
+            &Fake::new(&board),
+            &super::parts(),
+            fields,
+            None,
+            || at(0)
+        ),
         Err(CreateError::Check(_))
     ));
     assert_eq!(store.open_requests().unwrap().len(), 0);
@@ -768,6 +777,62 @@ fn a_field_the_tracker_dropped_is_written_again_before_the_request_completes() {
     ));
     assert_eq!(board.edits.load(Ordering::SeqCst), 1);
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    board.drops.store(true, Ordering::SeqCst);
+    let fake = Fake::new(&board);
+    // The tracker drops its labels, the edit restores them, and then the link fails.
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // Someone retitles it and the tracker drops its labels again before the retry.
+    {
+        let mut items = board.items.lock().unwrap();
+        let changed = &mut items[0].item;
+        *changed = Item::new(
+            Title::parse("Fix the login").unwrap(),
+            changed.kind(),
+            changed.priority(),
+            changed.affects().clone(),
+            changed.needs().clone(),
+            changed.description().clone(),
+        );
+    }
+    board.drops.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    // Only the first attempt's edit: TJ never writes over what someone changed.
+    assert_eq!(board.edits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        board.items.lock().unwrap()[0].item.title().as_str(),
+        "Fix the login"
+    );
+    assert_eq!(board.links.lock().unwrap().len(), 1);
 }
 
 #[test]

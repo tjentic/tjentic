@@ -17,12 +17,13 @@ use super::api::{self, Failure, Rejection, RequestError, Response};
 use crate::domain::{
     forge::Repository,
     item::{
-        Created, Destination, Item, Mark, Placement, PriorityPlace, Saved,
+        Created, Destination, Item, Kind, Mark, Placement, PriorityPlace, Saved,
         ports::{
             Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
             PriorityFieldError, ReadError, SendError, Tracker,
         },
     },
+    part::Parts,
     priority::Priority,
     tracker::{self, Provider, Reference, Selection},
 };
@@ -567,7 +568,7 @@ impl Tracker for Issues {
         Ok(returned.saved(created, self.priority))
     }
 
-    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError> {
+    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError> {
         let failed = |source: Cause| EditError {
             tracker: TRACKER,
             item: item.clone(),
@@ -588,13 +589,17 @@ impl Tracker for Issues {
                 destination: issue.repository.to_string(),
             })));
         }
+        // Before anything changes, so a Priority field TJ can't use leaves the issue as it was.
+        let values = self
+            .field_values(to)
+            .map_err(|error| failed(error.into()))?;
         let current = issue.fetch().map_err(|error| failed(error.into()))?;
         // Keep every label TJ doesn't write, and replace those it does.
         let mut labels: Vec<String> = current
             .labels
             .into_iter()
             .map(|label| label.name)
-            .filter(|label| !Mark::claims(label, self.priority.is_label()))
+            .filter(|label| !Mark::claims(label, self.priority.is_label(), parts))
             .collect();
         let wanted = self.labels(to);
         self.ensure_labels(&wanted)
@@ -615,9 +620,6 @@ impl Tracker for Issues {
         if !response.status.is_success() {
             return Err(failed(response.rejection().into()));
         }
-        let values = self
-            .field_values(to)
-            .map_err(|error| failed(error.into()))?;
         if values.is_empty() {
             return Ok(());
         }
@@ -946,7 +948,9 @@ impl Returned {
             created,
             open: self.state.as_deref() != Some("closed"),
             title: self.title,
-            kind: self.kind.map(|kind| kind.name),
+            kind: self
+                .kind
+                .map(|kind| Kind::parse(&kind.name).map_err(|_| kind.name)),
             priority,
             labels,
             description: self.body.unwrap_or_default(),
@@ -1086,7 +1090,7 @@ mod tests {
             .unwrap();
         let saved = issue().saved(created.clone(), PriorityPlace::Field);
         assert_eq!(saved.priority.as_deref(), Some("P2"));
-        assert_eq!(saved.kind.as_deref(), Some("Bug"));
+        assert_eq!(saved.kind, Some(Ok(Kind::Bug)));
         assert!(saved.open);
         assert!(saved.holds(&work("Fix it")));
         let labelled = issue().saved(created, PriorityPlace::Labels);

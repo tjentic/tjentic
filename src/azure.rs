@@ -35,6 +35,7 @@ use crate::{
                 ReadError as ItemReadError, SendError, Tracker,
             },
         },
+        part::Parts,
         priority::Priority,
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
@@ -817,7 +818,7 @@ impl Tracker for Boards {
         Ok(read.saved(created, &closed, &self.types, self.priority))
     }
 
-    fn edit(&self, item: &Reference, to: &Item) -> Result<(), EditError> {
+    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError> {
         let failed = |source: Cause| EditError {
             tracker: TRACKER,
             item: item.clone(),
@@ -834,10 +835,17 @@ impl Tracker for Boards {
         let current: ReadBack = reply.read().map_err(|error| failed(error.into()))?;
         // Keep every tag TJ doesn't write, and replace those it does.
         let kept: Vec<String> = tags(current.fields.tags.as_deref())
-            .filter(|tag| !Mark::claims(tag, self.priority.is_label()))
+            .filter(|tag| !Mark::claims(tag, self.priority.is_label(), parts))
             .collect();
         let mut operations = self.fields(to, kept);
-        operations.push(set("System.WorkItemType", work_item_type.into()));
+        // Only a change of kind changes the type, so a type `types` doesn't map is kept.
+        if !current
+            .fields
+            .work_item_type
+            .eq_ignore_ascii_case(work_item_type)
+        {
+            operations.push(set("System.WorkItemType", work_item_type.into()));
+        }
         let url = self.endpoint(false, &["_apis", "wit", "workitems", id], API_VERSION);
         let reply = self
             .call(Method::PATCH, &url, Some((PATCH, &Patch(operations))))
@@ -1413,10 +1421,11 @@ impl ReadBack {
                 )
             }),
         };
+        // A type `types` doesn't map is none of TJ's kinds, whatever it is called.
         let kind = types
             .iter()
             .find(|(_, name)| name.eq_ignore_ascii_case(&work_item_type))
-            .map_or(work_item_type, |(kind, _)| kind.as_str().to_owned());
+            .map_or(Err(work_item_type), |(kind, _)| Ok(*kind));
         Saved {
             created,
             open: !closed.contains(&state),
@@ -1552,12 +1561,12 @@ mod tests {
 
     #[test]
     fn a_work_item_reads_back_with_its_kind_and_priority() {
-        let read = |priority: Option<i64>, tags: &str, state: &str| {
+        let typed = |work_item_type: &str, priority: Option<i64>, tags: &str, state: &str| {
             ReadBack {
                 id: 7,
                 fields: ReadFields {
                     title: "Fix it".to_owned(),
-                    work_item_type: "Product Backlog Item".to_owned(),
+                    work_item_type: work_item_type.to_owned(),
                     state: state.to_owned(),
                     tags: Some(tags.to_owned()),
                     description: Some(work("Fix it").description().render()),
@@ -1571,13 +1580,21 @@ mod tests {
                 PriorityPlace::Field,
             )
         };
+        let read = |priority: Option<i64>, tags: &str, state: &str| {
+            typed("Product Backlog Item", priority, tags, state)
+        };
         let saved = read(Some(2), "affects:review; needs:ci; ops", "Active");
-        assert_eq!(saved.kind.as_deref(), Some("Task"));
+        assert_eq!(saved.kind, Some(Ok(Kind::Task)));
         assert_eq!(saved.priority.as_deref(), Some("P2"));
         assert_eq!(saved.labels, ["affects:review", "needs:ci", "ops"]);
         assert!(saved.open);
         assert_eq!(read(Some(4), "", "Done").priority.as_deref(), Some("4"));
         assert!(!read(None, "", "Done").open);
+        // Task maps to Product Backlog Item here, so Azure's own Task is none of TJ's kinds.
+        assert_eq!(
+            typed("Task", Some(2), "", "Active").kind,
+            Some(Err("Task".to_owned()))
+        );
     }
 
     #[test]

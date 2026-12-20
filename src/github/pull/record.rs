@@ -33,8 +33,10 @@ const RECORD: &str = "<!-- tj-review-record ";
 const OPEN: &str = "<!-- tj-review-decisions -->";
 /// Closes the decision boxes.
 const CLOSE: &str = "<!-- /tj-review-decisions -->";
-/// The version of the record's JSON this `tj` writes and reads.
-const VERSION: u32 = 1;
+/// The version of the record's JSON this `tj` writes. Version 2 adds each finding's rating.
+const VERSION: u32 = 2;
+/// The earliest version this `tj` reads: version 1, whose findings have no rating.
+const OLDEST: u32 = 1;
 /// A box that allows another round at a handover.
 const ANOTHER_ROUND: &str = "Allow another round";
 
@@ -137,7 +139,7 @@ fn ticked(before: &str) -> Decisions {
 fn parse(json: &str, pull: NonZeroU32) -> Result<Record, Unreadable> {
     let versioned: Versioned = serde_json::from_str(json).map_err(Unreadable::Json)?;
     match versioned.version {
-        VERSION => {}
+        OLDEST..=VERSION => {}
         newer if newer > VERSION => return Err(Unreadable::Newer(newer)),
         older => return Err(Unreadable::Older(older)),
     }
@@ -535,6 +537,25 @@ mod tests {
     }
 
     #[test]
+    fn a_version_1_record_reads_with_its_findings_unrated() {
+        let block = block(&record("Old."), 0, &Hidden::default());
+        let rating = r#","rating":{"kind":"defect","severity":"HIGH","part":"review"}"#;
+        assert!(block.contains(rating), "{block}");
+        let old = block
+            .replacen("\"version\":2", "\"version\":1", 1)
+            .replacen(rating, "", 1);
+
+        let (read, _) = read(&old, PULL).unwrap().unwrap();
+
+        assert!(
+            read.tracked()
+                .iter()
+                .all(|tracked| tracked.rating().is_none())
+        );
+        assert_eq!(read.tracked().len(), 1);
+    }
+
+    #[test]
     fn only_the_boxes_just_before_the_record_count() {
         let record = record("Broken.");
         let mut boxes = boxes(&record, true);
@@ -567,17 +588,17 @@ mod tests {
             read(&block, NonZeroU32::new(8).unwrap()),
             Some(Err(Unreadable::Pull(_)))
         ));
-        let newer = block.replacen("\"version\":1", "\"version\":2", 1);
+        let newer = block.replacen("\"version\":2", "\"version\":3", 1);
         assert!(matches!(
             read(&newer, PULL),
-            Some(Err(Unreadable::Newer(2)))
+            Some(Err(Unreadable::Newer(3)))
         ));
-        let older = block.replacen("\"version\":1", "\"version\":0", 1);
+        let older = block.replacen("\"version\":2", "\"version\":0", 1);
         assert!(matches!(
             read(&older, PULL),
             Some(Err(Unreadable::Older(0)))
         ));
-        let unknown = block.replacen("\"version\":1", "\"version\":1,\"x\":1", 1);
+        let unknown = block.replacen("\"version\":2", "\"version\":2,\"x\":1", 1);
         assert!(matches!(
             read(&unknown, PULL),
             Some(Err(Unreadable::Json(_)))

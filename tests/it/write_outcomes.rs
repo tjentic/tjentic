@@ -11,6 +11,7 @@ use tj::{
             },
             service::{self, CreateError, Outcome, Resolution, Source, Unresolved},
         },
+        part::Parts,
         tracker::{Reference, Selection},
     },
     sqlite::Store,
@@ -64,7 +65,7 @@ impl Tracker for LostReply {
         Ok(super::holding(&cable(), Created::new(item.clone(), None)))
     }
 
-    fn edit(&self, _: &Reference, _: &Item) -> Result<(), EditError> {
+    fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
         unreachable!("these items are read back as sent")
     }
 
@@ -91,7 +92,14 @@ fn submit(
     tracker: &LostReply,
     clock: impl Fn() -> DateTime<Utc>,
 ) -> Result<Outcome, CreateError> {
-    cable().submit(store, tracker, Placement::default(), None, clock)
+    cable().submit(
+        store,
+        tracker,
+        &super::parts(),
+        Placement::default(),
+        None,
+        clock,
+    )
 }
 
 #[test]

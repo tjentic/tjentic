@@ -534,7 +534,14 @@ impl Harness {
 
     fn submit(&mut self, item: Item, placement: Placement) -> Result<Outcome, CreateError> {
         let now = &self.now;
-        item.submit(&mut self.store, &self.boards, placement, None, || now.get())
+        item.submit(
+            &mut self.store,
+            &self.boards,
+            &super::parts(),
+            placement,
+            None,
+            || now.get(),
+        )
     }
 }
 
@@ -1013,7 +1020,7 @@ fn selection(url: &str) -> String {
 }
 
 #[test]
-fn an_azure_priority_of_4_reads_back_as_incomplete() {
+fn an_azure_priority_of_4_reads_back_as_incomplete_and_an_unmapped_type_is_never_converted() {
     let mut h = Harness::new();
     h.create(good(None)).unwrap();
     let url = format!("http://127.0.0.1:{}/contoso", h.fake.port);
@@ -1030,15 +1037,18 @@ fn an_azure_priority_of_4_reads_back_as_incomplete() {
     std::fs::create_dir(checkout.join(".tjentic")).unwrap();
     std::fs::write(checkout.join(".tjentic/tracker.toml"), selection(&url)).unwrap();
     std::fs::write(checkout.join(".tjentic/config.toml"), PARTS).unwrap();
-    let tj = |args: &[&str]| -> Value {
-        let output = super::tj(root.path())
+    let run = |args: &[&str]| {
+        super::tj(root.path())
             .arg("item")
             .args(args)
             .current_dir(&checkout)
             .env("AZURE_DEVOPS_EXT_PAT", PAT)
             .stdin(std::process::Stdio::null())
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let tj = |args: &[&str]| -> Value {
+        let output = run(args);
         assert!(
             output.status.success(),
             "{}",
@@ -1062,6 +1072,44 @@ fn an_azure_priority_of_4_reads_back_as_incomplete() {
 
     assert_eq!(incomplete["complete"], false, "{incomplete}");
     assert_eq!(incomplete["missing"], json!(["priority (`4`)"]));
+
+    // Fixing the priority keeps the rest, and leaves the type alone.
+    assert_eq!(tj(&["edit", "100", "--priority", "P1"])["complete"], true);
+    let patch = h
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|seen| seen.method == "PATCH")
+        .unwrap();
+    assert!(
+        patch
+            .ops()
+            .iter()
+            .all(|(_, path, _)| path != "/fields/System.WorkItemType"),
+        "{:?}",
+        patch.ops()
+    );
+
+    // A project that maps Task to another type reads Azure's own Task as none of TJ's kinds,
+    // and an edit that doesn't name the type is refused rather than converting it.
+    std::fs::write(
+        checkout.join(".tjentic/tracker.toml"),
+        selection(&url).replace("Task = \"Task\"", "Task = \"Product Backlog Item\""),
+    )
+    .unwrap();
+    let unmapped = tj(&["show", "100"]);
+    assert_eq!(unmapped["missing"], json!(["type (`Task`)"]), "{unmapped}");
+    let refused = run(&["edit", "100", "--priority", "P2"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--type"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        h.fake.state().items[0].fields["System.WorkItemType"],
+        "Task"
+    );
 }
 
 /// An Azure CLI stand-in that cannot issue a token, as when nobody has run `az login`.

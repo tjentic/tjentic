@@ -162,16 +162,16 @@ enum Action {
     /// Open Claude Code in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
-    /// The plugins are the ones the project and the clone's personal layer select, the tjentic
-    /// marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
+    /// The plugins are the ones the project and the clone's personal layer select, the
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
     /// that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
     /// exit code. Resume a session with `tj recover`.
     Claude(launch::Arguments),
     /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
-    /// The plugins are the ones the project and the clone's personal layer select, the tjentic
-    /// marketplace's at the commits it pins; TJ adds no standards plugin of its own. In a folder
+    /// The plugins are the ones the project and the clone's personal layer select, the
+    /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. In a folder
     /// Codex doesn't trust, TJ asks first, and loads the project's and the personal layer's
     /// plugins only once you trust it. A plugin that can't be had at its pin stops the start,
     /// naming it. Exits with Codex's own exit code. Resume a session with `tj recover`.
@@ -200,20 +200,22 @@ enum Action {
     ///
     /// The project is the Git worktree of the current folder. Its selection is read from
     /// .claude/settings.json and .codex/config.toml, which must enable the same plugins: those of
-    /// the default branch, and those this branch adds. Plugins of marketplaces that tjentic
+    /// the default branch, and those this branch adds. Plugins of marketplaces that tommystandards
     /// replaced, and of other marketplaces, are left out and named. The plugins listed in
-    /// tjentic/config.toml in the repository's Git folder are added. The pins are the tjentic
-    /// marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
+    /// tjentic/config.toml in the repository's Git folder are added. The pins are the
+    /// tommystandards marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
     Selection(plugins::GitHubApi),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
     /// Review a pull request's head and set its review status.
     ///
-    /// Review the whole pull request, from its merge base to its head, in a new detached
-    /// checkout, post the findings as a comment and set the head's `review` status. Run it from
-    /// a clone of the pull request's repository. Exits 0 when nothing blocks, 1 when a finding
-    /// does, and 2 when the review didn't finish.
+    /// The first review reads the whole pull request, from its merge base to its head, in a new
+    /// detached checkout. A later one reads only what changed since the last review, and the
+    /// whole pull request again after a rebase, a retarget or a conflicted merge. It posts the
+    /// findings as a comment, which tracks them by ID until they're fixed, waived or filed, and
+    /// sets the head's `review` status. Run it from a clone of the pull request's repository.
+    /// Exits 0 when nothing blocks, 1 when a finding does, and 2 when the review didn't finish.
     Review(review::Review),
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]

@@ -158,7 +158,7 @@ pub async fn prepare(
         });
         if let Some(stale) = &stale {
             report(format!(
-                "used the tjentic marketplace at {}, as last read: {}",
+                "used the tommystandards marketplace at {}, as last read: {}",
                 stale.commit.as_str(),
                 stale.reason
             ))
@@ -188,7 +188,7 @@ pub async fn prepare(
 pub enum ApplyError {
     /// The plugin comes from another marketplace, whose pins TJ doesn't hold.
     #[error(
-        "the {0} plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins"
+        "the {0} plugin comes from another marketplace, and TJ applies only the tommystandards marketplace's plugins"
     )]
     OtherMarketplace(Name),
     /// The repository doesn't select the plugin.

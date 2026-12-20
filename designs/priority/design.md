@@ -450,6 +450,7 @@ A work item that lacks a field, or has one TJ doesn't accept, such as an unliste
 
 - **Type:** Bug for a defect, Task otherwise. **Priority:** P2 for a finding of severity `MEDIUM`, P3 for `LOW`; only those are filed, since more serious findings block the pull request.
 - **Affects:** the part the reviewer names, which its answer must now give, from the parts on the base branch. Not broken. **Needs:** none.
+- **Several findings on one file and rule** share one work item, as today: it is a Bug if any is a defect, takes the highest of their priorities, and affects every part they name.
 - **Description:** the summary and consequence as the problem, "A review no longer reports this at FILE" as done when, and today's text, with the word TJ finds the work item again by, as details.
 - **No parts listed.** A base branch that lists no parts files nothing, and the review's comment says so, as the [review gate's D19](../review-gate/design.md#3-decisions) does for any filing failure.
 
@@ -601,9 +602,9 @@ Unit tests beside the code:
 4. **Complete the open work items that matter** with `tj item edit`, #374 first, and record each accepted design on its work item.
 5. **Merge steps 2 to 5 in order.** Each reaches every installed `tj` through its self-update. Add `[other-repositories] tj = "tjentic/tjentic"` and `"tj:review"` to `needs` where other repositories need TJ's review.
 
-**Going back:** first revert the settings step 1 added, `priority` and `types` in `.tjentic/tracker.toml`, putting `work_item_type` back, and `parts` and `needs` in `.tjentic/config.toml`: earlier builds refuse keys they don't know. Then install the earlier build pinned to its commit and restore the database copy, as [the session docs](../../docs/sessions/README.md#keep-tjentic-current) say. The labels and fields written stay, and earlier builds ignore them.
+**Going back:** first revert what step 1 added to `.tjentic/tracker.toml`, `priority` and `types`, putting `work_item_type` back: earlier builds refuse keys they don't know there, and step 1 refuses `work_item_type`, so no Azure Boards entry suits both. `parts` and `needs` in `.tjentic/config.toml` can stay, since earlier builds read only its `[review]` table. Then install the earlier build pinned to its commit and restore the database copy, as [the session docs](../../docs/sessions/README.md#keep-tjentic-current) say. The labels and fields written stay, and earlier builds ignore them.
 
-**A machine not yet updated** refuses the new settings the same way, so a repository adds them only once its machines run step 1's build. `tj` updates itself from `main` when a session starts.
+**A machine not yet updated** refuses the new tracker settings the same way, so a repository adds them only once its machines run step 1's build. `tj` updates itself from `main` when a session starts.
 
 ---
 

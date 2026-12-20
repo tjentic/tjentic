@@ -124,11 +124,14 @@ impl Schema {
                 "recommendation": recommendation
             }
         });
+        // Defined once and referred to by each open ID, so a record with many open findings
+        // keeps the schema short enough for one command-line argument on Windows.
+        schema["$defs"] = serde_json::json!({ "verdict": verdict });
         let verdicts = &mut schema["properties"]["verdicts"];
         verdicts["required"] = serde_json::Value::from(open.clone());
         verdicts["properties"] = open
             .into_iter()
-            .map(|id| (id, verdict.clone()))
+            .map(|id| (id, serde_json::json!({ "$ref": "#/$defs/verdict" })))
             .collect::<serde_json::Map<_, _>>()
             .into();
         Self {
@@ -596,7 +599,7 @@ mod tests {
     use crate::domain::{
         forge::Oid,
         plugin::Name,
-        review::{Candidate, Status, record::Cap},
+        review::{Candidate, Kind, Location, Severity, Status, record::Cap},
         standards::Skill,
     };
 
@@ -752,6 +755,53 @@ mod tests {
         }
         let nulls = document("").replacen(r#""line":3"#, r#""line":null"#, 1);
         assert!(parse(&nulls).is_ok());
+    }
+
+    #[test]
+    fn each_open_finding_refers_to_one_verdict_schema() {
+        let mut record = record();
+        let open: Vec<Finding> = (1..=100)
+            .map(|line| {
+                Finding::new(
+                    Location::new("a.rs".to_owned(), Some(line)).unwrap(),
+                    Kind::Defect,
+                    Severity::High,
+                    None,
+                    format!("s{line}"),
+                    "c".to_owned(),
+                    None,
+                )
+                .unwrap()
+            })
+            .collect();
+        let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
+        record
+            .merge(
+                &Candidate::new("main".to_owned(), oid('a'), oid('b')),
+                &mut Findings::new(open, Vec::new(), Vec::new()),
+                &[],
+            )
+            .unwrap();
+
+        let schema = Schema::new(&Skills::new([]), &record);
+
+        let value = schema.value();
+        let verdicts = &value["properties"]["verdicts"];
+        assert_eq!(verdicts["required"].as_array().unwrap().len(), 100);
+        assert_eq!(
+            verdicts["properties"]["R1-100"],
+            serde_json::json!({ "$ref": "#/$defs/verdict" })
+        );
+        assert_eq!(
+            value["$defs"]["verdict"]["required"],
+            serde_json::json!(["fixed", "evidence", "recommendation"])
+        );
+        // Well inside Windows' 32,767-character command line, once every quote is escaped.
+        assert!(
+            schema.to_string().len() < 12_000,
+            "{}",
+            schema.to_string().len()
+        );
     }
 
     #[test]

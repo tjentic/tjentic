@@ -5,7 +5,8 @@
 | Status | Accepted by Tommy, 19 Dec 2026, with his additions of 19 and 20 Dec 2026: the same fields on every work item ([goal 7](#2-goals)), the names "affects" and "needs", priorities P1 to P3, a work item's design ([goal 8](#2-goals); [open questions](#7-open-questions)), and, on 20 Dec, every value typed and each work-item system an adapter behind one interface ([constraints](#4-constraints)) |
 | Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
-| Design | [How it works](design.md) |
+| Design | None. Dropped by Tommy, 20 Dec 2026: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611) and described in [`docs/items`](../../docs/items/README.md); each later step is designed when it is built. The dropped design and its decisions are in [#603](https://github.com/tjentic/tjentic/pull/603). |
+| Serves | [Vision §5, how work happens](../../VISION.md#5-how-work-happens), and [§6, what TJ never does](../../VISION.md#6-what-tj-never-does) |
 
 ### In 30 seconds
 

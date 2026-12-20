@@ -5,7 +5,7 @@
 | Kind | Part of the [migration plan](PLAN.md): a working page, deleted with it |
 | Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
 | Scope | Every failure hit while developing TJentic with agents, found by 5 Dec 2026, and the few met since while updating this page. Later ones weren't collected |
-| Updated | 16 Dec 2026 |
+| Updated | 20 Dec 2026 |
 | Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, or a design or requirements page, even one still to be written or accepted, owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. |
 
 ### In 30 seconds
@@ -59,7 +59,7 @@
 | P9 | 3 and 4 Dec | [PR #238] and [PR #280] merged before Tommy accepted their design changes. The review gate's design changed after he accepted it ([#222]). | Agent error; harness gap | [PR #512] (draft requirements): under `merge = "agents"`, a pull request that waits on Tommy's decision is held until he approves it | Planned |
 | P10 | 3 and 4 Dec | Findings marked "fix in this PR" were filed as issues instead: [PR #189], [PR #256], [PR #281] ([#297]), [PR #284] ([#288]). | Agent error; harness gap | [PR #512]: ready only once the head's review left nothing to fix, and only TJ merges | Planned |
 | P11 | 3 Dec | An agent ran both `tj review` and `dev:review` on one head; another ran only `dev:review`, leaving no status. | Agent error | `.tjentic/config.toml` names the procedure, and merging needs only the `tj review` status ([PR #512]) | Partly prevented |
-| P12 | 3 to 5 Dec | `tj review` rounds didn't settle: 12 on [PR #332], 11 on [PR #367], mostly on code later stages rebuild, 5 on [PR #266] about later steps. | Harness gap | [PR #374], waiting for Tommy: review only what changed, cap and hand over ([#308], [#368]). [#292] and [#398] are open and not part of it. | Planned |
+| P12 | 3 to 5 Dec | `tj review` rounds didn't settle: 12 on [PR #332], 11 on [PR #367], mostly on code later stages rebuild, 5 on [PR #266] about later steps. | Harness gap | [PR #374], accepted by Tommy 19 Dec 2026: review only what changed, cap and hand over ([#308], [#368]). [#292] and [#398] are open and not part of it. | Partly prevented |
 | P13 | 1 Dec | Two core steps were designed, built and merged with no work item. | Agent error; harness gap | `require-item.yml` checks for a linked issue; core step 3's merge tool refuses; [#62] files items when a design is accepted | Partly prevented |
 | P14 | 2 and 3 Dec | The session owning [#150] handed its own item to a new tab and carried on with other work. The session owning [#187] filed five items in 24 hours and handed off none ([#260]). | Agent error; harness gap | `tj handoff` refuses an owned item ([PR #168], [#173]); [#265] and its requirements, [PR #266] | Partly prevented |
 | P15 | 1 Dec | Step 2c added code no caller needs. TJentic didn't select `personal`, whose proportionate-implementation rule it broke ([#145]; removed by [#147]). | Harness gap | `personal` is selected here. Nothing checks that a repository selects what its work needs. | Partly prevented |

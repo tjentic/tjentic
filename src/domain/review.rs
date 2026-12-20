@@ -995,6 +995,9 @@ pub struct Standards {
     parts: Vec<Part>,
     /// The selected plugins from another marketplace, which TJ doesn't read.
     skipped: Vec<Identity>,
+    /// The selected plugins of replaced marketplaces, left out and not applied under their new
+    /// identities, as the settings spell them.
+    replaced: Vec<String>,
     /// Whether the clone's personal layer selects a plugin of another marketplace, which the
     /// comment never names.
     private: bool,
@@ -1014,6 +1017,7 @@ impl Standards {
             conventions,
             parts,
             skipped: Vec::new(),
+            replaced: Vec::new(),
             private: false,
         }
     }
@@ -1023,6 +1027,13 @@ impl Standards {
     #[must_use]
     pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
+    }
+
+    /// These standards, naming the selected plugins of replaced marketplaces that nothing
+    /// applies, as not applied.
+    #[must_use]
+    pub fn with_replaced(self, replaced: Vec<String>) -> Self {
+        Self { replaced, ..self }
     }
 
     /// These standards, saying that the personal layer selects a plugin of another marketplace.
@@ -1039,6 +1050,11 @@ impl Standards {
     /// The selected plugins not applied, by their full identities.
     pub(crate) fn skipped(&self) -> &[Identity] {
         &self.skipped
+    }
+
+    /// The selected plugins of replaced marketplaces that nothing applies.
+    pub(crate) fn replaced(&self) -> &[String] {
+        &self.replaced
     }
 
     /// The plugins applied, each at its pin.

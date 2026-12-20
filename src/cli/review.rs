@@ -356,10 +356,11 @@ impl Review {
 }
 
 /// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other marketplaces, which the review names as not reviewed against.
+/// of other and replaced marketplaces, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
+    replaced: Vec<String>,
     /// Whether the personal layer selects a plugin of another marketplace.
     private: bool,
 }
@@ -381,6 +382,10 @@ impl Plugins {
             .collect();
         others.sort();
         others.dedup();
+        let mut replaced: Vec<String> = selection
+            .replaced()
+            .map(|(identity, _)| identity.to_owned())
+            .collect();
         let private = selection.personal().next().is_some();
         let prepared = plugins::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
@@ -389,7 +394,7 @@ impl Plugins {
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tjentic marketplace at {}, as TJ last read it: {}",
+                    "tj review used the tommystandards marketplace at {}, as TJ last read it: {}",
                     stale.commit.as_str(),
                     stale.reason
                 )
@@ -401,9 +406,17 @@ impl Plugins {
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
+        replaced.retain(|identity| {
+            !prepared.replicas.iter().any(|replica| {
+                identity
+                    .split_once('@')
+                    .is_some_and(|(name, _)| replica.revision().plugin().to_string() == name)
+            })
+        });
         Ok(Self {
             trees,
             others,
+            replaced,
             private,
         })
     }
@@ -414,6 +427,7 @@ impl Plugins {
         let Self {
             trees,
             others,
+            replaced,
             private,
         } = self;
         let mut conventions = Vec::new();
@@ -424,7 +438,7 @@ impl Plugins {
         for (subject, paths) in subjects.iter() {
             let procedure = procedures
                 .of(subject)
-                .map(|skill| Self::procedure(&trees, &others, skill))
+                .map(|skill| Self::procedure(&trees, &others, &replaced, skill))
                 .transpose()
                 .with_context(|| {
                     format!(
@@ -440,11 +454,27 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
+        .with_replaced(replaced)
         .with_private(private))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
-    fn procedure(trees: &[Tree], others: &[Identity], skill: &Skill) -> Result<Procedure> {
+    fn procedure(
+        trees: &[Tree],
+        others: &[Identity],
+        replaced: &[String],
+        skill: &Skill,
+    ) -> Result<Procedure> {
+        if let Some(identity) = replaced.iter().find(|identity| {
+            identity
+                .split_once('@')
+                .is_some_and(|(name, _)| skill.plugin().to_string() == name)
+        }) {
+            bail!(
+                "TJ can't apply {skill}: this repository selects {identity}, whose marketplace \
+                 tommystandards replaced, so select the plugin from tommystandards instead"
+            );
+        }
         let revision =
             plugin::service::applied(trees.iter().map(Tree::revision), others, skill.plugin())
                 .with_context(|| format!("TJ can't apply {skill}"))?;

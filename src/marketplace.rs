@@ -1,4 +1,4 @@
-//! The `tjentic` marketplace's manifest.
+//! The `tommystandards` marketplace's manifest.
 //!
 //! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
 //! marketplace's own checks hold both clients' manifests to the same pins.
@@ -21,7 +21,7 @@ use crate::domain::{
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ManifestError {
     /// The manifest is another marketplace's.
-    #[error("it is the marketplace {name:?}, not tjentic")]
+    #[error("it is the marketplace {name:?}, not tommystandards")]
     Marketplace {
         /// The name the manifest gives.
         name: String,
@@ -179,7 +179,7 @@ impl TryFrom<Manifest> for Marketplace {
     type Error = ManifestError;
 
     fn try_from(manifest: Manifest) -> Result<Self, ManifestError> {
-        if manifest.name != Marketplace::NAME {
+        if ![Marketplace::NAME, Marketplace::FORMER_NAME].contains(&manifest.name.as_str()) {
             return Err(ManifestError::Marketplace {
                 name: manifest.name,
             });
@@ -204,7 +204,7 @@ mod tests {
 
     /// The marketplace a manifest listing `plugins` gives.
     fn read(plugins: &str) -> Result<Marketplace, ManifestError> {
-        let text = format!(r#"{{"name": "tjentic", "plugins": [{plugins}]}}"#);
+        let text = format!(r#"{{"name": "tommystandards", "plugins": [{plugins}]}}"#);
         Marketplace::try_from(serde_json::from_str::<Manifest>(&text).unwrap())
     }
 
@@ -308,6 +308,13 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_manifest_under_the_marketplaces_former_name_is_read() {
+        let manifest = serde_json::from_str::<Manifest>(r#"{"name": "tjentic", "plugins": []}"#);
+
+        assert!(Marketplace::try_from(manifest.unwrap()).is_ok());
     }
 
     #[test]

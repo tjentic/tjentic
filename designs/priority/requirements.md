@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with his additions of 19 and 20 Dec 2026: the same fields on every work item ([goal 7](#2-goals)), the names "affects" and "needs", priorities P1 to P3, and a work item's design ([goal 8](#2-goals); [open questions](#7-open-questions)) |
+| Status | Accepted by Tommy, 19 Dec 2026, with his additions of 19 and 20 Dec 2026: the same fields on every work item ([goal 7](#2-goals)), the names "affects" and "needs", priorities P1 to P3, a work item's design ([goal 8](#2-goals); [open questions](#7-open-questions)), and, on 20 Dec, every value typed and each work-item system an adapter behind one interface ([constraints](#4-constraints)) |
 | Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
 | Design | [How it works](design.md) |
@@ -51,6 +51,7 @@
 - TJ's code enforces it. No standard, skill or memory note has to be followed.
 - A work item's priority, and the parts it affects and needs, live with the work item in GitHub Issues or Azure Boards, so every machine sees them.
 - It works on Linux and Windows, in any repository that uses TJ.
+- Every value is typed, and GitHub Issues and Azure Boards are each an adapter behind one interface, so another work-item system can be added without changing the rest. Tommy's condition, 20 Dec 2026.
 
 ---
 

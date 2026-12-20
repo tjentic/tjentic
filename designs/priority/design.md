@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 19 Dec 2026; revised 20 Dec 2026 for Tommy's decisions that day: priorities P1 to P3, a work item's design, and plain words |
+| Status | Accepted by Tommy, 20 Dec 2026, with each open question decided as recommended, and on condition that every value is typed and each work-item system is an adapter behind one interface ([4.13](#413-in-the-code)) |
 | Level | Full ([requirements](requirements.md#6-blast-radius-and-level)) |
 | Requirements | [What comes first](requirements.md), accepted by Tommy on 19 Dec 2026 with his additions of 19 and 20 Dec. This page links them and doesn't repeat them. |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
@@ -333,7 +333,7 @@ An open work item **blocks** the work when all of these are true:
 - it has all its fields and is marked broken, here or in another repository the settings name;
 - its priority is strictly higher than the work's;
 - a part it affects is one the work needs, another repository's part counting as `REPO:PART` here;
-- it isn't the work's own work item.
+- it isn't the work's own work item, nor that work item's direct parent, since a sub-issue's work is work on its parent ([open question 2](#11-open-questions)).
 
 The rule uses only what work items say ([goal 3](requirements.md#2-goals)).
 
@@ -384,7 +384,7 @@ Then it records who allowed it, as the computer's account and name, and when:
 - TJ stops an agent that runs `tj priority allow` from its session, which is the mistake TJ can see;
 - stopping a deliberate forgery needs a channel the agent's shell can't reach: TJ's own view taking your keystrokes ([core step 9](../core.md#33-claude-driver)), or TJ's GitHub App, whose key agents never hold ([#192](https://github.com/tjentic/tjentic/issues/192)).
 
-The [plan](../../plans/migration/PLAN.md) records the gap beside the review status's, as [open question 3](#11-open-questions) asks.
+The [plan](../../plans/migration/PLAN.md) records the gap beside the review status's, as [open question 3](#11-open-questions) decided.
 
 ### 4.7 What a session and `tj priority` show
 
@@ -454,7 +454,7 @@ A work item's design is the path of one file in its repository, such as `designs
 
 - **Recording it.** `tj item create --design PATH`, `create_item`'s `design`, or later `tj item edit REF --design PATH`, usually once the design's pull request merges. `--design none` removes it.
 - **What is checked.** The path is relative, has no `..`, and names a file on the main branch, so a design still in a pull request can't be recorded.
-- **"Accepted".** TJ can't see a person accept a design, since it keeps no record of design stages: being on the main branch stands in. Here a design merges only after Tommy's yes, which TJ doesn't check. [Open question 4](#11-open-questions) asks whether only a person may record one.
+- **"Accepted".** TJ can't see a person accept a design, since it keeps no record of design stages: being on the main branch stands in. Here a design merges only after Tommy's yes, which TJ doesn't check. Anyone may record one through TJ ([open question 4](#11-open-questions)).
 
 **In a handoff.** After the check, TJ reads the design from the main branch and keeps its path and text with the handoff. When the new session starts, TJ adds the text to its instructions, after the repository's standards, headed "The design for #602, designs/priority/design.md":
 
@@ -502,6 +502,8 @@ There is one `Item` type in `domain::item`. A draft is a work item not yet sent.
 - **The request's identity** is derived as now, from where it goes, every field and the placement. The same command repeats the same request.
 - **`Step::Link` becomes `Step::Finish`,** which every request now passes: read back, add dropped fields, link the parent.
 - **Reading** a work item returns `Found::Complete(Item)` or `Found::Incomplete(Incomplete)`.
+- **Typed values only.** Every field, setting and reply is parsed into its own type where it enters TJ: the command line, the `create_item` tool, the settings files, GitHub's and Azure's replies and the database. No field is a string the code reads again later. Tommy's condition, 20 Dec 2026.
+- **One interface for every work-item system.** GitHub Issues and Azure Boards are each an adapter behind the `Tracker` port. `Item`, its values and the rule know nothing of either: an adapter maps each field to its system's own type, priority, labels or tags and description. Another system, such as Jira, is added as one more adapter and one more entry kind in `.tjentic/tracker.toml`. Tommy's condition, 20 Dec 2026.
 - **`domain::item::handoff::Item`,** TJ's local record of who holds a piece of work, is renamed `handoff::Work`, since it may name a task with no work item. Its database table keeps its name.
 
 **Requests an earlier build recorded.** Their stored drafts lack the new fields, so no `Item` can be rebuilt from them, and nothing converts them:
@@ -551,7 +553,7 @@ There is one `Item` type in `domain::item`. A draft is a work item not yet sent.
 | An owner's Priority field still has words, as `tjentic`'s does | The checks refuse creating work items until its options are `P1`, `P2` and `P3`, and existing values read as incomplete. [Rolling it out](#8-rolling-it-out) renames `tjentic`'s first. |
 | A large design fills the new session's context | Accepted: the requirement is that the agent has it. How long a design is stays the standards' business. |
 | A Codex session can't take a long design before core step 3 | The handoff is refused, naming Claude; the plan records the gap. |
-| An agent records a design nobody accepted | Only a file on the main branch can be recorded. [Open question 4](#11-open-questions) asks whether to require a person. |
+| An agent records a design nobody accepted | Only a file on the main branch can be recorded. Accepted: anyone may record one through TJ ([open question 4](#11-open-questions)). |
 
 ---
 
@@ -601,7 +603,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 
 | Step | Ships | Done when | Docs | State |
 | --- | --- | --- | --- | --- |
-| This design | The design, and the requirements' additions of 19 and 20 Dec 2026 | Tommy's acceptance | — | [#603](https://github.com/tjentic/tjentic/pull/603), draft |
+| This design | The design, and the requirements' additions of 19 and 20 Dec 2026 | Tommy's acceptance | — | [#603](https://github.com/tjentic/tjentic/pull/603), accepted |
 | 1. The fields | `Item` and `State`, P1 to P3, `Design`, `handoff::Work`, `[parts]` and `needs`, `tj item create`, `edit` and `show`, `create_item`, writing and reading the fields in GitHub and Azure Boards, reading back, review's filing | 1, 9 | `docs/items/README.md`, `azure.md`, `docs/workflows/README.md` | Not started |
 | 2. The check | The rule, `tj handoff`'s check, `tj priority` and `tj priority allow`, the table of refused starts, the plan's gap | 2, 3, 4, 5, 8 | `docs/workflows/README.md`, `docs/architecture/README.md` | After step 1 |
 | 3. Sessions show it | The lines a session prints and its instructions | 6 | `docs/sessions/README.md` | After step 2 |
@@ -638,10 +640,10 @@ Each step is its own pull request into `main`, in this order, linking this desig
 
 ## 11. Open questions
 
-- [ ] **1. Should a session that names no work be refused while a part every change needs is broken?** (owner: Tommy) TJ can't see work typed into a session, so today only handoffs are checked. Refusing `tj claude` unless it names a work item (`tj claude '#374'`) would check every start, but would block opening a session to read or answer anything. *Recommendation:* no; show what is broken (Done when 6), and revisit when TJ's own view sees the first prompt.
-- [ ] **2. Does a sub-issue of the broken work item count as work on it?** (owner: Tommy) GitHub and Azure Boards record the parent, so it needs no judgement. *Recommendation:* yes, direct sub-issues only, so a fix split into sub-issues isn't stopped by its own parent.
-- [ ] **3. Is "stops mistakes, not forgery" enough for "only a person allows" until TJ's own view or App?** (owner: Tommy) It is the line the review gate holds today. *Recommendation:* accept it, and the plan records the gap with the review status's.
-- [ ] **4. May only a person record a work item's design?** (owner: Tommy) Requiring `tj priority allow`'s check would make "accepted" mean a person said so. But TJ would then keep a design stage again, which you withdrew on 12 Dec 2026 ([vision §5](../../VISION.md#5-how-work-happens)), and you would run a command for each design. *Recommendation:* no; anyone records it through TJ, and only a file on the main branch can be recorded.
+- [x] **1. Should a session that names no work be refused while a part every change needs is broken?** (owner: Tommy) TJ can't see work typed into a session, so today only handoffs are checked. Refusing `tj claude` unless it names a work item (`tj claude '#374'`) would check every start, but would block opening a session to read or answer anything. *Decided by Tommy, 20 Dec 2026, as recommended:* no; show what is broken (Done when 6), and revisit when TJ's own view sees the first prompt.
+- [x] **2. Does a sub-issue of the broken work item count as work on it?** (owner: Tommy) GitHub and Azure Boards record the parent, so it needs no judgement. *Decided by Tommy, 20 Dec 2026, as recommended:* yes, direct sub-issues only, so a fix split into sub-issues isn't stopped by its own parent.
+- [x] **3. Is "stops mistakes, not forgery" enough for "only a person allows" until TJ's own view or App?** (owner: Tommy) It is the line the review gate holds today. *Decided by Tommy, 20 Dec 2026, as recommended:* accept it, and the plan records the gap with the review status's.
+- [x] **4. May only a person record a work item's design?** (owner: Tommy) Requiring `tj priority allow`'s check would make "accepted" mean a person said so. But TJ would then keep a design stage again, which you withdrew on 12 Dec 2026 ([vision §5](../../VISION.md#5-how-work-happens)), and you would run a command for each design. *Decided by Tommy, 20 Dec 2026, as recommended:* no; anyone records it through TJ, and only a file on the main branch can be recorded.
 
 ---
 
@@ -661,7 +663,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | Priority | P1, P2 or P3, as the [requirements](requirements.md#7-open-questions) define them |
 | Work item | A GitHub issue or an Azure Boards work item |
 
-Status: Proposed, 19 Dec 2026; revised 20 Dec 2026. Not reviewed independently yet. Not verified, since nothing is built:
+Status: Accepted by Tommy, 20 Dec 2026. Not verified, since nothing is built:
 
 - whether GitHub creates a missing label when an issue uses it (TJ creates it either way);
 - a personal account's issue fields, which need the `read:user` scope this `gh` login lacks;

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 20 Dec 2026, with each open question decided as recommended, on condition that every value is typed and each work-item system is an adapter behind one interface ([4.13](#413-in-the-code)), and with parts named in a plain list, without descriptions ([4.3](#43-parts)) |
+| Status | Accepted by Tommy, 20 Dec 2026, with each open question decided as recommended, on condition that every value is typed and each work-item system is an adapter behind one interface ([4.13](#413-in-the-code)), and with parts named in a plain list, without descriptions ([4.3](#43-parts)). Later on 20 Dec 2026, TJ's review's findings were answered in 4, 6, 7 and 8, without changing a decision; Tommy has yet to see those answers |
 | Level | Full ([requirements](requirements.md#6-blast-radius-and-level)) |
 | Requirements | [What comes first](requirements.md), accepted by Tommy on 19 Dec 2026 with his additions of 19 and 20 Dec. This page links them and doesn't repeat them. |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
@@ -253,6 +253,7 @@ How a work item is created and changed:
 - **`tj item edit REF`** gives an existing work item its fields. One without them needs every field. One with them changes only the fields given, such as `--design PATH` or `--priority P1`.
 - **Created once.** TJ records each creation in its database before sending it, as it does today, so repeating the same command never creates a second work item.
 - **Read back.** After creating it, TJ reads the work item back and adds any field GitHub silently dropped, then links its parent, if one was given. If that fails, repeating the command retries only that step.
+- **Sections.** TJ reads the sections in order, Problem, Done when, Design, Details, each once. Everything after the Details heading is details, headings included, so an old body or a finding moved under Details can't add a section. A problem with a section heading of its own is refused.
 
 ### 4.2 Where GitHub and Azure Boards keep them
 
@@ -283,6 +284,7 @@ Each re-review reads the whole pull request again, so rounds never settle.
 - **Priority names.** TJ writes and reads only `P1`, `P2` and `P3`. Any other value, such as Azure's 4 or a GitHub option still called "Urgent", makes the work item incomplete ([4.10](#410-work-items-without-the-fields)). TJ never renames an owner's field.
 - **The settings.** `.tjentic/tracker.toml`, the file that says where a repository keeps its work items, gains `priority = "field"`, the default, or `"labels"`, for an owner without a Priority field.
 - **Azure's types.** An Azure Boards entry in that file gains a `types` table that maps Bug, Task and Feature to work item types, since each process names its types differently. It replaces `work_item_type`, which TJ then refuses, naming the table.
+- **One place, several types.** An Azure Boards destination is its organisation and project, not one type. Finding an interrupted creation, finding a review's earlier work item and judging open or closed each cover every type the table maps, with each type's own closed states.
 - **Labels.** TJ creates any label the repository lacks before it creates the issue.
 
 Checked before anything is recorded:
@@ -298,7 +300,7 @@ What an agent runs to find work items, which TJ also tells each session ([4.7](#
 | What is broken | `gh issue list -R O/R --label broken` | `[System.Tags] CONTAINS 'broken'` |
 | What affects or needs a part | `--label affects:review`, `--label needs:review` | `[System.Tags] CONTAINS 'needs:review'` |
 | By type and priority | `gh search issues --repo O/R -- 'type:Bug field.priority:P1'`, or `label:P1` | `[System.WorkItemType] = 'Bug' AND [Microsoft.VSTS.Common.Priority] = 1` |
-| What follows a design | `gh search issues --repo O/R -- '"designs/priority/design.md" in:body'` | `[System.Description] CONTAINS 'designs/priority/design.md'` |
+| What follows a design | `gh search issues --repo O/R -- '"designs/priority/design.md" in:body'` | `[System.Description] CONTAINS WORDS 'designs/priority/design.md'`, a phrase search, since a long-text field takes no plain `CONTAINS` |
 | One work item's fields | `tj item show '#374'` | `tj item show 42` |
 
 On 19 Dec 2026 `type:Bug` found two issues in `tjentic`, and `field.priority:Urgent` filtered to none rather than being ignored. On 20 Dec 2026 no `tjentic` issue had a Priority value, so renaming the options loses nothing.
@@ -318,6 +320,7 @@ tj = "tjentic/tjentic"
 - **Names only.** A part has no description: TJ shows its name wherever it lists parts. Tommy's decision, 20 Dec 2026, since descriptions added nothing.
 - **What is refused.** An unlisted part, an unknown short name, a short name for this repository, and a `needs` entry the parts don't list.
 - **Read from the main branch,** as TJ reads which plugins a repository selects, so a branch can't loosen its own check. A part a pull request adds can be used once it merges.
+- **Which main branch.** The same one TJ reads plugins from: the remote's default branch as last fetched, or the local branch when it already contains it. A part or design merged since the last fetch is found after `git fetch`, which the refusal says. A local commit not yet pushed counts, as it does for plugins; [6](#6-what-could-go-wrong) lists it.
 - **No parts listed.** Creating a work item is refused, saying to add `parts`, since every work item affects at least one part. Nothing is checked at a handoff.
 
 ### 4.4 The rule
@@ -329,12 +332,13 @@ An open work item **blocks** the work when all of these are true:
 - it has all its fields and is marked broken, here or in another repository the settings name;
 - its priority is strictly higher than the work's;
 - a part it affects is one the work needs, another repository's part counting as `REPO:PART` here;
-- it isn't the work's own work item, nor that work item's direct parent, since a sub-issue's work is work on its parent ([open question 2](#11-open-questions)).
+- it isn't the work's own work item, nor that work item's direct parent, since a sub-issue's work is work on its parent ([open question 2](#11-open-questions)). Reading the work's own work item reads its parent too: GitHub's sub-issue parent, or Azure's parent link.
 
 The rule uses only what work items say ([goal 3](requirements.md#2-goals)).
 
 - **No deadlock.** Only a strictly higher priority blocks. Of two broken work items that need each other's parts, the higher one starts, and two of equal priority both do.
 - **One mark per work item.** A broken work item marks every part it affects broken, so a fault in one part belongs in its own work item.
+- **A shared tracker shares its part names.** Labels and tags name no repository, so repositories that keep their work items in one GitHub repository or Azure Boards project share one set of part names: a part means the same in each, or they name their parts apart. An Azure Boards entry's area path narrows what TJ reads to that area.
 
 ### 4.5 Every command that starts or takes work
 
@@ -350,7 +354,8 @@ The rule uses only what work items say ([goal 3](requirements.md#2-goals)).
 | `tj item create`, `create_item`, `tj sessions link` | Creates or links a work item | No | Nothing starts |
 
 - **The check runs before the handoff is recorded,** so a refused handoff records nothing and opens no tab.
-- **ITEM is a work item** when it reads as one where the repository keeps its work items, such as `#546` or its URL. Any other text is a task.
+- **ITEM is a work item** when it reads as one where the repository keeps its work items, such as `#546` or its URL, or when it is a name TJ's handoff records hold with a work item linked, which is then checked. Any other text is a task.
+- **Several trackers.** The check reads broken work items from every tracker `.tjentic/tracker.toml` lists, `create = "deny"` ones too. A `#N` is read in the default tracker; with several and no default it is refused, naming them, and a URL names its own.
 
 ### 4.6 A person allows one start
 
@@ -371,6 +376,7 @@ Work on #374 starts as usual. To allow this one start, a person runs
 Then it records who allowed it, as the computer's account and name, and when:
 
 - the next handoff of the same work in the same worktree uses the go-ahead, in the same database write that records the handoff;
+- repeating a waiting handoff is checked like a new one, and when a go-ahead lets it through, the write that reopens its tab uses the go-ahead, so one yes never covers two starts;
 - it covers only the work items that blocked the start then, so a new one blocks again;
 - each later start is refused again.
 
@@ -378,7 +384,8 @@ Then it records who allowed it, as the computer's account and name, and when:
 
 - it can detach from its session (`setsid`), fake a terminal (`script`), write TJ's database, rebuild `tj`, or edit work items with your `gh`;
 - TJ stops an agent that runs `tj priority allow` from its session, which is the mistake TJ can see;
-- stopping a deliberate forgery needs a channel the agent's shell can't reach: TJ's own view taking your keystrokes ([core step 9](../core.md#33-claude-driver)), or TJ's GitHub App, whose key agents never hold ([#192](https://github.com/tjentic/tjentic/issues/192)).
+- for the same reason `tj item edit` and `create_item` refuse, inside or under a session, to lower an open work item's priority or remove its `broken` mark: a person does that in their own terminal, under the checks above. Step 2 adds this with the checks;
+- stopping a deliberate forgery needs a channel the agent's shell can't reach: TJ's own view taking your keystrokes ([core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)), or TJ's GitHub App, whose key agents never hold ([#192](https://github.com/tjentic/tjentic/issues/192)).
 
 The [plan](../../plans/migration/PLAN.md) records the gap beside the review status's, as [open question 3](#11-open-questions) decided.
 
@@ -424,6 +431,8 @@ tj: couldn't check priorities in tjentic/marketplace: GitHub couldn't be reached
 ```
 
 - **TJ refuses only on what it read.**
+- **A wrong reference isn't an outage.** When the tracker says the work's own work item doesn't exist or may not be read, the start is refused, naming it. Only an unreachable tracker starts with the warning.
+- **Another repository's part.** A `REPO:PART` whose repository no longer lists it, or whose settings can't be read, is a warning line at a handoff, never a refusal. Creating a work item that needs it is refused only when that repository's parts were read and don't list it.
 - **This repository's own settings** that don't parse refuse the start with the error, as `tj review` does: they are a local mistake, not an outage.
 - **Read-only places.** Work items in a place where TJ may not create them (`create = "deny"`) are still read.
 
@@ -456,16 +465,17 @@ A work item's design is the path of one file in its repository, such as `designs
 
 - **Claude Code** gets it in the instructions file TJ passes with `--append-system-prompt-file`, which has no length limit of its own.
 - **Codex** gets it in its developer instructions, which go on its command line until [core step 3](../core.md#63-step-3-codex-driver-and-relay)'s connection to Codex passes them another way.
-  - Until then, a design too long for the command line (32,766 characters on Windows, 128 KiB an argument on Linux) refuses the handoff, saying to hand it to Claude.
+  - Until then, a design too long for the command line (32,766 characters on Windows, 128 KiB an argument on Linux) refuses the handoff. Since a Codex session can't hand off to Claude, the refusal says a person runs the handoff with `--host claude` in their own terminal.
   - This repository's designs run from 10 to 250 KB, so on Windows only the smallest would fit. The plan records the gap.
 - **A missing design.** A recorded path missing on the main branch refuses the handoff, naming it; `tj item edit` fixes it. A work item that can't be read starts with [4.9](#49-when-github-or-azure-boards-cant-be-reached)'s warning, without its design.
-- **A reopened session** that holds the work item, through `tj claude`, `tj codex` or `tj recover`, reads the kept path again from the main branch.
+- **A reopened session** that holds the work item, through `tj claude`, `tj codex` or `tj recover`, reads the kept path again from the main branch. A design now missing, or too long for Codex, opens the session without it and prints a warning naming the path: reopening is never refused for a design.
+- **Moving or deleting a design.** The pull request that moves or deletes one first finds the open work items that record it, with the search in [4.2](#42-where-github-and-azure-boards-keep-them), and points each at the new path or runs `tj item edit REF --design none`. This design's last step does so.
 
-**In delegation.** When TJ starts a subagent itself, through its own subagent tool, `delegate`, the subagent's instructions carry the design of the work item its session holds. Subagents the clients start themselves, Claude's `Agent` and Codex's `spawn_agent`, start without it until TJ's tool replaces them: [core step 5](../core.md#65-step-5-delegation-on-codex-and-tj-open) for Codex and [step 7](../core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) for Claude. The plan adds the case to each step.
+**In delegation.** When TJ starts a subagent itself, through its own subagent tool, `delegate`, the subagent's instructions carry the design of the work item its session holds. Claude's own `Agent` subagents get it now, in the subagent instructions file TJ already passes with `--append-subagent-system-prompt-file`. Codex's `spawn_agent` subagents start without it until TJ's tool replaces them in [core step 5](../core.md#65-step-5-delegation-on-codex-and-tj-open), and the plan adds the case to that step.
 
 **In review.** `tj review`'s second pass, where a reviewer model checks the change against the repository's standards, also checks it against the design of each work item the pull request is for:
 
-- **Which work items.** The issues the pull request closes, as GitHub lists them, and any work item TJ's database records a `watch_pull_request` or `tj register` wait for on it.
+- **Which work items.** Those the pull request's description names after a closing keyword, such as `Closes #602` or `Fixes AB#42`, read from the description itself, so every machine reads the same list, and a pull request into a branch other than the default, where GitHub links no closing keyword, is covered too. TJ's database is not read for them.
 - **From the base branch.** Each design is read at the pull request's base, as the review's settings are, so a pull request can't change what it is checked against. An edit to the design is reviewed as part of the change.
 - **A new kind of finding.** The reviewer gets each design's text, and can report `design`: where the change departs from the design, naming its section. Severity follows the review's own rules, so a serious departure blocks.
 - **When it can't check.** A design missing at the base, or a work item that can't be read, ends the review in `error`, as an unread file does. A pull request whose work items record no design is reviewed as today, and the comment says no design was checked.
@@ -474,7 +484,7 @@ A work item's design is the path of one file in its repository, such as `designs
 
 - that a design was accepted, beyond its being on the main branch;
 - that a work item which needs a design records one;
-- the design reaching a subagent the client starts itself before core steps 5 and 7, or work typed into an open session ([open question 1](#11-open-questions));
+- the design reaching a Codex subagent the client starts itself before core step 5, or work typed into an open session ([open question 1](#11-open-questions));
 - a Codex handoff of a long design before core step 3: it is refused rather than sent without the design;
 - that the agent follows it: TJ puts it in front of the agent, and the review reports departures.
 
@@ -494,7 +504,7 @@ There is one `Item` type in `domain::item`. A draft is a work item not yet sent.
 
 - **`Item::new`** takes those values and returns an `Unsent` work item. It reads nothing and can't fail: each rule is in its value's constructor.
 - **`Item::submit(self, requests, tracker, placement, request_id, clock)`** is today's `service::create`, moved onto the work item. It records the request before contacting GitHub or Azure Boards, and returns the work item `Open`.
-- **`Placement`** holds what creating needs besides the work item: the fields the settings declare, and the parent. A work item read back has neither, so they stay off `Item`.
+- **`Placement`** holds what creating needs besides the work item: the fields the settings declare, and the parent. They stay off `Item`. Step 2's read of the work's own work item returns its parent beside it, for [4.4](#44-the-rule).
 - **The request's identity** is derived as now, from where it goes, every field and the placement. The same command repeats the same request.
 - **`Step::Link` becomes `Step::Finish`,** which every request now passes: read back, add dropped fields, link the parent.
 - **Reading** a work item returns `Found::Complete(Item)` or `Found::Incomplete(Incomplete)`.
@@ -548,7 +558,9 @@ There is one `Item` type in `domain::item`. A draft is a work item not yet sent.
 | An old request is lost when the database starts again | [Rolling it out](#8-rolling-it-out) finishes pending requests first; the copy stays. |
 | An owner's Priority field still has words, as `tjentic`'s does | The checks refuse creating work items until its options are `P1`, `P2` and `P3`, and existing values read as incomplete. [Rolling it out](#8-rolling-it-out) renames `tjentic`'s first. |
 | A large design fills the new session's context | Accepted: the requirement is that the agent has it. How long a design is stays the standards' business. |
-| A Codex session can't take a long design before core step 3 | The handoff is refused, naming Claude; the plan records the gap. |
+| A Codex session can't take a long design before core step 3 | The handoff is refused, saying a person hands it to Claude from their own terminal; the plan records the gap. |
+| The main branch is this clone's, not GitHub's | An unpushed commit to the local main branch counts, as it does for plugins, and a merge not yet fetched isn't seen until `git fetch`. Accepted: the check stops mistakes, and the refusal says to fetch. |
+| A design is moved or deleted while work items record it | The pull request that does so updates them first ([4.12](#412-the-work-items-design)). One it misses refuses its handoffs, naming the path, until `tj item edit` fixes it. |
 | An agent records a design nobody accepted | Only a file on the main branch can be recorded. Accepted: anyone may record one through TJ ([open question 4](#11-open-questions)). |
 
 ---
@@ -561,7 +573,7 @@ Integration tests in `tests/it` use the fake `gh` and Azure server they use toda
 | --- | --- | --- |
 | 1. Missing fields refused | `tj item create` without `--priority` names `--priority`, and nothing is recorded. `--priority urgent` and `--priority P4` name P1, P2 and P3. `create_item` without `affects` names `affects`, and an unlisted part names the listed ones. A repository with no `parts` is refused. | Unit tests for each value, `items.rs`, `mcp.rs` |
 | 2. A broken part refuses | With #374 P1, broken, affecting `items`: `tj handoff '#546' --next`, P2 and needing `items`, exits non-zero naming #374, records no handoff and opens no tab. `--to` is refused the same way. | Unit tests for the rule, `handoff.rs` |
-| 3. Others start | #550, needing only `ci`, starts, and so does `tj handoff '#374' --next`. Equal priority starts. | Unit tests, `handoff.rs` |
+| 3. Others start | #550, needing only `ci`, starts, and so does `tj handoff '#374' --next`, and `#700`, a P2 sub-issue of #374 needing `items`. Equal priority starts. A typo, `#5460`, which the tracker says doesn't exist, is refused. | Unit tests, `handoff.rs` |
 | 4. A person allows one | `tj priority allow ID` in tmux, answered `374`, records the account and computer. The repeated handoff starts, and the next is refused. With `CLAUDECODE=1`, under a recorded session's process, or with piped input, it is refused and records nothing. | `priority.rs`, `processes.rs` |
 | 5. Closed or unmarked | With #374 closed, or its `broken` label removed, the handoff starts. | `handoff.rs` |
 | 6. Sessions show it | A fake Claude's instructions file and a fake Codex's developer instructions hold #374 and the searches, and the terminal printed it before the client started. | `launch.rs` |
@@ -574,8 +586,8 @@ Unit tests beside the code:
 
 - each value's constructor, and that the request's identity changes with every field;
 - reading back adds a dropped label, and a stored request restores to the same work item;
-- a description read back gives the same sections, and a heading inside a code block is not a section;
-- an incomplete work item lists each gap, and a go-ahead doesn't cover a new blocking work item.
+- a description read back gives the same sections, a heading inside a code block is not a section, and a `## Design` heading inside the details stays details;
+- an incomplete work item lists each gap, a go-ahead doesn't cover a new blocking work item, and a repeated waiting handoff uses the go-ahead it starts with.
 
 ---
 
@@ -583,13 +595,15 @@ Unit tests beside the code:
 
 1. **Before installing step 1,** finish any unfinished request to create a work item with the current build (`tj item resolve`). Step 1 changes the database's layout, so TJ starts a new one.
    - Old requests stay only in the copy TJ keeps. Their drafts lack the new fields, so nothing converts them; a repeated old command is a new request, checked like any other.
-   - Step 2's table of refused starts, and step 5's design kept with each handoff, start a new database again.
+   - Steps 2 and 5 change the layout again, for the table of refused starts and the design kept with each handoff, so each starts a new database too. Before each merges, as before step 1: resolve every unfinished creation, and let open pull-request waits and waiting handoffs finish, since the new database doesn't have them; TJ keeps the old one as a copy. That is the project's rule while the database's layout is in development ([`AGENTS.md`](../../AGENTS.md#verify-a-contribution)).
 2. **Rename `tjentic`'s Priority options** to `P1`, `P2` and `P3` and remove the fourth, as the organisation's owner, before step 1 merges. No issue had a value on 20 Dec 2026. Any other owner whose repositories create work items does the same, or uses `priority = "labels"`.
 3. **Merge step 1** with this repository's `parts` and `needs`. Add `parts` to every repository that creates work items or files review findings, and the `types` table to any Azure Boards entry.
 4. **Complete the open work items that matter** with `tj item edit`, #374 first, and record each accepted design on its work item.
 5. **Merge steps 2 to 5 in order.** Each reaches every installed `tj` through its self-update. Add `[other-repositories] tj = "tjentic/tjentic"` and `"tj:review"` to `needs` where other repositories need TJ's review.
 
-**Going back:** install the earlier build pinned to its commit and restore the database copy, as [the session docs](../../docs/sessions/README.md#keep-tjentic-current) say. The labels, fields and settings written stay. Earlier builds ignore them, since they read only their own keys.
+**Going back:** first revert the settings step 1 added, `priority` and `types` in `.tjentic/tracker.toml`, putting `work_item_type` back, and `parts` and `needs` in `.tjentic/config.toml`: earlier builds refuse keys they don't know. Then install the earlier build pinned to its commit and restore the database copy, as [the session docs](../../docs/sessions/README.md#keep-tjentic-current) say. The labels and fields written stay, and earlier builds ignore them.
+
+**A machine not yet updated** refuses the new settings the same way, so a repository adds them only once its machines run step 1's build. `tj` updates itself from `main` when a session starts.
 
 ---
 
@@ -604,7 +618,7 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | 2. The check | The rule, `tj handoff`'s check, `tj priority` and `tj priority allow`, the table of refused starts, the plan's gap | 2, 3, 4, 5, 8 | `docs/workflows/README.md`, `docs/architecture/README.md` | After step 1 |
 | 3. Sessions show it | The lines a session prints and its instructions | 6 | `docs/sessions/README.md` | After step 2 |
 | 4. Other repositories | `[other-repositories]`, reading another repository's settings | 7 | `docs/workflows/README.md` | After step 2 |
-| 5. The design comes with the work item | The design kept with a handoff, the new and reopened session's instructions, `tj review`'s work items and the design in its second pass, the plan's cases for core steps 3, 5 and 7 | 10 | `docs/workflows/README.md` (handoff and review), `docs/sessions/README.md` | After step 2 |
+| 5. The design comes with the work item | The design kept with a handoff, the new and reopened session's instructions and Claude's subagent instructions, `tj review`'s work items and the design in its second pass, the plan's cases for core steps 3 and 5 | 10 | `docs/workflows/README.md` (handoff and review), `docs/sessions/README.md` | After step 2 |
 
 ---
 
@@ -613,11 +627,11 @@ Each step is its own pull request into `main`, in this order, linking this desig
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing package `tj` |
-| Modules | `domain::item` holds `Item`, `State`, `Kind`, `Description` with `Problem`, `DoneWhen`, `Design` and `Details`, `Placement`, `Found` and `Incomplete`. `domain::item::description` writes and reads the Markdown sections. `domain::item::service` holds `Item::submit` and `resolve`. `domain::item::handoff`'s handoff keeps the design's path and text. `domain::part` holds `Part`, `PartName`, `ShortName`, `Parts`, `Affects` and `Needs`. `domain::priority` holds `Priority`, `Work`, `Blocker`, `Unchecked`, `Verdict`, `Refusal`, `Person`, the `Refusals` port and `service::admit` and `allow`. `domain::review::Kind` gains `Design`, and `headless::claude::brief::Brief` the work items' designs. `project::parts` reads `parts`, `needs` and `[other-repositories]`; `project` gains choosing where to read work items. `github::issues` and `azure` gain the fields; `github::files` reads another repository's committed file. `cli::priority` is new, and `cli::review` finds the pull request's work items. `handoff::Item` becomes `handoff::Work`. |
+| Modules | `domain::item` holds `Item`, `State`, `Kind`, `Description` with `Problem`, `DoneWhen`, `Design` and `Details`, `Placement`, `Found` and `Incomplete`. `domain::item::description` writes and reads the Markdown sections. `domain::item::service` holds `Item::submit` and `resolve`. `domain::item::handoff`'s handoff keeps the design's path and text. `domain::part` holds `Part`, `Name`, `ShortName`, `Parts`, `Affects` and `Needs`. `domain::priority` holds `Priority`, `Work`, `Blocker`, `Unchecked`, `Verdict`, `Refusal`, `Person`, the `Refusals` port and `service::admit` and `allow`. `domain::review::Kind` gains `Design`, and `headless::claude::brief::Brief` the work items' designs. `project::parts` reads `parts`, `needs` and `[other-repositories]`; `project` gains choosing where to read work items. `github::issues` and `azure` gain the fields; `github::files` reads another repository's committed file. `cli::priority` is new, and `cli::review` finds the pull request's work items. `handoff::Item` becomes `handoff::Work`. |
 | Visibility | As the crate does: library items the binary uses are `pub`, the rest `pub(crate)` or private |
 | Wiring | `cli::handoff` reads the main branch's settings, builds the GitHub and Azure Boards adapters here and in other repositories, and passes them, the database as `Refusals`, and the clock to `priority::service::admit`. `cli::priority` checks the caller, the processes and the terminal, then builds `Person` and calls `allow`. `cli::launch` passes what is broken and the design to both clients' instructions. |
 | Names | `Item` is the domain's work item, the module's own name. TJ's local record of who holds work is `handoff::Work`, since it may name a task with no work item. `Found` is what reading a work item gives. `Placement` is where a new work item goes. `Parts` is a repository's list of parts, and `ShortName` the name it gives another repository. |
-| Values | `Kind` and `Priority` parse from fixed names, `Priority` only from `P1`, `P2` and `P3` (`KindError`, `PriorityError`). `Problem` needs visible text (`ProblemError`). `DoneWhen` needs at least one line, each one line of visible text (`DoneWhenError`). `Design` is a relative path without `..` (`DesignError`); that it names a file on the main branch is checked where the file is read. `PartName` and `ShortName` are bounded names, not `none` (`NameError`). `Part` is built only through `Parts::part`, which refuses an unlisted part or unknown short name (`PartError`). `Affects` needs at least one part, all of this repository (`AffectsError`). `Placement` keeps `DuplicateFieldError`. |
+| Values | `Kind` and `Priority` parse from fixed names, `Priority` only from `P1`, `P2` and `P3` (`KindError`, `PriorityError`). `Problem` needs visible text (`ProblemError`). `DoneWhen` needs at least one line, each one line of visible text (`DoneWhenError`). `Design` is a relative path without `..` (`DesignError`); that it names a file on the main branch is checked where the file is read. `part::Name` and `ShortName` are bounded names, not `none` (`NameError`). `Part` is built only through `Parts::part`, which refuses an unlisted part or unknown short name (`PartError`). `Affects` needs at least one part, all of this repository (`AffectsError`). `Placement` keeps `DuplicateFieldError`. |
 | Entities | `Item`: identified by its `Created` number once sent, and before that by its request. `Request`: `TypedUuid<Request>`, as now. `Refusal`: `TypedUuid<Refusal>`, assigned before the database sees it. |
 | Aggregates | `Request` owns its unsent `Item` and `Placement`. `Refusal` owns its go-ahead and its use, and changes only through its methods. |
 | State | `item::State`: `Unsent`, then `Open(Created)` through `submit`'s request; a work item read back is `Open` or `Closed`. `Refusal`: `Refused`, `Allowed { by, at }`, `Used { transfer, at }`, through `allow` and `use_for`, each returning a result. |

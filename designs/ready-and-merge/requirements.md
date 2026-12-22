@@ -21,7 +21,7 @@
 | --- | --- |
 | [#500](https://github.com/tjentic/tjentic/pull/500), [#504](https://github.com/tjentic/tjentic/pull/504) and [#507](https://github.com/tjentic/tjentic/pull/507) opened ready, before any review | Nothing ties ready to a review |
 | #500 opened with no verification section, and #504 with no why | A description's parts depend on memory |
-| [dotnet-standards#24](https://github.com/tommystandards/dotnet-standards/pull/24) and [plugin-template#52](https://github.com/tommystandards/plugin-template/pull/52) merged within two minutes of a review listing findings to fix in them | A passed status is taken as leave to merge |
+| [dotnet#24](https://github.com/tommystandards/dotnet/pull/24) and [plugin-template#52](https://github.com/tommystandards/plugin-template/pull/52) merged within two minutes of a review listing findings to fix in them | A passed status is taken as leave to merge |
 | [#238](https://github.com/tjentic/tjentic/pull/238) and [#280](https://github.com/tjentic/tjentic/pull/280) merged before Tommy accepted their design changes | Under `"agents"`, nothing holds a pull request that waits on him |
 | Tommy typed a `gh api` command by hand to pass a review on [#431](https://github.com/tjentic/tjentic/pull/431) | His approval has no command |
 

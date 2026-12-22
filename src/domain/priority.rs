@@ -50,6 +50,18 @@ impl Priority {
         }
     }
 
+    /// The priority a work item's labels or tags give, where the tracker keeps it as one: none,
+    /// the one priority label, or, when it carries several, all of them together, which is no
+    /// priority, so TJ never picks one of them.
+    pub fn labelled(labels: &[String]) -> Option<String> {
+        let found: Vec<&str> = labels
+            .iter()
+            .map(String::as_str)
+            .filter(|label| Self::parse(label).is_ok())
+            .collect();
+        (!found.is_empty()).then(|| found.join(", "))
+    }
+
     /// The priority numbered `number`, as Azure Boards' Priority field holds it; any other
     /// number, such as Azure's 4, is none of them.
     pub fn from_number(number: i64) -> Option<Self> {

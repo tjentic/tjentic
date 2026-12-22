@@ -612,6 +612,11 @@ impl Findings {
             let (filed, stopped) = match file(&findings) {
                 Ok(filed) => (Some(filed), None),
                 Err(FileError::Interrupted(filed)) => (filed, Some(FileError::Interrupted(None))),
+                // Only these findings can't be filed: the next subject still is.
+                Err(error @ FileError::Unfileable(_)) => {
+                    self.unfiled.get_or_insert_with(|| error.to_string());
+                    continue;
+                }
                 Err(error) => (None, Some(error)),
             };
             for &at in &subject {

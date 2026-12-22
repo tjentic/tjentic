@@ -253,6 +253,14 @@ fn a_lost_github_reply_can_be_resolved_in_its_original_tracker_scope() {
     let request = unresolved_request(&error);
     let still_pending = failure(&project.create(&[]));
     assert!(still_pending.contains(request), "{still_pending}");
+    // A mistyped item is refused before anything is recorded, so the right one still can be.
+    let mistyped = failure(
+        &project
+            .command(&["resolve", request, "--created", "#9"])
+            .output()
+            .unwrap(),
+    );
+    assert!(mistyped.contains("can't be recorded"), "{mistyped}");
     let resolved = json(
         &project
             .command(&["resolve", request, "--created", "#1"])
@@ -572,6 +580,19 @@ fn a_new_issue_carries_its_type_priority_parts_and_sections() {
     );
     // The repository lacked the labels, so TJ created each before sending the issue.
     assert_eq!(project.calls("POST repos/paper/widget/labels "), 4);
+
+    // Once the design has gone, an edit that leaves it alone still goes ahead, and one that
+    // names a design not there is refused.
+    fs::remove_file(project.checkout().join("designs/login.md")).unwrap();
+    json(&project.run(&["edit", "#1", "--priority", "P1"]));
+    assert!(
+        project.issue(1)["body"]
+            .as_str()
+            .unwrap()
+            .contains("`designs/login.md`")
+    );
+    let error = failure(&project.run(&["edit", "#1", "--design", "designs/gone.md"]));
+    assert!(error.contains("designs/gone.md"), "{error}");
 }
 
 #[test]
@@ -748,6 +769,38 @@ fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details(
     assert_eq!(raised["priority"], "P1");
     assert_eq!(raised["details"], "Old report: it fails.");
     assert_eq!(json(&project.run(&["show", "#5"])), raised);
+}
+
+#[test]
+fn edit_keeps_the_sections_that_read_and_never_drops_a_design_unasked() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    // Its problem is gone and its design is a path TJ refuses, but its other sections read.
+    let body = serde_json::to_string(
+        "## Done when\n\n- It signs in\n\n## Design\n\n`../outside.md`\n\n## Details\n\nSeen twice.\n",
+    )
+    .unwrap();
+    fs::write(
+        issues.join("8.json"),
+        format!(
+            r#"{{"number":8,"id":1008,"html_url":"https://github.com/paper/widget/issues/8","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let error = failure(&project.run(&["edit", "#8", "--problem", "It fails"]));
+    assert!(error.contains("--design none"), "{error}");
+    assert_eq!(project.calls("PATCH "), 0);
+
+    let edited = json(&project.run(&["edit", "#8", "--problem", "It fails", "--design", "none"]));
+
+    // Only what was missing is added: the sections that read appear once, as they were.
+    assert_eq!(edited["complete"], true);
+    assert_eq!(
+        project.issue(8)["body"],
+        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Details\n\nSeen twice.\n"
+    );
 }
 
 #[test]

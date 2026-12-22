@@ -62,12 +62,31 @@ impl Work {
         self.fields.get(field).and_then(Value::as_str).unwrap_or("")
     }
 
-    /// Set each field the JSON Patch `ops` adds.
+    /// Set each field the JSON Patch `ops` adds or replaces. As in Azure DevOps, an `add` to
+    /// `System.Tags` adds its tags to those the item has, and only `replace` removes any.
     fn apply(&mut self, ops: Vec<Op>) {
-        for (_, path, value) in ops {
-            if let Some(field) = path.strip_prefix("/fields/") {
-                self.fields.insert(field.to_owned(), value);
-            }
+        for (op, path, value) in ops {
+            let Some(field) = path.strip_prefix("/fields/") else {
+                continue;
+            };
+            let value = if op == "add" && field == "System.Tags" {
+                let mut tags: Vec<String> = self
+                    .text(field)
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                for tag in value.as_str().unwrap().split(';').map(str::trim) {
+                    if !tag.is_empty() && !tags.iter().any(|had| had.eq_ignore_ascii_case(tag)) {
+                        tags.push(tag.to_owned());
+                    }
+                }
+                tags.join("; ").into()
+            } else {
+                value
+            };
+            self.fields.insert(field.to_owned(), value);
         }
     }
 }
@@ -114,6 +133,8 @@ struct State {
     patches: VecDeque<Plan>,
     /// The end of the next path to answer without its list.
     unlisted: Option<&'static str>,
+    /// Someone else changes the next work item read, just after it is read.
+    meddle: bool,
 }
 
 struct Fake {
@@ -256,6 +277,9 @@ fn json_reply(stream: &TcpStream, status: u16, body: &Value) {
 fn work_json(work: &Work, port: u16) -> Value {
     let mut fields = work.fields.clone();
     fields.insert("System.State".to_owned(), work.state.into());
+    fields
+        .entry("System.TeamProject")
+        .or_insert_with(|| "Web App".into());
     let mut value = json!({
         "id": work.id,
         "rev": work.rev,
@@ -392,9 +416,20 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             );
         }
         ("GET", ["_apis", "wit", "workitems", id]) => {
-            match state.items.iter().find(|work| work.id.to_string() == *id) {
-                Some(work) => json_reply(stream, 200, &work_json(work, port)),
-                None if state.existing.iter().any(|known| known.to_string() == *id) => {
+            let meddle = std::mem::take(&mut state.meddle);
+            let existing = state.existing.iter().any(|known| known.to_string() == *id);
+            match state
+                .items
+                .iter_mut()
+                .find(|work| work.id.to_string() == *id)
+            {
+                Some(work) => {
+                    json_reply(stream, 200, &work_json(work, port));
+                    if meddle {
+                        work.rev += 1;
+                    }
+                }
+                None if existing => {
                     json_reply(
                         stream,
                         200,
@@ -408,26 +443,8 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             if let Some(Plan::Reply(status, body)) = state.patches.pop_front() {
                 return reply(stream, status, body);
             }
-            let ops = seen.ops();
-            if ops[0].1 != "/rev" {
-                let work = state
-                    .items
-                    .iter_mut()
-                    .find(|work| work.id.to_string() == *id)
-                    .expect("an edited work item");
-                work.apply(ops);
-                work.rev += 1;
-                return json_reply(stream, 200, &work_json(work, port));
-            }
-            let rev = ops[0].2.as_u64().unwrap();
-            let parent: u64 = ops[1].2["url"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .parse()
-                .unwrap();
+            let mut ops = seen.ops();
+            let tested = (ops[0].1 == "/rev").then(|| ops.remove(0).2.as_u64().unwrap());
             let Some(work) = state
                 .items
                 .iter_mut()
@@ -435,9 +452,22 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             else {
                 return json_reply(stream, 404, &json!({ "message": "no such work item" }));
             };
-            if work.rev != rev {
+            if tested.is_some_and(|rev| rev != work.rev) {
                 return json_reply(stream, 412, &json!({ "message": "the work item changed" }));
             }
+            if ops[0].1 != "/relations/-" {
+                work.apply(ops);
+                work.rev += 1;
+                return json_reply(stream, 200, &work_json(work, port));
+            }
+            let parent: u64 = ops[0].2["url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             work.parent = Some(parent);
             work.rev += 1;
             json_reply(stream, 200, &work_json(work, port));
@@ -598,9 +628,9 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
         ("POST", CREATE_PATH)
     );
     assert!(
-        sent[1]
-            .target
-            .starts_with("/contoso/_apis/wit/workitems/100?fields=System.Title,"),
+        sent[1].target.starts_with(
+            "/contoso/_apis/wit/workitems/100?fields=System.TeamProject,System.Title,"
+        ),
         "{}",
         sent[1].target
     );
@@ -1005,6 +1035,58 @@ fn an_unreachable_parent_check_records_and_sends_nothing() {
         "{error}"
     );
     assert_eq!(h.store.open_requests().unwrap().len(), 0);
+}
+
+#[test]
+fn an_edit_replaces_tjs_tags_and_refuses_an_item_changed_meanwhile_or_in_another_project() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    let reference = Reference::parse(&h.reference(100), None).unwrap();
+    let parts = super::parts();
+    let set = |h: &Harness, field: &str, value: &str| {
+        h.fake.state().items[0]
+            .fields
+            .insert(field.to_owned(), value.into());
+    };
+    set(&h, "System.Tags", "affects:ci; needs:review; broken; team");
+    let rev = h.fake.state().items[0].rev;
+
+    h.boards.edit(&reference, &key(), &parts).unwrap();
+
+    // TJ's old tags go, the team's own stays, and the write was conditional on what was read.
+    assert_eq!(
+        h.fake.state().items[0].text("System.Tags"),
+        "team; affects:review; needs:ci"
+    );
+    let patch = h
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|seen| seen.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        patch.ops()[0],
+        ("test".to_owned(), "/rev".to_owned(), json!(rev))
+    );
+
+    // Someone changes the item between TJ's read and its write, so the write is refused and
+    // their change stays.
+    set(&h, "System.Title", "Theirs");
+    h.fake.state().meddle = true;
+    assert!(h.boards.edit(&reference, &key(), &parts).is_err());
+    assert_eq!(h.fake.state().items[0].text("System.Title"), "Theirs");
+
+    // An ID that names a work item of another project in the organization is neither shown
+    // nor edited.
+    set(&h, "System.TeamProject", "Other");
+    let patches = h.fake.patches();
+    assert!(matches!(
+        h.boards.read(&reference),
+        Err(tj::domain::item::ports::ReadError::NotFound { .. })
+    ));
+    let error = h.boards.edit(&reference, &key(), &parts).unwrap_err();
+    assert!(error.source.to_string().contains("`Other`"), "{error:?}");
+    assert_eq!(h.fake.patches(), patches);
 }
 
 /// The repository's parts, which every work item names.

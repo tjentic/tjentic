@@ -193,20 +193,22 @@ pub enum FinishError {
 }
 
 /// Read back what the tracker created as `sent`, add any field it dropped for the repository's
-/// `parts`, and link `parent`. A dropped field reads back absent; a field that reads back with
-/// another value than `sent`'s, or another title or description, is a person's change or
-/// another work item, such as one `tj item resolve --created` named, so TJ leaves the item as
-/// it is, and `tj item show` reports any field it lacks.
+/// `parts` when this run `just_created` it, and link `parent`. Only then is an absent field
+/// one the tracker dropped. On a repeat it may be one a person removed since, so TJ leaves the
+/// item as it is, as it does when a field reads back with another value than `sent`'s, or
+/// another title or description, a person's change or another work item, such as one
+/// `tj item resolve --created` named. `tj item show` reports any field it lacks.
 fn finish<T: Tracker + ?Sized>(
     tracker: &T,
     parts: &Parts,
     created: &Created,
     sent: &Item,
     parent: Option<&Reference>,
+    just_created: bool,
 ) -> Result<(), FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
-    if saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent) {
+    if just_created && saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent) {
         tracker
             .edit(reference, sent, parts)
             .map_err(FinishError::Edit)?;
@@ -275,6 +277,8 @@ impl Item {
                 (request, Source::Created)
             }
         };
+        // Whether this run created the item, so a field it lacks was dropped by the tracker.
+        let mut just_created = false;
         loop {
             match request.step(clock()) {
                 Step::Send(sending) => {
@@ -287,6 +291,7 @@ impl Item {
                                 request: id,
                                 source: Box::new(source),
                             })?;
+                            just_created = true;
                         }
                         // Keep the attempt; the next pass consults the tracker's records.
                         Err(error @ SendError::Unknown { .. }) => {
@@ -339,6 +344,7 @@ impl Item {
                         finishing.item(),
                         finishing.sent(),
                         finishing.parent(),
+                        just_created,
                     );
                     if let Err(error) = outcome {
                         let item = finishing.item().reference().clone();

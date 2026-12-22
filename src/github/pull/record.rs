@@ -151,7 +151,8 @@ fn parse(json: &str, pull: NonZeroU32) -> Result<Record, Unreadable> {
 }
 
 /// The decision boxes for `record`'s open findings, and at a handover "Allow another round",
-/// with "File" only when TJ `files` and the finding can't expose anything. None when there is
+/// with "File" only when TJ `files` and the finding can't expose anything and its record holds
+/// what its work item needs. None when there is
 /// nothing to decide.
 pub(super) fn boxes(record: &Record, files: bool) -> Vec<String> {
     let mut lines = Vec::new();
@@ -160,7 +161,7 @@ pub(super) fn boxes(record: &Record, files: bool) -> Vec<String> {
     }
     for tracked in record.open() {
         lines.push(format!("- [ ] Waive {}", tracked.id()));
-        if files && !tracked.effect().exposes() {
+        if files && !tracked.effect().exposes() && tracked.is_fileable() {
             lines.push(format!("- [ ] File {}", tracked.id()));
         }
     }
@@ -553,6 +554,10 @@ mod tests {
                 .all(|tracked| tracked.rating().is_none())
         );
         assert_eq!(read.tracked().len(), 1);
+        // Nothing will rate it again, so it is never offered for filing.
+        let offered = boxes(&read, true);
+        assert!(offered.iter().any(|line| line.contains("Waive R1-1")));
+        assert!(!offered.iter().any(|line| line.contains("File")));
     }
 
     #[test]

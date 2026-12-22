@@ -135,18 +135,19 @@ impl Name {
     /// The tool as `tools/list` describes it, naming the repository's `parts` where it takes
     /// them.
     fn tool(self, parts: &Parts) -> Tool {
+        // Without parts to list, a part is free text, so `needs` isn't confined to `none`.
         let names: Vec<String> = parts.names();
-        let mut needed = names.clone();
-        needed.push(tj::domain::part::Needs::NONE.to_owned());
-        let part = |names: Vec<String>| {
-            if names.is_empty() {
-                serde_json::json!({"type": "string"})
-            } else {
-                serde_json::json!({"type": "string", "enum": names})
-            }
+        let (affected, needed) = if names.is_empty() {
+            let text = serde_json::json!({"type": "string"});
+            (text.clone(), text)
+        } else {
+            let mut needed = names.clone();
+            needed.push(tj::domain::part::Needs::NONE.to_owned());
+            (
+                serde_json::json!({"type": "string", "enum": names}),
+                serde_json::json!({"type": "string", "enum": needed}),
+            )
         };
-        let affected = part(names);
-        let needed = part(needed);
         let (description, schema) = match self {
             Self::Watch => (
                 WATCH,

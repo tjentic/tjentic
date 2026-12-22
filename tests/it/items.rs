@@ -786,6 +786,43 @@ fn a_field_the_tracker_dropped_is_written_again_before_the_request_completes() {
 }
 
 #[test]
+fn a_field_someone_removed_before_a_retry_is_not_put_back() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // A teammate removes its labels before the retry, which reads as the tracker dropping them.
+    board.drops.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    assert_eq!(board.links.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
     const PARENT: &str = "github:github.com/paper/widget:100";
     let state = tempfile::tempdir().unwrap();

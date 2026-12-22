@@ -15,8 +15,8 @@ use tj::{
     },
     domain::{
         item::{
-            Created, FieldError, FieldName, Found, Incomplete, Item, Kind, Placement, Progress,
-            Request, State, Title,
+            Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
+            Progress, Request, State, Title,
             description::{Description, Design, DesignError, Details, DoneWhen, Problem},
             ports::{CheckError, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
@@ -273,20 +273,26 @@ impl Given {
             },
             broken: self.broken.or(Some(incomplete.is_broken())),
             needs,
-            problem: self
-                .problem
-                .or_else(|| sections.map(|sections| sections.problem().as_str().to_owned())),
+            problem: self.problem.or_else(|| {
+                sections
+                    .problem()
+                    .map(|problem| problem.as_str().to_owned())
+            }),
             done_when: if self.done_when.is_empty() {
-                sections.map_or_default(|sections| sections.done_when().lines().to_vec())
+                sections
+                    .done_when()
+                    .map_or_default(|done_when| done_when.lines().to_vec())
             } else {
                 self.done_when
             },
-            design: self
-                .design
-                .or_else(|| sections.map(|sections| DesignArg(sections.design().cloned()))),
+            design: self.design.or_else(|| {
+                sections
+                    .design()
+                    .map(|design| DesignArg(Some(design.clone())))
+            }),
             details: self.details.or_else(|| {
                 sections
-                    .and_then(Description::details)
+                    .details()
                     .map(|details| details.as_str().to_owned())
             }),
         }
@@ -828,18 +834,37 @@ impl Items {
                 fields,
             } => {
                 let given = Given::try_from(fields)?;
+                // Only a design the edit gives is checked, so an item whose design has since
+                // left the main branch can still have its other fields changed.
+                let designed = given.design.is_some();
                 let place =
                     Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
                 let (reference, found) = place.found(&item)?;
                 let edited = match found {
                     Found::Complete(item) => given.onto(&item, &place.parts)?,
-                    // An item without TJ's fields keeps those it has and needs the rest. Text
-                    // without its sections is kept as the details.
+                    // An item without TJ's fields keeps those it has, the sections that read
+                    // among them, and needs the rest. Text without TJ's sections is kept as the
+                    // details.
                     Found::Incomplete(incomplete) => {
-                        let keep = incomplete
-                            .sections()
-                            .is_none()
-                            .then(|| incomplete.description());
+                        // A design that doesn't read is given again or removed, never dropped.
+                        if given.design.is_none()
+                            && incomplete.gaps().iter().any(|gap| {
+                                matches!(
+                                    gap,
+                                    Gap::Invalid {
+                                        field: Field::Design,
+                                        ..
+                                    }
+                                )
+                            })
+                        {
+                            bail!(
+                                "{reference}'s design can't be read: give --design PATH, or \
+                                 --design none to remove it"
+                            );
+                        }
+                        let keep =
+                            (!incomplete.sections().is_headed()).then(|| incomplete.description());
                         given
                             .filling(&incomplete)
                             .complete(&place.parts, Spelling::Command, keep)
@@ -857,7 +882,9 @@ impl Items {
                             .at(incomplete.state().clone())
                     }
                 };
-                place.committed(&edited)?;
+                if designed {
+                    place.committed(&edited)?;
+                }
                 place.tracker.edit(&reference, &edited, &place.parts)?;
                 Shown::complete(&edited).line()
             }
@@ -888,6 +915,22 @@ impl Items {
                         let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;
                         let reference =
                             Reference::parse(&text, Some(saved.destination().tracker()))?;
+                        // A mistyped item, once recorded, can't be corrected, so it is read
+                        // first, in the tracker the request was sent to.
+                        let unconfirmed = || {
+                            format!(
+                                "TJ reads {reference} before recording it, from the project whose                                  tracker item request {id} was sent to, {}: run this there",
+                                saved.destination()
+                            )
+                        };
+                        let place = Place::open(invocation, None, Purpose::Read, credential)
+                            .with_context(unconfirmed)?;
+                        if place.tracker.destination() != saved.destination() {
+                            bail!(unconfirmed());
+                        }
+                        place.tracker.read(&reference).with_context(|| {
+                            format!("{reference} can't be recorded for item request {id}")
+                        })?;
                         let url = text.starts_with("https://") || text.starts_with("http://");
                         Resolution::Created(Created::new(reference, url.then_some(text)))
                     }

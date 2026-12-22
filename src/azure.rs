@@ -13,7 +13,9 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
-use json_patch::{AddOperation, Patch, PatchOperation, TestOperation, jsonptr::PointerBuf};
+use json_patch::{
+    AddOperation, Patch, PatchOperation, ReplaceOperation, TestOperation, jsonptr::PointerBuf,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use ureq::{
@@ -53,7 +55,7 @@ const CHILD_TO_PARENT: &str = "System.LinkTypes.Hierarchy-Reverse";
 /// The field that holds a work item's priority, 1 to 4 in every process.
 const PRIORITY: &str = "Microsoft.VSTS.Common.Priority";
 /// The fields TJ reads back from a work item.
-const READ_FIELDS: &str = "System.Title,System.WorkItemType,System.State,System.Tags,System.Description,Microsoft.VSTS.Common.Priority";
+const READ_FIELDS: &str = "System.TeamProject,System.Title,System.WorkItemType,System.State,System.Tags,System.Description,Microsoft.VSTS.Common.Priority";
 const PATCH: &str = "application/json-patch+json";
 const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
@@ -161,6 +163,14 @@ impl Settings {
         if types.values().any(|name| name.trim().is_empty()) {
             return Err(SettingsError::Empty("work item type"));
         }
+        // A type two kinds share would read back as either, so TJ couldn't tell which it is.
+        let mut seen = BTreeSet::new();
+        if let Some(shared) = types
+            .values()
+            .find(|name| !seen.insert(name.trim().to_lowercase()))
+        {
+            return Err(SettingsError::SharedType(shared.clone()));
+        }
         let cloud = Selection::new(
             Provider::AZURE_DEVOPS,
             &format!("dev.azure.com/{organization}"),
@@ -243,6 +253,11 @@ pub enum SettingsError {
         "an Azure Boards tracker needs a types table naming the work item type for each kind: [trackers.NAME.types] with Bug = \"...\", Task = \"...\" and Feature = \"...\""
     )]
     NoTypes,
+    /// Two kinds are mapped to one work item type.
+    #[error(
+        "the types table maps two kinds to the work item type `{0}`: give each kind its own type, since TJ tells a work item's kind by its type"
+    )]
+    SharedType(String),
     /// The organization cannot scope work item references.
     #[error("`{organization}` is not a valid Azure DevOps organization")]
     Organization {
@@ -550,8 +565,8 @@ impl Boards {
         marks.iter().map(ToString::to_string).collect()
     }
 
-    /// The operations that write each of `item`'s fields TJ owns, keeping `kept` tags.
-    fn fields(&self, item: &Item, kept: Vec<String>) -> Vec<PatchOperation> {
+    /// The operations that write each of `item`'s fields TJ owns but its tags.
+    fn fields(&self, item: &Item) -> Vec<PatchOperation> {
         let mut operations = vec![
             set("System.Title", item.title().as_str().into()),
             set("System.Description", item.description().render().into()),
@@ -565,16 +580,21 @@ impl Boards {
         if self.priority == PriorityPlace::Field {
             operations.push(set(PRIORITY, item.priority().number().into()));
         }
+        operations
+    }
+
+    /// The `System.Tags` value that carries `item`'s tags after the `kept` ones.
+    fn tag_list(&self, item: &Item, kept: Vec<String>) -> serde_json::Value {
         let mut tags = kept;
         tags.extend(self.tags(item));
-        operations.push(set("System.Tags", tags.join("; ").into()));
-        operations
+        tags.join("; ").into()
     }
 
     /// The JSON Patch that creates the item: every field TJ owns, and the caller- and
     /// project-supplied ones.
     fn creation(&self, item: &Item, placement: &Placement) -> Patch {
-        let mut operations = self.fields(item, Vec::new());
+        let mut operations = self.fields(item);
+        operations.push(set("System.Tags", self.tag_list(item, Vec::new())));
         if let Some(area) = &self.area_path {
             operations.push(set("System.AreaPath", area.as_str().into()));
         }
@@ -767,16 +787,17 @@ impl Tracker for Boards {
             tracker: TRACKER,
             source,
         };
-        let mut closed = BTreeSet::new();
+        // Each type has its own closed states, which may be open states of another.
+        let mut types = Vec::new();
         for work_item_type in self.types.values() {
-            closed.extend(
-                self.closed_states(work_item_type)
-                    .map_err(|error| failed(error.into()))?,
-            );
+            let closed = self
+                .closed_states(work_item_type)
+                .map_err(|error| failed(error.into()))?;
+            types.push((work_item_type.clone(), closed.into_iter().collect()));
         }
         let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
-            .query(&url, &Wiql::marked(self.types.values(), marker, &closed))
+            .query(&url, &Wiql::marked(&types, marker))
             .map_err(|error| failed(error.into()))?;
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
@@ -809,6 +830,10 @@ impl Tracker for Boards {
             });
         }
         let read: ReadBack = reply.read().map_err(|error| unreachable(error.into()))?;
+        // IDs are unique across the organization, so an ID from another project reads too.
+        if !read.fields.project.eq_ignore_ascii_case(&self.project) {
+            return Err(not_found());
+        }
         let closed = self
             .closed_states(&read.fields.work_item_type)
             .map_err(|error| unreachable(error.into()))?;
@@ -833,11 +858,36 @@ impl Tracker for Boards {
         let id = item.native_id().as_str();
         let reply = self.fetch(id).map_err(|error| failed(error.into()))?;
         let current: ReadBack = reply.read().map_err(|error| failed(error.into()))?;
-        // Keep every tag TJ doesn't write, and replace those it does.
-        let kept: Vec<String> = tags(current.fields.tags.as_deref())
+        // IDs are unique across the organization, so an ID from another project reads too.
+        if !current.fields.project.eq_ignore_ascii_case(&self.project) {
+            return Err(failed(
+                Conflict::Project(current.fields.project.clone()).into(),
+            ));
+        }
+        // The test makes Azure DevOps refuse the patch if someone changed the item since it was
+        // read, rather than overwrite their change.
+        let mut operations = vec![PatchOperation::Test(TestOperation {
+            path: PointerBuf::from_tokens(["rev"]),
+            value: current.rev.into(),
+        })];
+        operations.extend(self.fields(to));
+        // Keep every tag TJ doesn't write, and replace those it does. Azure DevOps adds the
+        // tags of an `add` to those the item has, so only `replace` removes any.
+        let had: Vec<String> = tags(current.fields.tags.as_deref()).collect();
+        let tagged = !had.is_empty();
+        let kept: Vec<String> = had
+            .into_iter()
             .filter(|tag| !Mark::claims(tag, self.priority.is_label(), parts))
             .collect();
-        let mut operations = self.fields(to, kept);
+        let list = self.tag_list(to, kept);
+        operations.push(if tagged {
+            PatchOperation::Replace(ReplaceOperation {
+                path: PointerBuf::from_tokens(["fields", "System.Tags"]),
+                value: list,
+            })
+        } else {
+            set("System.Tags", list)
+        });
         // An unchanged mapped type isn't sent again. An unmapped one never reaches here
         // unasked: it reads as none of TJ's kinds, so an edit needs `--type`.
         if !current
@@ -1235,6 +1285,9 @@ enum Conflict {
     /// The item already has another parent, which this link would replace.
     #[error("the item already has a different parent")]
     Reparent,
+    /// The item is in another project of the organization.
+    #[error("the work item is in the project `{0}`, not this one")]
+    Project(String),
 }
 
 /// A Work Item Query Language query, the body Azure DevOps' WIQL endpoint takes.
@@ -1244,26 +1297,32 @@ struct Wiql {
 }
 
 impl Wiql {
-    /// The work items of any of `types` the signed-in user created whose description holds
-    /// `marker`, in none of the `closed` states.
-    fn marked<'a>(
-        types: impl IntoIterator<Item = &'a String>,
-        marker: &str,
-        closed: &BTreeSet<String>,
-    ) -> Self {
-        let open = if closed.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<String> = closed.iter().map(|name| Self::literal(name)).collect();
-            format!(" AND [System.State] NOT IN ({})", names.join(", "))
-        };
+    /// The work items the signed-in user created whose description holds `marker`, each of one
+    /// of `types` and in none of that type's closed states.
+    fn marked(types: &[(String, BTreeSet<String>)], marker: &str) -> Self {
+        let open: Vec<String> = types
+            .iter()
+            .map(|(name, closed)| {
+                let name = Self::literal(name);
+                if closed.is_empty() {
+                    format!("[System.WorkItemType] = {name}")
+                } else {
+                    let states: Vec<String> =
+                        closed.iter().map(|state| Self::literal(state)).collect();
+                    format!(
+                        "([System.WorkItemType] = {name} AND [System.State] NOT IN ({}))",
+                        states.join(", ")
+                    )
+                }
+            })
+            .collect();
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.WorkItemType] IN ({}) AND [System.Description] CONTAINS WORDS {}{open} \
-                 AND [System.CreatedBy] = @Me",
-                Self::list(types),
-                Self::literal(marker)
+                 AND [System.Description] CONTAINS WORDS {} AND [System.CreatedBy] = @Me \
+                 AND ({})",
+                Self::literal(marker),
+                open.join(" OR ")
             ),
         }
     }
@@ -1372,11 +1431,14 @@ struct Titled {
 #[derive(Deserialize)]
 struct ReadBack {
     id: u64,
+    rev: u64,
     fields: ReadFields,
 }
 
 #[derive(Deserialize)]
 struct ReadFields {
+    #[serde(rename = "System.TeamProject")]
+    project: String,
     #[serde(rename = "System.Title")]
     title: String,
     #[serde(rename = "System.WorkItemType")]
@@ -1402,6 +1464,7 @@ impl ReadBack {
         priority: PriorityPlace,
     ) -> Saved {
         let ReadFields {
+            project: _,
             title,
             work_item_type,
             state,
@@ -1411,10 +1474,7 @@ impl ReadBack {
         } = self.fields;
         let labels: Vec<String> = tags(tagged.as_deref()).collect();
         let priority = match priority {
-            PriorityPlace::Labels => labels
-                .iter()
-                .find(|label| Priority::parse(label).is_ok())
-                .cloned(),
+            PriorityPlace::Labels => Priority::labelled(&labels),
             PriorityPlace::Field => number.map(|number| {
                 Priority::from_number(number).map_or_else(
                     || number.to_string(),
@@ -1565,7 +1625,9 @@ mod tests {
         let typed = |work_item_type: &str, priority: Option<i64>, tags: &str, state: &str| {
             ReadBack {
                 id: 7,
+                rev: 1,
                 fields: ReadFields {
+                    project: "Web App".to_owned(),
                     title: "Fix it".to_owned(),
                     work_item_type: work_item_type.to_owned(),
                     state: state.to_owned(),
@@ -1896,6 +1958,29 @@ mod tests {
     }
 
     #[test]
+    fn two_kinds_may_not_share_a_work_item_type() {
+        let shared = Settings::new(
+            Place {
+                organization: "Contoso".to_owned(),
+                project: "Web App".to_owned(),
+                area_path: None,
+                url: None,
+            },
+            BTreeMap::from([
+                (Kind::Bug, "Issue".to_owned()),
+                (Kind::Task, "issue".to_owned()),
+            ]),
+            PriorityPlace::Field,
+            Vec::new(),
+        );
+        let Err(error) = shared else {
+            panic!("expected the shared type to be refused");
+        };
+        assert!(matches!(&error, SettingsError::SharedType(name) if name == "issue"));
+        assert!(error.to_string().contains("its own type"), "{error}");
+    }
+
+    #[test]
     fn project_and_type_are_percent_encoded_in_the_path() {
         let url = boards().endpoint(
             true,
@@ -2048,14 +2133,20 @@ mod tests {
     #[test]
     fn a_marked_query_finds_open_items_by_a_word_of_their_description() {
         let wiql = Wiql::marked(
-            &["Bob's type".to_owned()],
+            &[
+                (
+                    "Bob's type".to_owned(),
+                    BTreeSet::from(["Shipped".to_owned(), "Won't do".to_owned()]),
+                ),
+                ("Task".to_owned(), BTreeSet::from(["Done".to_owned()])),
+            ],
             "tjreview0a1b",
-            &BTreeSet::from(["Shipped".to_owned(), "Won't do".to_owned()]),
         );
+        // Each type is open in its own states: `Shipped` closes only `Bob's type`.
         for expected in [
-            "[System.WorkItemType] IN ('Bob''s type')",
             "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
-            "[System.State] NOT IN ('Shipped', 'Won''t do')",
+            "AND (([System.WorkItemType] = 'Bob''s type' AND [System.State] NOT IN ('Shipped', 'Won''t do')) \
+             OR ([System.WorkItemType] = 'Task' AND [System.State] NOT IN ('Done')))",
             "[System.CreatedBy] = @Me",
         ] {
             assert!(wiql.query.contains(expected), "{expected}: {}", wiql.query);

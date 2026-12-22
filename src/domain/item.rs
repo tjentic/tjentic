@@ -20,7 +20,7 @@ use newtype_uuid::{GenericUuid, TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 use uuid::Uuid;
 
-use self::description::Description;
+use self::description::{Description, Sections};
 use super::{
     part::{self, Affects, Needs, Part, Parts},
     priority::Priority,
@@ -351,22 +351,30 @@ impl Mark {
     /// Whether `label` is one TJ writes for a work item's fields, so an edit replaces it: the
     /// mark of a part the repository lists in `parts`, `broken` in any case, or, where
     /// `priority` says the tracker keeps priority as a label, `P1`, `P2` or `P3`. Any other
-    /// label, such as `needs:triage` where no part is called `triage`, or `needs:Triage`, isn't
-    /// TJ's, so an edit keeps it.
+    /// label, such as `needs:triage` where no part is called `triage`, isn't TJ's, so an edit
+    /// keeps it. Marks match in any case, as the trackers' own label names do.
     pub fn claims(label: &str, priority: bool, parts: &Parts) -> bool {
-        Self::part(label).is_some_and(|(_, name)| parts.part(name).is_ok())
+        Self::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok())
             || label.eq_ignore_ascii_case(Self::BROKEN)
             || (priority && Priority::parse(label).is_ok())
     }
 
-    /// The part a part's mark names, and whether it is `affects:` rather than `needs:`.
-    fn part(label: &str) -> Option<(bool, &str)> {
-        let (affects, name) = if let Some(name) = label.strip_prefix(Self::AFFECTS) {
-            (true, name)
-        } else {
-            (false, label.strip_prefix(Self::NEEDS)?)
+    /// The part a part's mark names, in lowercase as part names are, and whether it is
+    /// `affects:` rather than `needs:`. The mark matches in any case, as GitHub's labels and
+    /// Azure Boards' tags do, so `Affects:Review` is the mark TJ wrote as `affects:review`.
+    fn part(label: &str) -> Option<(bool, String)> {
+        let after = |prefix: &str| {
+            label
+                .get(..prefix.len())
+                .filter(|start| start.eq_ignore_ascii_case(prefix))
+                .map(|_| &label[prefix.len()..])
         };
-        part::Name::parse(name).ok().map(|_| (affects, name))
+        let (affects, name) = match after(Self::AFFECTS) {
+            Some(name) => (true, name),
+            None => (false, after(Self::NEEDS)?),
+        };
+        let name = name.to_ascii_lowercase();
+        part::Name::parse(&name).ok().map(|_| (affects, name))
     }
 }
 
@@ -491,7 +499,7 @@ impl Saved {
         let marks: Vec<String> = item.marks().iter().map(ToString::to_string).collect();
         let foreign_mark = self.labels.iter().any(|label| {
             let ours = label.eq_ignore_ascii_case(Mark::BROKEN)
-                || Mark::part(label).is_some_and(|(_, name)| parts.part(name).is_ok());
+                || Mark::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok());
             ours && !marks.iter().any(|mark| mark.eq_ignore_ascii_case(label))
         });
         self.kind
@@ -543,7 +551,7 @@ impl Saved {
         // A part's mark for a part the repository doesn't list is someone else's label.
         for label in &self.labels {
             let Some((affects, Ok(part))) =
-                Mark::part(label).map(|(affects, name)| (affects, parts.part(name)))
+                Mark::part(label).map(|(affects, name)| (affects, parts.part(&name)))
             else {
                 continue;
             };
@@ -568,9 +576,9 @@ impl Saved {
             gaps.push(Gap::Missing(Field::Affects));
         }
         let needs = Needs::new(needed.into_iter().collect());
-        let description = Description::read(&self.description)
-            .map_err(|lacks| gaps.extend(lacks))
-            .ok();
+        let sections = Sections::read(&self.description);
+        gaps.extend(sections.gaps().iter().cloned());
+        let description = sections.clone().description().ok();
         let state = if self.open {
             State::Open(self.created.clone())
         } else {
@@ -584,7 +592,7 @@ impl Saved {
                     Item::new(title, kind, priority, affects, needs, description).at(state),
                 )
             }
-            (_, kind, priority, affects, description) => {
+            (_, kind, priority, affects, _) => {
                 gaps.sort_by_key(|gap| match gap {
                     Gap::Missing(field) | Gap::Invalid { field, .. } => *field,
                 });
@@ -597,7 +605,7 @@ impl Saved {
                     broken,
                     needs,
                     gaps,
-                    sections: description,
+                    sections,
                     description: self.description,
                 })
             }
@@ -634,8 +642,8 @@ pub struct Incomplete {
     broken: bool,
     needs: Needs,
     gaps: Vec<Gap>,
-    /// Its description's sections, when it has them.
-    sections: Option<Description>,
+    /// What its description's sections hold.
+    sections: Sections,
     description: String,
 }
 
@@ -675,9 +683,9 @@ impl Incomplete {
         &self.needs
     }
 
-    /// Its description's sections, when it has its problem and what finishes it.
-    pub fn sections(&self) -> Option<&Description> {
-        self.sections.as_ref()
+    /// What its description's sections hold, each that TJ could read.
+    pub fn sections(&self) -> &Sections {
+        &self.sections
     }
 
     /// What it lacks, in the order of the fields.
@@ -1366,7 +1374,8 @@ pub(crate) mod tests {
         assert!(Mark::claims("needs:items", false, &parts()));
         assert!(Mark::claims("Broken", false, &parts()));
         assert!(!Mark::claims("needs:triage", false, &parts()));
-        assert!(!Mark::claims("affects:Review", false, &parts()));
+        assert!(Mark::claims("Affects:Review", false, &parts()));
+        assert!(!Mark::claims("Needs:Triage", false, &parts()));
         assert!(Mark::claims("P1", true, &parts()));
         assert!(!Mark::claims("P1", false, &parts()));
         assert!(!Mark::claims("good first issue", true, &parts()));
@@ -1614,6 +1623,35 @@ pub(crate) mod tests {
             found,
             Found::Complete(work("Fix the login").at(State::Open(item("7"))))
         );
+    }
+
+    #[test]
+    fn a_mark_in_another_case_is_the_part_it_names() {
+        let found = saved(&["Affects:Review", "NEEDS:CI"], Some("P2")).check(&parts());
+        assert_eq!(
+            found,
+            Found::Complete(work("Fix the login").at(State::Open(item("7"))))
+        );
+    }
+
+    #[test]
+    fn several_priority_labels_are_no_priority() {
+        let labels = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        assert_eq!(Priority::labelled(&labels(&["bug-bash"])), None);
+        assert_eq!(
+            Priority::labelled(&labels(&["p2", "team"])).as_deref(),
+            Some("p2")
+        );
+        let both = Priority::labelled(&labels(&["P1", "team", "P3"]));
+        let Found::Incomplete(incomplete) =
+            saved(&["affects:review", "needs:ci"], both.as_deref()).check(&parts())
+        else {
+            panic!("expected an incomplete work item");
+        };
+        let gaps: Vec<String> = incomplete.gaps().iter().map(ToString::to_string).collect();
+        assert_eq!(gaps, ["priority (`P1, P3`)"]);
     }
 
     #[test]

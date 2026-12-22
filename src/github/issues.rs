@@ -929,10 +929,7 @@ impl Returned {
     fn saved(self, created: Created, priority: PriorityPlace) -> Saved {
         let labels: Vec<String> = self.labels.into_iter().map(|label| label.name).collect();
         let priority = match priority {
-            PriorityPlace::Labels => labels
-                .iter()
-                .find(|label| Priority::parse(label).is_ok())
-                .cloned(),
+            PriorityPlace::Labels => Priority::labelled(&labels),
             PriorityPlace::Field => self
                 .issue_field_values
                 .into_iter()

@@ -453,6 +453,15 @@ impl Tracked {
         self.rating.as_ref()
     }
 
+    /// Whether its record holds what its work item needs: its kind, severity and part. One
+    /// recorded before the repository listed parts, or before records held them, never does,
+    /// as no later review rates it again.
+    pub(crate) fn is_fileable(&self) -> bool {
+        self.rating
+            .as_ref()
+            .is_some_and(|rating| rating.part().is_some())
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.standing == Standing::Open
     }
@@ -676,6 +685,9 @@ pub struct Decided {
     filed: Vec<(FindingId, Filed)>,
     /// The findings ticked to file that weren't, and why, in TJ's own words.
     unfiled: Option<(Vec<FindingId>, String)>,
+    /// The findings ticked to file that can't be filed as their records hold them, each with
+    /// why; the others are still filed.
+    unfileable: Vec<(FindingId, String)>,
 }
 
 impl Decided {
@@ -687,6 +699,7 @@ impl Decided {
         if later.unfiled.is_some() {
             self.unfiled = later.unfiled;
         }
+        self.unfileable.extend(later.unfileable);
     }
 
     /// Whether nothing was decided.
@@ -695,6 +708,7 @@ impl Decided {
             && self.waived.is_empty()
             && self.filed.is_empty()
             && self.unfiled.is_none()
+            && self.unfileable.is_empty()
     }
 
     pub(crate) fn another_round(&self) -> bool {
@@ -707,6 +721,12 @@ impl Decided {
 
     pub(crate) fn filed(&self) -> &[(FindingId, Filed)] {
         &self.filed
+    }
+
+    /// The findings ticked to file that can't be filed as their records hold them, which stay
+    /// open, each with why.
+    pub(crate) fn unfileable(&self) -> &[(FindingId, String)] {
+        &self.unfileable
     }
 
     /// The findings ticked to file that TJ didn't file, which stay open, and why.
@@ -1039,7 +1059,8 @@ impl Record {
     /// up with `follow_up`, waive each ticked to waive, and, at a handover, allow another round
     /// when ticked. Following up wins over waiving one finding. Only an open finding is
     /// settled, and one that could expose something is never filed. Filing stops at the first
-    /// that fails, leaving the rest open; an item filed before a stop is kept. A handed over
+    /// the tracker refuses, leaving the rest open, and passes over one that can't be filed as
+    /// its record holds it; an item filed before a stop is kept. A handed over
     /// pull request still waits while a blocking finding is open, unless another round is
     /// allowed: exactly one more failing review, however many failed before.
     pub(crate) fn apply(
@@ -1071,6 +1092,9 @@ impl Record {
                         }
                         decided.unfiled =
                             Some((Vec::new(), FileError::Interrupted(None).to_string()));
+                    }
+                    Err(error @ FileError::Unfileable(_)) => {
+                        decided.unfileable.push((tracked.id, error.to_string()));
                     }
                     Err(error) => decided.unfiled = Some((vec![tracked.id], error.to_string())),
                 }
@@ -2425,6 +2449,35 @@ mod tests {
         assert_eq!(unfiled, [id("R1-1"), id("R1-2"), id("R2-1")]);
         assert_eq!(why, "Issues are off");
         assert!(record.handover());
+    }
+
+    #[test]
+    fn a_finding_that_cannot_be_filed_as_recorded_stays_open_and_the_others_are_filed() {
+        let mut record = record();
+        merge(
+            &mut record,
+            'b',
+            vec![high("a.rs", 1), high("b.rs", 1)],
+            &[],
+        )
+        .unwrap();
+        let decided = record.apply(
+            &Decisions::new(false, Vec::new(), vec![id("R1-1"), id("R1-2")]),
+            |tracked| {
+                if tracked.id() == id("R1-1") {
+                    Err(FileError::Unfileable("it names no part".into()))
+                } else {
+                    Ok(Filed::new("#9".to_owned(), None))
+                }
+            },
+        );
+        assert_eq!(
+            decided.unfileable(),
+            [(id("R1-1"), "it names no part".to_owned())]
+        );
+        assert_eq!(standing(&record, "R1-1"), Standing::Open);
+        assert_eq!(decided.filed()[0].0, id("R1-2"));
+        assert_eq!(decided.unfiled(), None);
     }
 
     #[test]

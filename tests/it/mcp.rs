@@ -201,6 +201,15 @@ fn both_clients_are_offered_the_same_tools() {
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
+        // With no parts to list, each list of parts is free text, `needs` as well as `affects`.
+        let properties = &tools[1]["inputSchema"]["properties"];
+        for list in ["affects", "needs"] {
+            assert_eq!(
+                properties[list]["items"],
+                json!({"type": "string"}),
+                "{list}"
+            );
+        }
     }
 }
 

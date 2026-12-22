@@ -289,6 +289,25 @@ impl Description {
     /// Read back a description TJ wrote, or say what it lacks. A heading inside a code block or
     /// a list isn't a section, and everything after `## Details` is the details.
     pub fn read(text: &str) -> Result<Self, Vec<Gap>> {
+        Sections::read(text).description()
+    }
+}
+
+/// What a description's sections hold: each one TJ could read, and what it lacks, so an edit
+/// can keep the sections that read and ask only for the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sections {
+    problem: Option<Problem>,
+    done_when: Option<DoneWhen>,
+    design: Option<Design>,
+    details: Option<Details>,
+    gaps: Vec<Gap>,
+    headed: bool,
+}
+
+impl Sections {
+    /// Read the sections of `text`, as [`Description::read`] does, keeping each that reads.
+    pub fn read(text: &str) -> Self {
         let text = unix(text);
         let found = sections(&text);
         let body = |section: Section| -> Option<&str> {
@@ -360,12 +379,58 @@ impl Description {
             (before, None | Some("")) => Details::new(before),
             (before, Some(details)) => Details::new(&format!("{before}\n\n{details}")),
         };
-        match (problem, done_when) {
-            (Some(problem), Some(done_when)) if gaps.is_empty() => {
-                Ok(Self::new(problem, done_when, design, details))
-            }
-            _ => Err(gaps),
+        Self {
+            problem,
+            done_when,
+            design,
+            details,
+            gaps,
+            headed: !found.is_empty(),
         }
+    }
+
+    /// The whole description, or what it lacks.
+    pub fn description(self) -> Result<Description, Vec<Gap>> {
+        match (self.problem, self.done_when) {
+            (Some(problem), Some(done_when)) if self.gaps.is_empty() => Ok(Description::new(
+                problem,
+                done_when,
+                self.design,
+                self.details,
+            )),
+            _ => Err(self.gaps),
+        }
+    }
+
+    /// Its problem, if it reads.
+    pub fn problem(&self) -> Option<&Problem> {
+        self.problem.as_ref()
+    }
+
+    /// When it is done, if it reads.
+    pub fn done_when(&self) -> Option<&DoneWhen> {
+        self.done_when.as_ref()
+    }
+
+    /// Its design, if it has one that reads.
+    pub fn design(&self) -> Option<&Design> {
+        self.design.as_ref()
+    }
+
+    /// Its details, if any.
+    pub fn details(&self) -> Option<&Details> {
+        self.details.as_ref()
+    }
+
+    /// What it lacks.
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    /// Whether the text has any of TJ's section headings, so it is TJ's sections rather than
+    /// text written without them.
+    pub fn is_headed(&self) -> bool {
+        self.headed
     }
 }
 

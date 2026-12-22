@@ -45,7 +45,7 @@ Holding one project on an older pin ([core §3.4](../core.md#34-live-updates-and
 - **Your decisions, 20 Dec 2026:** publish and subscribe, near immediate, on a solid architecture, the same for Claude and Codex; TJ types `/reload-plugins` into Claude's screen only when Claude is idle and the input box is empty; Codex updates through TJ's own internals. **22 Dec 2026:** TJ has full control and may build whatever Rust it needs.
 - Typing into Claude's screen reverses [decision D4](../core.md#decisions-before-building) and, for this case, the principle against reaching into a client. The vision and `AGENTS.md` change by your dated decision, with the design.
 - Only a commit already on a publisher's default branch can become a pin, so no leaked key can load unmerged code into sessions.
-- One request per marketplace every few seconds per machine, whatever the number of sessions; an unchanged marketplace costs nothing against GitHub's rate limit.
+- Publish and subscribe: each machine is told of a move, once, whatever the number of sessions. While nothing changes, nothing is asked.
 - Linux and Windows. Offline, a session keeps what it has. No folder a running turn may read is deleted. TJ's code names no organisation or standard. Your sign-in and requests never go anywhere but the provider, and TJ stores no request content.
 
 ## 6. Done when
@@ -54,7 +54,7 @@ Holding one project on an older pin ([core §3.4](../core.md#34-live-updates-and
 2. With a draft in Claude's input box, a dialog open or a permission prompt waiting, nothing is typed; the draft is never changed or sent.
 3. A busy session takes the update within 10 seconds of its turn ending.
 4. A changed always-on skill is in the next request of the running session and of its subagents, and the conversation's earlier requests are unchanged.
-5. With two projects open, each takes only the plugins it selects; an unchanged marketplace causes no reload and costs only free 304 answers.
+5. With two projects open, each takes only the plugins it selects; an unchanged marketplace causes no reload and no request.
 6. A broken revision, or a reload Claude refuses, keeps the old one loaded, records a report, and the session shows the update waiting.
 7. After the runtime restarts, or the network returns, the next pin move arrives once. If TJ is killed, your terminal is left usable.
 8. A session loads exactly one copy of each selected plugin, the pinned one, the case in [#54](https://github.com/tjentic/tjentic/issues/54)'s comment of 1 Dec 2026.

@@ -10,7 +10,7 @@
 ### In 30 seconds
 
 - A publisher's merge starts the marketplace's pin job, a `tj` command, which opens one pin pull request. It merges itself once the checks and TJ's review by code pass: about 2 minutes.
-- Each machine's `tj runtime` asks the marketplace every 5 seconds, which costs nothing while it is unchanged. On a move it fetches each new plugin copy once, into the shared folder, and tells every session.
+- GitHub tells TJ's notifier, a small service TJ runs, when the marketplace moves, and the notifier tells each machine's `tj runtime` over a connection it keeps open. The runtime reads the marketplace once, fetches each new copy once and tells every session. While nothing changes, nothing is asked.
 - `tj claude` runs Claude in a terminal TJ owns. When Claude is idle and its input box is empty, TJ points the session at the new copies, types `/reload-plugins --force` and checks Claude's "Reloaded" line.
 - Each `tj claude` passes Claude's model requests on to Anthropic. Changed always-on skills go into the next request as one added system message, so the conversation's start never changes.
 - New sessions start on the newest copies. A running Codex session switches through the relay once core step 3 builds it.
@@ -22,7 +22,9 @@ flowchart LR
     Pub[Publisher merge] -->|dispatch| Job[Marketplace pin job:<br>tj pins move]
     Job -->|one pull request| PR[Pin pull request]
     PR -->|CI, review by code,<br>auto-merge| Main[(Marketplace<br>default branch)]
-    Runtime[tj runtime] -->|every 5 s,<br>free when unchanged| Main
+    Main -->|push webhook to<br>TJ's GitHub App| Notifier[TJ's notifier]
+    Notifier -->|moved, over an<br>open connection| Runtime[tj runtime]
+    Runtime -->|one read per move| Main
     Runtime -->|new copies once| Shelf[(Shared copies)]
     Runtime -->|moved| Claude[tj claude]
     Runtime -->|moved| Codex[tj codex]
@@ -35,12 +37,21 @@ flowchart LR
 
 | # | Decision | Why it is yours | Proposed |
 | --- | --- | --- | --- |
-| 1 | TJ types `/reload-plugins --force` into Claude's screen | Reverses [decision D4](../core.md#decisions-before-building) and, for this case, the principle against reaching into a client | Decided by you, 20 Dec 2026. This change rewrites D4, the principle in `AGENTS.md` and the known gap in `VISION.md` |
+| 1 | TJ types `/reload-plugins --force` into Claude's screen | Reverses [decision D4](../core.md#decisions-before-building) and, for this case, the principle against reaching into a client | Decided by you, 20 Dec 2026. This change rewrites D4, the principle in `AGENTS.md`, and the known gap and "what TJ never does" in `VISION.md` |
 | 2 | `tj claude` runs Claude inside a terminal TJ owns, a pseudo-terminal, instead of handing it your terminal | What you see and press | Yes. It looks and behaves the same; [§5](#5-claude-reloading-plugins) lists what was tested |
 | 3 | Claude's model requests, with your sign-in, pass through TJ on `127.0.0.1` | Your credentials | Yes, once your one real sign-in check passes. Costs: Remote Control is off in `tj claude`, and server-managed settings aren't fetched |
-| 4 | Two GitHub Apps of yours, each key a GitHub secret: one may only start the marketplace's pin job, one may only push a branch and open pull requests there | Credentials | Yes. Neither can merge past the checks |
+| 4 | Two GitHub Apps of yours, each key a GitHub secret: one may only start the marketplace's pin job, one may only push a branch and open pull requests there | Credentials | Yes. Neither can merge past the checks, and both are apart from TJ's App, so the App that writes pins never also passes their review |
 | 5 | The marketplace merges pin pull requests by itself once checks and the `review` status from TJ's App pass; Renovate stops moving these pins | Merge authority | Yes. It replaces [decision D7](../core.md#decisions-before-building) and core step 4b's plan |
 | 6 | Running Codex sessions take new pins at their next launch until core step 3 builds the relay | A gap in the principle | Yes. New Codex sessions are never behind |
+| 7 | TJ runs a notifier: a Cloudflare Worker that receives the marketplace's `push` webhook through TJ's GitHub App and tells each machine. TJ's App gains the `push` event and `contents: read`, and is installed on the marketplace | A service to run, its secret, and a new permission for TJ's App | Yes. The other choice runs no service: GitHub's Event Streams preview, which covers only pull requests, through a pull request kept open for ever whose head is the default branch. That is a workaround on a preview, and [§4](#4-being-told-of-a-move) compares both |
+
+**What being told costs**, per machine:
+
+| | While you work on plugins, about 5 merges a day | On an ordinary day, no merges |
+| --- | --- | --- |
+| Requests to GitHub | 5 marketplace reads, plus the new copies | None |
+| The open connection | One, idle between messages; a keep-alive ping every few minutes | The same |
+| Money | $0 on Cloudflare's free plan for a few machines; $5 a month on its paid plan | The same |
 
 ---
 
@@ -52,8 +63,8 @@ flowchart LR
    - It reads the default-branch head of every publisher the marketplace lists, writes both manifests, and pushes branch `tj/pins`.
    - It opens or updates the pull request "Pin agent at 68581e6" and arms auto-merge.
 3. **10:01:40, the pull request merges** once CI and TJ's `review` status pass.
-4. **10:01:45, each machine's runtime sees the move.**
-   - Its 5-second request answers 200 instead of 304.
+4. **10:01:42, each machine's runtime is told of the move.**
+   - GitHub sends the `push` webhook to the notifier, which sends "moved" to every connected runtime following the marketplace. The runtime reads the marketplace once.
    - It fetches `agent` at `68581e6` once, into `revisions/agent/<generation>-68581e6/`, and sends "moved" to every session.
 5. **Each session acts on the move.**
    - **Session A, idle:** TJ re-points the session's `agent` link to the new copy, types `/reload-plugins --force` and Enter, and Claude's conversation file records `Reloaded: 11 plugins …`. The next request lists the new `lanes`.
@@ -76,15 +87,27 @@ flowchart LR
 
 ---
 
-## 4. Following the marketplace
+## 4. Being told of a move
+
+The options compared on 22 Dec 2026, for learning that a marketplace's default branch moved:
+
+| Option | Told within | What runs | Why chosen or not |
+| --- | --- | --- | --- |
+| **Notifier: TJ's App `push` webhook to a Cloudflare Worker, which tells each machine over a WebSocket** | 1 to 3 seconds (not measured) | A Worker and a Durable Object, the webhook secret | **Chosen.** It subscribes to the event needed, a branch move, works for any owner who installs TJ's App, and is no preview |
+| GitHub Event Streams, through a pull request kept open whose head is the default branch | Seconds | Nothing hosted | A preview GitHub may change at short notice, covering pull requests only, with 24-hour subscriptions; the standing pull request is a workaround. Whether its head event fires is untested |
+| ntfy or smee: a public channel the webhook posts to | Seconds | Nothing, or a small server | The channel's name is its only secret; a free public service with no guarantee |
+| `gh webhook forward` | Seconds | Nothing | One forwarder per repository, admin rights, and GitHub says it isn't for production |
+| A self-hosted Actions runner on each machine | Seconds | A runner per machine | It runs workflow code on your machine, which GitHub advises against for public repositories |
+| Asking on a timer | The interval | Nothing | You rejected it: 17,280 requests a day per machine for nothing |
 
 | Part | Design | Why |
 | --- | --- | --- |
-| Subscribe | A session sends `Follow` with its repository's declared marketplace when it connects to the runtime. The runtime keeps one `Feed` per followed marketplace while any session follows it | One request per marketplace per machine, whatever the number of sessions |
-| Poll | `github::Feed` sends `GET /repos/{owner}/{name}/commits/{branch}` with `Accept: application/vnd.github.sha` and the last `ETag`, every 5 seconds | A 304 is free against the rate limit; 5 seconds measured at 1.3% of the secondary limit |
-| Back-off | As [core §3.4](../core.md#34-live-updates-and-pins) says: 401 re-reads the token; 403 and 429 wait; a network failure keeps the last state and records one report | Offline, a session keeps what it has |
+| Subscribe | A session sends `Follow` with its repository's declared marketplace when it connects to the runtime. The runtime keeps one WebSocket to the notifier for every marketplace a session follows | One connection per machine, whatever the number of sessions |
+| A message | The notifier sends `{marketplace, commit}` from the webhook. The runtime treats it as a hint: it reads the marketplace's default branch itself, with your `gh` login, and uses only what GitHub says | A leaked secret or a false message can cause a read, never unmerged code |
+| Catch-up | The notifier keeps each marketplace's last commit and sends it when a runtime connects or reconnects, after sleep or a network drop. The runtime reads the marketplace only when that commit differs from its own | A move made while away arrives once, with no timer on the machine |
+| A lost webhook | GitHub doesn't retry a failed delivery itself. The notifier asks GitHub for failed deliveries every few minutes and requests them again (GitHub's delivery API, to verify at build) | One check for everyone, never one per machine |
+| A marketplace without TJ's App | Its sessions take new pins at their next launch, and `tj` says live updates are off for it and why | No hidden timer |
 | A move | The runtime reads the manifest at the new commit, keeps it in the store, fetches each changed plugin's copy once under `revisions.lock`, then sends `Moved { commit }` to every follower | Copies are fetched once, never per session |
-| Catch-up | On connect, and after the runtime restarts, a session compares the marketplace commit it holds with the runtime's, so a move made while it was away arrives once | Done-when 7 |
 
 ---
 
@@ -92,9 +115,9 @@ flowchart LR
 
 | Part | Design | Why |
 | --- | --- | --- |
-| Processes | `tj claude` keeps your terminal and starts a hidden `tj relay` child. The relay owns a pseudo-terminal; on Unix a hidden `tj` leader leads it and starts Claude in its own process group in the foreground | Ctrl+Z broke with Claude as the pseudo-terminal's leader; the leader fixed it (spike, Claude 2.1.354) |
-| Relay | Two blocking threads copy your keys in and Claude's output out unchanged, and the output also feeds a screen model. Window size changes pass through; the screen model never answers terminal queries | Your terminal answers Claude's queries, as today |
-| Terminal restore | If the relay dies, `tj claude` writes a fixed reset (main screen, mouse and paste modes off, cursor shown) and restores your settings | After `kill -9` of the relay, the terminal kept the alternate screen and mouse reporting (tested) |
+| Processes | `tj claude` keeps your terminal and starts a hidden `tj pty` child, which owns a pseudo-terminal; on Unix a hidden `tj` leader leads it and starts Claude in its own process group in the foreground | Ctrl+Z broke with Claude as the pseudo-terminal's leader; the leader fixed it (spike, Claude 2.1.354) |
+| Copying | Two blocking threads copy your keys in and Claude's output out unchanged, and the output also feeds a screen model. Window size changes pass through; the screen model never answers terminal queries | Your terminal answers Claude's queries, as today |
+| Terminal restore | If the `tj pty` child dies, `tj claude` writes a fixed reset (main screen, mouse and paste modes off, cursor shown) and restores your settings | After `kill -9` of the child, the terminal kept the alternate screen and mouse reporting (tested) |
 | Stable folders | Claude gets `--plugin-dir <session>/plugins/<plugin>`, a link TJ re-points to the new copy just before the reload: a symbolic link on Unix, a junction on Windows | A reload re-reads `--plugin-dir`; a symbolic link worked (tested 2.1.353) |
 | The gate | All must hold: Claude's `sessions/<pid>.json` says `idle` with no `waitingFor`; the screen shows the input box with no dialog and every line in it empty; vim mode is off or `-- INSERT --` shows; you pressed nothing for 300 ms. TJ reads both again right before writing | The record once said `idle` with a permission prompt still open (tested), so the screen check is needed too |
 | Typing | TJ holds your keys, writes `/reload-plugins --force`, then Enter 400 ms later, then releases your held keys in order | Held keys arrived 804 ms later in the spike; `--force` stops Claude refusing a reload that changes plugin MCP tools |
@@ -107,7 +130,7 @@ flowchart LR
 
 | Part | Design | Why |
 | --- | --- | --- |
-| Where | The relay serves `http://127.0.0.1:<port>`, and Claude starts with `ANTHROPIC_BASE_URL` set to it. It forwards every request and streamed answer unchanged, headers included, to `https://api.anthropic.com` | One gateway per session dies with its session; one in the runtime would break every session's requests when the runtime restarts for a newer build |
+| Where | The `tj pty` child serves `http://127.0.0.1:<port>`, and Claude starts with `ANTHROPIC_BASE_URL` set to it. It forwards every request and streamed answer unchanged, headers included, to `https://api.anthropic.com` | One gateway per session dies with its session; one in the runtime would break every session's requests when the runtime restarts for a newer build |
 | Adding | When a session's always-on skills change, the next main-conversation request gets them once as a `system` message after the newest message. Later requests carry it at the same place | Swapping `system` makes Anthropic's current models refuse the conversation's earlier thinking; adding kept the cache (tested) |
 | After `/compact` | When the history no longer holds the added message, the current skills go in again after the newest message | Compaction drops it (tested) |
 | Subagents | A subagent's requests (`x-claude-code-request-class: subagent`) carry the current subagent skills as a system message after their first message | Claude never sends `--append-subagent-system-prompt-file` to an interactive subagent (2.1.348, 2.1.354) |
@@ -136,9 +159,11 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A broken revision | The session keeps the old copy, records a report, shows the update as waiting, and tries again at the next move |
 | Claude's screen layout changes in a new version | The screen model reads the box only between its two border lines. When it can't find the box, TJ types nothing and shows the update as waiting. A native case runs on every pinned Claude version |
 | Typing into a draft or a dialog | The gate reads both again right before writing, and holds your keys while it writes |
-| The gateway is down or slow | It is in the relay, so it fails only with its own session. It adds no retries; Claude's own retries apply |
+| The gateway is down or slow | It is in the `tj pty` child, so it fails only with its own session. It adds no retries; Claude's own retries apply |
 | Your sign-in through the gateway | Forwarded unchanged, never stored or logged. Logs hold path, status and timing only |
 | A dispatch key leaks | It can only start the pin job, which reads default branches |
+| The notifier is down | Sessions keep what they have; the next message or reconnect brings the newest commit, and new sessions read the marketplace at launch as today |
+| The notifier's webhook secret leaks | A false message causes one read of the marketplace; the runtime loads only what GitHub's default branch says |
 | The pin job builds `tj` cold | About 3 minutes once per `tj` pin; cached after |
 | Deleting a copy still in use | A copy goes only once no running process's `loaded` row names it |
 | Kitty's keyboard protocol | TJ types plain text, which every keyboard mode reads the same. A native case runs in kitty |
@@ -157,10 +182,12 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A mid-turn session reloads when its turn ends | 3 | Native, `tmux` |
 | A changed always-on skill is in the next request of the session and of a subagent; earlier requests are byte-for-byte unchanged | 4 | Native, stand-in model |
 | A resume keeps `system` as it started | 4 | Native, stand-in model |
-| Two projects: each reloads only what it selects; an unchanged marketplace costs only 304s | 5 | Native; live GitHub for the 304s |
+| Two projects: each reloads only what it selects; an unchanged marketplace causes no request | 5 | Native, fake notifier |
+| A runtime that reconnects after a move reads the marketplace once; one that reconnects with nothing moved reads nothing | 7 | Integration, fake notifier |
+| A webhook signed with the wrong secret is refused; a false message causes one read and no reload | 5 | Notifier tests |
 | A broken revision and a refused reload keep the old copy, record a report and show the update waiting | 6 | Native |
 | After a runtime restart, or the network returns, the next move arrives once | 7 | Integration, fake `Feed` |
-| `kill -9` of the relay leaves your terminal usable | 7 | Native, `tmux` |
+| `kill -9` of the `tj pty` child leaves your terminal usable | 7 | Native, `tmux` |
 | A session loads one copy of each selected plugin, the pinned one | 8 | Native |
 | Codex: the relay switch keeps the draft and a prompt typed during it; hooks run after a pin changes them | 9 | Native, `tmux`, in core step 3 |
 
@@ -172,9 +199,10 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 2. **You** create the two GitHub Apps and install them on the marketplace. You store the dispatch App's key as a secret every publisher can read, and the pins App's key in the marketplace's `pins` environment.
 3. **You** change the marketplace's ruleset: `review` bound to TJ's App, and Renovate's bypass removed.
 4. An agent merges the marketplace's workflow and `.tjentic/config.toml`, then each publisher's caller workflow.
-5. An agent ships `tj` with following, the relay and the gateway.
+5. **You** create the notifier's Cloudflare Worker in your account, add the `push` event and `contents: read` to TJ's App, and install the App on the marketplace.
+6. An agent deploys the notifier, then ships `tj` with being told, the pseudo-terminal and the gateway.
 
-**Rollback:** disable the marketplace's `pins` workflow and turn Renovate back on; `tj claude --no-relay` runs Claude directly in your terminal, as today.
+**Rollback:** disable the marketplace's `pins` workflow and turn Renovate back on; `tj claude --no-pty` runs Claude directly in your terminal, as today.
 
 ---
 
@@ -185,10 +213,11 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A | tjentic | `tj pins move` and its cases | Nothing |
 | B | marketplace | The `pins` workflow, `.tjentic/config.toml` | A released; your steps 2 and 3 |
 | C | each publisher | The caller workflow | B |
-| D | tjentic | Following, the relay, the gateway and their cases; D4, the principle and the vision rewritten | Your step 1 |
-| E | tjentic | The Codex switch | Core step 3 |
+| D | notifier | The Worker and its tests; its language, Rust through `workers-rs` or TypeScript, compared at build | Your step 5 |
+| E | tjentic | Being told, the pseudo-terminal, the gateway and their cases; D4, the principle and the vision rewritten | Your step 1, step D |
+| F | tjentic | The Codex switch | Core step 3 |
 
-A and D are separate pull requests: they change no file in common (A adds no crate), and A unfreezes the pins days before D can land.
+A and E are separate pull requests: they change no file in common (A adds no crate), and A unfreezes the pins days before E can land. D is its own repository.
 
 ---
 
@@ -197,21 +226,21 @@ A and D are separate pull requests: they change no file in common (A adds no cra
 | Item | Answer |
 | --- | --- |
 | Crates | One package, `tj`, unchanged |
-| Modules | New: `relay` (the pseudo-terminal, held keys), `relay::screen` (the input box from the screen model), `relay::leader` (Unix job control), `gateway` (forwarding and adding skills), `claude::record` (Claude's `sessions/<pid>.json`), `claude::reload` (the gate and its confirmation), `github::feed`, `marketplace::pins` and `cli::pins`. Changed: `ipc::wire`, `cli::runtime`, `claude`, `revisions` |
-| Visibility | Everything `pub(crate)`; `cli` exposes only the `pins` and hidden `relay` subcommands |
-| Wiring | `main` reads the clock and folders as today. `tj claude` builds the relay command; the runtime builds one `github::Feed` per followed marketplace |
-| Names | `relay::Relay`, `relay::screen::Input`, `claude::record::Status`, `claude::reload::Gate`, `gateway::Gateway`, `domain::plugin::Move` |
+| Modules | New: `pty` (the pseudo-terminal, held keys), `pty::screen` (the input box from the screen model), `pty::leader` (Unix job control), `notifier` (the connection to TJ's notifier), `gateway` (forwarding and adding skills), `claude::record` (Claude's `sessions/<pid>.json`), `claude::reload` (the gate and its confirmation), `marketplace::pins` and `cli::pins`. Changed: `ipc::wire`, `cli::runtime`, `claude`, `revisions` |
+| Visibility | Everything `pub(crate)`; `cli` exposes only the `pins` and hidden `pty` subcommands |
+| Wiring | `main` reads the clock and folders as today. `tj claude` builds the `tj pty` command; the runtime builds one `notifier::Feed` per followed marketplace |
+| Names | `pty::Pty`, `pty::screen::Input`, `notifier::Feed`, `claude::record::Status`, `claude::reload::Gate`, `gateway::Gateway`, `domain::plugin::Move` |
 | Values | `domain::plugin::Move`: a marketplace commit and the pins that changed since the last, built by `Move::between(old, new)`, which can't fail |
 | Entities | `domain::standards::Applied`: a conversation's start text and each text added since, keyed by its `session::Handle`, rebuilt by `Applied::restore` |
 | State | `claude::reload::State`: `Current`, `Waiting { commit }`, `Typed { at }`, `Failed { reason }`; transitions `moved`, `typed`, `confirmed` and `failed` return results |
 | Behaviour | The gate is a method on `Gate`; the box test on `Input`; adding skills on `gateway::Request` |
 | Events | None raised into a store; the runtime sends `Moved` over the socket |
-| Ports | `domain::plugin::ports::Feed`, the external boundary GitHub, later a webhook relay. Claude's record and transcript are files read directly, tested with real files |
+| Ports | `domain::plugin::ports::Feed`, the external boundary of being told a marketplace moved, with the notifier as its adapter and a fake in tests. Claude's record and transcript are files read directly, tested with real files |
 | Wire types | `ipc::wire` frames `Follow`, `Moved`, `Release`; the gateway reads a request as a map of `RawValue` and rewrites only `messages`; `claude::record::Wire` converts to `Status` |
 | Storage | Diesel and SQLite. New table `applied_rules` in the development baseline; one transaction per write; restore through `Applied::restore` |
 | Errors | `FeedError`, `MoveError` (pins), `RelayError`, `ReloadError`, `GatewayError`, each with only its outcomes; lower errors cross as a named variant with `#[source]` |
 | Panics | None new |
-| Dependencies | `portable-pty` 0.9 for both platforms' pseudo-terminals, which holds the `unsafe` so `tj` stays `forbid(unsafe_code)`; `vt100` 0.18 for the screen model; `hyper` 1 and `reqwest` for the gateway, `reqwest` as step 4a already plans. Compared in the research of 21 Dec 2026; crates.io figures to be rechecked at build |
+| Dependencies | `portable-pty` 0.9 for both platforms' pseudo-terminals, which holds the `unsafe` so `tj` stays `forbid(unsafe_code)`; `vt100` 0.18 for the screen model; `hyper` 1 and `reqwest` for the gateway, `reqwest` as step 4a already plans; a WebSocket client for the notifier, such as `tokio-tungstenite`. Compared in the research of 21 Dec 2026; crates.io figures to be rechecked at build |
 | Tests | [§9](#9-tests); unit tests for the gate, `Input` and the request rewrite; the rest in `tests/it` |
 | Toolchain | Unchanged; no `unsafe` in `tj` |
 
@@ -223,4 +252,4 @@ A and D are separate pull requests: they change no file in common (A adds no cra
 - [ ] The kitty run of the typed reload (owner: the builder of step D)
 - [ ] Windows ConPTY behaviour (owner: the builder of step D)
 
-Not verified: crates.io figures, Windows, the gateway against the real API, the publishing path end to end. Code read at `f495708c`, 22 Dec 2026.
+Not verified: crates.io figures, Windows, the gateway against the real API, the publishing path end to end, the notifier's delivery time and GitHub's redelivery API. Code read at `f495708c`, 22 Dec 2026.

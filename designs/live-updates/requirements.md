@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 20 Dec 2026; questions answered by research, 22 Dec 2026 |
+| Status | Accepted 22 Dec 2026 by Tommy: "as long as [it] truly reloads every plugin as soon as they have been merged, so all active agents get them", new sessions taking the same shared copies |
 | Level | Full, as the [blast radius](#7-blast-radius-and-level) shows |
 | Item | [#54](https://github.com/tjentic/tjentic/issues/54), core step 4a |
-| Design | Written once these are accepted |
+| Design | [Design](design.md) |
 
 ### In 30 seconds
 
@@ -19,7 +19,7 @@
 
 - **29 Nov 2026:** lane rules merged in agent-standards reached no session, because nothing moved the pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)).
 - **1 to 4 Dec 2026:** two long Claude sessions kept the 30 Nov copies of every standard for two days, because Claude doesn't reload a running session ([#331](https://github.com/tjentic/tjentic/issues/331)).
-- **20 to 22 Dec 2026:** no pin has moved since 20 Dec 00:09. The pin pull request ([marketplace#55](https://github.com/tjentic/marketplace/pull/55)) has waited 46 hours for a `review` status that Renovate's rebuilds keep clearing, with over 30 publisher commits behind it.
+- **20 to 22 Dec 2026:** no pin has moved since 20 Dec 00:09. The pin pull request ([marketplace#55](https://github.com/tommystandards/marketplace/pull/55)) has waited 46 hours for a `review` status that Renovate's rebuilds keep clearing, with over 30 publisher commits behind it.
 - **20 Dec 2026, Claude Code 2.1.353:** with the plugin updated on disk, a running session kept the old skill until something reloaded it, and its always-on skills, read once at start, never change.
 - **Found 22 Dec 2026:** TJ's subagent rules file reaches no subagent of an interactive Claude (2.1.348 and 2.1.354), and a resume after a rules change rewrites the conversation's system prompt, which Anthropic's current models can refuse, dropping earlier thinking.
 
@@ -38,7 +38,7 @@ You and anyone running long `tj claude` or `tj codex` sessions, the agents in th
 
 ## 4. Non-goals
 
-Holding one project on an older pin ([core §3.4](../core.md#34-live-updates-and-pins)); reviewing what changed between pins ([#376](https://github.com/tjentic/tjentic/issues/376)); a user's private marketplace ([#463](https://github.com/tjentic/tjentic/issues/463)); TJ's own view of Claude ([core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)); updating `tj` itself ([self-update](../self-update.md)).
+Holding one project on an older pin ([core §3.4](../core.md#34-live-updates-and-pins)); reviewing a publisher's own changes, which its own pull request reviews; a user's private marketplace ([#463](https://github.com/tjentic/tjentic/issues/463)); TJ's own view of Claude ([core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)); updating `tj` itself ([self-update](../self-update.md)).
 
 ## 5. Constraints
 
@@ -66,12 +66,14 @@ Full. It puts TJ in the path of every Claude model request, adds two GitHub Apps
 
 ## 8. Links
 
-[#54](https://github.com/tjentic/tjentic/issues/54), [#55](https://github.com/tjentic/tjentic/issues/55) (core step 4b), [#331](https://github.com/tjentic/tjentic/issues/331), [#160](https://github.com/tjentic/tjentic/issues/160), [#376](https://github.com/tjentic/tjentic/issues/376) and [PR #377](https://github.com/tjentic/tjentic/pull/377), [#463](https://github.com/tjentic/tjentic/issues/463), [#535](https://github.com/tjentic/tjentic/pull/535); the vision's "a publisher's merge reaches running sessions" and its known gap for Claude's screen ([VISION.md](../../VISION.md)); [core §3.3, §3.4 and step 4a](../core.md#34-live-updates-and-pins).
+[#54](https://github.com/tjentic/tjentic/issues/54), [#55](https://github.com/tjentic/tjentic/issues/55) (core step 4b), [#331](https://github.com/tjentic/tjentic/issues/331), [#160](https://github.com/tjentic/tjentic/issues/160), [#376](https://github.com/tjentic/tjentic/issues/376) (TJ reviews a pin-only pull request by code) and its design [PR #377](https://github.com/tjentic/tjentic/pull/377), [#463](https://github.com/tjentic/tjentic/issues/463), [#535](https://github.com/tjentic/tjentic/pull/535); the vision's "a publisher's merge reaches running sessions" and its known gap for Claude's screen ([VISION.md](../../VISION.md)); [core §3.3, §3.4 and step 4a](../core.md#34-live-updates-and-pins).
 
 ## 9. Open questions
 
-| # | Question | Who answers | Recommended, from the research of 20 to 22 Dec 2026 |
-| --- | --- | --- | --- |
-| 1 | Claude reads always-on skills once, and nothing outside Claude can change them. May each `tj claude` session be Claude's model gateway (`ANTHROPIC_BASE_URL`), passing every request on to Anthropic unchanged except for adding changed always-on skills as one new system message? | Tommy | Yes. Tested with a stand-in model: the next request carries the new skills, the system prompt and prompt cache stay as they were, also across a resume, and subagents get them too. Your subscription sign-in and auto mode pass through. Your one check with your real sign-in comes first. A restart instead would rewrite the system prompt and stop background tasks |
-| 2 | Where does the code that moves pins live? | Tommy | A `tj` command run by the marketplace's own workflow, which each publisher's merge starts, with two narrow GitHub Apps of yours: about 2 minutes, with no TJ open. It replaces core step 4b's plan ([#55](https://github.com/tjentic/tjentic/issues/55)) and decision D7; Renovate stops moving these pins |
-| 3 | A running Codex session can only be updated through the relay of core step 3. Until then, may Codex take new pins at its next launch only? | Tommy | Yes. Tested: the relay's switch takes about a second, keeps the draft and anything typed during it, and moves plugins, hook approval and rules together |
+None open. Each question of 20 Dec 2026 became one of your decisions at the top of the [design](design.md#1-how-it-fits-together):
+
+| # | Question | Decision in the design |
+| --- | --- | --- |
+| 1 | How changed always-on skills reach a running Claude | 3: requests pass through TJ, which adds them |
+| 2 | Where the code that moves pins lives | 4 and 5: a `tj` command in the marketplace's workflow, with two Apps |
+| 3 | When a running Codex session updates | 6: at its next launch until core step 3 |

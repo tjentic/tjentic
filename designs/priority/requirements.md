@@ -5,7 +5,7 @@
 | Status | Accepted by Tommy, 19 Dec 2026, with his additions of 19 and 20 Dec 2026: the same fields on every work item ([goal 7](#2-goals)), the names "affects" and "needs", priorities P1 to P3, a work item's design ([goal 8](#2-goals); [open questions](#7-open-questions)), and, on 20 Dec, every value typed and each work-item system an adapter behind one interface ([constraints](#4-constraints)) |
 | Level | Full, confirmed by Tommy, 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
-| Design | None. Dropped by Tommy, 20 Dec 2026: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611), whose changes to [`docs/items`](../../docs/items/README.md) describe it; each later step is designed when it is built, against these requirements and the [dropped design's decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions), D1 to D16, which stand. |
+| Design | None. Tommy accepted the design with its [decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions), D1 to D16, on 20 Dec 2026, and the same day dropped the page but kept the decisions: its reviews kept raising detail that building settles, so only these requirements merge. Step 1, the fields, is built in [#611](https://github.com/tjentic/tjentic/pull/611), whose changes to [`docs/items`](../../docs/items/README.md) describe it. Each later step is designed when it is built, against these requirements, and its design restates each of those decisions it builds on for Tommy's acceptance, so they reach `main` with the code they decide. |
 | Serves | [Vision §5, how work happens](../../VISION.md#5-how-work-happens), and [§6, what TJ never does](../../VISION.md#6-what-tj-never-does) |
 
 ### In 30 seconds
@@ -60,7 +60,7 @@
 
 1. Creating a work item without a priority, the parts it affects or the parts it needs is refused, saying what is missing. A priority other than P1, P2 or P3 is refused.
 2. With a work item open that breaks a part, starting or taking over a work item that needs that part is refused, naming the broken work item.
-3. A work item that needs none of the broken parts starts as usual, and so does work on the broken work item itself.
+3. A work item that needs none of the broken parts starts as usual, and so does work on the broken work item itself or on a direct sub-issue of it.
 4. A person allows one refused start: it goes ahead, the next is refused again, and who allowed it is recorded. An agent's attempt to allow it is refused.
 5. When the broken work item is closed, or a person removes its broken mark, nothing is refused.
 6. A new `tj claude` or `tj codex` session shows what is broken before its first prompt is sent.
@@ -89,11 +89,22 @@
   - **P2:** do it next: it matters, but nothing is stopped while it waits.
   - **P3:** do it when nothing above it is waiting.
 - [x] **Does a work item carry its design?** *Decided by Tommy, 20 Dec 2026:* yes. A work item records its accepted design, TJ puts it in front of whoever picks the work item up, and `tj review` checks the code against it ([goal 8](#2-goals)).
-- [x] **Is a session that names no work refused while a part every change needs is broken?** *Decided by Tommy, 20 Dec 2026:* no. TJ can't see work typed into a session, so it shows what is broken instead (done when 6), and this is revisited when TJ's own view sees the first prompt.
+- [x] **Is a session that names no work refused while a part every change needs is broken?** *Decided by Tommy, 20 Dec 2026:* no. TJ can't see work typed into a session, so it shows what is broken instead (done when 6), and this is revisited when TJ's own view sees the first prompt. The [plan](../../plans/migration/PLAN.md) records the gap.
 - [x] **Does a sub-issue of the broken work item count as work on it?** *Decided by Tommy, 20 Dec 2026:* yes, direct sub-issues only, so a fix split into sub-issues isn't stopped by its own parent (done when 3).
-- [x] **Is "stops mistakes, not forgery" enough for "only a person allows"?** *Decided by Tommy, 20 Dec 2026:* yes, until TJ's own view or its GitHub App gives a channel an agent's shell can't reach; the plan records the gap beside the review status's (goal 5, done when 4).
+- [x] **Is "stops mistakes, not forgery" enough for "only a person allows"?** *Decided by Tommy, 20 Dec 2026:* yes, until TJ's own view or its GitHub App gives a channel an agent's shell can't reach; the [plan](../../plans/migration/PLAN.md) records the gap beside the review status's (goal 5, done when 4).
 - [x] **May only a person record a work item's design?** *Decided by Tommy, 20 Dec 2026:* no. Anyone records it through TJ, and only a file on the main branch can be recorded (goal 8).
-- [x] **Before step 1 merges.** tjentic's organisation Priority field was renamed to `P1`, `P2` and `P3` on 20 Dec 2026. Each machine finishes its unfinished item requests first, since step 1 starts TJ's database again, and each repository that creates work items or files review findings adds `parts` to `.tjentic/config.toml`.
 - [x] **Plain words.** *Decided by Tommy, 20 Dec 2026:* these pages say "work items" (GitHub Issues or Azure Boards), "other repositories", and other words a reader understands without a glossary.
+
+---
+
+## 8. Rolling out step 1
+
+Installed `tj` follows `main`, so these come before [#611](https://github.com/tjentic/tjentic/pull/611) merges unless an item says otherwise.
+
+- [x] **tjentic's organisation Priority field has the options `P1`, `P2` and `P3`.** Tommy, done 20 Dec 2026.
+- [ ] **Each machine finishes its unfinished item requests**, since step 1 starts TJ's database again. A request is unfinished when its `state` in the `item_requests` table of TJ's `store.sqlite3` isn't `complete`, so `sqlite3 -readonly store.sqlite3 "SELECT id, title, state FROM item_requests WHERE state <> 'complete'"` lists them; finish each with `tj item resolve` or by repeating its create. One missed is still in the `.bak` copy the reset keeps. Owner: whoever uses TJ on the machine; on Tommy's, the agent that merges #611, which also keeps a copy of the store.
+- [ ] **Each repository lists its parts** in `.tjentic/config.toml` before it creates work items or wants review findings filed. A repository that lists none, or has no `.tjentic/` folder, still gets `tj review`: it files nothing outside the change and its comment marks those findings not filed, saying why. Owner: each repository's maintainer; #611 adds tjentic's.
+- [ ] **Other repositories add the tracker keys step 1 brings**, `priority` and `types`, and an Azure Boards tracker moves from `work_item_type` to `types`, only once every machine that uses the repository runs step 1, since earlier builds refuse keys they don't know and step 1 refuses `work_item_type`. Owner: each repository's maintainer.
+- [ ] **Every other GitHub organisation that TJ creates issues in** renames its Priority field's options to `P1`, `P2` and `P3`, or its repositories set `priority = "labels"`. An Azure Boards project needs nothing for priorities, whose 1 to 3 are P1 to P3. Owner: that organisation's admin, or the repository's maintainer for the labels.
 
 Sources: the linked issues and pull requests, read 19 Dec 2026. Decided by Tommy, 19 Dec 2026: TJ refuses unless a person says; agents mark while a person can overrule; work items carry a priority and the parts they affect and need, and work waits on what it needs. Decided by Tommy, 20 Dec 2026: priorities P1 to P3, a work item's design, and plain words. Related: [#542](https://github.com/tjentic/tjentic/issues/542).

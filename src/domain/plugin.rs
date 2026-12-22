@@ -1290,6 +1290,16 @@ impl Versions {
         })
     }
 
+    /// Whether this branch deleted the declaration of `marketplace` it inherited, so its merge
+    /// leaves the marketplace undeclared.
+    fn deletes(&self, marketplace: &str) -> bool {
+        self.base
+            .declared
+            .iter()
+            .any(|(name, _)| name == marketplace)
+            && !self.checkout.declared.0.contains_key(marketplace)
+    }
+
     /// The default branch's declarations, under those this branch added or changed itself.
     fn declared(&self) -> Declarations {
         let mut declared = self
@@ -1503,11 +1513,14 @@ impl Selection {
     ) -> Result<Self, SelectError> {
         let origin = Self::review_origin(claude, codex, personal)?;
         let moved = origin.as_ref().map_or_else(Moved::default, |origin| Moved {
+            // Unless the merge declares the marketplace where the review reads it, the change's
+            // plugins of that name come from elsewhere, such as from where only the reviewer's
+            // personal layer declares it, which nothing public may name.
             change: claude
                 .declared()
                 .0
                 .get(&origin.name)
-                .is_some_and(|declared| !declared.publishes(origin)),
+                .is_none_or(|declared| !declared.publishes(origin)),
             // The default branch's plugins are held to where it declares the marketplace.
             accepted: false,
             // The personal layer can't write a `ref`, so only its repository counts.
@@ -1560,6 +1573,10 @@ impl Selection {
             // A branch that only removes plugins still loads them until it merges, unlike one
             // that moved to a marketplace it declares off GitHub.
             project = declared.used(claude.entries().chain(codex.entries()));
+        }
+        if project.len() > 1 {
+            // A branch that deletes the declaration of one repairs the repository already.
+            project.retain(|name, _| !claude.deletes(name));
         }
         if project.len() > 1 {
             let chosen: Used = project
@@ -1663,7 +1680,7 @@ impl Selection {
                 .used(claude.merged().chain(codex.merged()));
             let settled: Used = project
                 .iter()
-                .filter(|(name, _)| kept.contains_key(*name))
+                .filter(|(name, _)| kept.contains_key(*name) && !claude.deletes(name))
                 .map(|(name, location)| (name.clone(), location.clone()))
                 .collect();
             if settled.len() > 1 {
@@ -2628,6 +2645,36 @@ mod tests {
     }
 
     #[test]
+    fn what_a_change_adds_under_the_name_of_the_clones_marketplace_is_never_looked_up_in_it() {
+        let private = [("acme", "private-org/marketplace")];
+        let personal = listing("personal", &["mine@acme"]).declaring(declared(&private));
+        let none = (&[][..], &[][..]);
+        let guesses = moved(none, none, (&["mine@acme", "guess@acme"], &[]));
+        let listed = Marketplace::new([pinned("mine", &[])]);
+
+        let selection = review(&guesses, Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&origin(private[0])));
+        let others: Vec<String> = selection
+            .others()
+            .map(|(each, _)| each.to_string())
+            .collect();
+        assert_eq!(others, ["guess@acme", "mine@acme"]);
+        let resolved = listed.resolve(&selection).unwrap();
+        assert_eq!(names(&resolved), ["mine"]);
+        assert_eq!(
+            resolved.private,
+            BTreeSet::from([name("mine")]),
+            "the comment only counts it"
+        );
+        // A change that declares the marketplace at the same place takes its plugins from it.
+        let declares = moved(none, none, (&["mine@acme"], &private));
+        let selection = review(&declares, Some(&personal)).unwrap();
+        assert_eq!(selection.others().count(), 0);
+        assert!(listed.resolve(&selection).unwrap().private.is_empty());
+    }
+
+    #[test]
     fn an_unclear_declaration_stops_only_a_project_that_uses_it() {
         let file = |enabled: &[&str]| {
             let unclear = (
@@ -3041,9 +3088,15 @@ mod tests {
         let repaired = moved(both, both, (&["example@acme"], &[ACME]));
         assert_eq!(review(&repaired, None).unwrap().origin(), Some(&acme()));
 
-        // Moving one off GitHub settles it too.
+        // Moving one off GitHub settles it too, and so does deleting its declaration, for a
+        // session on that branch as well.
         let folder = moved(both, both, (both.0, &[ACME, ("journal", "")]));
         assert_eq!(review(&folder, None).unwrap().origin(), Some(&acme()));
+        let undeclared = moved(both, both, (both.0, &[ACME]));
+        assert_eq!(review(&undeclared, None).unwrap().origin(), Some(&acme()));
+        let on_branch = session(&undeclared, None).unwrap();
+        assert_eq!(on_branch.origin(), Some(&acme()));
+        assert_eq!(selected(&on_branch), ["example"]);
         // A branch older than one of them didn't remove it, so it settles nothing.
         let older = moved(
             both,
@@ -3059,7 +3112,7 @@ mod tests {
         let part = moved(
             (grown, &[ACME, JOURNAL]),
             both,
-            (&["notes@journal"], &[JOURNAL]),
+            (&["notes@journal"], &[ACME, JOURNAL]),
         );
         assert!(matches!(
             review(&part, None),

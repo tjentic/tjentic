@@ -2,7 +2,11 @@
 //! TOML. Codex splits a key on every dot, so a name that holds one, such as a folder or a
 //! plugin's marketplace, goes inside an inline table, which Codex merges with the user's own.
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    path::PathBuf,
+};
 
 use toml::{Table, Value};
 
@@ -45,17 +49,27 @@ pub struct Loading {
 
 impl Loading {
     /// TJ's `copies` on, as Codex knows them, and every plugin `configured` turns on that is
-    /// `displaced`, off. Other plugins stay as Codex's settings have them.
+    /// `displaced`, or that is Codex's own copy of one of them, off. Other plugins stay as
+    /// Codex's settings have them.
     pub fn new(
         trust: Option<(PathBuf, Trust)>,
         copies: &[Replica],
         displaced: &Displaced,
         configured: &BTreeMap<String, PluginSetting>,
     ) -> Self {
+        // Off even where `displaced` leaves the identity on, as it does for one a branch takes
+        // from where it moved the marketplace, so only TJ's copy loads.
+        let held: BTreeSet<String> = displaced.pinned().map_or_else(BTreeSet::new, |pinned| {
+            copies
+                .iter()
+                .map(|copy| format!("{}@{pinned}", copy.revision().plugin()))
+                .collect()
+        });
         let mut plugins: BTreeMap<String, bool> = configured
             .iter()
             .filter(|(identity, setting)| {
-                setting.enabled != Some(false) && displaced.covers(identity)
+                setting.enabled != Some(false)
+                    && (displaced.covers(identity) || held.contains(*identity))
             })
             .map(|(identity, _)| (identity.clone(), false))
             .collect();
@@ -216,7 +230,7 @@ pub fn arguments(settings: &[(String, Value)]) -> Vec<OsString> {
 mod tests {
     use super::*;
     use crate::domain::plugin::{
-        Name, Revision,
+        Identity, Name, Revision,
         replica::{Generation, Place},
     };
 
@@ -266,6 +280,27 @@ mod tests {
             loading.plugins,
             BTreeMap::from([
                 ("omega@acme".to_owned(), false),
+                ("example@tj-k-7".to_owned(), true),
+                ("example@acme".to_owned(), false),
+            ])
+        );
+    }
+
+    #[test]
+    fn codexs_own_copy_of_a_plugin_tj_holds_is_off_though_tj_leaves_that_identity_on() {
+        let configured = BTreeMap::from([
+            ("example@acme".to_owned(), setting(Some(true))),
+            ("moved@acme".to_owned(), setting(Some(true))),
+        ]);
+        // The branch moved `acme`, and the personal layer pins `example` from where it was.
+        let left = ["example@acme", "moved@acme"].map(|each| Identity::parse(each).unwrap());
+        let displaced = Displaced::new(Some("acme".to_owned()), [].into()).leaving(&left.into());
+
+        let loading = Loading::new(None, &[copy("example", "tj-k-7")], &displaced, &configured);
+
+        assert_eq!(
+            loading.plugins,
+            BTreeMap::from([
                 ("example@tj-k-7".to_owned(), true),
                 ("example@acme".to_owned(), false),
             ])

@@ -1513,14 +1513,23 @@ impl Selection {
     ) -> Result<Self, SelectError> {
         let origin = Self::review_origin(claude, codex, personal)?;
         let moved = origin.as_ref().map_or_else(Moved::default, |origin| Moved {
-            // Unless the merge declares the marketplace where the review reads it, the change's
-            // plugins of that name come from elsewhere, such as from where only the reviewer's
-            // personal layer declares it, which nothing public may name.
-            change: claude
-                .declared()
-                .0
-                .get(&origin.name)
-                .is_none_or(|declared| !declared.publishes(origin)),
+            // Unless the base declares the marketplace where the review reads it and the merge
+            // leaves it there, the change's plugins of that name come from elsewhere, such as
+            // from where only the reviewer's personal layer declares it, which nothing public
+            // may name, even where the change declares it there too.
+            change: {
+                let publishes = |declared: &Declarations| {
+                    declared
+                        .0
+                        .get(&origin.name)
+                        .is_some_and(|declared| declared.publishes(origin))
+                };
+                let base = claude
+                    .default
+                    .as_ref()
+                    .is_some_and(|default| publishes(&default.declared));
+                !base || !publishes(&claude.declared())
+            },
             // The default branch's plugins are held to where it declares the marketplace.
             accepted: false,
             // The personal layer can't write a `ref`, so only its repository counts.
@@ -1575,8 +1584,19 @@ impl Selection {
             project = declared.used(claude.entries().chain(codex.entries()));
         }
         if project.len() > 1 {
-            // A branch that deletes the declaration of one repairs the repository already.
-            project.retain(|name, _| !claude.deletes(name));
+            // A branch that deletes the declaration of one repairs the repository already, but
+            // not of one the personal layer declares, and not of every one.
+            let personal = |name: &str| {
+                personal.is_some_and(|personal| personal.declared.0.contains_key(name))
+            };
+            let left: Used = project
+                .iter()
+                .filter(|(name, _)| !claude.deletes(name) || personal(name))
+                .map(|(name, location)| (name.clone(), location.clone()))
+                .collect();
+            if !left.is_empty() {
+                project = left;
+            }
         }
         if project.len() > 1 {
             let chosen: Used = project
@@ -1647,11 +1667,12 @@ impl Selection {
 
     /// The marketplace TJ pins for a review: the one the default branch declares on GitHub and
     /// enables plugins of. Where it enables plugins of several, the change must leave at most one
-    /// of them, so the change that repairs such a repository can be reviewed. A declaration there
-    /// that names no repository pins nothing, for the same reason. Where it enables none, the one
-    /// whose plugins the personal layer enables, which a declaration of the default branch decides
-    /// before the personal layer's own, so a change can't put another in its place. Failing that,
-    /// the one the default branch declares whose first plugins the change enables.
+    /// of them, so the change that repairs such a repository can be reviewed, and one that leaves
+    /// none pins none. A declaration there that names no repository pins nothing, for the same
+    /// reason. Where it enables none, the one whose plugins the personal layer enables, which a
+    /// declaration of the default branch decides before the personal layer's own, so a change
+    /// can't put another in its place. Failing that, the one the default branch declares whose
+    /// first plugins the change enables.
     fn review_origin(
         claude: &Versions,
         codex: &Versions,
@@ -1685,6 +1706,10 @@ impl Selection {
                 .collect();
             if settled.len() > 1 {
                 return Err(SelectError::Marketplaces { used: project });
+            }
+            if settled.is_empty() {
+                // The base uses them, so neither the change nor the personal layer chooses.
+                return Ok(None);
             }
             project = settled;
         }
@@ -2667,11 +2692,87 @@ mod tests {
             BTreeSet::from([name("mine")]),
             "the comment only counts it"
         );
-        // A change that declares the marketplace at the same place takes its plugins from it.
+        // Nor does a change that declares it at the same place, which the base doesn't.
         let declares = moved(none, none, (&["mine@acme"], &private));
         let selection = review(&declares, Some(&personal)).unwrap();
-        assert_eq!(selection.others().count(), 0);
-        assert!(listed.resolve(&selection).unwrap().private.is_empty());
+        let others: Vec<String> = selection
+            .others()
+            .map(|(each, _)| each.to_string())
+            .collect();
+        assert_eq!(others, ["mine@acme"]);
+        let resolved = listed.resolve(&selection).unwrap();
+        assert_eq!(resolved.private, BTreeSet::from([name("mine")]));
+    }
+
+    #[test]
+    fn a_branchs_deleted_declarations_settle_marketplaces_only_where_one_is_left() {
+        // The base's declarations, each with a plugin of it, those the branch keeps, the
+        // personal layer's declarations and plugins, then what a session and a review pin.
+        type Case<'a> = (
+            &'a [(&'a str, &'a str)],
+            &'a [(&'a str, &'a str)],
+            (&'a [(&'a str, &'a str)], &'a [&'a str]),
+            (&'a str, &'a str),
+        );
+        let private = ("acme", "private-org/marketplace");
+        let plugin = |(marketplace, _): &(&str, &str)| match *marketplace {
+            "acme" => "example@acme",
+            _ => "notes@journal",
+        };
+        let outcome = |result: Result<Selection, SelectError>| match result {
+            Ok(selection) => selection.origin().map_or("none", Origin::name).to_owned(),
+            Err(SelectError::Marketplaces { .. }) => "refused".to_owned(),
+            Err(error) => format!("{error:?}"),
+        };
+        let both = &[ACME, JOURNAL][..];
+        let cases: &[Case] = &[
+            (&[], &[], (&[], &[]), ("none", "none")),
+            (&[], &[], (&[private], &["mine@acme"]), ("acme", "acme")),
+            (&[ACME], &[ACME], (&[], &[]), ("acme", "acme")),
+            (&[ACME], &[], (&[], &[]), ("acme", "acme")),
+            (&[ACME], &[ACME], (&[ACME], &[]), ("acme", "acme")),
+            (&[ACME], &[], (&[ACME], &[]), ("acme", "acme")),
+            (both, both, (&[], &[]), ("refused", "refused")),
+            (both, both, (&[JOURNAL], &[]), ("journal", "refused")),
+            (both, &[ACME], (&[], &[]), ("acme", "acme")),
+            (both, &[ACME], (&[ACME], &[]), ("acme", "acme")),
+            (both, &[ACME], (&[JOURNAL], &[]), ("journal", "acme")),
+            (
+                both,
+                &[ACME],
+                (&[JOURNAL], &["extra@journal"]),
+                ("journal", "acme"),
+            ),
+            (both, &[JOURNAL], (&[JOURNAL], &[]), ("journal", "journal")),
+            (both, &[], (&[], &[]), ("refused", "none")),
+            (both, &[], (&[JOURNAL], &[]), ("journal", "none")),
+            (
+                both,
+                &[],
+                (&[JOURNAL], &["extra@journal"]),
+                ("journal", "none"),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for &(base, kept, (declares, enables), expected) in cases {
+            let enabled: Vec<&str> = base.iter().map(plugin).collect();
+            let claude = moved((&enabled, base), (&enabled, base), (&enabled, kept));
+            let personal = listing("personal", enables).declaring(declared(declares));
+            let personal = (!declares.is_empty()).then_some(&personal);
+
+            let found = (
+                outcome(session(&claude, personal)),
+                outcome(review(&claude, personal)),
+            );
+
+            if (found.0.as_str(), found.1.as_str()) != expected {
+                wrong.push(format!(
+                    "base {base:?}, kept {kept:?}, personal {declares:?} {enables:?}: \
+                     {found:?}, not {expected:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

@@ -40,8 +40,8 @@ flowchart LR
 | 1 | TJ types `/reload-plugins --force` into Claude's screen | Reverses [decision D4](../core.md#decisions-before-building) and, for this case, the principle against reaching into a client | Decided by you, 20 Dec 2026. This change rewrites D4, the principle in `AGENTS.md`, and the known gap and "what TJ never does" in `VISION.md` |
 | 2 | `tj claude` runs Claude inside a terminal TJ owns, a pseudo-terminal, instead of handing it your terminal | What you see and press | Yes. It looks and behaves the same; [§5](#5-claude-reloading-plugins) lists what was tested |
 | 3 | Claude's model requests, with your sign-in, pass through TJ on `127.0.0.1` | Your credentials | Yes, once your one real sign-in check passes. Costs: Remote Control is off in `tj claude`, and server-managed settings aren't fetched |
-| 4 | Two GitHub Apps of yours, each key a GitHub secret: one may only start the marketplace's pin job, one may only push a branch and open pull requests there | Credentials | Yes. Neither can merge past the checks, and both are apart from TJ's App, so the App that writes pins never also passes their review |
-| 5 | The marketplace merges pin pull requests by itself once CI passes, with no review; Renovate stops moving these pins | Merge authority | Yes. A pin pull request only moves pins to commits already merged, and reviewed, on the publishers' default branches. It replaces [decision D7](../core.md#decisions-before-building) and core step 4b's plan |
+| 4 | Two GitHub Apps of yours, each key a GitHub secret: one may only start the marketplace's pin job, one may only push a branch, open pull requests and post their status there | Credentials | Yes. Neither can merge past CI, and both are apart from TJ's App |
+| 5 | The marketplace merges pin pull requests by itself once CI passes, with no review; Renovate stops moving these pins | Merge authority | Yes. A pin pull request only moves pins to commits already merged, and reviewed, on the publishers' default branches. The pin job takes about 2 minutes; Renovate waits for its next run. It replaces [decision D7](../core.md#decisions-before-building) and core step 4b's plan |
 | 6 | Running Codex sessions take new pins at their next launch until core step 3 builds the relay | A gap in the principle | Yes. New Codex sessions are never behind |
 | 7 | TJ runs a notifier: a Cloudflare Worker that receives the marketplace's `push` webhook through TJ's GitHub App and tells each machine. TJ's App gains the `push` event and `contents: read`, and is installed on the marketplace | A service to run, its secret, and a new permission for TJ's App | Yes. The other choice runs no service: GitHub's Event Streams preview, which covers only pull requests, through a pull request kept open for ever whose head is the default branch. That is a workaround on a preview, and [§4](#4-being-told-of-a-move) compares both |
 
@@ -82,8 +82,8 @@ flowchart LR
 | Trigger | Each publisher's default branch runs a six-line caller of a reusable workflow, which dispatches the marketplace's `pins` workflow with the dispatch App's token. A schedule every 5 minutes catches up any missed dispatch | A dispatch carries no data, so a leaked key can only start a job that reads default branches |
 | Pin job | `concurrency: pins`, never cancelled. It installs `tj` at the commit its workflow pins, from the Actions cache, and runs `tj pins move` | One run at a time, so two merges make one pull request |
 | `tj pins move` | Reads every listed publisher's default-branch head, writes both manifests with GitHub's API on branch `tj/pins`, then opens or reuses the pull request. It arms auto-merge only when the marketplace's `.tjentic/config.toml` says `merge = "agents"`, and closes the pull request when nothing changed. It never uses a local checkout | Only commits on default branches become pins, the requirements' constraint |
-| No review | The marketplace's `review` check moves to a ruleset of its own, which the pins App bypasses. CI stays in a ruleset no one bypasses | A pin pull request needs CI, not review. Today Renovate bypasses the whole ruleset, CI included |
-| Renovate | Its bypass leaves the ruleset, and it stops moving these pins | It rewrote [marketplace#55](https://github.com/tommystandards/marketplace/pull/55) 12 times from 20 to 22 Dec as publishers moved, and merges only on a run after the one that pushed, so the pins waited two days until it was merged by hand |
+| No review | The pin job posts the required `review` status on its own pin pull request, as Renovate does on its own updates since [renovate-config#25](https://github.com/tommystandards/renovate-config/pull/25), whose proof on live pull requests was still running on 22 Dec. The rulesets stay as they are, and CI stays required | A pin pull request needs CI, not review |
+| Renovate | It stops moving the marketplace's pins | Two movers would race. Before renovate-config#25 it also rewrote [marketplace#55](https://github.com/tommystandards/marketplace/pull/55) 12 times from 20 to 22 Dec as publishers moved, and merges only on a run after the one that pushed, so the pins waited two days until it was merged by hand |
 
 ---
 
@@ -162,6 +162,7 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | The gateway is down or slow | It is in the `tj pty` child, so it fails only with its own session. It adds no retries; Claude's own retries apply |
 | Your sign-in through the gateway | Forwarded unchanged, never stored or logged. Logs hold path, status and timing only |
 | A dispatch key leaks | It can only start the pin job, which reads default branches |
+| A private marketplace on GitHub's free plan has no auto-merge | The pin job waits for CI and merges the exact head itself |
 | The notifier is down | Sessions keep what they have; the next message or reconnect brings the newest commit, and new sessions read the marketplace at launch as today |
 | The notifier's webhook secret leaks | A false message causes one read of the marketplace; the runtime loads only what GitHub's default branch says |
 | The pin job builds `tj` cold | About 3 minutes once per `tj` pin; cached after |
@@ -197,10 +198,9 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 
 1. **You** run the real sign-in check in [PR #614](https://github.com/tjentic/tjentic/pull/614)'s description. If it fails, this design comes back to you.
 2. **You** create the two GitHub Apps and install them on the marketplace. You store the dispatch App's key as a secret every publisher can read, and the pins App's key in the marketplace's `pins` environment.
-3. **You** change the marketplace's rulesets: `review` moves to a ruleset the pins App bypasses, CI stays required for everyone, and Renovate's bypass is removed.
-4. An agent merges the marketplace's workflow and `.tjentic/config.toml`, then each publisher's caller workflow.
-5. **You** create the notifier's Cloudflare Worker in your account, add the `push` event and `contents: read` to TJ's App, and install the App on the marketplace.
-6. An agent deploys the notifier, then ships `tj` with being told, the pseudo-terminal and the gateway.
+3. An agent merges the marketplace's workflow and `.tjentic/config.toml`, then each publisher's caller workflow.
+4. **You** create the notifier's Cloudflare Worker in your account, add the `push` event and `contents: read` to TJ's App, and install the App on the marketplace.
+5. An agent deploys the notifier, then ships `tj` with being told, the pseudo-terminal and the gateway.
 
 **Rollback:** disable the marketplace's `pins` workflow and turn Renovate back on; `tj claude --no-pty` runs Claude directly in your terminal, as today.
 
@@ -211,9 +211,9 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | Step | Repository | Holds | Needs |
 | --- | --- | --- | --- |
 | A | tjentic | `tj pins move` and its cases | Nothing |
-| B | marketplace | The `pins` workflow, `.tjentic/config.toml` | A released; your steps 2 and 3 |
+| B | marketplace | The `pins` workflow, `.tjentic/config.toml`, and Renovate no longer moving its pins | A released; your step 2 |
 | C | each publisher | The caller workflow | B |
-| D | notifier | The Worker and its tests; its language, Rust through `workers-rs` or TypeScript, compared at build | Your step 5 |
+| D | notifier | The Worker and its tests; its language, Rust through `workers-rs` or TypeScript, compared at build | Your step 4 |
 | E | tjentic | Being told, the pseudo-terminal, the gateway and their cases; D4, the principle and the vision rewritten | Your step 1, step D |
 | F | tjentic | The Codex switch | Core step 3 |
 

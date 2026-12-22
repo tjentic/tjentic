@@ -18,7 +18,7 @@
 ## 1. The problem
 
 - A repository using TJ's review gate requires the `review` check to merge, and only a model `tj review` passes it. Every public tjentic repository does. Checking a pin move needs no model.
-- Renovate is exempt from that check, but it merges only on its next run after CI passes, and each new pin restarts CI first. [marketplace#25](https://github.com/tjentic/marketplace/pull/25) opened at 01:02 on 4 Dec 2026, was rebuilt 6 times and merged at 23:05, after a manual retry.
+- Renovate is exempt from that check, but it merges only on its next run after CI passes, and each new pin restarts CI first. [marketplace#25](https://github.com/tommystandards/marketplace/pull/25) opened at 01:02 on 4 Dec 2026, was rebuilt 6 times and merged at 23:05, after a manual retry.
 - The exemption covers every Renovate pull request, not just pin moves.
 
 It is for every repository that uses TJ's review gate and pins publishers, and for its developers, whose sessions get a publisher's change only once its pin merges. tjentic's own repositories are the first.
@@ -94,4 +94,4 @@ The first row that matches decides:
 - [ ] Must TJ keep running on your machine with no session open? (owner: Tommy) *Recommendation:* no: the check runs on GitHub's own runners for each new head, so no machine has to be on.
 - [ ] Does the author matter? (owner: Tommy) *Recommendation:* yes: only Renovate and accounts with write access pass by code.
 
-Sources: [#376](https://github.com/tjentic/tjentic/issues/376), [marketplace#25](https://github.com/tjentic/marketplace/pull/25) with its diff and timeline, and the Renovate preset, read 4 Dec 2026.
+Sources: [#376](https://github.com/tjentic/tjentic/issues/376), [marketplace#25](https://github.com/tommystandards/marketplace/pull/25) with its diff and timeline, and the Renovate preset, read 4 Dec 2026.

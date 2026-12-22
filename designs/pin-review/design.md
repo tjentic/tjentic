@@ -170,7 +170,7 @@ All are undecided until Tommy accepts this design.
 
 | Done when | Case | Tier |
 | --- | --- | --- |
-| 1 | One case per row of the requirements' table and of [which pull requests pass](#21-which-pull-requests-pass). [marketplace#25](https://github.com/tjentic/marketplace/pull/25)'s diff passes. | Unit, and integration with local bare repositories |
+| 1 | One case per row of the requirements' table and of [which pull requests pass](#21-which-pull-requests-pass). [marketplace#25](https://github.com/tommystandards/marketplace/pull/25)'s diff passes. | Unit, and integration with local bare repositories |
 | 1 | A publisher not listed, a changed `.tjentic/config.toml`, a changed mode and a merge with its own change each get the normal review. A merge from the base passes. | Integration |
 | 1 | A pin to a fork's commit fails, whatever its ancestry, and so does a pull request that also reverts another pin. A head that makes `pin-publishers` invalid fails. A split that only the base's tip makes fails. A conflict with the base posts nothing and exits 2. | Integration |
 | 1 | `tj review` on a pin-only pull request starts no client. `--pins` on any other posts nothing and exits 0. | Integration, fake `gh` and `claude` |
@@ -238,4 +238,4 @@ One pull request from `main`, built in this order. [Running it](#6-running-it) t
 
 Proposed, 16 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `prBodyNotes` satisfying the linked-item check, `git merge-tree` on Windows, the build's time on a runner, and a composite action building from its own commit's files.
 
-Sources, read 5 Dec 2026: the pages linked above, [marketplace#25](https://github.com/tjentic/marketplace/pull/25), `renovate-config`'s `default.json`, and this repository's and `marketplace`'s rulesets. The code was read on 16 Dec 2026.
+Sources, read 5 Dec 2026: the pages linked above, [marketplace#25](https://github.com/tommystandards/marketplace/pull/25), `renovate-config`'s `default.json`, and this repository's and `marketplace`'s rulesets. The code was read on 16 Dec 2026.

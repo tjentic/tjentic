@@ -831,6 +831,40 @@ fn edit_keeps_the_sections_that_read_and_never_drops_a_design_unasked() {
 }
 
 #[test]
+fn edit_refuses_to_replace_a_design_section_holding_other_text() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    // A heading TJ doesn't know runs on inside the design section, so the design doesn't read.
+    let body = serde_json::to_string(
+        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Design\n\n`designs/x.md`\n\n## Screenshots\n\nshot.png\n",
+    )
+    .unwrap();
+    fs::write(
+        issues.join("10.json"),
+        format!(
+            r#"{{"number":10,"id":1010,"html_url":"https://github.com/paper/widget/issues/10","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    for args in [
+        &["edit", "#10", "--priority", "P1"][..],
+        &["edit", "#10", "--priority", "P1", "--design", "none"],
+    ] {
+        let error = failure(&project.run(args));
+        assert!(error.contains("isn't a design's path"), "{error}");
+    }
+    assert_eq!(project.calls("PATCH "), 0);
+    assert!(
+        project.issue(10)["body"]
+            .as_str()
+            .unwrap()
+            .contains("## Screenshots\n\nshot.png")
+    );
+}
+
+#[test]
 fn edit_keeps_the_text_of_a_section_that_does_not_read() {
     let project = Project::new(Some(SELECTION));
     let issues = project.fixture().join("issues");

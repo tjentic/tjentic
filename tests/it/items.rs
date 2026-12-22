@@ -75,6 +75,8 @@ struct Board {
     unreachable: std::sync::atomic::AtomicBool,
     /// When set, the tracker drops a new item's labels, until they are written again.
     drops: std::sync::atomic::AtomicBool,
+    /// When set, someone has removed each item's `needs:` labels.
+    unneeded: std::sync::atomic::AtomicBool,
     /// When set, someone has given each item a type that is none of TJ's.
     retyped: std::sync::atomic::AtomicBool,
     edits: AtomicUsize,
@@ -206,6 +208,9 @@ impl Tracker for Fake {
         let mut saved = super::holding(&remote.item, Self::created(number));
         if self.board.drops.load(Ordering::SeqCst) {
             saved.labels.clear();
+        }
+        if self.board.unneeded.load(Ordering::SeqCst) {
+            saved.labels.retain(|label| !label.starts_with("needs:"));
         }
         if self.board.retyped.load(Ordering::SeqCst) {
             saved.kind = Some(Err("Epic".to_owned()));
@@ -826,9 +831,44 @@ fn a_field_someone_removed_before_a_retry_is_not_put_back() {
     ));
     assert_eq!(board.edits.load(Ordering::SeqCst), 0);
     assert_eq!(board.links.lock().unwrap().len(), 1);
-    // It says what the item lacks, for `tj item edit` to add.
+    // It names each mark it lacks, for `tj item edit` to add, its needs included, though no
+    // `needs:` mark reads as needing nothing.
     let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
-    assert_eq!(lacks, ["affects"]);
+    assert_eq!(lacks, ["affects:review", "needs:ci"]);
+}
+
+#[test]
+fn a_retry_names_a_needed_part_someone_removed_though_the_item_reads_complete() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // Without its `needs:ci` label, the item reads as needing nothing, which is complete.
+    board.unneeded.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["needs:ci"]);
 }
 
 #[test]

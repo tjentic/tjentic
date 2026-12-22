@@ -865,22 +865,35 @@ impl Items {
                     // among them, and needs the rest. Text without TJ's sections is kept as the
                     // details.
                     Found::Incomplete(incomplete) => {
-                        // A design that doesn't read is given again or removed, never dropped.
-                        if given.design.is_none()
-                            && incomplete.gaps().iter().any(|gap| {
-                                matches!(
-                                    gap,
-                                    Gap::Invalid {
-                                        field: Field::Design,
-                                        ..
-                                    }
-                                )
-                            })
-                        {
-                            bail!(
-                                "{reference}'s design can't be read: give --design PATH, or \
-                                 --design none to remove it"
-                            );
+                        // A design that doesn't read is given again or removed, never dropped,
+                        // and a section holding more than the one line written as its path is
+                        // left for you to sort out, since replacing it would drop the rest.
+                        let unread = incomplete.gaps().iter().find_map(|gap| match gap {
+                            Gap::Invalid {
+                                field: Field::Design,
+                                value,
+                            } => Some(value),
+                            _ => None,
+                        });
+                        if let Some(unread) = unread {
+                            if unread
+                                .lines()
+                                .filter(|line| !line.trim().is_empty())
+                                .count()
+                                > 1
+                            {
+                                bail!(
+                                    "{reference}'s design section holds text that isn't a design's \
+                                     path, which an edit would lose: move that text out of the \
+                                     section in the tracker, then edit it again"
+                                );
+                            }
+                            if given.design.is_none() {
+                                bail!(
+                                    "{reference}'s design can't be read: give --design PATH, or \
+                                     --design none to remove it"
+                                );
+                            }
                         }
                         // Text without TJ's sections is kept whole, and the text of a section
                         // that doesn't read is kept too, so nothing is dropped unasked.

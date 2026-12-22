@@ -376,6 +376,15 @@ impl Mark {
         let name = name.to_ascii_lowercase();
         part::Name::parse(&name).ok().map(|_| (affects, name))
     }
+
+    /// The field it is part of.
+    fn field(&self) -> Field {
+        match self {
+            Self::Affects(_) | Self::Broken => Field::Affects,
+            Self::Needs(_) => Field::Needs,
+            Self::Priority(_) => Field::Priority,
+        }
+    }
 }
 
 impl fmt::Display for Mark {
@@ -445,6 +454,19 @@ pub enum Gap {
         /// What it holds.
         value: String,
     },
+    /// A mark TJ sent that the work item no longer carries, such as `needs:ci`, which only the
+    /// request that created it can tell, since without it no `needs:` mark means needing none.
+    Lost(Mark),
+}
+
+impl Gap {
+    /// The field it is in.
+    fn field(&self) -> Field {
+        match self {
+            Self::Missing(field) | Self::Invalid { field, .. } => *field,
+            Self::Lost(mark) => mark.field(),
+        }
+    }
 }
 
 impl fmt::Display for Gap {
@@ -452,6 +474,7 @@ impl fmt::Display for Gap {
         match self {
             Self::Missing(field) => write!(f, "{field}"),
             Self::Invalid { field, value } => write!(f, "{field} (`{value}`)"),
+            Self::Lost(mark) => write!(f, "{mark}"),
         }
     }
 }
@@ -502,12 +525,7 @@ impl Saved {
         self.title == item.title.as_str()
             && self.kind == Some(Ok(item.kind))
             && self.priority.as_deref() == Some(item.priority.as_str())
-            && item.marks().iter().all(|mark| {
-                let mark = mark.to_string();
-                self.labels
-                    .iter()
-                    .any(|label| label.eq_ignore_ascii_case(&mark))
-            })
+            && self.unmarked(item).is_empty()
             && self.is_of(item)
     }
 
@@ -529,6 +547,20 @@ impl Saved {
                 .as_deref()
                 .is_some_and(|priority| priority != item.priority.as_str())
             || foreign_mark
+    }
+
+    /// The marks `item` carries, as TJ sent it, that this doesn't, in any case.
+    pub fn unmarked(&self, item: &Item) -> Vec<Mark> {
+        item.marks()
+            .into_iter()
+            .filter(|mark| {
+                let mark = mark.to_string();
+                !self
+                    .labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(&mark))
+            })
+            .collect()
     }
 
     /// Whether this is the work item TJ sent as `item`: the same title and description, which
@@ -612,9 +644,7 @@ impl Saved {
                 )
             }
             (_, kind, priority, affects, _) => {
-                gaps.sort_by_key(|gap| match gap {
-                    Gap::Missing(field) | Gap::Invalid { field, .. } => *field,
-                });
+                gaps.sort_by_key(Gap::field);
                 Found::Incomplete(Incomplete {
                     state,
                     title: self.title,

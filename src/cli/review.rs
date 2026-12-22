@@ -667,7 +667,7 @@ fn issues(
 }
 
 /// Say on the terminal how a run at `head` ended, and what only the terminal may hear: why
-/// `backlog`, when it filed, stopped, and a comment `pull` couldn't post. The exit code is the
+/// `backlog`, when it filed, stopped, what went wrong while it filed, and a comment `pull` couldn't post. The exit code is the
 /// status's.
 fn report<R: tj::domain::item::ports::Requests>(
     concluded: Result<Concluded, ReviewError>,
@@ -684,6 +684,10 @@ fn report<R: tj::domain::item::ports::Requests>(
                 "tj review filed no more findings outside the change or ticked to file: {}",
                 detail.for_terminal()
             );
+        }
+        // What went wrong without stopping the filing, or what a filed item lacks.
+        for note in backlog.notes() {
+            let _ = writeln!(stderr, "tj review: {}", note.for_terminal());
         }
         let places = backlog.places();
         if concluded.is_err() && !places.is_empty() {

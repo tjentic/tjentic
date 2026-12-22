@@ -6,8 +6,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Found, Gap, Item, Mismatch, Placement, Progress, Request, ScopeError, Step,
-    TransitionError,
+    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, ScopeError,
+    Step, TransitionError,
     ports::{
         CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
         StoreError, Tracker,
@@ -228,10 +228,23 @@ fn finish<T: Tracker + ?Sized>(
     if edit {
         return Ok(Vec::new());
     }
-    Ok(match saved.check(parts) {
+    // Each mark sent and since gone is named, since a check alone reads no `needs:` mark as
+    // needing none and no `broken` as not broken. Another work item's marks are its own.
+    let lost = if saved.is_of(sent) {
+        saved.unmarked(sent)
+    } else {
+        Vec::new()
+    };
+    let mut gaps = match saved.check(parts) {
         Found::Complete(_) => Vec::new(),
         Found::Incomplete(incomplete) => incomplete.gaps().to_vec(),
-    })
+    };
+    // The parts it affected are named in place of the field.
+    if lost.iter().any(|mark| matches!(mark, Mark::Affects(_))) {
+        gaps.retain(|gap| *gap != Gap::Missing(Field::Affects));
+    }
+    gaps.extend(lost.into_iter().map(Gap::Lost));
+    Ok(gaps)
 }
 
 impl Item {

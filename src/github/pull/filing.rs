@@ -129,6 +129,9 @@ pub struct Filing<'a, R> {
     interrupted: Arc<AtomicBool>,
     /// The error that stopped the filing, in full, for you alone.
     detail: RefCell<Option<String>>,
+    /// What went wrong without stopping the filing, or what a filed item lacks, in full, for
+    /// you alone, in the order it happened.
+    notes: RefCell<Vec<String>>,
     /// Where each item this review filed or linked is.
     places: RefCell<Vec<String>>,
 }
@@ -154,6 +157,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             clock,
             interrupted,
             detail: RefCell::new(None),
+            notes: RefCell::new(Vec::new()),
             places: RefCell::new(Vec::new()),
         }
     }
@@ -162,6 +166,12 @@ impl<'a, R: Requests> Filing<'a, R> {
     /// names them can't be posted.
     pub fn places(&self) -> Vec<String> {
         self.places.borrow().clone()
+    }
+
+    /// What went wrong without stopping the filing, or what a filed item lacks, in full. Each
+    /// may name things on your machine, so they are for your terminal, never the comment.
+    pub fn notes(&self) -> Vec<String> {
+        self.notes.borrow().clone()
     }
 
     /// The error that stopped the filing, in full, when the review tried to file anything. It may name
@@ -503,7 +513,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             return;
         };
         let mut recorded = requests.borrow_mut();
-        let keep = |text: String| *self.detail.borrow_mut() = Some(text);
+        let keep = |text: String| self.notes.borrow_mut().push(text);
         let request = match recorded.owner(item).and_then(|id| match id {
             Some(id) => recorded
                 .request(id)
@@ -540,7 +550,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             return;
         }
         let gaps: Vec<String> = gaps.iter().map(ToString::to_string).collect();
-        *self.detail.borrow_mut() = Some(format!(
+        self.notes.borrow_mut().push(format!(
             "{item} lacks {}, which TJ doesn't add on a repeat since someone may have removed it: add it with `tj item edit`",
             gaps.join(", ")
         ));
@@ -601,7 +611,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                         unreachable!("the arm matched a finish failure");
                     };
                     let filed = Filed::new(item.to_string(), None);
-                    *self.detail.borrow_mut() = Some(error.to_string_full());
+                    self.notes.borrow_mut().push(error.to_string_full());
                     return Ok(filed);
                 }
                 // Only the wait for another request stops for Ctrl-C; any other failure keeps
@@ -659,9 +669,18 @@ impl<R: Requests> Filing<'_, R> {
             }
             Target::Issues { .. } => unreachable!("checking settles the target"),
         };
-        let filed = self.item(tracker, marker, draft).inspect_err(|error| {
-            *self.detail.borrow_mut() = Some(error.to_string_full());
-        });
+        // Only an unfileable finding lets the review file the rest, so any other error is the one
+        // that stopped it.
+        let filed = self
+            .item(tracker, marker, draft)
+            .inspect_err(|error| match error {
+                FileError::Unfileable(_) => self.notes.borrow_mut().push(error.to_string_full()),
+                _ => {
+                    self.detail
+                        .borrow_mut()
+                        .get_or_insert_with(|| error.to_string_full());
+                }
+            });
         if let Ok(filed) = &filed {
             self.places.borrow_mut().push(filed.place().to_owned());
         }
@@ -1313,11 +1332,15 @@ mod tests {
         assert_eq!(again.place(), first.place());
         assert!(matches!(progress(), Progress::Complete { .. }));
         assert_eq!(created.borrow().len(), 1);
-        let detail = later.detail().unwrap();
+        let notes = later.notes();
         assert!(
-            detail.contains("lacks affects") && detail.contains("tj item edit"),
-            "{detail}"
+            notes
+                .iter()
+                .any(|note| note.contains("lacks affects") && note.contains("tj item edit")),
+            "{notes:?}"
         );
+        // Nothing stopped the filing, so the terminal hears no such thing.
+        assert_eq!(later.detail(), None);
     }
 
     /// A store that can't be read.
@@ -1376,8 +1399,63 @@ mod tests {
         let again = later.file(&candidate(), &[&defect]).unwrap();
 
         assert_eq!(again.place(), first.place());
-        assert!(later.detail().unwrap().contains("store"));
+        assert!(
+            later
+                .notes()
+                .iter()
+                .any(|note| note.contains("disk is full"))
+        );
+        assert_eq!(later.detail(), None);
         assert_eq!(created.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_error_that_stops_the_filing_keeps_what_went_wrong_before_it() {
+        let state = tempfile::tempdir().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let defect = finding(Kind::Defect, Severity::Low);
+        pull.filing(
+            parts(),
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .file(&candidate(), &[&defect])
+        .unwrap();
+        let later = pull.filing(
+            parts(),
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Unreadable),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let elsewhere = Finding::new(
+            Location::new("./src/other.rs".to_owned(), Some(8)).unwrap(),
+            Kind::Defect,
+            Severity::Low,
+            None,
+            "The queue never drains".to_owned(),
+            "Jobs pile up".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false)
+        .affecting(Some(review()));
+
+        // The first is found open, though its request can't be read; the second can't be
+        // recorded, so nothing more is filed.
+        later.file(&candidate(), &[&defect]).unwrap();
+        let stopped = later.file(&candidate(), &[&elsewhere]);
+
+        assert!(stopped.is_err());
+        assert_eq!(created.borrow().len(), 1);
+        assert!(later.detail().unwrap().contains("disk is full"));
+        assert_eq!(later.notes().len(), 1, "{:?}", later.notes());
+        assert!(later.notes()[0].contains("disk is full"));
     }
 
     #[test]

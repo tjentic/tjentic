@@ -19,7 +19,7 @@
 
 - **29 Nov 2026:** lane rules merged in agent-standards reached no session, because nothing moved the pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)).
 - **1 to 4 Dec 2026:** two long Claude sessions kept the 30 Nov copies of every standard for two days, because Claude doesn't reload a running session ([#331](https://github.com/tjentic/tjentic/issues/331)).
-- **20 to 22 Dec 2026:** no pin has moved since 20 Dec 00:09. The pin pull request ([marketplace#55](https://github.com/tommystandards/marketplace/pull/55)) has waited 46 hours for a `review` status that Renovate's rebuilds keep clearing, with over 30 publisher commits behind it.
+- **20 to 22 Dec 2026:** no pin moved from 20 Dec 00:09 until the pin pull request ([marketplace#55](https://github.com/tommystandards/marketplace/pull/55)) was merged by hand on 22 Dec at 14:10. Renovate rewrote it 12 times as publishers moved, and merges only on a run after the one that pushed, so it never settled.
 - **20 Dec 2026, Claude Code 2.1.353:** with the plugin updated on disk, a running session kept the old skill until something reloaded it, and its always-on skills, read once at start, never change.
 - **Found 22 Dec 2026:** TJ's subagent rules file reaches no subagent of an interactive Claude (2.1.348 and 2.1.354), and a resume after a rules change rewrites the conversation's system prompt, which Anthropic's current models can refuse, dropping earlier thinking.
 
@@ -66,7 +66,7 @@ Full. It puts TJ in the path of every Claude model request, adds two GitHub Apps
 
 ## 8. Links
 
-[#54](https://github.com/tjentic/tjentic/issues/54), [#55](https://github.com/tjentic/tjentic/issues/55) (core step 4b), [#331](https://github.com/tjentic/tjentic/issues/331), [#160](https://github.com/tjentic/tjentic/issues/160), [#376](https://github.com/tjentic/tjentic/issues/376) (TJ reviews a pin-only pull request by code) and its design [PR #377](https://github.com/tjentic/tjentic/pull/377), [#463](https://github.com/tjentic/tjentic/issues/463), [#535](https://github.com/tjentic/tjentic/pull/535); the vision's "a publisher's merge reaches running sessions" and its known gap for Claude's screen ([VISION.md](../../VISION.md)); [core §3.3, §3.4 and step 4a](../core.md#34-live-updates-and-pins).
+[#54](https://github.com/tjentic/tjentic/issues/54), [#55](https://github.com/tjentic/tjentic/issues/55) (core step 4b), [#331](https://github.com/tjentic/tjentic/issues/331), [#160](https://github.com/tjentic/tjentic/issues/160), [#463](https://github.com/tjentic/tjentic/issues/463), [#535](https://github.com/tjentic/tjentic/pull/535); the vision's "a publisher's merge reaches running sessions" and its known gap for Claude's screen ([VISION.md](../../VISION.md)); [core §3.3, §3.4 and step 4a](../core.md#34-live-updates-and-pins).
 
 ## 9. Open questions
 

@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | `tj review`: the range, the checkout, the selection and conventions at the head, both reviewer passes, the verdict, the comment and the status, and filing the findings outside the change, best effort | Marking pull requests ready, TJ's merge tool and `tj approve`, which belong to [core step 3](../core.md#63-step-3-codex-driver-and-relay) | `gh` as you: the pull request, its comments and commit statuses, and the issues it files |
 | The required `review` status and the Renovate bypass in each public repository's `main` ruleset, and the "Rulesets hold" check that keeps them there | `tjshell` and `voice`, which are private and can't have rulesets on the free plan (403, 2 Dec 2026) | `git`, to fetch from the repository's canonical URL |
-| Renovate automerging only its pin group | Changing what `dev:review` and `dev:review-findings` say, a dev-standards pull request after this one is built ([decision 3](#9-decided-by-tommy)) | `claude -p` |
+| Renovate automerging only its pin group | Changing what `dev:review` and `dev:review-findings` say, a tommystandards/dev pull request after this one is built ([decision 3](#9-decided-by-tommy)) | `claude -p` |
 | | Reviewing with Codex, until it can be confined to the review's repository ([2.2](#22-the-reviewer)) | Azure Boards' REST API, with your Azure CLI token or `AZURE_DEVOPS_EXT_PAT`, when the base's `.tjentic/tracker.toml` selects it |
 | | Reviewing again only what changed since the last review: [requirement 1](https://github.com/tjentic/tjentic/issues/187) rules that out | The plugin copies `tj plugins update` installs, checked against the marketplace's pins |
 
@@ -277,8 +277,8 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 | --- | --- | --- |
 | This design | [#189](https://github.com/tjentic/tjentic/pull/189), `Refs #187` | Accepted 2 Dec 2026 |
 | 1. `tj-listener review` and its pass-through `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | Merged |
-| 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | dev-standards, not opened | After step 1 is released |
-| 3. Renovate preset and `marketplace` | [renovate-config#10](https://github.com/tjentic/renovate-config/pull/10), [marketplace#24](https://github.com/tjentic/marketplace/pull/24) | Merged, 3 Dec 2026 |
+| 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | tommystandards/dev, not opened | After step 1 is released |
+| 3. Renovate preset and `marketplace` | [renovate-config#10](https://github.com/tjentic/renovate-config/pull/10), [marketplace#24](https://github.com/tommystandards/marketplace/pull/24) | Merged, 3 Dec 2026 |
 | 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | [#263](https://github.com/tjentic/tjentic/pull/263) | Merged, and every public repository's ruleset requires `review`, 3 Dec 2026 |
 | 5. TJ's own GitHub App sets `review` as a check run, and each ruleset pins it by `integration_id` | Not designed | Next, after step 4 |
 
@@ -292,7 +292,7 @@ Tommy's rule, 2 Dec 2026 ([#195](https://github.com/tjentic/tjentic/pull/195)): 
 - **The status block** for Claude stays in the launcher's `tj claude` arguments, as a fix to how it starts sessions.
 - **Everything else is `tj-listener review`**, which exits 0, 1 or 2 as [2.5](#25-the-comment-and-the-status) says.
 
-The answers to the [Rust design checklist](https://github.com/tjentic/rust-standards/blob/2b8887b1dc029606cd8202e7a38ba68f13ca46e7/plugins/rust/skills/conventions/design-checklist/SKILL.md):
+The answers to the [Rust design checklist](https://github.com/tommystandards/rust/blob/2b8887b1dc029606cd8202e7a38ba68f13ca46e7/plugins/rust/skills/conventions/design-checklist/SKILL.md):
 
 | Decision | Answer |
 | --- | --- |
@@ -313,7 +313,7 @@ The answers to the [Rust design checklist](https://github.com/tjentic/rust-stand
 | Tests | [Section 5](#5-the-tests): integration tests in `tj/tests/it/review.rs`; unit tests for `Findings`, `Kind`, `Skill`, `Procedures`, `Brief`, `Tree::parse`, the renderings, the comment's escaping, the wire conversion and the stoppable wait beside their code. |
 | Toolchain | Three new dependencies, `process-wrap`, `ctrlc` and `dirs`, and `tempfile` moves from the test dependencies. `nix` 0.32, already in the lock through `process-wrap`, becomes a Linux dependency, with only its `process` feature, and `unicode-properties` 0.1.5 a dependency, with only its `general-category` feature. No change to the edition, the pin, the features or the gate. No `unsafe`. |
 
-The Python part is a pass-through, so most of the [Python design checklist](https://github.com/tjentic/python-standards/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md) doesn't apply:
+The Python part is a pass-through, so most of the [Python design checklist](https://github.com/tommystandards/python/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md) doesn't apply:
 
 | Decision | Answer |
 | --- | --- |
@@ -332,7 +332,7 @@ All four were decided on 2 Dec 2026.
 
 - [x] **1. How `tj review` chooses its procedure.** An explicit line in `.tjentic/config.toml`, such as `review = "dev:review"`. With no line, TJ's default applies: the built-in reviewer plus the selected conventions ([2.3](#23-selection-conventions-and-the-procedure)). Detection from the selected plugins was rejected because it can surprise: selecting `dev` for its conventions would change how every pull request is reviewed, and so would a publisher adding a review task.
 - [x] **2. What stops an agent from setting `review` itself.** The vision's blanket "TJ never uses a bot identity" is lifted, in a separate pull request. TJ may have its own GitHub App, used only by TJ's code, for checks it has verified, such as `review`, and for approvals Tommy gives with `tj approve`. Agents never hold its key. The gate is built now as designed, with the command block for Claude. The App is the next step ([delivery](#7-delivery)): it posts `review` as a check run, which only an app can create, and each ruleset pins it with `integration_id`, so only the App's result counts. Until then the gate stops mistakes, not forgery. A refusal of `gh api …/statuses` is only a guardrail, since the shell holds your token. A record only TJ's runtime writes can't be forged from a sandbox, but GitHub can't see it, so it can't stop a merge made outside TJ.
-- [x] **3. dev-standards.** `dev:review` keeps only judgment, and a re-review always covers the whole pull request. That is a separate dev-standards pull request, after this code is built.
+- [x] **3. tommystandards/dev.** `dev:review` keeps only judgment, and a re-review always covers the whole pull request. That is a separate tommystandards/dev pull request, after this code is built.
 - [x] **4. Renovate's other updates.** Only pin moves bypass the gate. Dependency and lock-file updates wait for `tj review` like any other pull request.
 
 ---
@@ -379,7 +379,7 @@ Status: Accepted by Tommy, 2 Dec 2026; amendments accepted 3 Dec 2026.
 | 2 Dec 2026 | The boundary: a pass sees the pull request's base and head and nothing else. The review runs in a new repository with only those commits, Claude has no shell and gets the diff, Codex is refused until it can be confined, reviewer text is shown as code, and D10 to D14 record the choices the reviews of #189 kept raising. |
 | 2 Dec 2026 | Moved to the Rust core before merging, by Tommy's rule ([#195](https://github.com/tjentic/tjentic/pull/195)): [section 8](#8-where-the-code-lives) and D9. The behaviour the Python build settled is kept. |
 | 2 Dec 2026 | Built in #189. Claude loads no settings, since the pull request controls the checkout's; any failure after `pending` sets `error`; renames count both paths for the documents-only choice |
-| 2 Dec 2026 | Accepted by Tommy, with the four open questions decided as [section 9](#9-decided-by-tommy) records: the `review` lines in `.tjentic/config.toml`, the interim limit and TJ's GitHub App as the next step, the dev-standards change, and pin-only bypass |
+| 2 Dec 2026 | Accepted by Tommy, with the four open questions decided as [section 9](#9-decided-by-tommy) records: the `review` lines in `.tjentic/config.toml`, the interim limit and TJ's GitHub App as the next step, the tommystandards/dev change, and pin-only bypass |
 | 2 Dec 2026 | Proposed |
 
 </details>

@@ -11,12 +11,16 @@ use crate::domain::{
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
         ports::{PassError, Passes, Said},
+        record::Record,
     },
 };
 
 /// Where a checkout holds the change's diff, relative to its root, for a pass that has no
 /// shell. It is inside `.git`, so it is never part of the checkout's status.
 pub const DIFF: &str = ".git/tj-review.diff";
+/// Where a checkout holds the diff of the change since an earlier review, relative to its root,
+/// for a later review, which reads that change in full and the whole [`DIFF`] for context.
+pub const SINCE_DIFF: &str = ".git/tj-review-since.diff";
 /// How a pass reads [`DIFF`], which can be longer than one read returns.
 const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read it \
                           in parts with offset and limit until you reach its end.";
@@ -145,11 +149,25 @@ impl Passes for Claude {
     }
 
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
+        // A later review reads the change since an earlier one, from that head moved onto
+        // today's base, which is a tree: the range names it, and the diff holds it.
+        let (diff, context) = match candidate.since() {
+            Some(since) => (
+                SINCE_DIFF,
+                format!(
+                    " It is the change since round {}'s review; the whole pull request's diff, \
+                     {}, is in {DIFF}, which you may read for context.",
+                    since.round(),
+                    candidate.range()
+                ),
+            ),
+            None => (DIFF, String::new()),
+        };
         let prompt = format!(
-            "/code-review {} {}\n\nYou have no shell. The change's diff is in {DIFF}; read it \
-             with the Read tool. {WHOLE_DIFF}",
+            "/code-review {} {}\n\nYou have no shell. The change's diff is in {diff}; read it \
+             with the Read tool. {WHOLE_DIFF}{context}",
             self.reviewer.effort().as_str(),
-            candidate.range()
+            candidate.reviewed_range()
         );
         let output = self.ask(&[&prompt], None)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("review"))?;
@@ -172,9 +190,10 @@ impl Passes for Claude {
         change: &Change,
         native: &str,
         standards: &Standards,
+        record: &Record,
     ) -> Result<Findings, PassError> {
-        let brief = Brief::new(candidate, change, native, standards);
-        let schema = Schema::new(standards.conventions());
+        let brief = Brief::new(candidate, change, native, standards, record);
+        let schema = Schema::new(standards.conventions(), record);
         let output = self.ask(
             &["--json-schema", &schema.to_string()],
             Some(&brief.to_string()),

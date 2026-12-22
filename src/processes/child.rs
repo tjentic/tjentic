@@ -15,7 +15,7 @@ use process_wrap::std::{ProcessGroup, ProcessSession};
 use thiserror::Error;
 
 #[cfg(unix)]
-use super::foreground::{Foreground, TerminalError};
+use super::foreground::{Foreground, HandError, OpenError};
 use super::{Table, signals::Endings};
 use crate::domain::session::{Group, ports::Processes as _};
 
@@ -48,15 +48,33 @@ pub enum StartError {
         /// Why.
         source: io::Error,
     },
-    /// The terminal couldn't be read or handed over, so the child was ended.
+    /// The terminal it was to have couldn't be opened, so it wasn't started.
     #[cfg(unix)]
     #[error("cannot give {} the terminal", program.display())]
-    Terminal {
+    OpenTerminal {
         /// The program.
         program: std::path::PathBuf,
         /// Why.
-        source: TerminalError,
+        source: OpenError,
     },
+    /// The terminal couldn't be handed over, so the child was ended.
+    #[cfg(unix)]
+    #[error("cannot give {} the terminal", program.display())]
+    HandTerminal {
+        /// The program.
+        program: std::path::PathBuf,
+        /// Why.
+        source: HandError,
+    },
+}
+
+/// Whether a child has exited couldn't be told.
+#[derive(Debug, Error)]
+#[error("cannot wait for process {leader}")]
+pub struct WaitError {
+    /// The child's process ID.
+    leader: u32,
+    source: io::Error,
 }
 
 /// A child a session started, leading a process group of its own on Unix, and alone in a job on
@@ -68,6 +86,9 @@ pub struct Child {
     /// The terminal it holds the foreground of, until TJ takes it back.
     #[cfg(unix)]
     foreground: Option<Foreground>,
+    /// Whether an ending has run its course for it, which leaves a drop nothing to wait for.
+    #[cfg(unix)]
+    ended: bool,
 }
 
 impl Child {
@@ -79,7 +100,7 @@ impl Child {
         let program = std::path::PathBuf::from(command.get_program());
         #[cfg(unix)]
         let mut foreground = match seat {
-            Seat::Terminal => Foreground::open().map_err(|source| StartError::Terminal {
+            Seat::Terminal => Foreground::open().map_err(|source| StartError::OpenTerminal {
                 program: program.clone(),
                 source,
             })?,
@@ -128,24 +149,27 @@ impl Child {
         };
         #[cfg(windows)]
         let session = None;
+        let group = Group::new(leader, started_at, session);
         // TJ started in the background hands the terminal over once its shell gives it the
         // foreground, as the child's first read stops it.
         #[cfg(unix)]
         let handed = foreground
             .as_mut()
-            .map_or(Ok(()), |terminal| terminal.hand(leader));
+            .map_or(Ok(()), |terminal| terminal.hand(group));
         let child = Self {
             process,
-            group: Group::new(leader, started_at, session),
+            group,
             exited: None,
             #[cfg(unix)]
             foreground,
+            #[cfg(unix)]
+            ended: false,
         };
         #[cfg(unix)]
         if let Err(source) = handed {
             // Dropping it kills it and takes the terminal back.
             drop(child);
-            return Err(StartError::Terminal { program, source });
+            return Err(StartError::HandTerminal { program, source });
         }
         Ok(child)
     }
@@ -167,31 +191,33 @@ impl Child {
     /// pressed meanwhile reach its group rather than TJ. One that stops, as on Ctrl+Z, gets the
     /// terminal taken back while TJ's job stops too, for its shell to continue; whenever TJ's
     /// group holds the foreground while the child runs, as after `fg`, the child gets it.
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, WaitError> {
         self.poll(true)
     }
 
     /// How it exited, if it has, never acting on a stop: for ending it, which nothing may
     /// suspend.
-    pub(super) fn try_collect(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub(super) fn try_collect(&mut self) -> Result<Option<ExitStatus>, WaitError> {
         self.poll(false)
     }
 
-    fn poll(&mut self, job_control: bool) -> io::Result<Option<ExitStatus>> {
+    fn poll(&mut self, job_control: bool) -> Result<Option<ExitStatus>, WaitError> {
         if self.exited.is_none() {
             #[cfg(unix)]
-            {
-                self.exited = if self.foreground.is_some() {
-                    self.wait_at_terminal(job_control)?
-                } else {
-                    self.process.try_wait()?
-                };
-            }
+            let exited = if self.foreground.is_some() {
+                self.wait_at_terminal(job_control)
+            } else {
+                self.process.try_wait()
+            };
             #[cfg(windows)]
-            {
+            let exited = {
                 let _ = job_control;
-                self.exited = self.process.try_wait()?;
-            }
+                self.process.try_wait()
+            };
+            self.exited = exited.map_err(|source| WaitError {
+                leader: self.group.leader(),
+                source,
+            })?;
         }
         Ok(self.exited)
     }
@@ -216,8 +242,8 @@ impl Child {
             unistd::{Pid, getpgrp},
         };
 
-        let leader = self.group.leader();
-        let id = Pid::from_raw(i32::try_from(leader).map_err(io::Error::other)?);
+        let group = self.group;
+        let id = Pid::try_from(group).map_err(io::Error::other)?;
         let mut flags = WaitPidFlag::WNOHANG;
         if job_control {
             flags |= WaitPidFlag::WUNTRACED;
@@ -231,15 +257,17 @@ impl Child {
             WaitStatus::Signaled(_, signal, dumped) => Ok(Some(ExitStatus::from_raw(
                 signal as i32 | if dumped { 0x80 } else { 0 },
             ))),
-            WaitStatus::Stopped(_, Signal::SIGTTIN | Signal::SIGTTOU) if terminal.ours() => {
-                let _ = terminal.hand(leader);
+            WaitStatus::Stopped(_, Signal::SIGTTIN | Signal::SIGTTOU)
+                if matches!(terminal.ours(), Ok(true)) =>
+            {
+                let _ = terminal.hand(group);
                 Ok(None)
             }
             WaitStatus::Stopped(..) => {
-                let _ = terminal.take_back(leader);
+                let _ = terminal.take_back(group);
                 let _ = killpg(getpgrp(), Signal::SIGTSTP);
-                if terminal.ours() {
-                    let _ = terminal.hand(leader);
+                if matches!(terminal.ours(), Ok(true)) {
+                    let _ = terminal.hand(group);
                 } else {
                     let _ = killpg(id, Signal::SIGCONT);
                 }
@@ -247,7 +275,7 @@ impl Child {
             }
             _ => {
                 if job_control {
-                    let _ = terminal.hand(leader);
+                    let _ = terminal.hand(group);
                 }
                 Ok(None)
             }
@@ -257,7 +285,7 @@ impl Child {
     /// Wait until it exits, returning how, or until this process is asked to end, returning
     /// `None`. Either way, then end it with [`super::ending::end`], which also ends what it left
     /// running.
-    pub fn wait_unless(&mut self, endings: &Endings) -> io::Result<Option<ExitStatus>> {
+    pub fn wait_unless(&mut self, endings: &Endings) -> Result<Option<ExitStatus>, WaitError> {
         loop {
             if let Some(status) = self.try_wait()? {
                 return Ok(Some(status));
@@ -274,11 +302,19 @@ impl Child {
         self.process.start_kill()
     }
 
+    /// Let it go once an ending has run its course: dropping it then neither kills it again nor
+    /// waits for it, since one that still runs after `SIGKILL`, as in uninterruptible sleep on a
+    /// hung mount, may never exit.
+    #[cfg(unix)]
+    pub(super) fn mark_ended(&mut self) {
+        self.ended = true;
+    }
+
     /// Take the terminal back, if its group holds it. A failure leaves nothing more to try.
     #[cfg(unix)]
     pub(super) fn give_back(&mut self) {
         if let Some(terminal) = self.foreground.take() {
-            let _ = terminal.take_back(self.group.leader());
+            let _ = terminal.take_back(self.group);
         }
     }
 }
@@ -286,10 +322,11 @@ impl Child {
 impl Drop for Child {
     /// A child dropped without being ended is killed with its group, and its job on Windows
     /// closes. On Unix that is only while its leader runs: process-wrap's `KillOnDrop` would
-    /// signal the group's ID after the leader was collected, when it may name another group.
+    /// signal the group's ID after the leader was collected, when it may name another group. One
+    /// an ending has let go is only collected if it has exited.
     fn drop(&mut self) {
         #[cfg(unix)]
-        if matches!(self.try_collect(), Ok(None)) {
+        if matches!(self.try_collect(), Ok(None)) && !self.ended {
             let _ = self.kill();
             let _ = self.process.wait();
         }
@@ -300,7 +337,13 @@ impl Drop for Child {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::process::Command;
+    use std::{
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     use nix::unistd::{Pid, getsid};
 
@@ -309,6 +352,42 @@ mod tests {
         domain::session::Wrapper,
         processes::ending::{Ended, end},
     };
+
+    /// A client that never exits, as one in uninterruptible sleep on a hung mount survives
+    /// `SIGKILL`: waiting for it would block for good, so this one only records that it was
+    /// waited for.
+    #[derive(Debug)]
+    struct NeverExits {
+        waited: Arc<AtomicBool>,
+    }
+
+    impl ChildWrapper for NeverExits {
+        // It wraps no process and answers all an ending asks of it itself.
+        fn inner(&self) -> &dyn ChildWrapper {
+            self
+        }
+
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self
+        }
+
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self
+        }
+
+        fn start_kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.waited.store(true, Ordering::SeqCst);
+            Err(io::Error::other("it never exits"))
+        }
+    }
 
     fn sleeper() -> Command {
         let mut command = Command::new("sleep");
@@ -339,5 +418,23 @@ mod tests {
         let running = Wrapper::running(group.leader(), &Table).unwrap().unwrap();
         assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Terminated]));
         assert!(!running.is_running(&Table).unwrap());
+    }
+
+    #[test]
+    fn an_ending_lets_go_of_a_child_that_never_exits_without_waiting_for_it() {
+        let waited = Arc::new(AtomicBool::new(false));
+        // Above every system's highest process ID, so no group has it and nothing is signalled.
+        let leader = u32::try_from(i32::MAX).unwrap();
+        let child = Child {
+            process: Box::new(NeverExits {
+                waited: Arc::clone(&waited),
+            }),
+            group: Group::new(leader, Utc::now(), None),
+            exited: None,
+            foreground: None,
+            ended: false,
+        };
+        assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Gone]));
+        assert!(!waited.load(Ordering::SeqCst));
     }
 }

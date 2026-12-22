@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use newtype_uuid::TypedUuid;
 
-use super::{Created, Destination, Item, Kind, Placement, Request, Saved};
+use super::{Created, Destination, Item, Kind, Placement, Request, Revision, Saved};
 use crate::domain::{part::Parts, tracker::Reference};
 
 /// What a tracker adapter met, kept as an error's source so its own explanation survives.
@@ -319,8 +319,15 @@ pub trait Tracker {
     fn read(&self, item: &Reference) -> Result<Saved, ReadError>;
 
     /// Write every field of `to` onto `item`, keeping any label or tag TJ doesn't write for
-    /// the repository's `parts`.
-    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError>;
+    /// the repository's `parts`. Where the tracker keeps revisions, the write is refused unless
+    /// the item is still at `read`, the revision TJ composed `to` from.
+    fn edit(
+        &self,
+        item: &Reference,
+        to: &Item,
+        parts: &Parts,
+        read: Option<Revision>,
+    ) -> Result<(), EditError>;
 
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError>;

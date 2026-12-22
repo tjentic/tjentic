@@ -1051,7 +1051,7 @@ fn an_edit_replaces_tjs_tags_and_refuses_an_item_changed_meanwhile_or_in_another
     set(&h, "System.Tags", "affects:ci; needs:review; broken; team");
     let rev = h.fake.state().items[0].rev;
 
-    h.boards.edit(&reference, &key(), &parts).unwrap();
+    h.boards.edit(&reference, &key(), &parts, None).unwrap();
 
     // TJ's old tags go, the team's own stays, and the write was conditional on what was read.
     assert_eq!(
@@ -1069,11 +1069,16 @@ fn an_edit_replaces_tjs_tags_and_refuses_an_item_changed_meanwhile_or_in_another
         ("test".to_owned(), "/rev".to_owned(), json!(rev))
     );
 
-    // Someone changes the item between TJ's read and its write, so the write is refused and
-    // their change stays.
+    // Someone changes the item after TJ read what it composed the edit from, so the write is
+    // refused and their change stays, whether before the edit's own read or after it.
+    let read = h.boards.read(&reference).unwrap().revision;
+    assert!(read.is_some());
     set(&h, "System.Title", "Theirs");
+    h.fake.state().items[0].rev += 1;
+    assert!(h.boards.edit(&reference, &key(), &parts, read).is_err());
+    assert_eq!(h.fake.state().items[0].text("System.Title"), "Theirs");
     h.fake.state().meddle = true;
-    assert!(h.boards.edit(&reference, &key(), &parts).is_err());
+    assert!(h.boards.edit(&reference, &key(), &parts, None).is_err());
     assert_eq!(h.fake.state().items[0].text("System.Title"), "Theirs");
 
     // An ID that names a work item of another project in the organization is neither shown
@@ -1084,7 +1089,7 @@ fn an_edit_replaces_tjs_tags_and_refuses_an_item_changed_meanwhile_or_in_another
         h.boards.read(&reference),
         Err(tj::domain::item::ports::ReadError::NotFound { .. })
     ));
-    let error = h.boards.edit(&reference, &key(), &parts).unwrap_err();
+    let error = h.boards.edit(&reference, &key(), &parts, None).unwrap_err();
     assert!(error.source.to_string().contains("`Other`"), "{error:?}");
     assert_eq!(h.fake.patches(), patches);
 }

@@ -4,7 +4,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tj::{
     domain::{
         item::{
-            Created, Destination, Item, Kind, Placement, Progress, Saved,
+            Created, Destination, Item, Kind, Placement, Progress, Revision, Saved,
             ports::{
                 CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
                 Tracker,
@@ -65,7 +65,13 @@ impl Tracker for LostReply {
         Ok(super::holding(&cable(), Created::new(item.clone(), None)))
     }
 
-    fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
+    fn edit(
+        &self,
+        _: &Reference,
+        _: &Item,
+        _: &Parts,
+        _: Option<Revision>,
+    ) -> Result<(), EditError> {
         unreachable!("these items are read back as sent")
     }
 

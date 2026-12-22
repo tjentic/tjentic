@@ -18,8 +18,8 @@ use newtype_uuid::TypedUuid;
 use tj::{
     domain::{
         item::{
-            Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Saved, Step,
-            Title,
+            Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Revision,
+            Saved, Step, Title,
             ports::{
                 CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
                 ReadError as ItemReadError, Requests, SendError, Tracker,
@@ -213,7 +213,13 @@ impl Tracker for Fake {
         Ok(saved)
     }
 
-    fn edit(&self, item: &Reference, to: &Item, _: &Parts) -> Result<(), EditError> {
+    fn edit(
+        &self,
+        item: &Reference,
+        to: &Item,
+        _: &Parts,
+        _: Option<Revision>,
+    ) -> Result<(), EditError> {
         let number: usize = item.native_id().as_str().parse().unwrap();
         self.board.items.lock().unwrap()[number - 1].item = to.clone();
         self.board.drops.store(false, Ordering::SeqCst);
@@ -820,6 +826,9 @@ fn a_field_someone_removed_before_a_retry_is_not_put_back() {
     ));
     assert_eq!(board.edits.load(Ordering::SeqCst), 0);
     assert_eq!(board.links.lock().unwrap().len(), 1);
+    // It says what the item lacks, for `tj item edit` to add.
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["affects"]);
 }
 
 #[test]

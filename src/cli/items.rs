@@ -16,7 +16,7 @@ use tj::{
     domain::{
         item::{
             Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
-            Progress, Request, State, Title,
+            Progress, Request, Revision, State, Title,
             description::{Description, Design, DesignError, Details, DoneWhen, Problem},
             ports::{CheckError, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
@@ -405,6 +405,10 @@ pub(crate) enum Command {
         /// The request created nothing, so repeating it sends it again.
         #[arg(long)]
         absent: bool,
+        /// The project's name for the destination the request was sent to, when it selects
+        /// several, which TJ reads the item from before recording it.
+        #[arg(long, requires = "created")]
+        tracker: Option<String>,
     },
 }
 
@@ -466,7 +470,10 @@ struct Printed<'a> {
     /// The project's name for the destination `create` used.
     #[serde(skip_serializing_if = "Option::is_none")]
     tracker: Option<&'a str>,
-    /// What the caller does next, when the request is not complete.
+    /// What the item lacks of the fields TJ sent, when a repeat finished it without them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+    /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<&'static str>,
 }
@@ -502,6 +509,7 @@ impl<'a> Printed<'a> {
             }),
             outcome: None,
             tracker: None,
+            missing: Vec::new(),
             next: None,
         }
     }
@@ -708,11 +716,13 @@ impl Place {
         )?)
     }
 
-    /// The work item `item` names, as its tracker holds it now.
-    fn found(&self, item: &str) -> Result<(Reference, Found)> {
+    /// The work item `item` names, as its tracker holds it now, and the revision it was read
+    /// at, where the tracker keeps one.
+    fn found(&self, item: &str) -> Result<(Reference, Found, Option<Revision>)> {
         let reference = self.reference(item)?;
         let saved = self.tracker.read(&reference)?;
-        Ok((reference, saved.check(&self.parts)))
+        let revision = saved.revision;
+        Ok((reference, saved.check(&self.parts), revision))
     }
 
     /// Refuse `item`'s design unless it is on the main branch.
@@ -766,7 +776,11 @@ impl Creation {
             .map(|text| place.reference(text))
             .transpose()?;
         let placement = Placement::new(declared, parent)?;
-        let Outcome { request, source } = item
+        let Outcome {
+            request,
+            source,
+            lacks,
+        } = item
             .submit(
                 &mut Store::open(invocation.folders.state()?)?,
                 place.tracker.as_ref(),
@@ -783,6 +797,11 @@ impl Creation {
         Ok(Printed {
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
+            next: (!lacks.is_empty()).then_some(
+                "The item lacks fields TJ sent, which a repeat doesn't add since someone may have \
+                 removed them: add them with `tj item edit`.",
+            ),
+            missing: lacks.iter().map(ToString::to_string).collect(),
             ..Printed::new(&request)
         }
         .line())
@@ -839,7 +858,7 @@ impl Items {
                 let designed = given.design.is_some();
                 let place =
                     Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
-                let (reference, found) = place.found(&item)?;
+                let (reference, found, revision) = place.found(&item)?;
                 let edited = match found {
                     Found::Complete(item) => given.onto(&item, &place.parts)?,
                     // An item without TJ's fields keeps those it has, the sections that read
@@ -863,8 +882,15 @@ impl Items {
                                  --design none to remove it"
                             );
                         }
-                        let keep =
-                            (!incomplete.sections().is_headed()).then(|| incomplete.description());
+                        // Text without TJ's sections is kept whole, and the text of a section
+                        // that doesn't read is kept too, so nothing is dropped unasked.
+                        let sections = incomplete.sections();
+                        let unread = sections.unread();
+                        let keep = if sections.is_headed() {
+                            unread.as_deref()
+                        } else {
+                            Some(incomplete.description())
+                        };
                         given
                             .filling(&incomplete)
                             .complete(&place.parts, Spelling::Command, keep)
@@ -885,7 +911,9 @@ impl Items {
                 if designed {
                     place.committed(&edited)?;
                 }
-                place.tracker.edit(&reference, &edited, &place.parts)?;
+                place
+                    .tracker
+                    .edit(&reference, &edited, &place.parts, revision)?;
                 Shown::complete(&edited).line()
             }
             Command::Show { item, tracker } => {
@@ -908,6 +936,7 @@ impl Items {
                 request: id,
                 created,
                 absent,
+                tracker,
             } => {
                 let mut store = Store::open(state)?;
                 let resolution = match (created, absent) {
@@ -919,12 +948,15 @@ impl Items {
                         // first, in the tracker the request was sent to.
                         let unconfirmed = || {
                             format!(
-                                "TJ reads {reference} before recording it, from the project whose                                  tracker item request {id} was sent to, {}: run this there",
+                                "TJ reads {reference} before recording it, in {}, where item \
+                                 request {id} was sent: run this in its project, naming that \
+                                 tracker with --tracker if the project selects several",
                                 saved.destination()
                             )
                         };
-                        let place = Place::open(invocation, None, Purpose::Read, credential)
-                            .with_context(unconfirmed)?;
+                        let place =
+                            Place::open(invocation, tracker.as_deref(), Purpose::Read, credential)
+                                .with_context(unconfirmed)?;
                         if place.tracker.destination() != saved.destination() {
                             bail!(unconfirmed());
                         }

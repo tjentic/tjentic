@@ -456,6 +456,23 @@ impl fmt::Display for Gap {
     }
 }
 
+/// The revision a tracker keeps of a work item, which changes with each save, so a write can
+/// be refused when the item changed since TJ read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Revision(u64);
+
+impl Revision {
+    /// The revision numbered `number`.
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    /// Its number.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// A work item as its tracker holds it, before TJ checks its fields: what the adapter read from
 /// the tracker's own type, priority, labels or tags and description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,6 +492,8 @@ pub struct Saved {
     pub labels: Vec<String>,
     /// Its description.
     pub description: String,
+    /// Its revision, where the tracker keeps one.
+    pub revision: Option<Revision>,
 }
 
 impl Saved {
@@ -1299,6 +1318,7 @@ pub(crate) mod tests {
             priority: Some(item.priority().as_str().to_owned()),
             labels: item.marks().iter().map(ToString::to_string).collect(),
             description: item.description().render(),
+            revision: None,
         }
     }
 
@@ -1335,6 +1355,7 @@ pub(crate) mod tests {
             priority: priority.map(str::to_owned),
             labels: labels.iter().map(|label| (*label).to_owned()).collect(),
             description: work("Fix the login").description().render(),
+            revision: None,
         }
     }
 

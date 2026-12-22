@@ -278,6 +278,33 @@ fn a_lost_github_reply_can_be_resolved_in_its_original_tracker_scope() {
 }
 
 #[test]
+fn a_request_sent_to_a_named_tracker_is_resolved_by_naming_it() {
+    let selection = format!("{SELECTION}\n{}", SELECTION.replace("issues", "triage"));
+    let project = Project::new(Some(&selection));
+    project.once("create", "lose");
+    let error = failure(&project.create(&["--tracker", "triage"]));
+    let request = unresolved_request(&error);
+
+    // The project selects several trackers, so TJ needs the one the request was sent to.
+    let unnamed = failure(
+        &project
+            .command(&["resolve", request, "--created", "#1"])
+            .output()
+            .unwrap(),
+    );
+    assert!(unnamed.contains("--tracker"), "{unnamed}");
+    let resolved = json(
+        &project
+            .command(&["resolve", request, "--created", "#1", "--tracker", "triage"])
+            .output()
+            .unwrap(),
+    );
+
+    assert_eq!(resolved["state"], "created");
+    assert_eq!(project.issues(), 1);
+}
+
+#[test]
 fn a_denied_write_creates_nothing_and_says_so() {
     let project = Project::new(Some(SELECTION));
     project.once("create", "deny");
@@ -800,6 +827,39 @@ fn edit_keeps_the_sections_that_read_and_never_drops_a_design_unasked() {
     assert_eq!(
         project.issue(8)["body"],
         "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Details\n\nSeen twice.\n"
+    );
+}
+
+#[test]
+fn edit_keeps_the_text_of_a_section_that_does_not_read() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    // A code fence left open swallows the rest, so neither section reads.
+    let body = serde_json::to_string("## Problem\n\nIt fails:\n```\nlog\n").unwrap();
+    fs::write(
+        issues.join("9.json"),
+        format!(
+            r#"{{"number":9,"id":1009,"html_url":"https://github.com/paper/widget/issues/9","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let error = failure(&project.run(&["edit", "#9", "--priority", "P1"]));
+    assert!(error.contains("problem (`It fails:"), "{error}");
+
+    json(&project.run(&[
+        "edit",
+        "#9",
+        "--problem",
+        "It fails",
+        "--done-when",
+        "It signs in",
+    ]));
+
+    assert_eq!(
+        project.issue(9)["body"],
+        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Details\n\nIt fails:\n```\nlog\n"
     );
 }
 

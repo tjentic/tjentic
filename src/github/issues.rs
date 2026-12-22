@@ -17,7 +17,7 @@ use super::api::{self, Failure, Rejection, RequestError, Response};
 use crate::domain::{
     forge::Repository,
     item::{
-        Created, Destination, Item, Kind, Mark, Placement, PriorityPlace, Saved,
+        Created, Destination, Item, Kind, Mark, Placement, PriorityPlace, Revision, Saved,
         ports::{
             Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
             PriorityFieldError, ReadError, SendError, Tracker,
@@ -585,7 +585,14 @@ impl Tracker for Issues {
         Ok(returned.saved(created, self.priority))
     }
 
-    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError> {
+    fn edit(
+        &self,
+        item: &Reference,
+        to: &Item,
+        parts: &Parts,
+        // GitHub keeps no revision a write can be made conditional on.
+        _: Option<Revision>,
+    ) -> Result<(), EditError> {
         let failed = |source: Cause| EditError {
             tracker: TRACKER,
             item: item.clone(),
@@ -960,6 +967,7 @@ impl Returned {
             priority,
             labels,
             description: self.body.unwrap_or_default(),
+            revision: None,
         }
     }
 

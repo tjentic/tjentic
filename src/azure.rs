@@ -31,7 +31,8 @@ use crate::{
     command::ChildExt,
     domain::{
         item::{
-            Created, Destination, FieldName, Item, Kind, Mark, Placement, PriorityPlace, Saved,
+            Created, Destination, FieldName, Item, Kind, Mark, Placement, PriorityPlace, Revision,
+            Saved,
             ports::{
                 Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
                 ReadError as ItemReadError, SendError, Tracker,
@@ -157,6 +158,11 @@ impl Settings {
                 return Err(SettingsError::Empty(name));
             }
         }
+        // A work item names its project by name, so TJ can tell whether an item is the
+        // project's only from its name.
+        if uuid::Uuid::parse_str(project.trim()).is_ok() {
+            return Err(SettingsError::ProjectId(project));
+        }
         if types.is_empty() {
             return Err(SettingsError::NoTypes);
         }
@@ -253,6 +259,11 @@ pub enum SettingsError {
         "an Azure Boards tracker needs a types table naming the work item type for each kind: [trackers.NAME.types] with Bug = \"...\", Task = \"...\" and Feature = \"...\""
     )]
     NoTypes,
+    /// The project is given by its ID, not its name.
+    #[error(
+        "the Azure DevOps project `{0}` is an ID: give the project's name, which each work item names"
+    )]
+    ProjectId(String),
     /// Two kinds are mapped to one work item type.
     #[error(
         "the types table maps two kinds to the work item type `{0}`: give each kind its own type, since TJ tells a work item's kind by its type"
@@ -606,6 +617,12 @@ impl Boards {
         Patch(operations)
     }
 
+    /// Whether `project`, as a work item names it, is this tracker's project: project names
+    /// match in any case.
+    fn holds(&self, project: &str) -> bool {
+        project.to_lowercase() == self.project.trim().to_lowercase()
+    }
+
     /// The work item `id`'s fields TJ reads.
     fn fetch(&self, id: &str) -> Result<Reply, Failure> {
         let url = self.endpoint(
@@ -831,7 +848,7 @@ impl Tracker for Boards {
         }
         let read: ReadBack = reply.read().map_err(|error| unreachable(error.into()))?;
         // IDs are unique across the organization, so an ID from another project reads too.
-        if !read.fields.project.eq_ignore_ascii_case(&self.project) {
+        if !self.holds(&read.fields.project) {
             return Err(not_found());
         }
         let closed = self
@@ -843,7 +860,13 @@ impl Tracker for Boards {
         Ok(read.saved(created, &closed, &self.types, self.priority))
     }
 
-    fn edit(&self, item: &Reference, to: &Item, parts: &Parts) -> Result<(), EditError> {
+    fn edit(
+        &self,
+        item: &Reference,
+        to: &Item,
+        parts: &Parts,
+        read: Option<Revision>,
+    ) -> Result<(), EditError> {
         let failed = |source: Cause| EditError {
             tracker: TRACKER,
             item: item.clone(),
@@ -859,16 +882,17 @@ impl Tracker for Boards {
         let reply = self.fetch(id).map_err(|error| failed(error.into()))?;
         let current: ReadBack = reply.read().map_err(|error| failed(error.into()))?;
         // IDs are unique across the organization, so an ID from another project reads too.
-        if !current.fields.project.eq_ignore_ascii_case(&self.project) {
+        if !self.holds(&current.fields.project) {
             return Err(failed(
                 Conflict::Project(current.fields.project.clone()).into(),
             ));
         }
-        // The test makes Azure DevOps refuse the patch if someone changed the item since it was
-        // read, rather than overwrite their change.
+        // The test makes Azure DevOps refuse the patch if someone changed the item since TJ
+        // read what it composed `to` from, rather than overwrite their change.
+        let read = read.map_or(current.rev, Revision::number);
         let mut operations = vec![PatchOperation::Test(TestOperation {
             path: PointerBuf::from_tokens(["rev"]),
-            value: current.rev.into(),
+            value: read.into(),
         })];
         operations.extend(self.fields(to));
         // Keep every tag TJ doesn't write, and replace those it does. Azure DevOps adds the
@@ -1495,6 +1519,7 @@ impl ReadBack {
             priority,
             labels,
             description: description.unwrap_or_default(),
+            revision: Some(Revision::new(self.rev)),
         }
     }
 }
@@ -1955,6 +1980,43 @@ mod tests {
                 Err(SettingsError::Organization { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_project_is_named_not_given_by_its_id() {
+        let place = |project: &str| Place {
+            organization: "Contoso".to_owned(),
+            project: project.to_owned(),
+            area_path: None,
+            url: None,
+        };
+        let by_id = Settings::new(
+            place("0f5c1b3e-8f0a-4b8e-9c55-3d2f6a7e1b20"),
+            types(),
+            PriorityPlace::Field,
+            Vec::new(),
+        );
+        let Err(error) = by_id else {
+            panic!("expected a project ID to be refused");
+        };
+        assert!(
+            error.to_string().contains("give the project's name"),
+            "{error}"
+        );
+        let boards = Boards::new(
+            Settings::new(
+                place("Équipe Web"),
+                types(),
+                PriorityPlace::Field,
+                Vec::new(),
+            )
+            .unwrap(),
+            Credential::Pat("secret".to_owned()),
+            || Ok(Vec::new()),
+        )
+        .unwrap();
+        assert!(boards.holds("équipe web"));
+        assert!(!boards.holds("Other"));
     }
 
     #[test]

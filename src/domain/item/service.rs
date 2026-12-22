@@ -6,7 +6,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Item, Mismatch, Placement, Progress, Request, ScopeError, Step, TransitionError,
+    Created, Found, Gap, Item, Mismatch, Placement, Progress, Request, ScopeError, Step,
+    TransitionError,
     ports::{
         CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
         StoreError, Tracker,
@@ -43,6 +44,9 @@ pub struct Outcome {
     pub request: Request,
     /// Where its item came from.
     pub source: Source,
+    /// What the item lacks, when TJ finished it without adding the fields it sent, as a repeat
+    /// does since a person may have removed them: `tj item edit` adds them. Empty otherwise.
+    pub lacks: Vec<Gap>,
 }
 
 impl Outcome {
@@ -193,11 +197,12 @@ pub enum FinishError {
 }
 
 /// Read back what the tracker created as `sent`, add any field it dropped for the repository's
-/// `parts` when this run `just_created` it, and link `parent`. Only then is an absent field
-/// one the tracker dropped. On a repeat it may be one a person removed since, so TJ leaves the
-/// item as it is, as it does when a field reads back with another value than `sent`'s, or
-/// another title or description, a person's change or another work item, such as one
-/// `tj item resolve --created` named. `tj item show` reports any field it lacks.
+/// `parts` when this run `just_created` it, and link `parent`, returning what the item still
+/// lacks. Only on the run that created it is an absent field one the tracker dropped. On a
+/// repeat it may be one a person removed since, so TJ leaves the item as it is and says what it
+/// lacks, as it does when a field reads back with another value than `sent`'s, or another
+/// title or description, a person's change or another work item, such as one
+/// `tj item resolve --created` named.
 fn finish<T: Tracker + ?Sized>(
     tracker: &T,
     parts: &Parts,
@@ -205,12 +210,14 @@ fn finish<T: Tracker + ?Sized>(
     sent: &Item,
     parent: Option<&Reference>,
     just_created: bool,
-) -> Result<(), FinishError> {
+) -> Result<Vec<Gap>, FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
-    if just_created && saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent) {
+    let edit =
+        just_created && saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent);
+    if edit {
         tracker
-            .edit(reference, sent, parts)
+            .edit(reference, sent, parts, saved.revision)
             .map_err(FinishError::Edit)?;
     }
     if let Some(parent) = parent {
@@ -218,7 +225,13 @@ fn finish<T: Tracker + ?Sized>(
             .link_parent(reference, parent)
             .map_err(FinishError::Link)?;
     }
-    Ok(())
+    if edit {
+        return Ok(Vec::new());
+    }
+    Ok(match saved.check(parts) {
+        Found::Complete(_) => Vec::new(),
+        Found::Incomplete(incomplete) => incomplete.gaps().to_vec(),
+    })
 }
 
 impl Item {
@@ -279,6 +292,7 @@ impl Item {
         };
         // Whether this run created the item, so a field it lacks was dropped by the tracker.
         let mut just_created = false;
+        let mut lacks = Vec::new();
         loop {
             match request.step(clock()) {
                 Step::Send(sending) => {
@@ -346,6 +360,7 @@ impl Item {
                         finishing.parent(),
                         just_created,
                     );
+                    let outcome = outcome.map(|gaps| lacks = gaps);
                     if let Err(error) = outcome {
                         let item = finishing.item().reference().clone();
                         finishing.stalled(&error.to_string_full());
@@ -359,7 +374,13 @@ impl Item {
                     finishing.finished();
                     requests.record(&request).map_err(recorded)?;
                 }
-                Step::Done => return Ok(Outcome { request, source }),
+                Step::Done => {
+                    return Ok(Outcome {
+                        request,
+                        source,
+                        lacks,
+                    });
+                }
             }
         }
     }

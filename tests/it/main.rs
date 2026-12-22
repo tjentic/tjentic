@@ -235,5 +235,6 @@ fn holding(item: &Item, created: Created) -> Saved {
         priority: Some(item.priority().as_str().to_owned()),
         labels: item.marks().iter().map(ToString::to_string).collect(),
         description: item.description().render(),
+        revision: None,
     }
 }

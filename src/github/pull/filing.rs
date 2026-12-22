@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
-        Item, Kind as ItemKind, Placement, Progress, Request, Title,
+        Gap, Item, Kind as ItemKind, Placement, Progress, Request, Title,
         description::{Description, Details, DoneWhen, Problem},
         ports::{Requests, StoreError, Tracker},
         service::{CreateError, Outcome, Source},
@@ -495,22 +495,28 @@ impl<'a, R: Requests> Filing<'a, R> {
     }
 
     /// Repeat the request that created `item`, if this machine's is still unfinished, as when
-    /// an earlier review couldn't read the item back, so it is read back and finished now.
-    fn unfinished(&self, tracker: &dyn Tracker, item: &Reference) -> Result<(), FileError> {
+    /// an earlier review couldn't read the item back, so it is read back and finished now, and
+    /// keep for your terminal what it lacks. The item is found, so the review names it
+    /// whatever happens here: a failure is only kept for your terminal too.
+    fn unfinished(&self, tracker: &dyn Tracker, item: &Reference) {
         let Some(requests) = self.requests.as_ref() else {
-            return Ok(());
+            return;
         };
         let mut recorded = requests.borrow_mut();
-        let refused = |error: StoreError| FileError::Refused(error.into());
-        let Some(id) = recorded.owner(item).map_err(refused)? else {
-            return Ok(());
+        let keep = |text: String| *self.detail.borrow_mut() = Some(text);
+        let request = match recorded.owner(item).and_then(|id| match id {
+            Some(id) => recorded
+                .request(id)
+                .map(|request| request.map(|request| (id, request))),
+            None => Ok(None),
+        }) {
+            Ok(Some((id, request))) if matches!(request.progress(), Progress::Created { .. }) => {
+                (id, request)
+            }
+            Ok(_) => return,
+            Err(error) => return keep(error.to_string_full()),
         };
-        let Some(request) = recorded.request(id).map_err(refused)? else {
-            return Ok(());
-        };
-        if !matches!(request.progress(), Progress::Created { .. }) {
-            return Ok(());
-        }
+        let (id, request) = request;
         let mut stoppable = Stoppable {
             requests: &mut *recorded,
             interrupted: &self.interrupted,
@@ -523,17 +529,21 @@ impl<'a, R: Requests> Filing<'a, R> {
             Some(id),
             self.clock,
         ) {
-            Ok(_) => Ok(()),
-            // It still can't be read back: the review names it all the same, as the first did.
-            Err(error @ CreateError::Finish { .. }) => {
-                *self.detail.borrow_mut() = Some(error.to_string_full());
-                Ok(())
-            }
-            Err(CreateError::Lock(_)) if self.interrupted.load(Ordering::SeqCst) => {
-                Err(FileError::Interrupted(None))
-            }
-            Err(error) => Err(FileError::Refused(error.into())),
+            Ok(outcome) => self.lacking(item, &outcome.lacks),
+            Err(error) => keep(error.to_string_full()),
         }
+    }
+
+    /// Keep for your terminal what `item` lacks, its `gaps`, and how to add it.
+    fn lacking(&self, item: &Reference, gaps: &[Gap]) {
+        if gaps.is_empty() {
+            return;
+        }
+        let gaps: Vec<String> = gaps.iter().map(ToString::to_string).collect();
+        *self.detail.borrow_mut() = Some(format!(
+            "{item} lacks {}, which TJ doesn't add on a repeat since someone may have removed it: add it with `tj item edit`",
+            gaps.join(", ")
+        ));
     }
 
     /// The open item marked `marker`, or a new one `draft` writes, while this review holds the
@@ -548,7 +558,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             .open_marked(marker)
             .map_err(|error| FileError::Refused(error.into()))?;
         if let Some(item) = found.first() {
-            self.unfinished(tracker, item.reference())?;
+            self.unfinished(tracker, item.reference());
             return Ok(Filed::new(
                 item.reference().to_string(),
                 item.url().map(str::to_owned),
@@ -577,7 +587,11 @@ impl<'a, R: Requests> Filing<'a, R> {
                 None,
                 self.clock,
             );
-            let Outcome { request, source } = match submitted {
+            let Outcome {
+                request,
+                source,
+                lacks,
+            } = match submitted {
                 Ok(outcome) => outcome,
                 // The item exists, so the review names it; reading it back failed or was
                 // stopped, which only the terminal hears, and a later review that finds it
@@ -601,6 +615,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                 .progress()
                 .item()
                 .expect("a request that finished holds its item");
+            self.lacking(item.reference(), &lacks);
             // An item TJ recorded for this same draft that the search didn't find open is
             // closed, so TJ files another, naming it.
             if source == Source::Recorded {
@@ -953,7 +968,7 @@ mod tests {
     use crate::domain::{
         forge::Oid,
         item::{
-            Created, Destination, Saved,
+            Created, Destination, Revision, Saved,
             ports::{
                 CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
             },
@@ -977,6 +992,8 @@ mod tests {
         refused: Option<ItemKind>,
         /// How many reads fail before one succeeds.
         unreadable: Rc<Cell<usize>>,
+        /// Whether its items read back without their labels, as after someone removed them.
+        stripped: Rc<Cell<bool>>,
     }
 
     impl Recording {
@@ -989,6 +1006,7 @@ mod tests {
                 created: Rc::clone(created),
                 refused: None,
                 unreadable: Rc::default(),
+                stripped: Rc::default(),
             }
         }
     }
@@ -1033,10 +1051,20 @@ mod tests {
             }
             let created = self.created.borrow();
             let at: usize = item.native_id().as_str().parse().unwrap();
-            Ok(holding(&created[at - 1], Created::new(item.clone(), None)))
+            let mut saved = holding(&created[at - 1], Created::new(item.clone(), None));
+            if self.stripped.get() {
+                saved.labels.clear();
+            }
+            Ok(saved)
         }
 
-        fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
+        fn edit(
+            &self,
+            _: &Reference,
+            _: &Item,
+            _: &Parts,
+            _: Option<Revision>,
+        ) -> Result<(), EditError> {
             panic!("a work item read back as sent needs no edit")
         }
 
@@ -1112,7 +1140,13 @@ mod tests {
             panic!("a stopped review read an item")
         }
 
-        fn edit(&self, _: &Reference, _: &Item, _: &Parts) -> Result<(), EditError> {
+        fn edit(
+            &self,
+            _: &Reference,
+            _: &Item,
+            _: &Parts,
+            _: Option<Revision>,
+        ) -> Result<(), EditError> {
             panic!("a stopped review edited an item")
         }
 
@@ -1246,11 +1280,13 @@ mod tests {
         let pull = pull("https://github.com/o/r/pull/7");
         let created = Rc::new(RefCell::new(Vec::new()));
         let unreadable = Rc::new(Cell::new(1));
+        let stripped = Rc::new(Cell::new(false));
         let filing = || {
             pull.filing(
                 parts(),
                 Target::Tracker(Box::new(Recording {
                     unreadable: Rc::clone(&unreadable),
+                    stripped: Rc::clone(&stripped),
                     ..Recording::new(&created)
                 })),
                 Some(Store::open(state.path()).unwrap()),
@@ -1268,11 +1304,79 @@ mod tests {
             store.request(id).unwrap().unwrap().progress().clone()
         };
         assert!(matches!(progress(), Progress::Created { .. }));
+        // Its labels are gone by the next review, which can't tell who removed them.
+        stripped.set(true);
 
-        let again = filing().file(&candidate(), &[&defect]).unwrap();
+        let later = filing();
+        let again = later.file(&candidate(), &[&defect]).unwrap();
 
         assert_eq!(again.place(), first.place());
         assert!(matches!(progress(), Progress::Complete { .. }));
+        assert_eq!(created.borrow().len(), 1);
+        let detail = later.detail().unwrap();
+        assert!(
+            detail.contains("lacks affects") && detail.contains("tj item edit"),
+            "{detail}"
+        );
+    }
+
+    /// A store that can't be read.
+    struct Unreadable;
+
+    impl Requests for Unreadable {
+        type Guard = ();
+
+        fn exclusive(&self) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn try_exclusive(&self) -> Result<Option<()>, StoreError> {
+            Ok(Some(()))
+        }
+
+        fn request(&mut self, _: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
+            Err(StoreError("the disk is full".into()))
+        }
+
+        fn owner(&mut self, _: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError> {
+            Err(StoreError("the disk is full".into()))
+        }
+
+        fn record(&mut self, _: &Request) -> Result<(), StoreError> {
+            Err(StoreError("the disk is full".into()))
+        }
+    }
+
+    #[test]
+    fn an_item_found_open_is_named_even_when_tjs_store_fails() {
+        let state = tempfile::tempdir().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let defect = finding(Kind::Defect, Severity::Low);
+        let first = pull
+            .filing(
+                parts(),
+                Target::Tracker(Box::new(Recording::new(&created))),
+                Some(Store::open(state.path()).unwrap()),
+                state.path().join("review.lock"),
+                Utc::now,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .file(&candidate(), &[&defect])
+            .unwrap();
+        let later = pull.filing(
+            parts(),
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Unreadable),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let again = later.file(&candidate(), &[&defect]).unwrap();
+
+        assert_eq!(again.place(), first.place());
+        assert!(later.detail().unwrap().contains("store"));
         assert_eq!(created.borrow().len(), 1);
     }
 

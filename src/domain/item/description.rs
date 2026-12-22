@@ -302,6 +302,7 @@ pub struct Sections {
     design: Option<Design>,
     details: Option<Details>,
     gaps: Vec<Gap>,
+    unread: Vec<String>,
     headed: bool,
 }
 
@@ -319,13 +320,21 @@ impl Sections {
             Some(text[start..end].trim())
         };
         let mut gaps = Vec::new();
+        // The text of each section that holds something TJ can't read, which an edit keeps.
+        let mut unread = Vec::new();
         let problem = match body(Section::Problem) {
-            None => {
+            None | Some("") => {
                 gaps.push(Gap::Missing(Field::Problem));
                 None
             }
             Some(text) => Problem::new(text)
-                .map_err(|_| gaps.push(Gap::Missing(Field::Problem)))
+                .map_err(|_| {
+                    gaps.push(Gap::Invalid {
+                        field: Field::Problem,
+                        value: text.to_owned(),
+                    });
+                    unread.push(text.to_owned());
+                })
                 .ok(),
         };
         let done_when = match body(Section::DoneWhen) {
@@ -351,6 +360,7 @@ impl Sections {
                         field: Field::DoneWhen,
                         value: text.to_owned(),
                     });
+                    unread.push(text.to_owned());
                     None
                 }
             }
@@ -385,6 +395,7 @@ impl Sections {
             design,
             details,
             gaps,
+            unread,
             headed: !found.is_empty(),
         }
     }
@@ -425,6 +436,12 @@ impl Sections {
     /// What it lacks.
     pub fn gaps(&self) -> &[Gap] {
         &self.gaps
+    }
+
+    /// The text of the problem and done when sections TJ couldn't read, if any, which an
+    /// edit keeps as details rather than drop.
+    pub fn unread(&self) -> Option<String> {
+        (!self.unread.is_empty()).then(|| self.unread.join("\n\n"))
     }
 
     /// Whether the text has any of TJ's section headings, so it is TJ's sections rather than
@@ -554,6 +571,26 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn a_section_that_does_not_read_is_reported_with_its_text_and_kept() {
+        let read = Sections::read("## Problem\n\nIt fails:\n```\nlog\n\n## Done when\n\n- Done\n");
+        assert_eq!(
+            read.gaps(),
+            [
+                Gap::Invalid {
+                    field: Field::Problem,
+                    value: "It fails:\n```\nlog\n\n## Done when\n\n- Done".to_owned(),
+                },
+                Gap::Missing(Field::DoneWhen),
+            ]
+        );
+        assert_eq!(
+            read.unread().as_deref(),
+            Some("It fails:\n```\nlog\n\n## Done when\n\n- Done")
+        );
+        assert!(read.is_headed());
     }
 
     #[test]

@@ -12,7 +12,7 @@
 - A project names its work-item convention in `.tjentic/tracker.toml`, beside its trackers. That convention ships a `shape.toml` beside its `SKILL.md`: the types, each type's sections and fields, and the links each type allows. With no convention named, TJ uses its own minimal shape.
 - Four TJ tools, `create_item`, `view_item`, `update_item` and `link_items`, and the matching `tj item` commands, take typed sections, never a formatted body. TJ checks them against the shape and the tracker, then renders them natively.
 - A create request stores what TJ sent, so a lost reply is found again even after the shape changes. Every tracker link is a later step that a retry finishes.
-- dev-standards' `dev:work-items` keeps the judgement: which type to choose, parent or related, title style. Its `shape.toml` is the only home of the types and sections.
+- tommystandards/dev's `dev:work-items` keeps the judgement: which type to choose, parent or related, title style. Its `shape.toml` is the only home of the types and sections.
 
 ---
 
@@ -217,7 +217,7 @@ What a tracker can't do natively, which TJ works within rather than imitating:
 | A company process lacks a field the shape names | The field becomes a line in the main text ([gap 3 in the gaps](#4-gaps)); a section falls back to a heading in the main field. |
 | The schema change resets the store | Its first start [resets the store](../../docs/sessions/README.md#when-the-store-is-reset), keeping a copy beside it and recording a report. The pull request lists what the store holds. The reset's report also lists each create request that wasn't complete, with its destination, title and ID, so nobody repeats one whose reply was lost without checking the tracker first. |
 | An Azure tracker entry still names a work item type | Every item from that entry is refused, naming the key and its fix, and nothing is sent, until someone removes it. No tjentic repository has one; another owner's may. The release notes say so. |
-| The prose and `shape.toml` contradict | The prose holds no type, section or link rule ([the dev convention](#27-tj-review-and-the-dev-convention)). `documentation:review` of the dev-standards change checks that. |
+| The prose and `shape.toml` contradict | The prose holds no type, section or link rule ([the dev convention](#27-tj-review-and-the-dev-convention)). `documentation:review` of the tommystandards/dev change checks that. |
 | A hand-written item is updated | Only where `update = "allow"`. Text outside the named sections, and the related list, stay as they were. |
 | A GitHub section contains `##` | Refused at the check ([the checks](#23-checks)), so reading back never splits it wrongly |
 | Extra reads slow each create | About five reads and, on Azure, a validation call per create, fine at agents' rates. Nothing is cached, so a tracker change shows at once. |
@@ -260,14 +260,14 @@ Building starts with a check against a scratch repository and Azure project conf
 
 ## 7. Delivery and running it
 
-One pull request here from `main`, then one in `dev-standards`, a separate repository:
+One pull request here from `main`, then one in `tommystandards/dev`, a separate repository:
 
 | Part | Builds | Cases |
 | --- | --- | --- |
 | 1 | Shapes, checks, rendering, the stored request, `create_item` and `tj item create` for both trackers, and `tj review`'s filing. dev's shape is a test fixture. | T1 to T16 |
 | 2 | `view_item`, `update_item`, `link_items` and their commands | T17 to T19, and T9 for the new tools |
 | 3 | Docs: `docs/items/`, `docs/workflows/README.md`, and the settings listed in the vision and the architecture page | |
-| 4 | In dev-standards, once TJ's part is installed: `dev:work-items`'s judgement and `shape.toml`. You add the Epic and Story issue types, and this repository sets `convention = "dev:work-items"`. | An installed `tj` creates one item of each type here |
+| 4 | In tommystandards/dev, once TJ's part is installed: `dev:work-items`'s judgement and `shape.toml`. You add the Epic and Story issue types, and this repository sets `convention = "dev:work-items"`. | An installed `tj` creates one item of each type here |
 
 **Rollback:**
 

@@ -578,14 +578,16 @@ impl Worktree {
     }
 
     /// Run a query of this repository's history. It ignores replacement objects, and a partial
-    /// clone must not contact its promisor remote just to answer it.
+    /// clone must not contact its promisor remote just to answer it. `GIT_CONFIG` would name a
+    /// second settings file, which `git config --local` refuses.
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "");
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env_remove("GIT_CONFIG");
         Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())
     }
 

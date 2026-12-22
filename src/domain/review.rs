@@ -875,10 +875,10 @@ pub struct Standards {
     revisions: Vec<Revision>,
     conventions: standards::Skills,
     parts: Vec<Part>,
-    /// The selected plugins from another marketplace, which TJ doesn't read.
+    /// The selected plugins TJ doesn't pin, which it doesn't read.
     skipped: Vec<Identity>,
-    /// Whether the clone's personal layer selects a plugin of another marketplace, which the
-    /// comment never names.
+    /// Whether the clone's personal layer selects a plugin TJ doesn't pin, which the comment
+    /// never names.
     private: bool,
     /// The plugins applied that only the clone's personal layer selects, which the comment never
     /// names either.
@@ -904,14 +904,14 @@ impl Standards {
         }
     }
 
-    /// These standards, naming the selected plugins of another marketplace, by their full
-    /// identities, as not applied.
+    /// These standards, naming the selected plugins TJ doesn't pin, by their full identities, as
+    /// not applied.
     #[must_use]
     pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
     }
 
-    /// These standards, saying that the personal layer selects a plugin of another marketplace.
+    /// These standards, saying that the personal layer selects a plugin TJ doesn't pin.
     #[must_use]
     pub fn with_private(self, private: bool) -> Self {
         Self { private, ..self }
@@ -931,7 +931,7 @@ impl Standards {
         &self.own
     }
 
-    /// Whether the personal layer selects a plugin of another marketplace, not applied.
+    /// Whether the personal layer selects a plugin TJ doesn't pin, not applied.
     pub(crate) fn private(&self) -> bool {
         self.private
     }

@@ -13,12 +13,15 @@ use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::{
-    forge::{Oid, Repository},
-    plugin::{
-        Declared, Dependency as Needed, Entry as Listed, FolderError, Marketplace, Name, NameError,
-        Origin, Pin, PinError, Plugin, Source as Published, Unpinned,
+use crate::{
+    domain::{
+        forge::{Oid, Repository},
+        plugin::{
+            Declared, Dependency as Needed, Entry as Listed, FolderError, Marketplace, Name,
+            NameError, Origin, Pin, PinError, Plugin, Source as Published, Unpinned,
+        },
     },
+    excerpt::StrExt as _,
 };
 
 /// Why a manifest is not the marketplace's plugin list.
@@ -275,7 +278,7 @@ impl Source {
             },
         };
         let Ok(repository) = Repository::parse_address(&address) else {
-            return Ok(Err(Unpinned::Host(address)));
+            return Ok(Err(Unpinned::Host(address.without_userinfo())));
         };
         let Some(sha) = sha else {
             return Ok(Err(Unpinned::Commit));
@@ -524,6 +527,22 @@ mod tests {
                 dependencies: BTreeSet::new(),
             });
             assert_eq!(read(&entry).unwrap(), expected, "{entry}");
+        }
+    }
+
+    #[test]
+    fn a_login_in_a_plugins_address_is_left_out_of_why_it_is_unpinned() {
+        for host in ["example", "github.com"] {
+            let entry = entry("example", "url", PIN)
+                .replace("https://github.com/", &format!("https://me:s3cret@{host}/"));
+
+            let marketplace = read(&entry).unwrap();
+
+            let expected = only(Listed::Unpinned {
+                reason: Unpinned::Host(format!("https://{host}/acme/example.git")),
+                dependencies: BTreeSet::new(),
+            });
+            assert_eq!(marketplace, expected, "{entry}");
         }
     }
 

@@ -1158,12 +1158,12 @@ impl Versions {
 
     /// The default branch's plugins and the ones this branch added itself, so that a branch's
     /// removal takes effect only once merged. Those of `pinned`, the marketplace TJ pins, are
-    /// selected, and those of other marketplaces go into `others`. So do those this branch added
-    /// itself when it `moved` that marketplace, since they come from where it moved it to.
+    /// selected, and those of other marketplaces go into `others`. So do those of `pinned` that
+    /// come from where it was `moved` to.
     fn selection(
         &self,
         pinned: Option<&str>,
-        moved: bool,
+        moved: Moved,
         others: &mut BTreeMap<Identity, Location>,
     ) -> Result<Selection, SelectError> {
         let mut names = Vec::new();
@@ -1173,8 +1173,8 @@ impl Versions {
             !self.default.as_ref().is_some_and(listed)
         });
         let entries = accepted
-            .map(|entry| (entry, pinned))
-            .chain(added.map(|entry| (entry, pinned.filter(|_| !moved))));
+            .map(|entry| (entry, pinned.filter(|_| !moved.accepted)))
+            .chain(added.map(|entry| (entry, pinned.filter(|_| !moved.change))));
         for ((identity, location), pinned) in entries {
             match pinned.map(|pinned| Name::parse_qualified(identity, pinned)) {
                 Some(Ok(name)) => names.push((name, location.clone())),
@@ -1426,6 +1426,10 @@ pub enum PersonalError {
 struct Moved {
     /// The change under review does.
     change: bool,
+    /// The default branch's plugins come from there too: on the branch a session runs on, they
+    /// come from where the branch moved the marketplace, while a review takes them from where
+    /// the default branch declares it.
+    accepted: bool,
     /// The clone's personal layer does.
     personal: bool,
 }
@@ -1471,14 +1475,16 @@ impl Selection {
             }
         });
         // Where only personal plugins choose the marketplace, the branch may declare its name
-        // elsewhere, which its own plugins then come from.
+        // elsewhere, which every plugin of it the branch enables then comes from.
+        let change = origin.as_ref().is_some_and(|origin| {
+            let personal = personal.and_then(|own| own.declared.0.get(&origin.name));
+            let declared = claude.declared();
+            let declared = declared.0.get(&origin.name);
+            personal.is_none() && declared.is_some_and(|declared| !declared.publishes(origin))
+        });
         let moved = Moved {
-            change: origin.as_ref().is_some_and(|origin| {
-                let personal = personal.and_then(|own| own.declared.0.get(&origin.name));
-                let declared = claude.declared();
-                let declared = declared.0.get(&origin.name);
-                personal.is_none() && declared.is_some_and(|declared| !declared.publishes(origin))
-            }),
+            change,
+            accepted: change,
             personal: false,
         };
         Ok(Self {
@@ -1502,6 +1508,8 @@ impl Selection {
                 .0
                 .get(&origin.name)
                 .is_some_and(|declared| !declared.publishes(origin)),
+            // The default branch's plugins are held to where it declares the marketplace.
+            accepted: false,
             // The personal layer can't write a `ref`, so only its repository counts.
             personal: personal
                 .and_then(|personal| personal.declared.0.get(&origin.name))
@@ -1704,8 +1712,8 @@ impl Selection {
     ) -> Result<Self, SelectError> {
         let pinned = origin.as_ref().map(Origin::name);
         let mut others = BTreeMap::new();
-        let ours = claude.selection(pinned, moved.change, &mut others)?;
-        let theirs = codex.selection(pinned, moved.change, &mut others)?;
+        let ours = claude.selection(pinned, moved, &mut others)?;
+        let theirs = codex.selection(pinned, moved, &mut others)?;
         // A repository whose Codex file is missing or names none of them has one list, which both
         // clients follow.
         if let Some(pinned) = pinned.filter(|pinned| !codex.missing() && codex.names(pinned)) {
@@ -1794,12 +1802,17 @@ impl Selection {
         self.origin.as_ref()
     }
 
-    /// The clients' own copies a session of this selection turns off.
+    /// The clients' own copies a session of this selection turns off. Those it left out under
+    /// the pinned marketplace's name, which come from where the branch moved it, stay on.
     pub fn displaced(&self) -> Displaced {
-        Displaced::new(
-            self.origin.as_ref().map(|origin| origin.name.clone()),
-            self.dropped.clone(),
-        )
+        let pinned = self.origin.as_ref().map(|origin| origin.name.clone());
+        let moved: BTreeSet<Identity> = self
+            .others
+            .keys()
+            .filter(|identity| pinned.as_deref() == Some(identity.marketplace()))
+            .cloned()
+            .collect();
+        Displaced::new(pinned, self.dropped.clone()).leaving(&moved)
     }
 
     /// Why nobody who merges to the default branch is known to have accepted the marketplace's
@@ -2456,6 +2469,46 @@ mod tests {
             "the branch's own copy stays on"
         );
         assert_eq!(review(&claude, None).unwrap().origin(), Some(&acme()));
+    }
+
+    #[test]
+    fn a_marketplace_a_branch_moves_off_github_pins_only_the_personal_plugins_of_it() {
+        let enabled: &[&str] = &["example@acme"];
+        let old = (enabled, &[ACME][..]);
+        let claude = moved(old, old, (enabled, &[("acme", "")]));
+        let personal = listing("personal", &["zeta@acme"]);
+
+        let selection = session(&claude, Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+        assert_eq!(selected(&selection), ["zeta"]);
+        let others: Vec<String> = selection
+            .others()
+            .map(|(each, _)| each.to_string())
+            .collect();
+        assert_eq!(others, ["example@acme"]);
+        assert!(
+            !selection.displaced().covers("example@acme"),
+            "the branch's own copy stays on"
+        );
+        // Its review still applies the base's rules.
+        let reviewed = review(&claude, Some(&personal)).unwrap();
+        assert_eq!(reviewed.origin(), Some(&acme()));
+        assert_eq!(selected(&reviewed), ["example", "zeta"]);
+    }
+
+    #[test]
+    fn a_plugin_a_branch_adds_from_where_it_moved_the_marketplace_stays_on() {
+        let old = (&["example@acme"][..], &[ACME][..]);
+        let claude = moved(old, old, (&["example@acme", "x@acme"], &[("acme", "")]));
+        let personal = listing("personal", &["zeta@acme"]);
+
+        let selection = session(&claude, Some(&personal)).unwrap();
+
+        assert_eq!(selection.origin(), Some(&acme()));
+        let displaced = selection.displaced();
+        assert!(!displaced.covers("x@acme"), "TJ holds no copy of it");
+        assert!(displaced.covers("zeta@acme"), "TJ's own copy replaces it");
     }
 
     #[test]

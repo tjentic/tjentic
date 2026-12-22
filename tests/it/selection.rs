@@ -950,6 +950,7 @@ fn the_directory_decides_the_repository_whatever_git_is_pointed_at() {
         .env("GIT_COMMON_DIR", other.join(".git"))
         .env("GIT_WORK_TREE", &other)
         .env("GIT_OBJECT_DIRECTORY", other.join(".git").join("objects"))
+        .env("GIT_CONFIG", other.join(".git").join("config"))
         .output()
         .unwrap();
 

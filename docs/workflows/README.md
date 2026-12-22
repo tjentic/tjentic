@@ -166,7 +166,7 @@ Each key is optional:
 The review runs two headless passes of the client on its subjects' lane, as above, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`.
 
 1. Claude Code's built-in reviewer, `/code-review`.
-2. A check of the change against the conventions of the plugins a session in your clone loads, each TJ's own copy at its marketplace pin, as above. It returns the findings in TJ's own JSON shape.
+2. A check of the change against the conventions of the plugins above, each TJ's own copy at its marketplace pin. It returns the findings in TJ's own JSON shape.
 
 **Which plugins the comment names:**
 

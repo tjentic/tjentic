@@ -1,90 +1,89 @@
-# Typed, structured and linked work items: requirements
+# Requirements: work items link to what they belong to
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 16 Dec 2026 |
-| Item | [#317](https://github.com/tjentic/tjentic/issues/317) |
-| Design | [design.md](design.md) |
+| Status | Proposed, 23 Dec 2026 |
+| Level | Full, as the [blast radius](#7-blast-radius-and-proposed-level) shows |
+| Work item | [#317](https://github.com/tjentic/tjentic/issues/317) |
+| Builds on | The [priority requirements](../priority/requirements.md), accepted by Tommy on 19 and 20 Dec 2026, and their step 1, the fields, built in [#611](https://github.com/tjentic/tjentic/pull/611) |
+| Design | None yet. It is written when this is built, after #611 merges, as the priority requirements' later steps are. |
 
 ### In 30 seconds
 
-- Every item TJ creates has a type, its type's sections and its links, rendered natively in GitHub Issues and Azure Boards.
-- The project's selected convention declares that shape; with none, TJ's minimal shape.
-- One set of TJ tools creates, views, updates and links items, the same in Claude and Codex.
+- The priority requirements already give every work item a type, a priority, the parts it affects and needs, and the same sections. This page adds what they leave out: links between work items.
+- A work item can name its parent, the work items it relates to and the ones it depends on, and both trackers show those links in their own way.
+- TJ refuses a new bug or task that links to nothing, and names the open features it most likely belongs to, so work stops piling up as loose, unlinked work items.
+- Agents in Claude and Codex show, edit and link work items through TJ's tools, the same in both, instead of through `gh` or the Azure CLI.
 
 ---
 
 ## 1. The problem
 
-- On 4 Dec 2026 TJ filed #289, #291, #292, #308 to #312 and #316 from a title and one paragraph each: no type, no acceptance criteria, no links. Tommy couldn't triage them: "actually make it proper like Azure DevOps".
-- On 5 Dec 2026 a session filed three standalone issues that belonged to existing features, on a tracker already past 240 open issues.
-- Agents format views and updates themselves through `gh` or the Azure CLI, and an employer's process may need a different shape.
+- On 5 Dec 2026 a session filed three work items on their own that belonged to features already open, on a tracker past 240 open issues. Nobody could see what each was part of.
+- TJ links a new work item only to a parent. It has no related or depends-on link, and nothing stops a work item that should belong somewhere from being filed alone.
+- Agents read and change work items through `gh` or the Azure CLI, each formatting them their own way, so the same work item reads differently in Claude and Codex.
+
+**Who it's for:** whoever goes through a project's work items, starting with Tommy, and agents in `tj claude` and `tj codex`.
 
 ---
 
-## 2. Who it's for
+## 2. Goals
 
-Anyone going through a project's items, starting with Tommy; agents in `tj claude` and `tj codex`; publishers of standards plugins, who declare a shape; and `tj review`, which files findings as items.
-
----
-
-## 3. Goals
-
-1. **Told apart at a glance:** the tracker's own type field, and each type's sections in one order under the same headings.
-2. **Per project:** the selected convention declares types, required sections and fields, and allowed links; none selected gives TJ's minimal shape.
-3. **Same for every tracker:** one request makes an equivalent item in GitHub Issues and Azure Boards, in each one's native types, fields and links.
-4. **Refused before sending:** no type, a missing required part, a label the tracker lacks, or a link the shape forbids.
-5. **Links:** a parent, related items and items it depends on.
-6. **One set of tools** with the same names and inputs in Claude and Codex, and `tj item` commands with the same rules.
+1. **Links between work items.** A work item can have one parent, any number of related work items, and any number it depends on.
+2. **Shown natively.** Each tracker shows a link in its own way, and both work items show it.
+3. **Nothing filed loose.** A new bug or task links to a parent or a related work item, or TJ refuses it, naming the open features whose titles are closest to its own.
+4. **One set of tools.** Agents create, show, edit and link work items through TJ's tools, with the same names and inputs in Claude and Codex, and the `tj item` commands follow the same rules.
 
 ---
 
-## 4. Non-goals
+## 3. Non-goals
 
-Creating types, labels or fields in a tracker; judging content beyond required parts; reshaping old items; boards, sprints, assignees, priority and Projects fields; workflow states; removing links; other trackers.
-
----
-
-## 5. Constraints
-
-- Every tool works with no plugin selected, on every Azure process and every GitHub owner that keeps GitHub's default issue types.
-- No branch an agent edits, or pull request it opens, grants the right to change items or, where a remote exists, changes the shape.
-- No client hooks. Azure DevOps Services and Server; Linux, macOS and Windows.
-- A create happens once, even if the shape changes before a retry.
-- What a tracker can't represent natively is a recorded gap.
-- Changing an existing item is a permission of its own, per tracker.
+- The fields, types, priorities and sections of a work item, which the [priority requirements](../priority/requirements.md) decide.
+- Removing links, workflow states, boards and sprints.
+- A shape that differs per project: every work item TJ creates has the same fields ([priority goal 7](../priority/requirements.md#2-goals)).
 
 ---
 
-## 6. Done when
+## 4. Constraints
 
-1. A create with no type, or missing a required section or field, is refused naming what's missing, and nothing reaches the tracker.
-2. GitHub shows the issue type and the sections as headings in order; Azure shows the work item type and each section in its field.
-3. A missing label or a forbidden link is refused before sending, and so is an item with no link where its type needs one, naming the closest open features.
-4. A bug related to a feature, and a feature depending on another, show those links natively where the tracker has them.
-5. Viewing returns type, title, sections, labels, links, state and URL in one form for both trackers.
-6. Updating and linking follow the creation rules, and are refused where the project hasn't allowed changes.
-7. A repository naming a convention gets its shape; one naming none gets TJ's minimal shape.
-8. Claude and Codex list the same item tools with the same schemas.
-9. `tj review` files its findings typed, and still finds them again.
-10. A lost reply retried after a shape change finds the first item instead of making a second.
+- TJ's code enforces it, as the priority requirements' constraints say. No standard has to be followed.
+- It works for GitHub Issues and Azure Boards, Services and Server, through the one tracker interface the priority requirements set, on Linux and Windows.
+- A link changes both work items, so it follows the same rules as editing either of them.
+- Where a tracker has no native kind of link, the gap is recorded and TJ still makes the link visible from both work items.
+- A create still happens once: a retry after a lost reply finishes its links without making a second work item.
+
+---
+
+## 5. Done when
+
+1. A bug related to a feature, and a feature that depends on another, show those links in GitHub Issues and in Azure Boards, on both work items.
+2. A new bug or task with neither a parent nor a related work item is refused, naming up to three open features with the closest titles, and nothing reaches the tracker.
+3. Work items TJ files itself, such as review findings, are not refused for having no link.
+4. Linking two existing work items is refused when it would give one a second parent, when either can't be found, or when TJ isn't allowed to edit either.
+5. Showing a work item lists its parent, children, related work items and the ones it depends on, in one form for both trackers.
+6. Claude and Codex list the same work-item tools with the same inputs.
+7. A create whose reply was lost, retried, finishes its outstanding links and makes no second work item.
+
+---
+
+## 6. Links
+
+- [#317](https://github.com/tjentic/tjentic/issues/317), and the work items filed alone on 4 and 5 Dec 2026 that it records.
+- The [vision](../../VISION.md#3-principles)'s rule that a mistake TJ could prevent is TJ's to prevent.
+- The [priority requirements](../priority/requirements.md), whose fields these links join, and [creating work items today](../../docs/items/README.md).
 
 ---
 
 ## 7. Blast radius and proposed level
 
-Full: agents may change items they didn't create (control), other publishers write the shape format and agents read the tools across releases (dependents), and the store's schema changes for every installation.
+**Full.** It changes what agents may create, refusing unlinked bugs and tasks (control), in every repository that uses TJ (reach), and lets agents change work items they didn't create (control). Code and docs revert with `git revert`; links already made in a tracker stay.
 
 ---
 
-## 8. Links
+## 8. Open questions
 
-The [vision](../../VISION.md#3-principles)'s rules that standards are optional and TJ works in any repository, and [items today](../../docs/items/README.md).
+- [ ] **Which work items must link to something?** (owner: Tommy) *Recommendation:* bugs and tasks, not features, and not work items TJ files itself. A feature can stand alone; a bug or task almost always belongs to one.
+- [ ] **Does a bug take the feature it affects as its parent or as a related work item?** (owner: Tommy) *Recommendation:* related, and a parent only when fixing it is part of delivering that feature, since Azure Boards treats a bug under a story as two items of one level.
+- [ ] **May agents link and edit work items they didn't create, in every repository?** (owner: Tommy) *Recommendation:* yes wherever TJ may create them, as `tj item edit` from #611 already allows, since a link is only an addition and both work items keep their text.
 
----
-
-## 9. Open questions
-
-- [ ] With no convention named, should a repository get TJ's minimal shape, or `dev:work-items`, as you said on 4 Dec? Owner: Tommy. *Recommendation:* the minimal shape, because TJ names no standard; one line in a repository selects dev's.
-- [ ] dev's types and sections; the design proposes Epic, Feature, Story, Task and Bug, with every Story, Task and Bug linked to what it belongs to. Owner: Tommy.
-- [ ] Whether updating should later move items through workflow states. Owner: Tommy.
+Sources: [#317](https://github.com/tjentic/tjentic/issues/317), the [priority requirements](../priority/requirements.md) on `main`, and [#611](https://github.com/tjentic/tjentic/pull/611) at its head, read 23 Dec 2026.

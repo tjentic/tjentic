@@ -2,7 +2,7 @@
 
 use std::{
     cell::Cell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -15,15 +15,18 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConnection};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tj::{
-    azure::{Boards, Credential, Field, Settings, servers::Server},
+    azure::{Boards, Credential, Field, Place, Settings, servers::Server},
     domain::{
         item::{
-            Draft, FieldName, Progress, Title,
+            FieldName, Item, Kind, Placement, PriorityPlace, Progress,
+            description::{Description, Details},
             ports::{CheckError, NotCreated, Tracker},
-            service::{self, CreateError, Outcome, Resolution, SKEW, Source, Unresolved},
+            service::{
+                self, CreateError, FinishError, Outcome, Resolution, SKEW, Source, Unresolved,
+            },
         },
         tracker::Reference,
     },
@@ -46,11 +49,46 @@ enum Plan {
 
 struct Work {
     id: u64,
-    title: String,
-    description: String,
+    /// The work item's fields, by their reference names.
+    fields: Map<String, Value>,
     state: &'static str,
     rev: u64,
     parent: Option<u64>,
+}
+
+impl Work {
+    /// A field that holds text, empty when the item has none.
+    fn text(&self, field: &str) -> &str {
+        self.fields.get(field).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Set each field the JSON Patch `ops` adds or replaces. As in Azure DevOps, an `add` to
+    /// `System.Tags` adds its tags to those the item has, and only `replace` removes any.
+    fn apply(&mut self, ops: Vec<Op>) {
+        for (op, path, value) in ops {
+            let Some(field) = path.strip_prefix("/fields/") else {
+                continue;
+            };
+            let value = if op == "add" && field == "System.Tags" {
+                let mut tags: Vec<String> = self
+                    .text(field)
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                for tag in value.as_str().unwrap().split(';').map(str::trim) {
+                    if !tag.is_empty() && !tags.iter().any(|had| had.eq_ignore_ascii_case(tag)) {
+                        tags.push(tag.to_owned());
+                    }
+                }
+                tags.join("; ").into()
+            } else {
+                value
+            };
+            self.fields.insert(field.to_owned(), value);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -95,6 +133,8 @@ struct State {
     patches: VecDeque<Plan>,
     /// The end of the next path to answer without its list.
     unlisted: Option<&'static str>,
+    /// Someone else changes the next work item read, just after it is read.
+    meddle: bool,
 }
 
 struct Fake {
@@ -235,10 +275,15 @@ fn json_reply(stream: &TcpStream, status: u16, body: &Value) {
 }
 
 fn work_json(work: &Work, port: u16) -> Value {
+    let mut fields = work.fields.clone();
+    fields.insert("System.State".to_owned(), work.state.into());
+    fields
+        .entry("System.TeamProject")
+        .or_insert_with(|| "Web App".into());
     let mut value = json!({
         "id": work.id,
         "rev": work.rev,
-        "fields": { "System.Title": work.title },
+        "fields": fields,
         "_links": { "html": { "href": format!("http://127.0.0.1:{port}/contoso/Web%20App/_workitems/edit/{}", work.id) } },
     });
     if let Some(parent) = work.parent {
@@ -278,7 +323,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
     let tail = path.strip_prefix("/contoso").unwrap_or("").to_owned();
     let segments: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
     match (seen.method.as_str(), segments.as_slice()) {
-        ("POST", [_, "_apis", "wit", "workitems", _]) => {
+        ("POST", [_, "_apis", "wit", "workitems", work_item_type]) => {
             let plan = state.creates.pop_front();
             if let Some(Plan::Reply(status, body)) = plan {
                 return reply(stream, status, body);
@@ -290,33 +335,25 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 drop((&*stream).write_all(text.as_bytes()));
                 return;
             }
-            let title = seen
-                .ops()
-                .into_iter()
-                .find(|(_, path, _)| path == "/fields/System.Title")
-                .map(|(_, _, value)| value.as_str().unwrap().to_owned())
-                .expect("a title");
-            let description = seen
-                .ops()
-                .into_iter()
-                .find(|(_, path, _)| path == "/fields/System.Description")
-                .map_or_default(|(_, _, value)| value.as_str().unwrap().to_owned());
             let id = 100 + state.items.len() as u64;
-            let work = Work {
+            let mut work = Work {
                 id,
-                title,
-                description,
+                fields: Map::new(),
                 state: "New",
                 rev: 1,
                 parent: None,
             };
+            work.apply(seen.ops());
+            let work_item_type = work_item_type.trim_start_matches('$');
+            work.fields
+                .insert("System.WorkItemType".to_owned(), work_item_type.into());
             let made = work_json(&work, port);
             state.items.push(work);
             if !matches!(plan, Some(Plan::CreateThenDrop)) {
                 json_reply(stream, 200, &made);
             }
         }
-        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => json_reply(
+        ("GET", [_, "_apis", "wit", "workitemtypes", _, "states"]) => json_reply(
             stream,
             200,
             &json!({ "count": 3, "value": [
@@ -339,7 +376,11 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             let found: Vec<Value> = state
                 .items
                 .iter()
-                .filter(|work| work.description.split_whitespace().any(|part| part == word))
+                .filter(|work| {
+                    work.text("System.Description")
+                        .split_whitespace()
+                        .any(|part| part == word)
+                })
                 .filter(|work| !closed.contains(&format!("'{}'", work.state)))
                 .map(|work| json!({ "id": work.id }))
                 .collect();
@@ -351,7 +392,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             let found: Vec<Value> = state
                 .items
                 .iter()
-                .filter(|work| work.title == title)
+                .filter(|work| work.text("System.Title") == title)
                 .map(|work| json!({ "id": work.id }))
                 .collect();
             json_reply(stream, 200, &json!({ "workItems": found }));
@@ -375,9 +416,20 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             );
         }
         ("GET", ["_apis", "wit", "workitems", id]) => {
-            match state.items.iter().find(|work| work.id.to_string() == *id) {
-                Some(work) => json_reply(stream, 200, &work_json(work, port)),
-                None if state.existing.iter().any(|known| known.to_string() == *id) => {
+            let meddle = std::mem::take(&mut state.meddle);
+            let existing = state.existing.iter().any(|known| known.to_string() == *id);
+            match state
+                .items
+                .iter_mut()
+                .find(|work| work.id.to_string() == *id)
+            {
+                Some(work) => {
+                    json_reply(stream, 200, &work_json(work, port));
+                    if meddle {
+                        work.rev += 1;
+                    }
+                }
+                None if existing => {
                     json_reply(
                         stream,
                         200,
@@ -391,16 +443,8 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             if let Some(Plan::Reply(status, body)) = state.patches.pop_front() {
                 return reply(stream, status, body);
             }
-            let ops = seen.ops();
-            let rev = ops[0].2.as_u64().unwrap();
-            let parent: u64 = ops[1].2["url"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .parse()
-                .unwrap();
+            let mut ops = seen.ops();
+            let tested = (ops[0].1 == "/rev").then(|| ops.remove(0).2.as_u64().unwrap());
             let Some(work) = state
                 .items
                 .iter_mut()
@@ -408,9 +452,22 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             else {
                 return json_reply(stream, 404, &json!({ "message": "no such work item" }));
             };
-            if work.rev != rev {
+            if tested.is_some_and(|rev| rev != work.rev) {
                 return json_reply(stream, 412, &json!({ "message": "the work item changed" }));
             }
+            if ops[0].1 != "/relations/-" {
+                work.apply(ops);
+                work.rev += 1;
+                return json_reply(stream, 200, &work_json(work, port));
+            }
+            let parent: u64 = ops[0].2["url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             work.parent = Some(parent);
             work.rev += 1;
             json_reply(stream, 200, &work_json(work, port));
@@ -427,10 +484,13 @@ struct Harness {
     _state: TempDir,
 }
 
-fn draft(fields: &[(&str, &str)], parent: Option<&str>) -> Draft {
-    Draft::new(
-        Title::parse("Rotate the signing key").unwrap(),
-        "line one\nline <two>",
+/// The work item every test creates.
+fn key() -> Item {
+    super::work("Rotate the signing key", Kind::Task)
+}
+
+fn placement(fields: &[(&str, &str)], parent: Option<&str>) -> Placement {
+    Placement::new(
         fields
             .iter()
             .map(|(name, value)| (FieldName::parse(name).unwrap(), (*value).to_owned())),
@@ -439,8 +499,17 @@ fn draft(fields: &[(&str, &str)], parent: Option<&str>) -> Draft {
     .unwrap()
 }
 
-fn good(parent: Option<&str>) -> Draft {
-    draft(&[("attribution", "TechOps")], parent)
+/// A placement with every declared field.
+fn good(parent: Option<&str>) -> Placement {
+    placement(&[("attribution", "TechOps")], parent)
+}
+
+/// The work item type of each kind.
+fn types() -> BTreeMap<Kind, String> {
+    Kind::ALL
+        .into_iter()
+        .map(|kind| (kind, kind.as_str().to_owned()))
+        .collect()
 }
 
 impl Harness {
@@ -449,11 +518,14 @@ impl Harness {
         let organization_url = format!("http://127.0.0.1:{}/contoso", fake.port);
         let boards = Boards::new(
             Settings::new(
-                "contoso".to_owned(),
-                "Web App".to_owned(),
-                "Task".to_owned(),
-                Some("Web App\\Ops".to_owned()),
-                Some(organization_url.clone()),
+                Place {
+                    organization: "contoso".to_owned(),
+                    project: "Web App".to_owned(),
+                    area_path: Some("Web App\\Ops".to_owned()),
+                    url: Some(organization_url.clone()),
+                },
+                types(),
+                PriorityPlace::Field,
                 vec![
                     Field::new(
                         FieldName::parse("attribution").unwrap(),
@@ -486,9 +558,20 @@ impl Harness {
         )
     }
 
-    fn create(&mut self, draft: Draft) -> Result<Outcome, CreateError> {
+    fn create(&mut self, placement: Placement) -> Result<Outcome, CreateError> {
+        self.submit(key(), placement)
+    }
+
+    fn submit(&mut self, item: Item, placement: Placement) -> Result<Outcome, CreateError> {
         let now = &self.now;
-        service::create(&mut self.store, &self.boards, draft, None, || now.get())
+        item.submit(
+            &mut self.store,
+            &self.boards,
+            &super::parts(),
+            placement,
+            None,
+            || now.get(),
+        )
     }
 }
 
@@ -539,25 +622,39 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
     ));
 
     let sent = h.fake.requests();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 3, "the create, then the read back");
     assert_eq!(
         (sent[0].method.as_str(), sent[0].target.as_str()),
         ("POST", CREATE_PATH)
     );
-    let add = |path: &str, value: &str| {
-        (
-            "add".to_owned(),
-            path.to_owned(),
-            Value::String(value.to_owned()),
-        )
-    };
+    assert!(
+        sent[1].target.starts_with(
+            "/contoso/_apis/wit/workitems/100?fields=System.TeamProject,System.Title,"
+        ),
+        "{}",
+        sent[1].target
+    );
+    assert_eq!(
+        sent[2].target,
+        "/contoso/Web%20App/_apis/wit/workitemtypes/Task/states?api-version=7.1"
+    );
+    let add = |path: &str, value: Value| ("add".to_owned(), path.to_owned(), value);
     assert_eq!(
         sent[0].ops(),
         [
-            add("/fields/System.Title", "Rotate the signing key"),
-            add("/fields/System.Description", "line one<br>line &lt;two&gt;"),
-            add("/fields/System.AreaPath", "Web App\\Ops"),
-            add("/fields/Custom.Attribution", "TechOps"),
+            add("/fields/System.Title", "Rotate the signing key".into()),
+            add(
+                "/fields/System.Description",
+                "## Problem\n\nline one\nline <two>\n\n## Done when\n\n- It works\n".into()
+            ),
+            add(
+                "/multilineFieldsFormat/System.Description",
+                "Markdown".into()
+            ),
+            add("/fields/Microsoft.VSTS.Common.Priority", 2.into()),
+            add("/fields/System.Tags", "affects:review; needs:ci".into()),
+            add("/fields/System.AreaPath", "Web App\\Ops".into()),
+            add("/fields/Custom.Attribution", "TechOps".into()),
         ]
     );
 
@@ -572,17 +669,21 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
 #[test]
 fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     let mut h = Harness::new();
-    let marked = Draft::new(
-        Title::parse("Rotate the signing key").unwrap(),
-        "Found by a review.\n\nMarker: tjreview0a1b",
-        [(
-            FieldName::parse("attribution").unwrap(),
-            "TechOps".to_owned(),
-        )],
-        None,
-    )
-    .unwrap();
-    h.create(marked).unwrap();
+    let plain = key();
+    let marked = Item::new(
+        plain.title().clone(),
+        plain.kind(),
+        plain.priority(),
+        plain.affects().clone(),
+        plain.needs().clone(),
+        Description::new(
+            plain.description().problem().clone(),
+            plain.description().done_when().clone(),
+            None,
+            Details::new("Found by a review.\n\nMarker: tjreview0a1b"),
+        ),
+    );
+    h.submit(marked, good(None)).unwrap();
     h.create(good(None)).unwrap();
 
     let found = h.boards.open_marked("tjreview0a1b").unwrap();
@@ -604,7 +705,7 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
         .unwrap()
         .to_owned();
     assert!(
-        query.contains("[System.State] NOT IN ('Shipped', 'Cut')"),
+        query.contains("[System.State] NOT IN ('Cut', 'Shipped')"),
         "{query}"
     );
     h.fake.state().items[0].state = "Shipped";
@@ -619,7 +720,7 @@ fn a_reply_without_its_list_is_not_read_as_no_matches() {
         h.fake.state().unlisted = Some(reply);
         let found = if reply == "/workitems" {
             h.boards
-                .find(&good(None), h.now.get())
+                .find(&key(), h.now.get())
                 .map_err(|error| error.to_string())
         } else {
             h.boards
@@ -637,14 +738,17 @@ fn a_reply_without_its_list_is_not_read_as_no_matches() {
 fn a_missing_required_field_is_refused_before_any_request() {
     let mut h = Harness::new();
     for fields in [&[][..], &[("attribution", "Marketing")]] {
-        let error = h.create(draft(fields, None)).unwrap_err();
+        let error = h.create(placement(fields, None)).unwrap_err();
         let CreateError::Check(CheckError::Missing { usage, .. }) = error else {
             panic!("expected a missing field, got {error}");
         };
         assert_eq!(usage, ["attribution=<TechOps|Platform>"]);
     }
     assert!(matches!(
-        h.create(draft(&[("attribution", "TechOps"), ("area", "x")], None)),
+        h.create(placement(
+            &[("attribution", "TechOps"), ("area", "x")],
+            None
+        )),
         Err(CreateError::Check(CheckError::Undeclared { .. }))
     ));
     assert!(h.fake.requests().is_empty());
@@ -735,7 +839,8 @@ fn a_lost_reply_reports_the_azure_item_for_explicit_resolution() {
         wiql.json()["query"],
         format!(
             "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-             AND [System.WorkItemType] = 'Task' AND [System.Title] = 'Rotate the signing key' \
+             AND [System.WorkItemType] IN ('Bug', 'Task', 'Feature') \
+             AND [System.Title] = 'Rotate the signing key' \
              AND [System.CreatedDate] >= '{since}' AND [System.CreatedBy] = @Me"
         )
     );
@@ -813,7 +918,13 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
     h.fake
         .plan_patch(Plan::Reply(500, r#"{"message":"try later"}"#));
     let error = h.create(good(Some(&h.reference(99)))).unwrap_err();
-    assert!(matches!(error, CreateError::Link { .. }), "{error}");
+    assert!(
+        matches!(
+            &error,
+            CreateError::Finish { source, .. } if matches!(**source, FinishError::Link(_))
+        ),
+        "{error}"
+    );
     assert_eq!(
         (h.fake.creates(), h.fake.items(), h.fake.patches()),
         (1, 1, 1)
@@ -926,6 +1037,182 @@ fn an_unreachable_parent_check_records_and_sends_nothing() {
     assert_eq!(h.store.open_requests().unwrap().len(), 0);
 }
 
+#[test]
+fn an_edit_replaces_tjs_tags_and_refuses_an_item_changed_meanwhile_or_in_another_project() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    let reference = Reference::parse(&h.reference(100), None).unwrap();
+    let parts = super::parts();
+    let set = |h: &Harness, field: &str, value: &str| {
+        h.fake.state().items[0]
+            .fields
+            .insert(field.to_owned(), value.into());
+    };
+    set(&h, "System.Tags", "affects:ci; needs:review; broken; team");
+    let rev = h.fake.state().items[0].rev;
+
+    h.boards.edit(&reference, &key(), &parts, None).unwrap();
+
+    // TJ's old tags go, the team's own stays, and the write was conditional on what was read.
+    assert_eq!(
+        h.fake.state().items[0].text("System.Tags"),
+        "team; affects:review; needs:ci"
+    );
+    let patch = h
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|seen| seen.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        patch.ops()[0],
+        ("test".to_owned(), "/rev".to_owned(), json!(rev))
+    );
+
+    // Someone changes the item after TJ read what it composed the edit from, so the write is
+    // refused and their change stays, whether before the edit's own read or after it.
+    let read = h.boards.read(&reference).unwrap().revision;
+    assert!(read.is_some());
+    set(&h, "System.Title", "Theirs");
+    h.fake.state().items[0].rev += 1;
+    assert!(h.boards.edit(&reference, &key(), &parts, read).is_err());
+    assert_eq!(h.fake.state().items[0].text("System.Title"), "Theirs");
+    h.fake.state().meddle = true;
+    assert!(h.boards.edit(&reference, &key(), &parts, None).is_err());
+    assert_eq!(h.fake.state().items[0].text("System.Title"), "Theirs");
+
+    // An ID that names a work item of another project in the organization is neither shown
+    // nor edited.
+    set(&h, "System.TeamProject", "Other");
+    let patches = h.fake.patches();
+    assert!(matches!(
+        h.boards.read(&reference),
+        Err(tj::domain::item::ports::ReadError::NotFound { .. })
+    ));
+    let error = h.boards.edit(&reference, &key(), &parts, None).unwrap_err();
+    assert!(error.source.to_string().contains("`Other`"), "{error:?}");
+    assert_eq!(h.fake.patches(), patches);
+}
+
+/// The repository's parts, which every work item names.
+const PARTS: &str = "parts = [\"review\", \"ci\"]\n";
+
+/// A tracker selection of the Azure Boards project at `url`.
+fn selection(url: &str) -> String {
+    format!(
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\n\
+         project = \"Web App\"\nurl = \"{url}\"\ncreate = \"allow\"\n\n\
+         [trackers.boards.types]\nBug = \"Bug\"\nTask = \"Task\"\nFeature = \"Feature\"\n"
+    )
+}
+
+#[test]
+fn an_azure_priority_of_4_reads_back_as_incomplete_and_an_unmapped_type_is_never_converted() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    let url = format!("http://127.0.0.1:{}/contoso", h.fake.port);
+    let root = tempfile::tempdir().unwrap();
+    let checkout = root.path().join("checkout");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&checkout)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::create_dir(checkout.join(".tjentic")).unwrap();
+    std::fs::write(checkout.join(".tjentic/tracker.toml"), selection(&url)).unwrap();
+    std::fs::write(checkout.join(".tjentic/config.toml"), PARTS).unwrap();
+    let run = |args: &[&str]| {
+        super::tj(root.path())
+            .arg("item")
+            .args(args)
+            .current_dir(&checkout)
+            .env("AZURE_DEVOPS_EXT_PAT", PAT)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let tj = |args: &[&str]| -> Value {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    tj(&["allow", &url]);
+
+    let complete = tj(&["show", "100"]);
+    assert_eq!(complete["complete"], true, "{complete}");
+    assert_eq!(complete["ref"], h.reference(100));
+    assert_eq!(complete["type"], "Task");
+    assert_eq!(complete["priority"], "P2");
+
+    h.fake.state().items[0]
+        .fields
+        .insert("Microsoft.VSTS.Common.Priority".to_owned(), 4.into());
+
+    let incomplete = tj(&["show", "100"]);
+
+    assert_eq!(incomplete["complete"], false, "{incomplete}");
+    assert_eq!(incomplete["missing"], json!(["priority (`4`)"]));
+
+    // Fixing the priority keeps the rest, and leaves the type alone.
+    assert_eq!(tj(&["edit", "100", "--priority", "P1"])["complete"], true);
+    let patch = h
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|seen| seen.method == "PATCH")
+        .unwrap();
+    assert!(
+        patch
+            .ops()
+            .iter()
+            .all(|(_, path, _)| path != "/fields/System.WorkItemType"),
+        "{:?}",
+        patch.ops()
+    );
+
+    // Someone changes the item right after the command's own read: the edit is refused on the
+    // revision it read, and their change stays.
+    h.fake.state().meddle = true;
+    let raced = run(&["edit", "100", "--priority", "P3"]);
+    assert!(
+        !raced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raced.stdout)
+    );
+    assert_eq!(
+        h.fake.state().items[0].fields["Microsoft.VSTS.Common.Priority"],
+        1
+    );
+
+    // A project that maps Task to another type reads Azure's own Task as none of TJ's kinds,
+    // and an edit that doesn't name the type is refused rather than converting it.
+    std::fs::write(
+        checkout.join(".tjentic/tracker.toml"),
+        selection(&url).replace("Task = \"Task\"", "Task = \"Product Backlog Item\""),
+    )
+    .unwrap();
+    let unmapped = tj(&["show", "100"]);
+    assert_eq!(unmapped["missing"], json!(["type (`Task`)"]), "{unmapped}");
+    let refused = run(&["edit", "100", "--priority", "P2"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--type"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        h.fake.state().items[0].fields["System.WorkItemType"],
+        "Task"
+    );
+}
+
 /// An Azure CLI stand-in that cannot issue a token, as when nobody has run `az login`.
 const SIGNED_OUT_AZ: &str = r#"
 fn main() {
@@ -963,15 +1250,8 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
     // A closed loopback port: if the credential check regressed, nothing leaves this machine.
     let url = "http://127.0.0.1:9/contoso";
     std::fs::create_dir(checkout.join(".tjentic")).unwrap();
-    std::fs::write(
-        checkout.join(".tjentic/tracker.toml"),
-        format!(
-            "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\n\
-             project = \"Web App\"\nwork_item_type = \"Task\"\nurl = \"{url}\"\n\
-             create = \"allow\"\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(checkout.join(".tjentic/tracker.toml"), selection(url)).unwrap();
+    std::fs::write(checkout.join(".tjentic/config.toml"), PARTS).unwrap();
     let state = super::state(root.path());
     let config = super::settings(root.path());
     let tj = |args: &[&str]| {
@@ -991,7 +1271,23 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
             .output()
             .unwrap()
     };
-    let create = ["create", "--title", "Rotate the key"];
+    let create = [
+        "create",
+        "--title",
+        "Rotate the key",
+        "--type",
+        "Task",
+        "--priority",
+        "P2",
+        "--affects",
+        "review",
+        "--needs",
+        "none",
+        "--problem",
+        "The key is old.",
+        "--done-when",
+        "It is rotated",
+    ];
     // The project names a server the user has not approved: refused before anything else.
     let refused = tj(&create);
     let error = String::from_utf8_lossy(&refused.stderr);

@@ -86,7 +86,16 @@ CREATE TABLE worktree_ids(
 CREATE TABLE item_requests(
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL, scope TEXT NOT NULL, destination TEXT NOT NULL,
-    title TEXT NOT NULL, description TEXT NOT NULL,
+    -- The work item: every field TJ requires, as TJ names them.
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('Bug','Task','Feature')),
+    priority TEXT NOT NULL CHECK(priority IN ('P1','P2','P3')),
+    -- JSON arrays of part names: at least one affected, and any needed.
+    affects TEXT NOT NULL, broken INTEGER NOT NULL CHECK(broken IN (0,1)), needs TEXT NOT NULL,
+    problem TEXT NOT NULL,
+    -- A JSON array of lines, at least one.
+    done_when TEXT NOT NULL,
+    design TEXT, details TEXT,
     -- A JSON object of the destination's declared field names and their values.
     fields TEXT NOT NULL,
     parent INTEGER REFERENCES tracker_references(id),

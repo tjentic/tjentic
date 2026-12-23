@@ -4,6 +4,8 @@ This records how `tj item create` records a tracker create request and its outco
 
 ## The operation
 
+Since the [priority design](https://github.com/tjentic/tjentic/pull/603)'s first step, `--description` and the tool's `description` are replaced by each work item's fields, and Azure's `work_item_type` by a `types` table: [Create tracker items](../../docs/items/README.md) says how it works now. What follows records the first version.
+
 A developer in a terminal and an agent in `tj claude` or `tj codex` reach the same operation:
 
 - **Terminal:** `tj item create --title TITLE [--description TEXT | --description-file PATH|-] [--field NAME=VALUE]... [--parent REF] [--tracker NAME] [--request-id UUID]`. It runs in the current directory's project and needs no session.

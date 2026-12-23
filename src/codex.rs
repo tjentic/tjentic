@@ -23,7 +23,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{domain::session::Caller, worktree::REPOSITORY_VARIABLES};
+use crate::{domain::session::Caller, worktree::CommandExt as _};
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -154,9 +154,7 @@ impl Program {
         for marker in Caller::MARKERS {
             command.env_remove(marker);
         }
-        for name in REPOSITORY_VARIABLES {
-            command.env_remove(name);
-        }
+        command.without_repository();
         command
     }
 }

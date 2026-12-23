@@ -215,7 +215,7 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
     };
     loop {
         match request.step(clock()) {
-            Step::Send(mut sending) => {
+            Step::Send(sending) => {
                 requests.record(sending.request()).map_err(recorded)?;
                 source = Source::Created;
                 match tracker.create(sending.request().draft()) {
@@ -231,14 +231,14 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                     }
                     Err(SendError::NotCreated(error)) => {
                         sending.refused(&error.to_string_full());
-                        requests.record(sending.request()).map_err(recorded)?;
+                        requests.record(&request).map_err(recorded)?;
                         return Err(CreateError::NotCreated {
                             request: id,
                             source: error,
                         });
                     }
                 }
-                requests.record(sending.request()).map_err(recorded)?;
+                requests.record(&request).map_err(recorded)?;
             }
             Step::Search { at, detail } => {
                 let found = tracker.find(request.draft(), at - SKEW).map_err(|source| {
@@ -269,20 +269,21 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                     },
                 });
             }
-            Step::Link(mut linking) => {
+            Step::Link(linking) => {
                 if let Err(error) =
                     tracker.link_parent(linking.item().reference(), linking.parent())
                 {
+                    let item = linking.item().reference().clone();
                     linking.stalled(&error.to_string_full());
-                    requests.record(linking.request()).map_err(recorded)?;
+                    requests.record(&request).map_err(recorded)?;
                     return Err(CreateError::Link {
                         request: id,
-                        item: linking.item().reference().clone(),
+                        item,
                         source: error,
                     });
                 }
                 linking.linked();
-                requests.record(linking.request()).map_err(recorded)?;
+                requests.record(&request).map_err(recorded)?;
             }
             Step::Done => return Ok(Outcome { request, source }),
         }

@@ -3587,6 +3587,83 @@ fn a_record_too_large_for_a_comment_prints_the_findings_and_sets_error() {
 }
 
 #[test]
+fn thirty_long_findings_continue_in_more_comments_and_every_one_can_be_read() {
+    let mut forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let comments = forge.comments();
+    assert!(comments.len() > 1, "{}", comments.len());
+    for comment in &comments {
+        assert!(comment.len() <= 65_536, "{}", comment.len());
+    }
+    let (last, earlier) = comments.split_last().unwrap();
+    assert!(
+        earlier
+            .iter()
+            .all(|comment| !comment.contains("tj-review-record"))
+    );
+    // What GitHub shows: each comment without the hidden record.
+    let shown: String = comments
+        .iter()
+        .map(|comment| comment.split("<!-- tj-review-record").next().unwrap())
+        .collect();
+    for line in 1..=30 {
+        assert!(
+            shown.contains(&format!("HIGH on app.txt:{line}. Consequence {line}: x")),
+            "finding {line} can't be read"
+        );
+    }
+    assert!(last.contains("tj-review-record"), "{last}");
+    let status = forge.statuses().last().unwrap().clone();
+    assert_eq!(status["state"], "failure");
+    // The fake numbers each post it logs: `pending` is 1, so the first comment is 2.
+    assert!(
+        status["target_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("#comment-2"),
+        "{status}"
+    );
+
+    // The boxes in the last comment are the ones the next review reads.
+    // R1-9, as no other ID starts with it, so ticking its box ticks no other.
+    forge.tick("Waive R1-9");
+    forge.publish(&[("feature.txt", "y = 2\n")]);
+    let record = last
+        .split("<!-- tj-review-record ")
+        .nth(1)
+        .and_then(|rest| rest.split(" -->").next())
+        .unwrap();
+    let record: Value = serde_json::from_str(record).unwrap();
+    let ids: Vec<String> = record["tracked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tracked| tracked["standing"] == "open" && tracked["id"] != "R1-9")
+        .map(|tracked| tracked["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 29, "{record}");
+    let verdicts: Vec<(&str, bool)> = ids.iter().map(|id| (id.as_str(), false)).collect();
+    forge.verdicts(&verdicts, &[]);
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let first = forge.comments()[comments.len()].clone();
+    assert!(first.contains("waived R1-9"), "{first}");
+}
+
+#[test]
 fn a_base_branch_force_pushed_back_reads_the_whole_pull_request_again() {
     let mut forge = Forge::new();
     let before = forge.base.clone();

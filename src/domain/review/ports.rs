@@ -279,11 +279,12 @@ pub trait Forge {
     /// Set `pending` on the head, saying who is reviewing.
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
 
-    /// Post the report as one comment, then set its status on the head, linked to the
-    /// comment, so a verdict is never set without its findings: if either call fails,
-    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
-    /// error for a comment that wasn't posted, or that GitHub may have posted without saying
-    /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
+    /// Post the report as one comment, or as many as its findings need with the record in the
+    /// last, then set its status on the head, linked to the first, so a verdict is never set
+    /// without its findings: if a call fails, `pending` stays until [`Forge::abandon`] replaces
+    /// it. Returns the first comment's address. An error for a comment that wasn't posted, or
+    /// that GitHub may have posted without saying so, keeps its text and that of each comment
+    /// after it, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
 
     /// The report's comment as the terminal shows it when it can't be posted: its findings,
@@ -300,8 +301,8 @@ pub trait Forge {
     fn record(&self) -> Result<Option<Posted>, ForgeError>;
 
     /// Report a run that reviewed nothing: post a comment with the record when the run changed
-    /// it, then set the status on its head. Returns the comment's address, which is the
-    /// earlier one when it posts none.
+    /// it, continued in more as [`Forge::finish`] does, then set the status on its head.
+    /// Returns the first comment's address, which is the earlier one when it posts none.
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError>;
 }
 

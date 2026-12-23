@@ -21,7 +21,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use thiserror::Error;
 
-use self::comment::{Comment, Note, Tail};
+use self::comment::{Comment, Note, Pages, Tail};
 use super::api::{RequestError, Response, Stop, api, read, read_in};
 use crate::{
     domain::{
@@ -401,9 +401,27 @@ impl Pull {
             .map(drop)
     }
 
-    /// Post `body` as a new review comment. A failure carries `body` for the terminal, as
-    /// unconfirmed when the request reached GitHub, which may have posted it all the same.
-    fn comment(&self, body: &str) -> Result<kept::Comment, ForgeError> {
+    /// Post each of `pages` as a new comment, in order, returning the first. A failure carries
+    /// the text of the comment that failed and of each after it for the terminal, as
+    /// unconfirmed when the request reached GitHub, which may have posted that one all the same.
+    fn post(&self, pages: &Pages) -> Result<kept::Comment, ForgeError> {
+        let texts = pages.texts();
+        let mut first = None;
+        for (index, text) in texts.iter().enumerate() {
+            let posted = self.comment(text, || texts[index..].join("\n"))?;
+            first.get_or_insert(posted);
+        }
+        Ok(first.expect("a comment's pages are never none"))
+    }
+
+    /// Post `body` as a new review comment. A failure carries what `kept` returns for the
+    /// terminal, as unconfirmed when the request reached GitHub, which may have posted `body`
+    /// all the same.
+    fn comment(
+        &self,
+        body: &str,
+        kept: impl FnOnce() -> String,
+    ) -> Result<kept::Comment, ForgeError> {
         let path = format!(
             "repos/{}/issues/{}/comments",
             self.repository(),
@@ -420,9 +438,9 @@ impl Pull {
             let sent = source.sent();
             let error = ForgeError::new("post the review comment", source.into());
             if sent {
-                error.unconfirmed(body.to_owned())
+                error.unconfirmed(kept())
             } else {
-                error.unposted(body.to_owned())
+                error.unposted(kept())
             }
         })?;
         Ok(kept::Comment::new(posted.id, posted.html_url))
@@ -548,21 +566,21 @@ impl Forge for Pull {
                 ForgeError::new("fit the review record in a comment", source.into())
                     .unposted(self.draft(report))
             })?;
-        let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
+        let mut pages = Comment::new(*report, &self.hidden, tail.as_ref()).pages();
         let reviewed = report.candidate().head();
         // Any review, one that ends in `error` too, says a push during it, as the terminal does.
         // After a stop the comment comes first, since TJ may be killed before GitHub answers.
         if !report.is_stopped()
             && let Some(now) = self.moved_on(reviewed)
         {
-            body = format!(
+            pages = pages.lead(&format!(
                 "**This pull request moved on to `{}` during the review.** This review and its \
-                 status are for `{}` only: the new head needs a new review.\n\n{body}",
+                 status are for `{}` only: the new head needs a new review.\n\n",
                 now.as_str(),
                 reviewed.as_str()
-            );
+            ));
         }
-        let comment = self.comment(&body)?;
+        let comment = self.post(&pages)?;
         self.set(
             report.candidate().head(),
             report.status(),
@@ -598,8 +616,8 @@ impl Forge for Pull {
                 .map_err(|source| {
                     ForgeError::new("fit the review record in a comment", source.into())
                 })?;
-            let body = Note::new(*settlement, &self.hidden, &tail).to_string();
-            self.comment(&body)?.url().to_owned()
+            let pages = Note::new(*settlement, &self.hidden, &tail).pages();
+            self.post(&pages)?.url().to_owned()
         } else {
             settlement.previous().map_or_else(
                 || self.reference.to_string(),

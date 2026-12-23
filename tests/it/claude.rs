@@ -767,6 +767,52 @@ fn a_recipient_whose_history_cannot_be_read_takes_the_item_only_while_claude_run
     running.wait().unwrap();
 }
 
+/// A profile on a network drive can take its files' times from a clock ahead of this one.
+#[test]
+fn a_saved_conversation_dated_ahead_does_not_count_as_the_recipient_starting() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let path = rig.path(&format!("claude/projects/one/{recipient}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = serde_json::json!(
+        {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+    );
+    fs::write(&path, format!("{record}\n")).unwrap();
+    let ahead = std::time::SystemTime::now() + Duration::from_hours(1);
+    fs::File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command.args(["--handoff", receipt["transfer"].as_str().unwrap()]);
+        command
+    };
+
+    launch().env("STAND_IN_NO_RECORD", "1").output().unwrap();
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    // Claude's next record is dated by this clock, so earlier than the last.
+    launch().output().unwrap();
+    assert_eq!(rig.status("Task")["owner"], recipient.as_str());
+}
+
 #[test]
 fn a_clone_s_settings_cannot_set_the_permission_mode() {
     let rig = Rig::new();

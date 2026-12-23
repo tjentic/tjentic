@@ -206,8 +206,10 @@ mod tests {
     }
 
     /// A command of the user's that runs what it is given, as a terminal does.
+    #[cfg(unix)]
     struct Direct(&'static str);
 
+    #[cfg(unix)]
     impl Terminal for Direct {
         fn name(&self) -> &'static str {
             "a test"

@@ -6,7 +6,8 @@
 //! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
-//! each comment, `garble-comments`, which makes it post each comment but reply in a form TJ
+//! each comment, `refuse-comments-from`, which holds N and makes it refuse each comment once the
+//! pull request has N, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues. Each
@@ -167,7 +168,15 @@ fn main() {
         assert_eq!(fields, ["-F", "body=@-"]);
         let mut body = String::new();
         std::io::stdin().read_to_string(&mut body).unwrap();
-        if folder.join("refuse-comments").exists() {
+        let held = fs::read_to_string(folder.join("comments"))
+            .unwrap_or_default()
+            .lines()
+            .count();
+        let refused_from = fs::read_to_string(folder.join("refuse-comments-from"))
+            .ok()
+            .map(|from| from.trim().parse::<usize>().unwrap());
+        if folder.join("refuse-comments").exists() || refused_from.is_some_and(|from| held >= from)
+        {
             reply(
                 "422 Unprocessable Entity",
                 "{\"message\":\"Validation Failed\"}",

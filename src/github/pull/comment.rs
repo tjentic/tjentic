@@ -780,15 +780,6 @@ impl Note<'_> {
     }
 }
 
-impl fmt::Display for Note<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for line in self.lines().iter().chain(&self.2.0) {
-            writeln!(f, "{line}")?;
-        }
-        Ok(())
-    }
-}
-
 impl Comment<'_> {
     /// The comment as GitHub takes it: one comment, or as many as its findings need.
     pub(super) fn pages(&self) -> Pages {
@@ -876,9 +867,8 @@ impl Details<'_> {
             String::new(),
             format!("<details><summary>{summary}</summary>"),
             String::new(),
-            format!("{fence}text"),
-            text,
-            fence,
+            // One element, so a comment continued in more never splits the fence from its text.
+            format!("{fence}text\n{text}\n{fence}"),
             String::new(),
             "</details>".to_owned(),
         ]
@@ -966,7 +956,10 @@ impl Pages {
                         ),
                     ]);
                 }
-                lines.iter().flat_map(|line| [line.as_str(), "\n"]).collect()
+                lines
+                    .iter()
+                    .flat_map(|line| [line.as_str(), "\n"])
+                    .collect()
             })
             .collect();
         Self(pages)
@@ -1401,22 +1394,20 @@ mod tests {
             text: "a ```` b ``````````` c",
         }
         .lines(1000);
-        assert_eq!(lines[3], "`````text");
-        assert_eq!(lines[4], "a ```` b [11 backticks] c");
-        assert_eq!(lines[5], "`````");
+        assert_eq!(lines[3], "`````text\na ```` b [11 backticks] c\n`````");
         let cut = Details {
             summary: "s",
             text: &"é".repeat(200),
         }
         .lines(51 + 1 + CUT.len() + 100);
-        assert!(cut[4].ends_with(CUT));
+        assert!(cut[3].ends_with(&format!("{CUT}\n```")), "{cut:?}");
         assert_eq!(
             Details {
                 summary: "s",
                 text: "plain"
             }
-            .lines(100)[3],
-            "```text"
+            .lines(1000)[3],
+            "```text\nplain\n```"
         );
     }
 
@@ -1436,6 +1427,9 @@ mod tests {
         assert!(texts.len() > 1, "{}", texts.len());
         for text in texts {
             assert!(text.len() <= LIMIT, "{}", text.len());
+            // Every fence the part opens, it closes: the output is never shown as Markdown.
+            let fences = text.lines().filter(|line| line.starts_with("```")).count();
+            assert_eq!(fences % 2, 0, "{text}");
         }
         let text = texts.concat();
         for index in 0..200 {

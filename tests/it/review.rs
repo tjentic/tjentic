@@ -3664,6 +3664,44 @@ fn thirty_long_findings_continue_in_more_comments_and_every_one_can_be_read() {
 }
 
 #[test]
+fn a_refused_later_part_sets_error_prints_the_rest_and_a_retry_posts_every_part() {
+    let forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let comments = forge.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(!comments[0].contains("tj-review-record"));
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let stderr = stderr(&output);
+    assert!(stderr.contains("could not post its comment"), "{stderr}");
+    // The refused part and each after it reach the terminal; the posted first part doesn't.
+    assert!(stderr.contains(", part 2 of "), "{stderr}");
+    assert!(!stderr.contains("Range `"), "{stderr}");
+
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", self::stderr(&output));
+    let comments = forge.comments();
+    assert!(comments.len() > 2, "{}", comments.len());
+    assert!(comments.last().unwrap().contains("tj-review-record"));
+    assert_eq!(forge.states().last().unwrap(), "failure");
+}
+
+#[test]
 fn a_base_branch_force_pushed_back_reads_the_whole_pull_request_again() {
     let mut forge = Forge::new();
     let before = forge.base.clone();

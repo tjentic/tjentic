@@ -59,6 +59,7 @@ Holding one project on an older pin ([core §3.4](../core.md#34-live-updates-and
 7. After the runtime restarts, or the network returns, the next pin move arrives once. If TJ is killed, your terminal is left usable.
 8. A session loads exactly one copy of each selected plugin, the pinned one, the case in [#54](https://github.com/tjentic/tjentic/issues/54)'s comment of 1 Dec 2026.
 9. The same cases pass for `tj codex`, as [question 3](#9-open-questions) times them.
+10. Two projects that declare different marketplaces each follow their own, as goal 6 asks.
 
 ## 7. Blast radius and level
 

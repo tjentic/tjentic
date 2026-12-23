@@ -158,35 +158,44 @@ pub enum OpenError {
     InUse,
     /// The store could not be copied before its reset.
     #[error("cannot copy store.sqlite3 before resetting it")]
-    Backup(#[source] StorageError),
-    /// The copy's file could not be written or moved into place.
+    Backup(#[source] SnapshotError),
+    /// An earlier attempt's copy could not be removed, or the copy moved into place.
     #[error("cannot write the copy of store.sqlite3 before resetting it")]
     BackupFile(#[source] std::io::Error),
-    /// The copy does not hold the schema it was taken from.
-    #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
-    BackupMismatch {
-        /// The schema being reset.
-        found: Recorded,
-        /// The schema the copy holds.
-        saved: Recorded,
-    },
 }
 
-/// The store could not be copied.
+/// The store could not be copied before an update.
 #[derive(Debug, Error)]
 pub enum CopyError {
+    /// Whether there is a store to copy couldn't be told.
+    #[error("cannot look for store.sqlite3")]
+    Find(#[source] std::io::Error),
     /// The store's lock file could not be opened or taken.
     #[error("cannot lock store.sqlite3")]
     Lock(#[source] std::io::Error),
-    /// The store, or the copy as it is checked, could not be read.
+    /// The store's schema could not be read.
     #[error("cannot read store.sqlite3")]
+    Read(#[source] StorageError),
+    /// The copy could not be taken.
+    #[error("cannot copy store.sqlite3")]
+    Snapshot(#[source] SnapshotError),
+    /// The copy's file could not be made or moved into place, or an older copy removed.
+    #[error("cannot write the copy of store.sqlite3 beside it")]
+    File(#[source] std::io::Error),
+}
+
+/// A snapshot of the store could not be written and checked.
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    /// The store, or the copy as it is checked, could not be read.
+    #[error("cannot read store.sqlite3 or its copy")]
     Read(#[source] StorageError),
     /// `SQLite` could not write the copy.
     #[error("cannot write the copy of store.sqlite3")]
     Write(#[source] StorageError),
-    /// The copy's file could not be made, synced or moved into place, or an older copy removed.
-    #[error("cannot write the copy of store.sqlite3 beside it")]
-    File(#[source] std::io::Error),
+    /// The copy could not be synced.
+    #[error("cannot sync the copy of store.sqlite3")]
+    Sync(#[source] std::io::Error),
     /// The copy does not hold the schema it was taken from.
     #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
     Mismatch {
@@ -198,7 +207,7 @@ pub enum CopyError {
 }
 
 /// A schema version, or none for a database whose tables no migration recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Recorded(Option<Version>);
 
 impl std::fmt::Display for Recorded {
@@ -438,6 +447,36 @@ impl Lease {
     }
 }
 
+/// A copy of the store [`StoreFile::keep_before_update`] took.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct UpdateCopy {
+    path: PathBuf,
+    /// The first [`COPY_COMMIT`] digits of the commit that wrote the store.
+    build: String,
+}
+
+impl UpdateCopy {
+    /// The copy `path` names: the store's name, the time, the build's digits, then `.bak`. A
+    /// reset's copy names the schema before its time, so it never matches.
+    fn parse(path: PathBuf) -> Option<Self> {
+        let rest = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(FILE_NAME)?
+            .strip_prefix('.')?
+            .strip_suffix(".bak")?;
+        let (time, commit) = rest.rsplit_once('.')?;
+        if NaiveDateTime::parse_from_str(time, COPY_TIME).is_err()
+            || commit.len() != COPY_COMMIT
+            || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let build = commit.to_owned();
+        Some(Self { path, build })
+    }
+}
+
 impl StoreFile {
     fn new(state: &Path) -> Self {
         Self(state.join(FILE_NAME))
@@ -474,34 +513,28 @@ impl StoreFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(OpenError::BackupFile(error)),
         }
-        self.snapshot(&staging, found)
-            .map_err(|error| match error {
-                CopyError::Read(source) | CopyError::Write(source) => OpenError::Backup(source),
-                CopyError::Lock(source) => OpenError::Lock(source),
-                CopyError::File(source) => OpenError::BackupFile(source),
-                CopyError::Mismatch { found, saved } => OpenError::BackupMismatch { found, saved },
-            })?;
+        self.snapshot(&staging, found).map_err(OpenError::Backup)?;
         fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
         Ok(copy)
     }
 
     /// Write one committed snapshot of the store to the empty or missing file `staging`, synced,
     /// and check that it holds the schema `found`.
-    fn snapshot(&self, staging: &Path, found: &Recorded) -> Result<(), CopyError> {
+    fn snapshot(&self, staging: &Path, found: &Recorded) -> Result<(), SnapshotError> {
         self.0
             .read_only()
-            .map_err(CopyError::Read)?
-            .vacuum_into(None, &staging.uri("").map_err(CopyError::Write)?)
-            .map_err(|error| CopyError::Write(error.into()))?;
+            .map_err(SnapshotError::Read)?
+            .vacuum_into(None, &staging.uri("").map_err(SnapshotError::Write)?)
+            .map_err(|error| SnapshotError::Write(error.into()))?;
         // `VACUUM INTO` leaves its output unsynced.
-        staging.sync().map_err(CopyError::File)?;
+        staging.sync().map_err(SnapshotError::Sync)?;
         let saved = staging
             .read_only()
             .and_then(|mut copy| baseline::applied(&mut copy))
-            .map_err(CopyError::Read)?;
+            .map_err(SnapshotError::Read)?;
         let saved = Recorded(saved.into_iter().next());
         if saved != *found {
-            return Err(CopyError::Mismatch {
+            return Err(SnapshotError::Mismatch {
                 found: found.clone(),
                 saved,
             });
@@ -517,7 +550,7 @@ impl StoreFile {
         build: &Oid,
         at: DateTime<Utc>,
     ) -> Result<Option<PathBuf>, CopyError> {
-        if !self.0.exists() {
+        if !self.0.try_exists().map_err(CopyError::Find)? {
             return Ok(None);
         }
         let lock = self.lock().map_err(CopyError::Lock)?;
@@ -538,7 +571,8 @@ impl StoreFile {
             .tempfile_in(folder)
             .map_err(CopyError::File)?
             .into_temp_path();
-        self.snapshot(&staging, &found)?;
+        self.snapshot(&staging, &found)
+            .map_err(CopyError::Snapshot)?;
         let commit = build.as_str().get(..COPY_COMMIT).unwrap_or(build.as_str());
         let copy = self.beside(&format!(".{}.{commit}.bak", at.format(COPY_TIME)));
         staging
@@ -554,21 +588,19 @@ impl StoreFile {
     /// pushing out the copies of the builds before it.
     fn prune(&self) -> std::io::Result<()> {
         let folder = self.0.parent().unwrap_or(Path::new("."));
-        let mut copies: Vec<(PathBuf, String)> = fs::read_dir(folder)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter_map(|path| Self::copied_build(&path).map(|build| (path, build)))
-            .collect();
+        let mut copies = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            copies.extend(UpdateCopy::parse(entry?.path()));
+        }
         // The names sort by their time; newest first.
-        copies.sort();
-        copies.reverse();
+        copies.sort_by(|a, b| b.path.cmp(&a.path));
         let mut builds: Vec<String> = Vec::new();
-        for (copy, build) in copies {
+        for UpdateCopy { path, build } in copies {
             if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
                 builds.push(build);
             } else {
                 // Two installs over one state folder may both prune it.
-                match fs::remove_file(copy) {
+                match fs::remove_file(path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                         return Err(error);
                     }
@@ -577,23 +609,6 @@ impl StoreFile {
             }
         }
         Ok(())
-    }
-
-    /// The build's digits when `path` names a copy [`Self::keep_before_update`] took: the
-    /// store's name, the time, the first [`COPY_COMMIT`] digits of a commit, then `.bak`. A
-    /// reset's copy names the schema before its time, so it never matches.
-    fn copied_build(path: &Path) -> Option<String> {
-        let rest = path
-            .file_name()?
-            .to_str()?
-            .strip_prefix(FILE_NAME)?
-            .strip_prefix('.')?
-            .strip_suffix(".bak")?;
-        let (time, commit) = rest.rsplit_once('.')?;
-        (NaiveDateTime::parse_from_str(time, COPY_TIME).is_ok()
-            && commit.len() == COPY_COMMIT
-            && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| commit.to_owned())
     }
 
     /// Build the store when it is behind this build, or copy and reset it when it holds a

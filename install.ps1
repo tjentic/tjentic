@@ -37,6 +37,16 @@ function Quietly([scriptblock] $Command) {
     & $Command 2>$null
 }
 
+# Cargo would print a login in the URL and keep it in its record, so only an SSH user name may be
+# there.
+if ($Repository -match '^([^:/?#]+)://([^/?#]*)@' -and -not ($Matches[1] -in 'ssh', 'git+ssh', 'ssh+git' -and -not $Matches[2].Contains(':'))) {
+    Fail "the -Repository URL holds a credential; give the URL without it, and keep the login in a Git credential helper"
+}
+# A password may hold an unencoded /, ? or #, which ends the address before its @, so neither this
+# script nor Git shows a URL with an @ after its address.
+$hidden = if ($Repository -match '^[^:/?#]+://[^/?#]*[/?#].*@') {
+    'the -Repository URL, not shown since it may hold a credential'
+} else { '' }
 # Git fetches a commit only by its full ID.
 if ($Commit -and $Commit -notmatch '^[0-9a-f]{40}$') {
     Fail "-Commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone"
@@ -85,7 +95,13 @@ try {
         if (Test-Path $source) { Remove-Item -Recurse -Force $source }
         Invoke git @('init', '--quiet', '--bare', '--template=', $source)
         $wanted = if ($Commit) { $Commit } else { "refs/heads/$Branch" }
-        Invoke git @("--git-dir=$source", 'fetch', '--quiet', '--depth=1', '--no-tags', '--', $Repository, $wanted)
+        $fetch = @("--git-dir=$source", 'fetch', '--quiet', '--depth=1', '--no-tags', '--', $Repository, $wanted)
+        if ($hidden) {
+            Quietly { git @fetch } | Out-Null
+            if ($LASTEXITCODE -ne 0) { Fail "can't fetch $wanted from $hidden" }
+        } else {
+            Invoke git $fetch
+        }
         $expected = (git "--git-dir=$source" rev-parse FETCH_HEAD)
         function Show([string] $Name) {
             $text = Quietly { git "--git-dir=$source" show "FETCH_HEAD:$Name" }

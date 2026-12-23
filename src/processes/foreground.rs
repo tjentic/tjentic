@@ -12,23 +12,28 @@ use nix::{
 };
 use thiserror::Error;
 
-/// The terminal couldn't be read, handed over or taken back.
+use crate::domain::session::Group;
+
+/// The controlling terminal couldn't be opened.
 #[derive(Debug, Error)]
-#[error("cannot {action} the terminal")]
-pub struct TerminalError {
-    /// What failed: read, hand over or take back.
-    action: &'static str,
-    source: io::Error,
+#[error("cannot open the terminal")]
+pub struct OpenError(#[source] io::Error);
+
+/// The terminal couldn't be handed to a group.
+#[derive(Debug, Error)]
+pub enum HandError {
+    /// Its foreground or its settings couldn't be read.
+    #[error("cannot read the terminal")]
+    Read(#[source] io::Error),
+    /// The group couldn't be given the foreground, or continued in it.
+    #[error("cannot hand over the terminal")]
+    HandOver(#[source] io::Error),
 }
 
-impl TerminalError {
-    fn new(action: &'static str) -> impl FnOnce(nix::Error) -> Self {
-        move |errno| Self {
-            action,
-            source: io::Error::from(errno),
-        }
-    }
-}
+/// The terminal couldn't be taken back from a group.
+#[derive(Debug, Error)]
+#[error("cannot take back the terminal")]
+pub(super) struct TakeBackError(#[source] io::Error);
 
 /// The controlling terminal, `/dev/tty`, whatever standard input is, and TJ's process group,
 /// whose foreground TJ hands a child and takes back, with the settings the terminal had when TJ
@@ -44,7 +49,7 @@ impl Foreground {
     /// hand over, nor can a child of it stop on reading one. TJ needn't hold the terminal's
     /// foreground: started in the background, it hands it over once its shell gives it the
     /// foreground.
-    pub(super) fn open() -> Result<Option<Self>, TerminalError> {
+    pub(super) fn open() -> Result<Option<Self>, OpenError> {
         match OpenOptions::new().read(true).write(true).open("/dev/tty") {
             Ok(terminal) => Ok(Some(Self {
                 terminal,
@@ -53,48 +58,42 @@ impl Foreground {
             })),
             // No controlling terminal.
             Err(error) if error.raw_os_error() == Some(nix::Error::ENXIO as i32) => Ok(None),
-            Err(source) => Err(TerminalError {
-                action: "open",
-                source,
-            }),
+            Err(source) => Err(OpenError(source)),
         }
     }
 
     /// Whether TJ's process group holds the terminal's foreground, so it is TJ's to hand over.
-    pub(super) fn ours(&self) -> bool {
-        self.holds(self.ours)
-    }
-
-    /// Whether the process group `group` holds the terminal's foreground.
-    fn holds(&self, group: Pid) -> bool {
-        tcgetpgrp(&self.terminal).is_ok_and(|holder| holder == group)
+    pub(super) fn ours(&self) -> nix::Result<bool> {
+        Ok(tcgetpgrp(&self.terminal)? == self.ours)
     }
 
     /// Give `group` the foreground if TJ's group holds it, saving the terminal's settings first,
     /// then let it run in case it read the terminal before it had the foreground and was
     /// stopped. When TJ's group doesn't hold it, it isn't TJ's to give, and nothing changes.
-    pub(super) fn hand(&mut self, group: u32) -> Result<(), TerminalError> {
-        if !self.ours() {
+    pub(super) fn hand(&mut self, group: Group) -> Result<(), HandError> {
+        let read = |errno: nix::Error| HandError::Read(errno.into());
+        let hand_over = |errno: nix::Error| HandError::HandOver(errno.into());
+        if !self.ours().map_err(read)? {
             return Ok(());
         }
-        let group = pid(group).map_err(TerminalError::new("hand over"))?;
-        self.saved = Some(tcgetattr(&self.terminal).map_err(TerminalError::new("read"))?);
-        quietly(|| tcsetpgrp(&self.terminal, group)).map_err(TerminalError::new("hand over"))?;
-        killpg(group, Signal::SIGCONT).map_err(TerminalError::new("hand over"))
+        let group =
+            Pid::try_from(group).map_err(|error| HandError::HandOver(io::Error::other(error)))?;
+        self.saved = Some(tcgetattr(&self.terminal).map_err(read)?);
+        quietly(|| tcsetpgrp(&self.terminal, group)).map_err(hand_over)?;
+        killpg(group, Signal::SIGCONT).map_err(hand_over)
     }
 
     /// Take the foreground back from `group` for TJ's process group and put back the settings
     /// saved when it was handed over, if TJ ever handed it over and `group` holds it, or the
     /// group holding it has emptied, as when `group` has exited: otherwise the terminal is the
     /// shell's or another job's, and TJ leaves it alone.
-    pub(super) fn take_back(&self, group: u32) -> Result<(), TerminalError> {
+    pub(super) fn take_back(&self, group: Group) -> Result<(), TakeBackError> {
         let Some(saved) = &self.saved else {
             return Ok(());
         };
-        let group = pid(group).map_err(TerminalError::new("take back"))?;
-        let Ok(holder) = tcgetpgrp(&self.terminal) else {
-            return Ok(());
-        };
+        let take_back = |errno: nix::Error| TakeBackError(errno.into());
+        let group = Pid::try_from(group).map_err(|error| TakeBackError(io::Error::other(error)))?;
+        let holder = tcgetpgrp(&self.terminal).map_err(take_back)?;
         if holder != group && killpg(holder, None) != Err(nix::Error::ESRCH) {
             return Ok(());
         }
@@ -102,15 +101,8 @@ impl Foreground {
             tcsetpgrp(&self.terminal, self.ours)?;
             tcsetattr(&self.terminal, SetArg::TCSANOW, saved)
         })
-        .map_err(TerminalError::new("take back"))
+        .map_err(take_back)
     }
-}
-
-/// A process or group ID as the system calls take it.
-fn pid(id: u32) -> nix::Result<Pid> {
-    i32::try_from(id)
-        .map(Pid::from_raw)
-        .map_err(|_| nix::Error::EINVAL)
 }
 
 /// Run `operation` with `SIGTTOU` blocked on this thread: a process outside the foreground that

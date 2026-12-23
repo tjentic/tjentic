@@ -1466,10 +1466,12 @@ pub(crate) mod tests {
                 ..item
             }),
             other(|item| {
-                let description = item
-                    .description
-                    .clone()
-                    .with_design(Some(description::Design::parse("designs/a.md").unwrap()));
+                let description = Description::new(
+                    item.description.problem().clone(),
+                    item.description.done_when().clone(),
+                    Some(description::Design::parse("designs/a.md").unwrap()),
+                    item.description.details().cloned(),
+                );
                 Item {
                     description,
                     ..item

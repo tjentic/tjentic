@@ -356,13 +356,8 @@ impl TryFrom<(String, FieldEntry)> for azure::Field {
 }
 
 impl Destination {
-    /// Select the destination for new items in the project containing `directory`: the named
+    /// Select the destination for `purpose` in the project containing `directory`: the named
     /// one, the only one, or the declared default. Nothing is sent to a tracker.
-    pub fn select(directory: &Path, name: Option<&str>) -> Result<Self, SelectError> {
-        Self::select_for(directory, name, Purpose::Write)
-    }
-
-    /// Select the destination as [`Destination::select`] does, for `purpose`.
     pub fn select_for(
         directory: &Path,
         name: Option<&str>,
@@ -385,7 +380,7 @@ impl Destination {
         Self::parse(&text, file, name, purpose)
     }
 
-    /// Select the destination as [`Destination::select`] does, from the selection `worktree`'s
+    /// Select the destination as [`Destination::select_for`] does, from the selection `worktree`'s
     /// repository holds at `commit`, such as a base branch's head, so a pull request under
     /// review can't choose its own.
     pub fn select_at(
@@ -491,10 +486,11 @@ mod tests {
         let root = project(None);
         let nested = root.path().join("src");
         fs::create_dir(&nested).unwrap();
-        let error = Destination::select(&nested, None).unwrap_err();
+        let error = Destination::select_for(&nested, None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
         assert!(error.to_string().contains(".tjentic/tracker.toml"));
-        let error = Destination::select(project(Some("")).path(), None).unwrap_err();
+        let error =
+            Destination::select_for(project(Some("")).path(), None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
     }
 
@@ -503,7 +499,7 @@ mod tests {
         let root = project(Some(
             "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n",
         ));
-        let selected = Destination::select(root.path(), None).unwrap();
+        let selected = Destination::select_for(root.path(), None, Purpose::Write).unwrap();
         assert_eq!(selected.name, "issues");
         assert!(
             matches!(selected.tracker, Tracker::GitHub { repository, priority: PriorityPlace::Field } if repository.to_string() == "paper/widget")
@@ -512,7 +508,9 @@ mod tests {
             "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\npriority = \"labels\"\n",
         ));
         assert!(matches!(
-            Destination::select(root.path(), None).unwrap().tracker,
+            Destination::select_for(root.path(), None, Purpose::Write)
+                .unwrap()
+                .tracker,
             Tracker::GitHub {
                 priority: PriorityPlace::Labels,
                 ..
@@ -564,7 +562,7 @@ mod tests {
                 "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\n{policy}"
             )));
             assert!(matches!(
-                Destination::select(root.path(), None),
+                Destination::select_for(root.path(), None, Purpose::Write),
                 Err(SelectError::Denied { .. })
             ));
         }
@@ -578,12 +576,13 @@ mod tests {
             [trackers.boards.types]\nTask = \"Task\"\nBug = \"Bug\"\n\
             [trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\nvalues = [\"TechOps\"]\n";
         let root = project(Some(text));
-        let error = Destination::select(root.path(), None).unwrap_err();
+        let error = Destination::select_for(root.path(), None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Ambiguous { .. }), "{error}");
         assert!(error.to_string().contains("boards, issues"));
-        let Tracker::Azure(settings) = Destination::select(root.path(), Some("boards"))
-            .unwrap()
-            .tracker
+        let Tracker::Azure(settings) =
+            Destination::select_for(root.path(), Some("boards"), Purpose::Write)
+                .unwrap()
+                .tracker
         else {
             panic!("expected Azure Boards");
         };
@@ -610,12 +609,14 @@ mod tests {
         .unwrap();
         assert_eq!(*settings, expected);
         assert!(matches!(
-            Destination::select(root.path(), Some("jira")),
+            Destination::select_for(root.path(), Some("jira"), Purpose::Write),
             Err(SelectError::Unknown { .. })
         ));
         let root = project(Some(&format!("default = \"issues\"\n{text}")));
         assert_eq!(
-            Destination::select(root.path(), None).unwrap().name,
+            Destination::select_for(root.path(), None, Purpose::Write)
+                .unwrap()
+                .name,
             "issues"
         );
     }
@@ -630,7 +631,7 @@ mod tests {
             let root = project(Some(text));
             assert!(
                 matches!(
-                    Destination::select(root.path(), None),
+                    Destination::select_for(root.path(), None, Purpose::Write),
                     Err(SelectError::Syntax { .. })
                 ),
                 "{text}"
@@ -640,14 +641,18 @@ mod tests {
             "default = \"missing\"\n[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\n",
         ));
         assert!(matches!(
-            Destination::select(root.path(), None),
+            Destination::select_for(root.path(), None, Purpose::Write),
             Err(SelectError::Default { name, .. }) if name == "missing"
         ));
     }
 
     #[test]
     fn the_chosen_trackers_settings_are_checked() {
-        let entry = |root: &tempfile::TempDir| match Destination::select(root.path(), None) {
+        let entry = |root: &tempfile::TempDir| match Destination::select_for(
+            root.path(),
+            None,
+            Purpose::Write,
+        ) {
             Err(SelectError::Entry { name, source, .. }) if name == "t" => *source,
             other => panic!("{other:?}"),
         };

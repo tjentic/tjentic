@@ -248,12 +248,6 @@ impl Description {
         self.details.as_ref()
     }
 
-    /// The same description with `design`, or none.
-    #[must_use]
-    pub fn with_design(self, design: Option<Design>) -> Self {
-        Self { design, ..self }
-    }
-
     /// The Markdown TJ writes: a `##` section for each part it has.
     pub fn render(&self) -> String {
         let mut text = format!(

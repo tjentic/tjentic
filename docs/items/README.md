@@ -30,7 +30,11 @@ field = "Custom.Attribution"
 values = ["TechOps", "Product"]
 ```
 
-A tracker accepts new items only with `create = "allow"`. An Azure Boards tracker maps each type of work item TJ creates to its own work item type of its process in `types`, since TJ tells a work item's type by it; the older `work_item_type` is refused. GitHub's priority goes in the owner's Priority issue field by default; add `priority = "labels"` to a tracker to use the labels `P1`, `P2` and `P3` instead, or tags in Azure Boards. Declare under `fields` any field your Azure Boards process requires. Each new item must then supply it, and TJ checks the value against `values` when you list them. If you list several trackers, add `default = "NAME"` or choose one with `--tracker NAME`.
+- **`create = "allow"`.** A tracker accepts new items only with it.
+- **`types`.** An Azure Boards tracker maps each type of work item TJ creates to a work item type of its process, since TJ tells a work item's type by it. The older `work_item_type` is refused.
+- **`priority = "labels"`.** GitHub's priority goes in the owner's Priority issue field by default. With this setting it goes in the labels `P1`, `P2` and `P3` instead, or in tags in Azure Boards.
+- **`fields`.** Declare here any field your Azure Boards process requires. Each new item must then supply it, and TJ checks the value against `values` when you list them.
+- **`default = "NAME"`.** If you list several trackers, set it, or choose one with `--tracker NAME`.
 
 GitHub Issues uses your signed-in `gh`. Azure Boards uses `AZURE_DEVOPS_EXT_PAT` or the signed-in Azure CLI. Before using an Azure DevOps Server collection, approve it once with `tj item allow URL`. [Azure Boards organizations and credentials](azure.md)
 
@@ -85,7 +89,19 @@ In a `tj claude` or `tj codex` session, ask the agent to create the item. It use
 | Affects, needs, broken | Labels `affects:PART`, `needs:PART` and `broken`, for the parts `.tjentic/config.toml` lists | Tags of the same names |
 | Problem, done when, design, details | Markdown sections of the description | Markdown sections of the description |
 
-TJ creates a label the repository lacks before it creates the issue. Before recording anything it checks that you can push to the repository, since GitHub silently drops the type, labels and field values otherwise, that the type is one of the repository's issue types, and that the owner's Priority field has the options `P1`, `P2` and `P3`. When it doesn't, TJ refuses and says to rename the options in the owner's issue field settings or to set `priority = "labels"`. A personal account's issue fields need `gh auth refresh -s read:user`. After creating it, TJ reads the work item back and adds any field the tracker dropped. TJ's labels and tags match in any case, as the trackers' own names do, so `Affects:Review` is `affects:review`. A label or tag that only looks like TJ's, such as `needs:triage` where no part is called `triage`, is your team's own: TJ neither reads nor removes it. A work item with more than one priority label or tag has no priority until you give `--priority`.
+Before recording anything on GitHub, TJ checks three things, and refuses when one fails:
+
+- You can push to the repository, since GitHub silently drops the type, labels and field values otherwise.
+- The type is one of the repository's issue types.
+- The owner's Priority field has the options `P1`, `P2` and `P3`. The refusal says to rename the options in the owner's issue field settings or to set `priority = "labels"`. A personal account's issue fields need `gh auth refresh -s read:user`.
+
+TJ then creates any label the repository lacks, creates the issue, reads the work item back and adds any field the tracker dropped.
+
+How TJ reads labels and tags:
+
+- They match in any case, as the trackers' own names do, so `Affects:Review` is `affects:review`.
+- A label or tag that only looks like TJ's, such as `needs:triage` where no part is called `triage`, is your team's own: TJ neither reads nor removes it.
+- A work item with more than one priority label or tag has no priority until you give `--priority`.
 
 Find work items with the tracker's own search: `gh issue list --label broken`, `--label affects:review`, `gh search issues -- 'type:Bug field.priority:P1'`, or in Azure Boards `[System.Tags] CONTAINS 'broken'`.
 
@@ -96,7 +112,17 @@ tj item show '#42'
 tj item edit '#42' --priority P2 --design designs/login/design.md
 ```
 
-`tj item show` prints a work item's fields as JSON, or, for one without TJ's fields, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`. `tj item edit` changes only the fields you give. It changes nothing when the owner's Priority field lacks `P1` to `P3`, a GitHub title is over 256 characters or a description over 65,536, or GitHub refuses the priority value. GitHub sets the priority first, so if GitHub then fails to save the other fields, run the same edit again; when the refusal comes from the edit itself, fix its cause first, since the same edit fails the same way. A work item without all the fields keeps those it has, each section of its description that reads among them, and needs the rest; text without TJ's sections, and the text of a section that doesn't read, is kept under Details. A design section that doesn't read needs `--design PATH` or `--design none`, so an edit never drops it. When that section holds more than one line, such as a heading TJ doesn't know and the text under it, the edit is refused until you move that text out of the section in the tracker, since replacing the design would lose it. An edit checks a design is on the main branch only when it gives one. On Azure Boards, an edit is refused when someone changed the work item since TJ read it, or when the ID is of a work item in another project. Name an Azure Boards project in `project` by its name, not its ID, since a work item names its project by name. On Azure Boards, a work item whose type `types` doesn't map has none of TJ's types until you give `--type`, so an edit never converts it unasked. `--design none` removes a design, and `--broken=false` the broken mark. To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
+`tj item show` prints a work item's fields as JSON, or, for one without TJ's fields, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`.
+
+`tj item edit` changes only the fields you give. `--design none` removes a design, and `--broken=false` the broken mark.
+
+- **What it refuses before changing anything.** An owner's Priority field without `P1` to `P3`, a GitHub title over 256 characters, a description over 65,536, or a priority value GitHub refuses.
+- **When it stops halfway.** GitHub sets the priority first. If GitHub then fails to save the other fields, run the same edit again. When the refusal comes from the edit itself, fix its cause first, since the same edit fails the same way.
+- **A work item without all the fields.** It keeps the fields it has and each section of its description that reads, and the edit must give the rest. Text outside TJ's sections, and the text of a section that doesn't read, is kept under Details.
+- **Its design section.** A design section that doesn't read needs `--design PATH` or `--design none`, so an edit never drops it. When that section holds more than one line, such as a heading TJ doesn't know and the text under it, the edit is refused until you move that text out of the section in the tracker, since replacing the design would lose it. An edit checks that a design is on the main branch only when it gives one.
+- **On Azure Boards.** An edit is refused when someone changed the work item since TJ read it, or when the ID is of a work item in another project. Name the project in `project` by its name, not its ID, since a work item names its project by name. A work item whose type `types` doesn't map has none of TJ's types until you give `--type`, so an edit never converts it unasked.
+
+To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
 
 By default the destination and draft identify the request. Repeating it in the same TJ store returns the recorded item. To create two separate items with identical content, supply a different UUID for each with `--request-id` (tool field `request_id`). Reuse each UUID with its original draft and destination for retries. A Git clone carries the tracker selection. A different machine with a separate TJ database has its own request records.
 

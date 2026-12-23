@@ -193,11 +193,6 @@ impl Parts {
         self.0.contains(name)
     }
 
-    /// The part `name` names, when it is one of these.
-    pub fn named(&self, name: &Name) -> Option<Part> {
-        self.lists(name).then(|| Part(name.clone()))
-    }
-
     /// The parts' names, in order.
     pub fn names(&self) -> Vec<String> {
         self.0.iter().map(|name| name.as_str().to_owned()).collect()

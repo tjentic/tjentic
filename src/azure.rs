@@ -30,8 +30,7 @@ use crate::{
         item::{
             Created, Destination, Draft, FieldName,
             ports::{
-                Cause, CheckError, FindError, LinkError, MarkedError, NotCreated, SendError,
-                Tracker,
+                CheckError, FindError, LinkError, MarkedError, NotCreated, SendError, Tracker,
             },
         },
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
@@ -249,8 +248,8 @@ pub struct Boards {
     area_path: Option<String>,
     fields: Vec<Field>,
     credential: Credential,
-    /// The Azure CLI's token, and when TJ asked for it.
-    token: Mutex<Option<(Token, Instant)>>,
+    /// The Azure CLI's last token.
+    token: Mutex<Option<Token>>,
     agent: Agent,
 }
 
@@ -317,7 +316,7 @@ impl Boards {
 
     /// The states of the work item type in which a work item is finished: those in the
     /// `Completed` or `Removed` category, whatever a custom process names them.
-    fn closed_states(&self) -> Result<Vec<String>, Cause> {
+    fn closed_states(&self) -> Result<Vec<String>, ReadError> {
         let url = self.endpoint(
             true,
             &[
@@ -329,12 +328,10 @@ impl Boards {
             ],
             API_VERSION,
         );
-        let reply = self.get(&url)?;
-        if !reply.succeeded() {
-            return Err(reply.rejection().into());
-        }
+        let reply = self.get(&url).map_err(ReadError::Exchange)?;
         Ok(reply
-            .json::<States>()?
+            .read::<States>()
+            .map_err(ReadError::Reply)?
             .value
             .into_iter()
             .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
@@ -343,13 +340,13 @@ impl Boards {
     }
 
     /// The ids of the work items `wiql` selects, posted to `url`.
-    fn query(&self, url: &Url, wiql: &Wiql) -> Result<Vec<u64>, Cause> {
-        let reply = self.call(Method::POST, url, Some((JSON, wiql)))?;
-        if !reply.succeeded() {
-            return Err(reply.rejection().into());
-        }
+    fn query(&self, url: &Url, wiql: &Wiql) -> Result<Vec<u64>, ReadError> {
+        let reply = self
+            .call(Method::POST, url, Some((JSON, wiql)))
+            .map_err(ReadError::Exchange)?;
         Ok(reply
-            .json::<WorkItemQueryResult>()?
+            .read::<WorkItemQueryResult>()
+            .map_err(ReadError::Reply)?
             .work_items
             .into_iter()
             .map(|entry| entry.id)
@@ -440,14 +437,14 @@ impl Boards {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
                 let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-                let fresh = cached
-                    .as_ref()
-                    .is_some_and(|(_, asked)| Token::reusable(asked.elapsed()));
-                if !fresh {
-                    *cached = Some((Token::issue()?, Instant::now()));
-                }
-                let (token, _) = cached.as_ref().expect("the token was cached above");
-                Ok(format!("Bearer {}", token.as_str()))
+                let token = match cached
+                    .take()
+                    .filter(|token| token.is_reusable(Instant::now()))
+                {
+                    Some(token) => token,
+                    None => Token::issue()?,
+                };
+                Ok(format!("Bearer {}", cached.insert(token).as_str()))
             }
         }
     }
@@ -644,7 +641,9 @@ impl Tracker for Boards {
             &format!("{API_VERSION}&timePrecision=true"),
         );
         let wiql = Wiql::created(&self.work_item_type, draft, since);
-        let ids = self.query(&url, &wiql).map_err(failed)?;
+        let ids = self
+            .query(&url, &wiql)
+            .map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
         for chunk in ids.chunks(BATCH) {
             let list: Vec<String> = chunk.iter().map(ToString::to_string).collect();
@@ -654,11 +653,8 @@ impl Tracker for Boards {
                 &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
             );
             let reply = self.get(&url).map_err(|error| failed(error.into()))?;
-            if !reply.succeeded() {
-                return Err(failed(reply.rejection().into()));
-            }
             for work in reply
-                .json::<Fetched>()
+                .read::<Fetched>()
                 .map_err(|error| failed(error.into()))?
                 .value
             {
@@ -683,11 +679,11 @@ impl Tracker for Boards {
             tracker: TRACKER,
             source,
         };
-        let closed = self.closed_states().map_err(failed)?;
+        let closed = self.closed_states().map_err(|error| failed(error.into()))?;
         let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
             .query(&url, &Wiql::marked(&self.work_item_type, marker, &closed))
-            .map_err(failed)?;
+            .map_err(|error| failed(error.into()))?;
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
             .collect()
@@ -709,10 +705,7 @@ impl Tracker for Boards {
             &format!("$expand=relations&{API_VERSION}"),
         );
         let reply = self.get(&item_url).map_err(|error| failed(error.into()))?;
-        if !reply.succeeded() {
-            return Err(failed(reply.rejection().into()));
-        }
-        let current: Linked = reply.json().map_err(|error| failed(error.into()))?;
+        let current: Linked = reply.read().map_err(|error| failed(error.into()))?;
         let parents: Vec<&Relation> = current
             .relations
             .iter()
@@ -782,7 +775,10 @@ enum CliError {
 /// A bearer token the Azure CLI issued for the signed-in user. It is a secret, so its `Debug`
 /// output omits it.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct Token(String);
+struct Token {
+    secret: String,
+    issued: Instant,
+}
 
 impl fmt::Debug for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -791,9 +787,9 @@ impl fmt::Debug for Token {
 }
 
 impl Token {
-    /// Whether a token TJ asked for `age` ago may be sent again.
-    fn reusable(age: Duration) -> bool {
-        age < TOKEN_REUSE
+    /// Whether the token may be sent again at `now`.
+    fn is_reusable(&self, now: Instant) -> bool {
+        now.duration_since(self.issued) < TOKEN_REUSE
     }
 
     /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
@@ -830,17 +826,20 @@ impl Token {
                     String::from_utf8_lossy(&output.stderr).brief(),
                 ));
             }
-            let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            if token.is_empty() {
+            let secret = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if secret.is_empty() {
                 return Err(CliError::Empty);
             }
-            return Ok(Self(token));
+            return Ok(Self {
+                secret,
+                issued: Instant::now(),
+            });
         }
         Err(CliError::Missing)
     }
 
     fn as_str(&self) -> &str {
-        &self.0
+        &self.secret
     }
 }
 
@@ -948,6 +947,37 @@ impl Reply {
     fn json<T: DeserializeOwned>(&self) -> Result<T, Malformed> {
         serde_json::from_str(&self.body).map_err(Malformed)
     }
+
+    /// What the request asked to read.
+    fn read<T: DeserializeOwned>(&self) -> Result<T, ReplyError> {
+        if self.succeeded() {
+            self.json().map_err(ReplyError::Malformed)
+        } else {
+            Err(ReplyError::Rejected(self.rejection()))
+        }
+    }
+}
+
+/// Azure DevOps could not be read.
+#[derive(Debug, Error)]
+enum ReadError {
+    /// The exchange brought back no reply.
+    #[error(transparent)]
+    Exchange(Failure),
+    /// The reply did not hold what was asked for.
+    #[error(transparent)]
+    Reply(ReplyError),
+}
+
+/// A reply did not hold what was asked for.
+#[derive(Debug, Error)]
+enum ReplyError {
+    /// Azure DevOps did not do what was asked.
+    #[error(transparent)]
+    Rejected(Rejection),
+    /// The reply was not in the documented form.
+    #[error(transparent)]
+    Malformed(Malformed),
 }
 
 /// Azure DevOps did not do what was asked.
@@ -1039,11 +1069,10 @@ impl Wiql {
     /// The work items of `work_item_type` the signed-in user created whose description holds
     /// `marker`, in none of the `closed` states.
     fn marked(work_item_type: &str, marker: &str, closed: &[String]) -> Self {
-        let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
         let open = if closed.is_empty() {
             String::new()
         } else {
-            let names: Vec<String> = closed.iter().map(|name| literal(name)).collect();
+            let names: Vec<String> = closed.iter().map(|name| Self::literal(name)).collect();
             format!(" AND [System.State] NOT IN ({})", names.join(", "))
         };
         Self {
@@ -1051,8 +1080,8 @@ impl Wiql {
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
                  AND [System.WorkItemType] = {} AND [System.Description] CONTAINS WORDS {}{open} \
                  AND [System.CreatedBy] = @Me",
-                literal(work_item_type),
-                literal(marker)
+                Self::literal(work_item_type),
+                Self::literal(marker)
             ),
         }
     }
@@ -1060,17 +1089,21 @@ impl Wiql {
     /// The work items of `work_item_type` titled as `draft` that the signed-in user created at or
     /// after `since`.
     fn created(work_item_type: &str, draft: &Draft, since: DateTime<Utc>) -> Self {
-        let literal = |text: &str| text.replace('\'', "''");
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.WorkItemType] = '{}' AND [System.Title] = '{}' \
-                 AND [System.CreatedDate] >= '{}' AND [System.CreatedBy] = @Me",
-                literal(work_item_type),
-                literal(draft.title().as_str()),
-                since.to_rfc3339_opts(SecondsFormat::Secs, true)
+                 AND [System.WorkItemType] = {} AND [System.Title] = {} \
+                 AND [System.CreatedDate] >= {} AND [System.CreatedBy] = @Me",
+                Self::literal(work_item_type),
+                Self::literal(draft.title().as_str()),
+                Self::literal(&since.to_rfc3339_opts(SecondsFormat::Secs, true))
             ),
         }
+    }
+
+    /// `text` as a quoted WIQL string.
+    fn literal(text: &str) -> String {
+        format!("'{}'", text.replace('\'', "''"))
     }
 }
 
@@ -1099,7 +1132,6 @@ struct Made {
 /// A work item type's states, as Azure DevOps returns them.
 #[derive(Deserialize)]
 struct States {
-    #[serde(default)]
     value: Vec<State>,
 }
 
@@ -1113,7 +1145,7 @@ struct State {
 /// The work items a WIQL query matched.
 #[derive(Deserialize)]
 struct WorkItemQueryResult {
-    #[serde(rename = "workItems", default)]
+    #[serde(rename = "workItems")]
     work_items: Vec<WorkItemReference>,
 }
 
@@ -1124,7 +1156,6 @@ struct WorkItemReference {
 
 #[derive(Deserialize)]
 struct Fetched {
-    #[serde(default)]
     value: Vec<Work>,
 }
 
@@ -1691,9 +1722,14 @@ mod tests {
 
     #[test]
     fn a_token_is_asked_for_again_once_it_may_be_near_its_expiry() {
-        assert!(Token::reusable(Duration::from_mins(1)));
-        assert!(!Token::reusable(TOKEN_REUSE));
-        assert!(!Token::reusable(Duration::from_mins(31)));
+        let issued = Instant::now();
+        let token = Token {
+            secret: "secret".to_owned(),
+            issued,
+        };
+        assert!(token.is_reusable(issued + Duration::from_mins(1)));
+        assert!(!token.is_reusable(issued + TOKEN_REUSE));
+        assert!(!token.is_reusable(issued + Duration::from_mins(31)));
     }
 
     #[test]

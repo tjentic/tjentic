@@ -111,8 +111,8 @@ impl Rig {
             );
         }
         let project = root.path().join("project");
-        let settings = r#"{"enabledPlugins": {"example@tjentic": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
-        let codex = "[plugins.\"example@tjentic\"]\nenabled = true\n";
+        let settings = r#"{"enabledPlugins": {"example@tommystandards": true, "old@tjentic-rust": true, "other@elsewhere": true}}"#;
+        let codex = "[plugins.\"example@tommystandards\"]\nenabled = true\n";
         for (path, text) in [
             (".claude/settings.json", settings),
             (".codex/config.toml", codex),
@@ -308,7 +308,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         fs::read_to_string(Path::new(monitor).join("monitors").join("monitors.json")).unwrap();
     assert!(monitors.contains(" watch"), "{monitors}");
     let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
-    for identity in ["example@tjentic", "old@tjentic-rust"] {
+    for identity in ["example@tommystandards", "old@tjentic-rust"] {
         assert_eq!(settings["enabledPlugins"][identity], false, "{settings}");
     }
     assert!(settings["enabledPlugins"].get("other@elsewhere").is_none());

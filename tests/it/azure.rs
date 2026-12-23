@@ -93,6 +93,8 @@ struct State {
     seen: Vec<Seen>,
     creates: VecDeque<Plan>,
     patches: VecDeque<Plan>,
+    /// The end of the next path to answer without its list.
+    unlisted: Option<&'static str>,
 }
 
 struct Fake {
@@ -269,6 +271,10 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
     let mut state = state.lock().unwrap();
     state.seen.push(seen.clone());
     let path = seen.target.split('?').next().unwrap().to_owned();
+    if state.unlisted.is_some_and(|end| path.ends_with(end)) {
+        state.unlisted = None;
+        return reply(stream, 200, r#"{ "count": 0 }"#);
+    }
     let tail = path.strip_prefix("/contoso").unwrap_or("").to_owned();
     let segments: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
     match (seen.method.as_str(), segments.as_slice()) {
@@ -603,6 +609,28 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     );
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
+}
+
+#[test]
+fn a_reply_without_its_list_is_not_read_as_no_matches() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    for reply in ["/states", "/wiql", "/workitems"] {
+        h.fake.state().unlisted = Some(reply);
+        let found = if reply == "/workitems" {
+            h.boards
+                .find(&good(None), h.now.get())
+                .map_err(|error| error.to_string())
+        } else {
+            h.boards
+                .open_marked("tjreview0a1b")
+                .map_err(|error| error.to_string())
+        };
+        assert!(
+            found.is_err(),
+            "the {reply} reply had no list, and the search gave {found:?}"
+        );
+    }
 }
 
 #[test]

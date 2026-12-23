@@ -8,6 +8,7 @@ use diesel::{
     OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
     dsl::{case_when, exists, select},
     sql_types::{Nullable, Text},
+    sqlite::SqliteConnection,
     upsert::excluded,
 };
 use thiserror::Error;
@@ -20,11 +21,14 @@ use super::{
 use crate::{
     domain::{
         client::Client,
-        delivery::{Failure, Notice, Submission},
+        delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
         owner::Owner,
-        wait::{Candidate, Event, ItemName, ReplaceError, Wait},
+        wait::{
+            self, Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError,
+            Wait,
+        },
     },
     worktree::Worktree,
 };
@@ -54,6 +58,17 @@ pub enum BindError {
     /// The existing issue, owner, condition or closed item prevents this registration.
     #[error("registration conflicts with the existing issue, owner, wait condition or closed item")]
     Candidate,
+}
+
+/// An owner's pending review notices could not be claimed.
+#[derive(Debug, Error)]
+pub enum ClaimError {
+    /// The pending notices could not be read.
+    #[error("cannot read the session's pending review notices")]
+    Read(#[source] ReadError),
+    /// The claims could not be recorded.
+    #[error("cannot claim the session's pending review notices")]
+    Write(#[source] StorageError),
 }
 
 /// Finishing a native submission requires the same claim that authorised it.
@@ -86,6 +101,46 @@ pub struct Binding<'a> {
 pub struct Claim {
     id: Id<Notice>,
     token: String,
+}
+
+impl Claim {
+    /// Claim `notice` in the caller's transaction. `None` once it can't be delivered: it isn't
+    /// pending, or its wait isn't eligible at its generation for its owner.
+    fn take(tx: &mut SqliteConnection, notice: &Notice) -> Result<Option<Self>, StorageError> {
+        let owner = notice.owner();
+        let token: Option<Option<String>> = diesel::update(pr_decisions::table)
+            .filter(pr_decisions::id.eq(i64::try_from(notice.id().get())?))
+            .filter(pr_decisions::item.eq(notice.item_key().as_str()))
+            .filter(pr_decisions::pr.eq(notice.pr().as_str()))
+            .filter(pr_decisions::revision.eq(notice.revision().as_str()))
+            .filter(pr_decisions::host.eq(owner.client().as_str()))
+            .filter(pr_decisions::profile.eq(owner.profile_str()))
+            .filter(pr_decisions::thread.eq(owner.thread().to_string()))
+            .filter(pr_decisions::kind.eq(DecisionKind::Review.as_str()))
+            .filter(pr_decisions::delivery.eq(delivery::State::Pending.as_str()))
+            .filter(exists(
+                pr_waits::table
+                    .filter(pr_waits::item.eq(pr_decisions::item))
+                    .filter(pr_waits::generation.eq(pr_decisions::generation))
+                    .filter(pr_waits::pr.eq(pr_decisions::pr))
+                    .filter(pr_waits::revision.eq(pr_decisions::revision))
+                    .filter(pr_waits::host.eq(pr_decisions::host))
+                    .filter(pr_waits::profile.eq(pr_decisions::profile))
+                    .filter(pr_waits::thread.eq(pr_decisions::thread))
+                    .filter(rows::eligible()),
+            ))
+            .set((
+                pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()),
+                pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
+            ))
+            .returning(pr_decisions::dispatch_token)
+            .get_result(tx)
+            .optional()?;
+        Ok(token.flatten().map(|token| Self {
+            id: notice.id(),
+            token,
+        }))
+    }
 }
 
 /// Whether the current binding still authorised this observation at commit time.
@@ -178,8 +233,8 @@ impl Store {
                         pr_waits::profile.eq(excluded(pr_waits::profile)),
                         pr_waits::thread.eq(excluded(pr_waits::thread)),
                         pr_waits::state.eq(case_when(
-                            pr_waits::state.eq("rebind"),
-                            "pending".into_sql::<Text>(),
+                            pr_waits::state.eq(wait::State::Rebind.as_str()),
+                            wait::State::Pending.as_str().into_sql::<Text>(),
                         )
                         .otherwise(pr_waits::state)),
                         pr_waits::last_error.eq(None::<String>),
@@ -189,13 +244,15 @@ impl Store {
                 let changed = diesel::query_dsl::methods::FilterDsl::filter(
                     upsert,
                     pr_waits::condition
-                        .eq("merged")
+                        .eq(Condition::Merged.as_str())
                         .and(pr_waits::issue.eq(excluded(pr_waits::issue)))
                         .and(
-                            pr_waits::state.eq("rebind").or(pr_waits::host
-                                .eq(excluded(pr_waits::host))
-                                .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
-                                .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
+                            pr_waits::state
+                                .eq(wait::State::Rebind.as_str())
+                                .or(pr_waits::host
+                                    .eq(excluded(pr_waits::host))
+                                    .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
+                                    .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
                         ),
                 )
                 .execute(tx)
@@ -221,7 +278,7 @@ impl Store {
                         .filter(exists(
                             schema::items::table
                                 .filter(schema::items::id.eq(&key))
-                                .filter(schema::items::state.eq("open")),
+                                .filter(schema::items::state.eq(ItemState::Open.as_str())),
                         ))
                         .set((
                             pr_waits::pr.eq(wait.pr().as_str()),
@@ -247,7 +304,7 @@ impl Store {
                 .filter(pr_decisions::item.eq(wait.item().as_str()))
                 .filter(pr_decisions::pr.eq(wait.pr().as_str()))
                 .filter(pr_decisions::revision.eq(wait.revision().as_str()))
-                .filter(pr_decisions::kind.eq("closeout")),
+                .filter(pr_decisions::kind.eq(DecisionKind::Closeout.as_str())),
         ))
         .get_result(&mut self.connection)
         .map_err(StorageError::from)
@@ -292,8 +349,8 @@ impl Store {
             .filter(pr_waits::pr.eq(wait.pr().as_str()))
             .filter(pr_waits::revision.eq(wait.revision().as_str()))
             .filter(pr_waits::generation.eq(i64::try_from(wait.generation())?))
-            .filter(pr_waits::state.eq("pending"))
-            .filter(pr_waits::condition.eq("merged"))
+            .filter(pr_waits::state.eq(wait::State::Pending.as_str()))
+            .filter(pr_waits::condition.eq(Condition::Merged.as_str()))
             .set(pr_waits::last_error.eq(error))
             .execute(&mut self.connection)?;
         Ok(())
@@ -322,12 +379,17 @@ impl Store {
                 .execute(tx)?;
             for event in wait.events() {
                 let (kind, reason, merge, delivery) = match event {
-                    Event::Review(reason) => ("review", reason.as_str(), None, "pending"),
+                    Event::Review(reason) => (
+                        DecisionKind::Review,
+                        reason.as_str(),
+                        None,
+                        delivery::State::Pending,
+                    ),
                     Event::Closeout(oid) => (
-                        "closeout",
+                        DecisionKind::Closeout,
                         "The accepted revision merged.",
                         Some(oid.as_str()),
-                        "recorded",
+                        delivery::State::Recorded,
                     ),
                 };
                 diesel::insert_into(pr_decisions::table)
@@ -340,9 +402,9 @@ impl Store {
                         pr_waits::profile,
                         pr_waits::thread,
                         pr_waits::generation,
-                        kind.into_sql::<Text>(),
+                        kind.as_str().into_sql::<Text>(),
                         reason.into_sql::<Text>(),
-                        delivery.into_sql::<Text>(),
+                        delivery.as_str().into_sql::<Text>(),
                     )))
                     .into_columns((
                         pr_decisions::item,
@@ -362,11 +424,11 @@ impl Store {
                 if merge.is_some() {
                     diesel::update(pr_waits::table)
                         .filter(pr_waits::item.eq(item))
-                        .set(pr_waits::state.eq("decided"))
+                        .set(pr_waits::state.eq(wait::State::Decided.as_str()))
                         .execute(tx)?;
                     diesel::update(schema::items::table)
                         .filter(schema::items::id.eq(item))
-                        .set(schema::items::state.eq("closed"))
+                        .set(schema::items::state.eq(ItemState::Closed.as_str()))
                         .execute(tx)?;
                 }
             }
@@ -396,118 +458,48 @@ impl Store {
 
     /// Commit exclusive authorisation immediately before submitting outside `SQLite`.
     pub fn begin_submission(&mut self, notice: &Notice) -> Result<Option<Claim>, StorageError> {
-        let id = i64::try_from(notice.id().get())?;
-        let owner = notice.owner();
-        let token: Option<Option<String>> = self.connection.immediate_transaction(|tx| {
-            diesel::update(pr_decisions::table)
-                .filter(pr_decisions::id.eq(id))
-                .filter(pr_decisions::item.eq(notice.item_key().as_str()))
-                .filter(pr_decisions::pr.eq(notice.pr().as_str()))
-                .filter(pr_decisions::revision.eq(notice.revision().as_str()))
-                .filter(pr_decisions::host.eq(owner.client().as_str()))
-                .filter(pr_decisions::profile.eq(owner.profile_str()))
-                .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-                .filter(pr_decisions::kind.eq("review"))
-                .filter(pr_decisions::delivery.eq("pending"))
-                // Still deliverable: its wait is eligible, at its generation, for its owner.
-                .filter(exists(
-                    pr_waits::table
-                        .filter(pr_waits::item.eq(pr_decisions::item))
-                        .filter(pr_waits::generation.eq(pr_decisions::generation))
-                        .filter(pr_waits::pr.eq(pr_decisions::pr))
-                        .filter(pr_waits::revision.eq(pr_decisions::revision))
-                        .filter(pr_waits::host.eq(pr_decisions::host))
-                        .filter(pr_waits::profile.eq(pr_decisions::profile))
-                        .filter(pr_waits::thread.eq(pr_decisions::thread))
-                        .filter(rows::eligible()),
-                ))
-                .set((
-                    pr_decisions::delivery.eq("dispatching"),
-                    pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
-                ))
-                .returning(pr_decisions::dispatch_token)
-                .get_result(tx)
-                .optional()
-                .map_err(StorageError::from)
-        })?;
-        Ok(token.flatten().map(|token| Claim {
-            id: notice.id(),
-            token,
-        }))
+        self.connection
+            .write(StorageError::from, |tx| Claim::take(tx, notice))
     }
 
     /// Claim every review notice pending for `owner`, as [`Self::begin_submission`] claims one,
-    /// in one statement: either each is claimed or none is, so a failure leaves none of them
+    /// in one transaction: either each is claimed or none is, so a failure leaves none of them
     /// `dispatching`. Each notice comes with its claim; one another process claimed meanwhile
     /// is left out.
-    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ReadError> {
-        let notices = self.notices(owner.client(), Some(owner))?;
+    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ClaimError> {
+        let notices = self
+            .notices(owner.client(), Some(owner))
+            .map_err(ClaimError::Read)?;
         if notices.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = notices
-            .iter()
-            .map(|notice| i64::try_from(notice.id().get()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StorageError::from)?;
-        let claimed: Vec<(Option<i64>, Option<String>)> = diesel::update(pr_decisions::table)
-            .filter(pr_decisions::id.eq_any(ids))
-            .filter(pr_decisions::host.eq(owner.client().as_str()))
-            .filter(pr_decisions::profile.eq(owner.profile_str()))
-            .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-            .filter(pr_decisions::kind.eq("review"))
-            .filter(pr_decisions::delivery.eq("pending"))
-            // Still deliverable: its wait is eligible, at its generation, for its owner.
-            .filter(exists(
-                pr_waits::table
-                    .filter(pr_waits::item.eq(pr_decisions::item))
-                    .filter(pr_waits::generation.eq(pr_decisions::generation))
-                    .filter(pr_waits::pr.eq(pr_decisions::pr))
-                    .filter(pr_waits::revision.eq(pr_decisions::revision))
-                    .filter(pr_waits::host.eq(pr_decisions::host))
-                    .filter(pr_waits::profile.eq(pr_decisions::profile))
-                    .filter(pr_waits::thread.eq(pr_decisions::thread))
-                    .filter(rows::eligible()),
-            ))
-            .set((
-                pr_decisions::delivery.eq("dispatching"),
-                pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
-            ))
-            .returning((pr_decisions::id, pr_decisions::dispatch_token))
-            .get_results(&mut self.connection)
-            .map_err(StorageError::from)?;
-        Ok(notices
-            .into_iter()
-            .filter_map(|notice| {
-                let id = i64::try_from(notice.id().get()).ok()?;
-                let token = claimed
-                    .iter()
-                    .find(|(claimed, _)| *claimed == Some(id))?
-                    .1
-                    .clone()?;
-                let claim = Claim {
-                    id: notice.id(),
-                    token,
-                };
-                Some((notice, claim))
+        self.connection
+            .write(StorageError::from, |tx| {
+                let mut claimed = Vec::new();
+                for notice in notices {
+                    if let Some(claim) = Claim::take(tx, &notice)? {
+                        claimed.push((notice, claim));
+                    }
+                }
+                Ok(claimed)
             })
-            .collect())
+            .map_err(ClaimError::Write)
     }
 
     /// Record only what the native adapter knows, fenced to its exclusive claim.
     pub fn finish<E>(&mut self, claim: Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
         let Claim { id, token } = claim;
         let delivery = match outcome {
-            Ok(receipt) => receipt.as_str(),
-            Err(Failure::Unsubmitted(_)) => "pending",
-            Err(Failure::Uncertain(_)) => "uncertain",
+            Ok(receipt) => delivery::State::Submitted(*receipt),
+            Err(Failure::Unsubmitted(_)) => delivery::State::Pending,
+            Err(Failure::Uncertain(_)) => delivery::State::Uncertain,
         };
         let changed = diesel::update(pr_decisions::table)
             .filter(pr_decisions::id.eq(i64::try_from(id.get()).map_err(StorageError::from)?))
             .filter(pr_decisions::dispatch_token.eq(token))
-            .filter(pr_decisions::delivery.eq("dispatching"))
+            .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()))
             .set((
-                pr_decisions::delivery.eq(delivery),
+                pr_decisions::delivery.eq(delivery.as_str()),
                 pr_decisions::dispatch_token.eq(None::<String>),
             ))
             .execute(&mut self.connection)

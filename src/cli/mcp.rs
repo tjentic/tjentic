@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -202,8 +202,15 @@ struct CreateArguments {
     parent: Option<String>,
 }
 
+/// What Codex says of its session in a request's `_meta`.
+#[derive(Deserialize)]
+struct CodexMeta {
+    #[serde(rename = "threadId")]
+    thread: Option<Uuid>,
+}
+
 impl CreateArguments {
-    fn creation(self) -> Result<Creation> {
+    fn into_creation(self) -> Result<Creation> {
         Ok(Creation {
             tracker: self.tracker,
             title: self.title,
@@ -232,11 +239,10 @@ impl Tools {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
                 let thread = match self.client {
                     Client::Codex => Some(
-                        meta.get("threadId")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| anyhow!("Codex did not supply the calling thread ID"))?
-                            .parse::<Uuid>()
-                            .context("Codex's thread ID isn't a UUID")?,
+                        CodexMeta::deserialize(meta)
+                            .context("Codex's thread ID isn't a UUID")?
+                            .thread
+                            .context("Codex did not supply the calling thread ID")?,
                     ),
                     // Without it, the command's error would name a `--thread` the tool hasn't.
                     Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
@@ -264,7 +270,7 @@ impl Tools {
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
                 arguments
-                    .creation()?
+                    .into_creation()?
                     .create(&self.invocation, credential(), chrono::Utc::now)
             }
         }

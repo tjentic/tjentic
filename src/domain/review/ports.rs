@@ -1,8 +1,13 @@
-use std::{error::Error, time::Duration};
+use std::{error::Error, fmt, time::Duration};
 
 use thiserror::Error;
 
-use super::{Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards};
+use crate::domain::forge::Oid;
+
+use super::{
+    Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards,
+    record::{Comment, Posted, Record, RoundError, Settlement, Tracked},
+};
 
 /// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
 /// to its root. It is inside `.git`, so it is never part of the checkout's status.
@@ -79,6 +84,9 @@ pub enum CheckoutError {
     /// Git could not say.
     #[error("could not check the checkout")]
     Unreadable(#[source] Cause),
+    /// The user pressed Ctrl-C during the check after the first pass, and it was stopped.
+    #[error("the review was interrupted")]
+    Interrupted,
 }
 
 /// What a failed client printed about its failure.
@@ -107,6 +115,20 @@ pub enum Unfinished {
     /// A pass left the checkout changed, or it couldn't be checked.
     #[error(transparent)]
     Checkout(CheckoutError),
+    /// The reviewer's answer can't be merged into the record, as when it gave no verdict on
+    /// an open finding.
+    #[error(transparent)]
+    Round(RoundError),
+}
+
+impl Unfinished {
+    /// Whether the user stopped the review, rather than something failing.
+    pub(crate) fn is_stop(&self) -> bool {
+        matches!(
+            self,
+            Self::Pass(PassError::Interrupted) | Self::Checkout(CheckoutError::Interrupted)
+        )
+    }
 }
 
 /// A finding outside the change was not filed.
@@ -133,6 +155,20 @@ pub trait Backlog {
     /// File `findings`, which `candidate`'s review found outside its change on one file and
     /// rule, as one item that describes each.
     fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError>;
+
+    /// Whether TJ can file here at all, so a comment offers boxes to follow findings up.
+    fn files(&self) -> bool;
+
+    /// File `tracked` as its own item, or link the one filed for it already: one the
+    /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
+    /// before. `origin`, the comment holding its record's first round, tells its ID apart
+    /// from the same ID in a record that was lost.
+    fn follow_up(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        origin: u64,
+    ) -> Result<Filed, FileError>;
 }
 
 /// The two passes of one client.
@@ -140,36 +176,64 @@ pub trait Passes {
     /// Who reviews: the client, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
 
-    /// The client's built-in review of the whole of `candidate`, as the text it ends with.
+    /// The client's built-in review of the range `candidate`'s round reads: the whole pull
+    /// request, or the change since the last review, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
     /// the built-in reviewer said `native`, as findings in TJ's schema, each naming one of the
-    /// conventions applied or none.
+    /// conventions applied or none, with a verdict on each finding `record` holds open.
     fn judge(
         &self,
         candidate: &Candidate,
         change: &Change,
         native: &str,
         standards: &Standards,
+        record: &Record,
     ) -> Result<Findings, PassError>;
+}
+
+/// The review's stage at which the checkout is checked: after its first pass or its last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
+    First,
+    /// The second pass: a stop then only stops the filing, so the findings still need the
+    /// whole check.
+    Last,
 }
 
 /// The checkout the passes run in.
 pub trait Checkout {
-    /// Fail unless the checkout is still at the head, with nothing changed or added.
-    fn require_unchanged(&self) -> Result<(), CheckoutError>;
+    /// Fail unless the checkout is still at the head, with nothing changed or added, when
+    /// checked at `stage`.
+    fn require_unchanged(&self, stage: Stage) -> Result<(), CheckoutError>;
+
+    /// The checkout's folder, each way a reviewer may spell it, which a finding's file may
+    /// start with.
+    fn folder(&self) -> Vec<String>;
 }
 
-/// GitHub could not do what the review asked.
+/// GitHub could not do what the review asked, or didn't say whether it had.
 #[derive(Debug, Error)]
-#[error("GitHub could not {action}")]
 pub struct ForgeError {
     action: &'static str,
     #[source]
     source: Cause,
-    /// The report as it would have been posted, when GitHub never got it.
+    /// The report as it would have been posted, when GitHub didn't confirm posting it.
     unposted: Option<String>,
+    /// Whether GitHub may have posted that report all the same, as after a timeout.
+    maybe_posted: bool,
+}
+
+impl fmt::Display for ForgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.maybe_posted {
+            write!(f, "GitHub didn't confirm that it could {}", self.action)
+        } else {
+            write!(f, "GitHub could not {}", self.action)
+        }
+    }
 }
 
 impl ForgeError {
@@ -179,6 +243,7 @@ impl ForgeError {
             action,
             source,
             unposted: None,
+            maybe_posted: false,
         }
     }
 
@@ -189,9 +254,23 @@ impl ForgeError {
         self
     }
 
-    /// The report GitHub never got, as it would have been posted.
+    /// The error, keeping `report`, which GitHub may have posted without saying so, for the
+    /// terminal.
+    #[must_use]
+    pub(crate) fn unconfirmed(mut self, report: String) -> Self {
+        self.unposted = Some(report);
+        self.maybe_posted = true;
+        self
+    }
+
+    /// The report GitHub didn't confirm posting, as it would have been posted.
     pub fn report(&self) -> Option<&str> {
         self.unposted.as_deref()
+    }
+
+    /// Whether GitHub may have posted [`Self::report`] all the same.
+    pub fn maybe_posted(&self) -> bool {
+        self.maybe_posted
     }
 }
 
@@ -203,12 +282,27 @@ pub trait Forge {
     /// Post the report as one comment, then set its status on the head, linked to the
     /// comment, so a verdict is never set without its findings: if either call fails,
     /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
-    /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
+    /// error for a comment that wasn't posted, or that GitHub may have posted without saying
+    /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+
+    /// The report's comment as the terminal shows it when it can't be posted: its findings,
+    /// without the record or its boxes.
+    fn draft(&self, report: &Report<'_>) -> String;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that
     /// left the review unreported.
-    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError>;
+    fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError>;
+
+    /// The newest record posted by someone with write access, with the boxes ticked in its
+    /// comment, which has them while any finding is open. A record that doesn't parse is
+    /// skipped, but one a newer TJ wrote is an error, since this TJ can't tell what it holds.
+    fn record(&self) -> Result<Option<Posted>, ForgeError>;
+
+    /// Report a run that reviewed nothing: post a comment with the record when the run changed
+    /// it, then set the status on its head. Returns the comment's address, which is the
+    /// earlier one when it posts none.
+    fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError>;
 }
 
 /// The computer offered no way to hold off idle sleep, or refused.

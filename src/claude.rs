@@ -121,6 +121,9 @@ pub struct Driver {
     profile: PathBuf,
     /// TJ's cache folder, where the monitor plugin is written.
     cache: PathBuf,
+    /// The permission mode sessions open in, from the `[claude]` table of the user's
+    /// `config.toml`; `None` keeps Claude's own.
+    permission_mode: Option<String>,
 }
 
 impl Driver {
@@ -138,7 +141,16 @@ impl Driver {
             tj: tj.to_path_buf(),
             profile: profile.to_path_buf(),
             cache: cache.to_path_buf(),
+            permission_mode: None,
         }
+    }
+
+    /// This driver, opening each session in `mode`, as Claude's `--permission-mode` takes it.
+    /// It is an argument of this launch alone, so Claude started without TJ keeps its own.
+    #[must_use]
+    pub fn with_permission_mode(mut self, mode: Option<String>) -> Self {
+        self.permission_mode = mode;
+        self
     }
 
     /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
@@ -285,6 +297,10 @@ impl Driver {
             "off".into(),
         ];
         arguments.extend(DISALLOWED.iter().map(OsString::from));
+        if let Some(mode) = &self.permission_mode {
+            // The `=` form keeps a mode that starts with `-` a value.
+            arguments.push(format!("--permission-mode={mode}").into());
+        }
         let mut environment = Vec::new();
         if let Some(title) = &start.title {
             // The session list and cross-session messages show the tab's name. The `=` form
@@ -488,6 +504,41 @@ mod tests {
             .position(|argument| argument == flag)
             .unwrap();
         &arguments[at + 1]
+    }
+
+    #[test]
+    fn a_permission_mode_from_the_config_is_passed_and_none_leaves_claude_s_own() {
+        let rig = Rig::new("");
+        let start = rig.start(Conversation::New);
+
+        let plain = texts(&rig.screen(&start));
+        assert!(
+            !plain
+                .iter()
+                .any(|argument| argument.starts_with("--permission-mode")),
+            "{plain:?}"
+        );
+
+        let mut driver = Driver::new(
+            PathBuf::from("/usr/bin/claude"),
+            Path::new("/usr/bin/tj"),
+            &rig.path("profile"),
+            &rig.path("cache"),
+        )
+        .with_permission_mode(Some("bypassPermissions".into()));
+        let screen = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(ports::Driver::start(&mut driver, &start))
+            .unwrap();
+        let arguments = texts(&screen);
+        assert_eq!(
+            arguments
+                .iter()
+                .filter(|argument| argument.starts_with("--permission-mode"))
+                .collect::<Vec<_>>(),
+            ["--permission-mode=bypassPermissions"]
+        );
     }
 
     #[test]

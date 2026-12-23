@@ -17,6 +17,21 @@ From your project directory, run `tj claude` for Claude Code or `tj codex` for C
 
 To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
+## Claude's permission mode
+
+To open every `tj claude` session in one permission mode, set it in the `[claude]` table of `config.toml` in TJ's settings folder (`~/.config/tjentic/` on Unix, `%APPDATA%\tjentic\` on Windows):
+
+```toml
+[claude]
+permission_mode = "bypassPermissions"
+```
+
+TJ passes the mode to Claude Code as `--permission-mode=<mode>` on each launch it starts: `tj claude`, `tj recover` and a handoff's recipient. It doesn't touch Claude's own settings, so `claude` started without TJ keeps its own mode. Subagents follow the session's mode as Claude's own rules say, and you can still switch modes within the session.
+
+TJ checks only that the mode isn't empty and that the table holds no other key. Claude checks the name, so any mode your Claude Code accepts works, such as `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions`, and a name it doesn't know stops the launch with Claude's own error. Leave the key out to keep Claude's default.
+
+The first time Claude Code opens in `bypassPermissions` it asks you to accept that mode, and remembers your answer in its profile. TJ doesn't answer for you: accept it once in the first session.
+
 ## Session names
 
 A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).

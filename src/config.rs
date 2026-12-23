@@ -1,5 +1,5 @@
-//! The user's own `config.toml`: where it is, and its `[lanes]` table, which overrides TJ's
-//! default lanes. Only that table is read here.
+//! The user's own `config.toml`: where it is, its `[lanes]` table, which overrides TJ's
+//! default lanes, and its `[claude]` table, which sets how TJ starts Claude Code.
 //! Also how TJ reads any settings file that need not exist.
 
 use std::{
@@ -182,6 +182,54 @@ struct Entry {
     effort: Option<String>,
 }
 
+/// Why the user's `config.toml` gives no `[claude]` settings.
+#[derive(Debug, Error)]
+pub enum ClaudeError {
+    /// The file is there, or should be, and cannot be read.
+    #[error("cannot read {}", .path.display())]
+    Read {
+        /// The settings file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: ReadError,
+    },
+    /// The file is not TOML, or `[claude]` holds a field TJ doesn't know or a value of the
+    /// wrong kind.
+    #[error("cannot parse the [claude] table in {}", .path.display())]
+    Parse {
+        /// The settings file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: toml::de::Error,
+    },
+    /// `permission_mode` is empty.
+    #[error("permission_mode in the [claude] table of {} is empty", .path.display())]
+    EmptyMode {
+        /// The settings file.
+        path: PathBuf,
+    },
+}
+
+/// The part of the file [`File::claude`] reads.
+#[derive(Deserialize)]
+struct ClaudeDocument {
+    #[serde(default)]
+    claude: Claude,
+}
+
+/// The `[claude]` table: how TJ starts Claude Code. Only `tj claude` reads it, so a plain
+/// `claude` keeps its own settings.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claude {
+    /// The permission mode each session opens in, as Claude's `--permission-mode` takes it,
+    /// such as `bypassPermissions`. Claude checks the name, so a mode a later Claude adds
+    /// needs no change here. `None` keeps Claude's own default.
+    pub permission_mode: Option<String>,
+}
+
 impl TryFrom<Document> for Ladder {
     type Error = TableError;
 
@@ -246,6 +294,39 @@ impl File {
     }
 }
 
+impl File {
+    /// The `[claude]` table, or its defaults where the file or the table is missing. A link
+    /// to nothing or a file where a folder belongs is refused, as [`Self::ladder`] refuses it.
+    pub fn claude(&self) -> Result<Claude, ClaudeError> {
+        let Some(text) = self
+            .0
+            .read_if_present()
+            .map_err(|source| ClaudeError::Read {
+                path: self.0.clone(),
+                source,
+            })?
+        else {
+            return Ok(Claude::default());
+        };
+        let document: ClaudeDocument =
+            toml::from_str(&text).map_err(|source| ClaudeError::Parse {
+                path: self.0.clone(),
+                source,
+            })?;
+        if document
+            .claude
+            .permission_mode
+            .as_deref()
+            .is_some_and(|mode| mode.trim().is_empty())
+        {
+            return Err(ClaudeError::EmptyMode {
+                path: self.0.clone(),
+            });
+        }
+        Ok(document.claude)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +376,45 @@ mod tests {
             let source = std::error::Error::source(&error).map(ToString::to_string);
             assert_eq!(source, Some(cause), "{text}");
         }
+    }
+
+    /// The `[claude]` table of a `config.toml` holding `text`.
+    fn claude(text: &str) -> Result<Claude, ClaudeError> {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("config.toml"), text).unwrap();
+        File::new(folder.path()).claude()
+    }
+
+    #[test]
+    fn the_claude_table_gives_its_permission_mode() {
+        let table = claude("[claude]\npermission_mode = \"bypassPermissions\"\n").unwrap();
+
+        assert_eq!(table.permission_mode.as_deref(), Some("bypassPermissions"));
+    }
+
+    #[test]
+    fn no_file_or_no_claude_table_keeps_claude_s_own_mode() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(
+            File::new(folder.path()).claude().unwrap(),
+            Claude::default()
+        );
+        // Another feature's table doesn't stand in for it.
+        assert_eq!(
+            claude("[lanes.claude.L3]\neffort = \"high\"\n").unwrap(),
+            Claude::default()
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_or_an_empty_mode_is_refused() {
+        assert!(matches!(
+            claude("[claude]\npermissions = \"bypassPermissions\"\n"),
+            Err(ClaudeError::Parse { .. })
+        ));
+        assert!(matches!(
+            claude("[claude]\npermission_mode = \" \"\n"),
+            Err(ClaudeError::EmptyMode { .. })
+        ));
     }
 }

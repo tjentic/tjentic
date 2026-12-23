@@ -193,7 +193,7 @@ impl Passes for Claude {
         record: &Record,
     ) -> Result<Findings, PassError> {
         let brief = Brief::new(candidate, change, native, standards, record);
-        let schema = Schema::new(standards.conventions(), record);
+        let schema = Schema::new(standards.conventions(), record, self.pass.parts());
         let output = self.ask(
             &["--json-schema", &schema.to_string()],
             Some(&brief.to_string()),

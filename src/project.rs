@@ -6,6 +6,10 @@
 //! `tj item create`. `tj review` alone, when a project selects none, files the findings outside
 //! a pull request's change in the pull request's own repository.
 
+/// Whether a work item's design is on the main branch.
+pub mod design;
+/// A repository's parts and what every change needs, in `.tjentic/config.toml`.
+pub mod parts;
 /// The review procedures in `.tjentic/config.toml`.
 pub mod review;
 pub mod selection;
@@ -23,7 +27,7 @@ use crate::{
     azure,
     domain::{
         forge::{Oid, Repository, RepositoryError},
-        item::{FieldError, FieldName},
+        item::{FieldError, FieldName, Kind, KindError, PriorityPlace},
         plugin::Location,
     },
     worktree::{self, DiscoverError, Worktree},
@@ -47,6 +51,24 @@ enum Policy {
     Deny,
 }
 
+/// Where a destination keeps a work item's priority.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum PriorityEntry {
+    #[default]
+    Field,
+    Labels,
+}
+
+impl From<PriorityEntry> for PriorityPlace {
+    fn from(entry: PriorityEntry) -> Self {
+        match entry {
+            PriorityEntry::Field => Self::Field,
+            PriorityEntry::Labels => Self::Labels,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "provider", deny_unknown_fields)]
 enum Entry {
@@ -54,15 +76,22 @@ enum Entry {
     GitHub {
         repository: String,
         create: Option<Policy>,
+        #[serde(default)]
+        priority: PriorityEntry,
     },
     #[serde(rename = "azure-devops")]
     Azure {
         organization: String,
         project: String,
-        work_item_type: String,
+        /// Retired: `types` maps each kind of work item to a type.
+        work_item_type: Option<serde::de::IgnoredAny>,
+        #[serde(default)]
+        types: BTreeMap<String, String>,
         area_path: Option<String>,
         url: Option<String>,
         create: Option<Policy>,
+        #[serde(default)]
+        priority: PriorityEntry,
         #[serde(default)]
         fields: BTreeMap<String, FieldEntry>,
     },
@@ -83,9 +112,20 @@ pub enum Tracker {
     GitHub {
         /// Where issues are created.
         repository: Repository,
+        /// Where issues keep their priority.
+        priority: PriorityPlace,
     },
     /// Azure Boards.
     Azure(Box<azure::Settings>),
+}
+
+/// What a destination is selected for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// Creating and editing work items, which the selection must allow.
+    Write,
+    /// Reading work items, which a selection that denies creation still allows.
+    Read,
 }
 
 /// A project's destination for new items, selected for creation.
@@ -202,6 +242,14 @@ pub enum EntryError {
     /// The Azure DevOps settings do not describe a destination.
     #[error(transparent)]
     Azure(azure::SettingsError),
+    /// The entry sets `work_item_type`, which the `types` table replaced.
+    #[error(
+        "work_item_type was replaced by a types table, which names the work item type for each kind: [trackers.NAME.types] with Bug = \"...\", Task = \"...\" and Feature = \"...\""
+    )]
+    WorkItemType,
+    /// A `types` key isn't a kind of work item.
+    #[error("the types table maps only Bug, Task and Feature")]
+    Kind(#[source] KindError),
 }
 
 /// A `[trackers.NAME.fields.FIELD]` table does not declare a field.
@@ -235,24 +283,41 @@ impl TryFrom<Entry> for Tracker {
 
     fn try_from(entry: Entry) -> Result<Self, EntryError> {
         Ok(match entry {
-            Entry::GitHub { repository, .. } => Self::GitHub {
+            Entry::GitHub {
+                repository,
+                priority,
+                ..
+            } => Self::GitHub {
                 repository: Repository::parse(&repository).map_err(EntryError::Repository)?,
+                priority: priority.into(),
             },
+            Entry::Azure {
+                work_item_type: Some(_),
+                ..
+            } => return Err(EntryError::WorkItemType),
             Entry::Azure {
                 organization,
                 project,
-                work_item_type,
+                types,
                 area_path,
                 url,
+                priority,
                 fields,
                 ..
             } => Self::Azure(Box::new(
                 azure::Settings::new(
-                    organization,
-                    project,
-                    work_item_type,
-                    area_path,
-                    url,
+                    azure::Place {
+                        organization,
+                        project,
+                        area_path,
+                        url,
+                    },
+                    types
+                        .into_iter()
+                        .map(|(kind, name)| Ok((Kind::parse(&kind)?, name)))
+                        .collect::<Result<_, KindError>>()
+                        .map_err(EntryError::Kind)?,
+                    priority.into(),
                     fields
                         .into_iter()
                         .map(azure::Field::try_from)
@@ -291,9 +356,13 @@ impl TryFrom<(String, FieldEntry)> for azure::Field {
 }
 
 impl Destination {
-    /// Select the destination for new items in the project containing `directory`: the named
+    /// Select the destination for `purpose` in the project containing `directory`: the named
     /// one, the only one, or the declared default. Nothing is sent to a tracker.
-    pub fn select(directory: &Path, name: Option<&str>) -> Result<Self, SelectError> {
+    pub fn select_for(
+        directory: &Path,
+        name: Option<&str>,
+        purpose: Purpose,
+    ) -> Result<Self, SelectError> {
         let tree = Worktree::discover(directory).map_err(|source| SelectError::Worktree {
             directory: directory.to_path_buf(),
             source,
@@ -308,10 +377,10 @@ impl Destination {
             }
             Err(source) => return Err(SelectError::Read { file, source }),
         };
-        Self::parse(&text, file, name)
+        Self::parse(&text, file, name, purpose)
     }
 
-    /// Select the destination as [`Destination::select`] does, from the selection `worktree`'s
+    /// Select the destination as [`Destination::select_for`] does, from the selection `worktree`'s
     /// repository holds at `commit`, such as a base branch's head, so a pull request under
     /// review can't choose its own.
     pub fn select_at(
@@ -332,11 +401,16 @@ impl Destination {
         };
         let text =
             String::from_utf8(bytes).map_err(|source| failed(ReadAtError::Encoding(source)))?;
-        Self::parse(&text, file, name)
+        Self::parse(&text, file, name, Purpose::Write)
     }
 
-    /// The destination `text`, the selection read from `file`, gives for `name`.
-    fn parse(text: &str, file: Location, name: Option<&str>) -> Result<Self, SelectError> {
+    /// The destination `text`, the selection read from `file`, gives for `name` and `purpose`.
+    fn parse(
+        text: &str,
+        file: Location,
+        name: Option<&str>,
+        purpose: Purpose,
+    ) -> Result<Self, SelectError> {
         let document: Document = match toml::from_str(text) {
             Ok(document) => document,
             Err(source) => return Err(SelectError::Syntax { file, source }),
@@ -375,7 +449,7 @@ impl Destination {
                 });
             }
         };
-        if !allowed {
+        if !allowed && purpose == Purpose::Write {
             return Err(SelectError::Denied { name: chosen });
         }
         Ok(Self {
@@ -412,10 +486,11 @@ mod tests {
         let root = project(None);
         let nested = root.path().join("src");
         fs::create_dir(&nested).unwrap();
-        let error = Destination::select(&nested, None).unwrap_err();
+        let error = Destination::select_for(&nested, None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
         assert!(error.to_string().contains(".tjentic/tracker.toml"));
-        let error = Destination::select(project(Some("")).path(), None).unwrap_err();
+        let error =
+            Destination::select_for(project(Some("")).path(), None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
     }
 
@@ -424,11 +499,23 @@ mod tests {
         let root = project(Some(
             "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n",
         ));
-        let selected = Destination::select(root.path(), None).unwrap();
+        let selected = Destination::select_for(root.path(), None, Purpose::Write).unwrap();
         assert_eq!(selected.name, "issues");
         assert!(
-            matches!(selected.tracker, Tracker::GitHub { repository } if repository.to_string() == "paper/widget")
+            matches!(selected.tracker, Tracker::GitHub { repository, priority: PriorityPlace::Field } if repository.to_string() == "paper/widget")
         );
+        let root = project(Some(
+            "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\npriority = \"labels\"\n",
+        ));
+        assert!(matches!(
+            Destination::select_for(root.path(), None, Purpose::Write)
+                .unwrap()
+                .tracker,
+            Tracker::GitHub {
+                priority: PriorityPlace::Labels,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -459,7 +546,7 @@ mod tests {
         let selected = Destination::select_at(&tree, &commit, None).unwrap();
 
         assert!(
-            matches!(selected.tracker, Tracker::GitHub { repository } if repository.to_string() == "paper/widget")
+            matches!(selected.tracker, Tracker::GitHub { repository, .. } if repository.to_string() == "paper/widget")
         );
         git(&["rm", "-q", "-f", FILE]);
         git(&["commit", "-q", "-m", "none"]);
@@ -475,7 +562,7 @@ mod tests {
                 "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\n{policy}"
             )));
             assert!(matches!(
-                Destination::select(root.path(), None),
+                Destination::select_for(root.path(), None, Purpose::Write),
                 Err(SelectError::Denied { .. })
             ));
         }
@@ -485,15 +572,17 @@ mod tests {
     fn several_destinations_need_a_default_or_a_name() {
         let text = "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n\
             [trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"Web\"\n\
-            work_item_type = \"Task\"\ncreate = \"allow\"\n\
+            create = \"allow\"\n\
+            [trackers.boards.types]\nTask = \"Task\"\nBug = \"Bug\"\n\
             [trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\nvalues = [\"TechOps\"]\n";
         let root = project(Some(text));
-        let error = Destination::select(root.path(), None).unwrap_err();
+        let error = Destination::select_for(root.path(), None, Purpose::Write).unwrap_err();
         assert!(matches!(error, SelectError::Ambiguous { .. }), "{error}");
         assert!(error.to_string().contains("boards, issues"));
-        let Tracker::Azure(settings) = Destination::select(root.path(), Some("boards"))
-            .unwrap()
-            .tracker
+        let Tracker::Azure(settings) =
+            Destination::select_for(root.path(), Some("boards"), Purpose::Write)
+                .unwrap()
+                .tracker
         else {
             panic!("expected Azure Boards");
         };
@@ -504,22 +593,30 @@ mod tests {
         )
         .unwrap();
         let expected = azure::Settings::new(
-            "contoso".to_owned(),
-            "Web".to_owned(),
-            "Task".to_owned(),
-            None,
-            None,
+            azure::Place {
+                organization: "contoso".to_owned(),
+                project: "Web".to_owned(),
+                area_path: None,
+                url: None,
+            },
+            BTreeMap::from([
+                (Kind::Task, "Task".to_owned()),
+                (Kind::Bug, "Bug".to_owned()),
+            ]),
+            PriorityPlace::Field,
             vec![attribution],
         )
         .unwrap();
         assert_eq!(*settings, expected);
         assert!(matches!(
-            Destination::select(root.path(), Some("jira")),
+            Destination::select_for(root.path(), Some("jira"), Purpose::Write),
             Err(SelectError::Unknown { .. })
         ));
         let root = project(Some(&format!("default = \"issues\"\n{text}")));
         assert_eq!(
-            Destination::select(root.path(), None).unwrap().name,
+            Destination::select_for(root.path(), None, Purpose::Write)
+                .unwrap()
+                .name,
             "issues"
         );
     }
@@ -529,12 +626,12 @@ mod tests {
         for text in [
             "[trackers.issues]\nprovider = \"github\"\nrepo = \"paper/widget\"\n",
             "[trackers.issues]\nprovider = \"jira\"\n",
-            "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n",
+            "[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\npriority = \"words\"\n",
         ] {
             let root = project(Some(text));
             assert!(
                 matches!(
-                    Destination::select(root.path(), None),
+                    Destination::select_for(root.path(), None, Purpose::Write),
                     Err(SelectError::Syntax { .. })
                 ),
                 "{text}"
@@ -544,14 +641,18 @@ mod tests {
             "default = \"missing\"\n[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\n",
         ));
         assert!(matches!(
-            Destination::select(root.path(), None),
+            Destination::select_for(root.path(), None, Purpose::Write),
             Err(SelectError::Default { name, .. }) if name == "missing"
         ));
     }
 
     #[test]
     fn the_chosen_trackers_settings_are_checked() {
-        let entry = |root: &tempfile::TempDir| match Destination::select(root.path(), None) {
+        let entry = |root: &tempfile::TempDir| match Destination::select_for(
+            root.path(),
+            None,
+            Purpose::Write,
+        ) {
             Err(SelectError::Entry { name, source, .. }) if name == "t" => *source,
             other => panic!("{other:?}"),
         };
@@ -562,9 +663,28 @@ mod tests {
         let azure = |field: &str| {
             project(Some(&format!(
                 "[trackers.t]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n\
-                 work_item_type = \"Task\"\ncreate = \"allow\"\n{field}"
+                 create = \"allow\"\n[trackers.t.types]\nTask = \"Task\"\n{field}"
             )))
         };
+        let retired = project(Some(
+            "[trackers.t]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n\
+             work_item_type = \"Task\"\ncreate = \"allow\"\n",
+        ));
+        let error = entry(&retired);
+        assert!(matches!(error, EntryError::WorkItemType));
+        assert!(error.to_string().contains("types"));
+        let untyped = project(Some(
+            "[trackers.t]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\ncreate = \"allow\"\n",
+        ));
+        assert!(matches!(
+            entry(&untyped),
+            EntryError::Azure(azure::SettingsError::NoTypes)
+        ));
+        let epic = project(Some(
+            "[trackers.t]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n\
+             create = \"allow\"\n[trackers.t.types]\nEpic = \"Epic\"\n",
+        ));
+        assert!(matches!(entry(&epic), EntryError::Kind(_)));
         assert!(matches!(
             entry(&azure(
                 "[trackers.t.fields.\"a b\"]\nfield = \"Custom.A\"\n"

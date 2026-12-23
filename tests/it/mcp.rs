@@ -124,6 +124,26 @@ fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
     command
 }
 
+/// `create_item`'s arguments with every field.
+fn item() -> Value {
+    json!({
+        "title": "Fix the login",
+        "type": "Bug",
+        "priority": "P2",
+        "affects": ["review"],
+        "needs": ["none"],
+        "problem": "Steps: sign in",
+        "done_when": ["It signs in"],
+    })
+}
+
+/// [`item`] with `value` as its `key`.
+fn item_with(key: &str, value: Value) -> Value {
+    let mut arguments = item();
+    arguments[key] = value;
+    arguments
+}
+
 /// A Git repository with one commit, and its head.
 fn repository(path: &Path) -> String {
     std::fs::create_dir_all(path).unwrap();
@@ -166,9 +186,29 @@ fn both_clients_are_offered_the_same_tools() {
             "{arguments:?}"
         );
         assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
-        assert_eq!(tools[1]["inputSchema"]["required"], json!(["title"]));
+        assert_eq!(
+            tools[1]["inputSchema"]["required"],
+            json!([
+                "title",
+                "type",
+                "priority",
+                "affects",
+                "needs",
+                "problem",
+                "done_when"
+            ])
+        );
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+        // With no parts to list, each list of parts is free text, `needs` as well as `affects`.
+        let properties = &tools[1]["inputSchema"]["properties"];
+        for list in ["affects", "needs"] {
+            assert_eq!(
+                properties[list]["items"],
+                json!({"type": "string"}),
+                "{list}"
+            );
         }
     }
 }
@@ -209,12 +249,11 @@ fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
             assert!(text.contains("no conversation ID"), "{text}");
         }
 
-        let (failed, text) = server.call("create_item", &json!({"title": "Fix the login"}), None);
+        let (failed, text) = server.call("create_item", &item(), None);
 
         assert!(failed, "{text}");
         assert!(text.contains("this project selects no tracker"), "{text}");
-        let (failed, text) =
-            server.call("create_item", &json!({"title": "A", "owner": "me"}), None);
+        let (failed, text) = server.call("create_item", &item_with("owner", json!("me")), None);
         assert!(failed, "{text}");
         assert!(text.contains("unknown field `owner`"), "{text}");
     }
@@ -231,6 +270,24 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
         "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n",
     )
     .unwrap();
+    // The parts are read from the main branch.
+    std::fs::write(
+        project.join(".tjentic/config.toml"),
+        "parts = [\"review\", \"ci\"]\n",
+    )
+    .unwrap();
+    for arguments in [
+        &["add", ".tjentic"][..],
+        &["commit", "-q", "-m", "settings"][..],
+    ] {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{arguments:?}");
+    }
     // The GitHub CLI stand-in, holding issue 7 to be the parent.
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
@@ -258,19 +315,36 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
             .env("PATH", std::env::join_paths(path).unwrap()),
     );
 
-    // GitHub declares no fields, so a field that reaches the draft is refused by name.
+    let listed = server.request("tools/list", &json!({}));
+    let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+    assert_eq!(
+        properties["affects"]["items"]["enum"],
+        json!(["ci", "review"])
+    );
+    assert_eq!(
+        properties["needs"]["items"]["enum"],
+        json!(["ci", "review", "none"])
+    );
+    let mut unaffected = item();
+    unaffected.as_object_mut().unwrap().remove("affects");
+    let (failed, text) = server.call("create_item", &unaffected, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("`affects`"), "{text}");
+    let (failed, text) = server.call("create_item", &item_with("affects", json!(["pins"])), None);
+    assert!(failed, "{text}");
+    assert!(
+        text.contains("`pins` is not one of this repository's parts: ci, review"),
+        "{text}"
+    );
+    // GitHub declares no fields, so a field that reaches the request is refused by name.
     let (failed, text) = server.call(
         "create_item",
-        &json!({"title": "Fix the login", "fields": {"area": "web"}}),
+        &item_with("fields", json!({"area": "web"})),
         None,
     );
     assert!(failed, "{text}");
     assert!(text.contains("GitHub declares no field area"), "{text}");
-    let (failed, text) = server.call(
-        "create_item",
-        &json!({"title": "Fix the login", "description": "Steps: sign in", "parent": "#7"}),
-        None,
-    );
+    let (failed, text) = server.call("create_item", &item_with("parent", json!("#7")), None);
 
     assert!(!failed, "{text}");
     let record: Value = serde_json::from_str(&text).unwrap();
@@ -278,7 +352,11 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     let issue: Value =
         serde_json::from_str(&std::fs::read_to_string(fixtures.join("issues/8.json")).unwrap())
             .unwrap();
-    assert_eq!(issue["body"], "Steps: sign in");
+    assert_eq!(
+        issue["body"],
+        "## Problem\n\nSteps: sign in\n\n## Done when\n\n- It signs in\n"
+    );
+    assert_eq!(issue["type"]["name"], "Bug");
     assert_eq!(
         std::fs::read_to_string(fixtures.join("subs-7")).unwrap(),
         "1008\n"

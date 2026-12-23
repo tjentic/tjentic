@@ -21,9 +21,13 @@ use super::{
 };
 use crate::domain::{
     item::{
-        Created, Destination, Draft, FieldError, FieldName, Progress, Request, Title,
+        Created, Destination, FieldError, FieldName, Item, Kind, Placement, Progress, Recorded,
+        Request, Title,
+        description::{Description, Design, Details, DoneWhen, Problem},
         ports::{Requests, StoreError},
     },
+    part::{self, Needs, Parts},
+    priority::Priority,
     tracker::{Reference, Selection},
 };
 
@@ -46,7 +50,15 @@ struct RequestRow {
     scope: String,
     destination: String,
     title: String,
-    description: String,
+    kind: String,
+    priority: String,
+    affects: String,
+    broken: bool,
+    needs: String,
+    problem: String,
+    done_when: String,
+    design: Option<String>,
+    details: Option<String>,
     fields: String,
     requested_at: String,
     state: String,
@@ -91,7 +103,15 @@ impl TryFrom<RequestRow> for Request {
             scope,
             destination,
             title,
-            description,
+            kind,
+            priority,
+            affects,
+            broken,
+            needs,
+            problem,
+            done_when,
+            design,
+            details,
             fields,
             requested_at,
             state,
@@ -117,13 +137,51 @@ impl TryFrom<RequestRow> for Request {
             .collect::<Result<Vec<_>, FieldError>>()
             .map_err(|e| ReadError::invalid("item fields", e))?;
         let parent = Option::<Reference>::try_from(parent)?;
-        let draft = Draft::new(
+        let placement =
+            Placement::new(fields, parent).map_err(|e| ReadError::invalid("item fields", e))?;
+        let list = |text: &str, what: &'static str| -> Result<Vec<String>, ReadError> {
+            serde_json::from_str(text).map_err(|e| ReadError::invalid(what, e))
+        };
+        let affects = list(&affects, "item affects")?;
+        let needs = list(&needs, "item needs")?;
+        // The request was recorded with parts the repository listed then, so the row's own
+        // names are the list its parts are checked against.
+        let parts = Parts::new(
+            affects
+                .iter()
+                .chain(&needs)
+                .map(|name| part::Name::parse(name))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ReadError::invalid("item parts", e))?,
+        );
+        let needs = if needs.is_empty() {
+            Needs::none()
+        } else {
+            parts
+                .needs(&needs)
+                .map_err(|e| ReadError::invalid("item needs", e))?
+        };
+        let description = Description::new(
+            Problem::new(&problem).map_err(|e| ReadError::invalid("item problem", e))?,
+            DoneWhen::new(&list(&done_when, "item done when")?)
+                .map_err(|e| ReadError::invalid("item done when", e))?,
+            design
+                .as_deref()
+                .map(Design::parse)
+                .transpose()
+                .map_err(|e| ReadError::invalid("item design", e))?,
+            details.as_deref().and_then(Details::new),
+        );
+        let work = Item::new(
             Title::parse(&title).map_err(|e| ReadError::invalid("item title", e))?,
-            &description,
-            fields,
-            parent,
-        )
-        .map_err(|e| ReadError::invalid("item fields", e))?;
+            Kind::parse(&kind).map_err(|e| ReadError::invalid("item type", e))?,
+            Priority::parse(&priority).map_err(|e| ReadError::invalid("item priority", e))?,
+            parts
+                .affects(&affects, broken)
+                .map_err(|e| ReadError::invalid("item affects", e))?,
+            needs,
+            description,
+        );
         let item =
             Option::<Reference>::try_from(item)?.map(|reference| Created::new(reference, url));
         let progress = match (state.as_str(), attempted_at, item) {
@@ -139,8 +197,15 @@ impl TryFrom<RequestRow> for Request {
         let id = id
             .parse::<TypedUuid<Request>>()
             .map_err(|e| ReadError::invalid("request ID", e))?;
-        Request::restore(id, destination, draft, requested_at, progress)
-            .map_err(|e| ReadError::invalid("item state", e))
+        Request::restore(Recorded {
+            id,
+            destination,
+            item: work,
+            placement,
+            requested_at,
+            progress,
+        })
+        .map_err(|e| ReadError::invalid("item state", e))
     }
 }
 
@@ -153,7 +218,15 @@ struct NewRequest<'a> {
     scope: &'a str,
     destination: &'a str,
     title: &'a str,
-    description: &'a str,
+    kind: &'static str,
+    priority: &'static str,
+    affects: String,
+    broken: bool,
+    needs: String,
+    problem: &'a str,
+    done_when: String,
+    design: Option<&'a str>,
+    details: Option<&'a str>,
     fields: String,
     parent: Option<i64>,
     requested_at: String,
@@ -269,7 +342,7 @@ impl Requests for Store {
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {
         self.connection.write(StoreError::new, |tx| {
             let parent = request
-                .draft()
+                .placement()
                 .parent()
                 .map(|parent| tx.reference_id(parent))
                 .transpose()
@@ -286,20 +359,40 @@ impl Requests for Store {
                 .transpose()
                 .map_err(StoreError::new)?;
             let fields: BTreeMap<&str, &str> = request
-                .draft()
+                .placement()
                 .fields()
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
                 .collect();
             let tracker = request.destination().tracker();
+            let work = request.item();
+            let names = |parts: &std::collections::BTreeSet<crate::domain::part::Part>| {
+                serde_json::to_string(
+                    &parts
+                        .iter()
+                        .map(crate::domain::part::Part::as_str)
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(StoreError::new)
+            };
+            let description = work.description();
             diesel::insert_into(item_requests::table)
                 .values(NewRequest {
                     id: request.id().to_string(),
                     provider: tracker.provider().as_str(),
                     scope: tracker.scope().as_str(),
                     destination: request.destination().detail(),
-                    title: request.draft().title().as_str(),
-                    description: request.draft().description(),
+                    title: work.title().as_str(),
+                    kind: work.kind().as_str(),
+                    priority: work.priority().as_str(),
+                    affects: names(work.affects().parts())?,
+                    broken: work.affects().is_broken(),
+                    needs: names(work.needs().parts())?,
+                    problem: description.problem().as_str(),
+                    done_when: serde_json::to_string(description.done_when().lines())
+                        .map_err(StoreError::new)?,
+                    design: description.design().map(Design::as_str),
+                    details: description.details().map(Details::as_str),
                     fields: serde_json::to_string(&fields).map_err(StoreError::new)?,
                     parent,
                     requested_at: request.requested_at().stamp(),

@@ -1,6 +1,6 @@
-use std::{io::Read, path::PathBuf, str::FromStr};
+use std::{collections::BTreeSet, fmt, str::FromStr};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use display_full_error::DisplayFullErrorExt;
@@ -15,15 +15,20 @@ use tj::{
     },
     domain::{
         item::{
-            Created, Draft, FieldError, FieldName, Progress, Request, Title,
+            Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
+            Progress, Request, Revision, State, Title,
+            description::{Description, Design, DesignError, Details, DoneWhen, Problem},
             ports::{CheckError, Requests, Tracker},
-            service::{self, CreateError, Outcome, Resolution, ResolveError},
+            service::{CreateError, Outcome, Resolution, ResolveError},
         },
+        part::{Needs, Part, Parts},
+        priority::Priority,
         tracker::Reference,
     },
     github::issues::Issues,
-    project,
+    project::{self, Purpose, design, parts::Settings},
     sqlite::Store,
+    worktree::Worktree,
 };
 
 use super::Invocation;
@@ -36,63 +41,350 @@ pub(crate) struct Items {
     command: Command,
 }
 
+/// A work item's fields, as `item create` and `item edit` take them. Each is checked where it
+/// is read; the parts are checked against the repository's, on its main branch.
 #[derive(Args)]
-pub(crate) struct Description {
-    /// The item's description, as plain text.
-    #[arg(long, conflicts_with = "description_file")]
-    description: Option<String>,
-    /// Read the description from a file, or `-` for standard input.
+pub(crate) struct FieldArgs {
+    /// What the work item is called.
     #[arg(long)]
-    description_file: Option<PathBuf>,
+    title: Option<String>,
+    /// What kind of work it is: Bug, Task or Feature.
+    #[arg(long = "type", value_name = "TYPE", value_parser = Kind::parse)]
+    kind: Option<Kind>,
+    /// How soon its work comes: P1, P2 or P3.
+    #[arg(long, value_parser = Priority::parse)]
+    priority: Option<Priority>,
+    /// A part of this repository it breaks or changes, one of those `.tjentic/config.toml`
+    /// lists in `parts`. Repeat for each.
+    #[arg(long = "affects", value_name = "PART")]
+    affects: Vec<String>,
+    /// Whether the parts it affects are broken now. `--broken=false` removes the mark.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    broken: Option<bool>,
+    /// A part its work depends on. Repeat for each, or give `none`.
+    #[arg(long = "needs", value_name = "PART")]
+    needs: Vec<String>,
+    /// What is wrong.
+    #[arg(long)]
+    problem: Option<String>,
+    /// A result that finishes it, on one line. Repeat for each.
+    #[arg(long = "done-when", value_name = "LINE")]
+    done_when: Vec<String>,
+    /// The path of its accepted design on the main branch, such as designs/NAME/design.md, or
+    /// `none` to remove it.
+    #[arg(long, value_name = "PATH")]
+    design: Option<DesignArg>,
+    /// Anything else.
+    #[arg(long)]
+    details: Option<String>,
+    /// Retired: a work item's description is its problem, when it is done and its details.
+    #[arg(long, hide = true)]
+    description: Option<String>,
+    /// Retired, as `--description`.
+    #[arg(long, hide = true)]
+    description_file: Option<String>,
 }
 
-impl Description {
-    /// The description `text`, given in full.
-    pub(crate) fn text(text: String) -> Self {
+/// A `--design` argument: a design's path, or `none`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DesignArg(Option<Design>);
+
+impl DesignArg {
+    /// The design, or `None` to remove it.
+    pub(crate) fn into_inner(self) -> Option<Design> {
+        self.0
+    }
+}
+
+impl FromStr for DesignArg {
+    type Err = DesignError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.trim() == Design::NONE {
+            Ok(Self(None))
+        } else {
+            Design::parse(text).map(|design| Self(Some(design)))
+        }
+    }
+}
+
+/// Who gave the fields, which says how a missing one is named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spelling {
+    /// `tj item`'s options, such as `--done-when`.
+    Command,
+    /// The `create_item` tool's arguments, such as `done_when`.
+    Tool,
+}
+
+/// A field of [`Given`], as each caller names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Title,
+    Type,
+    Priority,
+    Affects,
+    Needs,
+    Problem,
+    DoneWhen,
+}
+
+impl Named {
+    fn spelled(self, spelling: Spelling) -> &'static str {
+        match (self, spelling) {
+            (Self::Title, Spelling::Command) => "--title",
+            (Self::Title, Spelling::Tool) => "title",
+            (Self::Type, Spelling::Command) => "--type",
+            (Self::Type, Spelling::Tool) => "type",
+            (Self::Priority, Spelling::Command) => "--priority",
+            (Self::Priority, Spelling::Tool) => "priority",
+            (Self::Affects, Spelling::Command) => "--affects",
+            (Self::Affects, Spelling::Tool) => "affects",
+            (Self::Needs, Spelling::Command) => "--needs (or `--needs none`)",
+            (Self::Needs, Spelling::Tool) => "needs (or [\"none\"])",
+            (Self::Problem, Spelling::Command) => "--problem",
+            (Self::Problem, Spelling::Tool) => "problem",
+            (Self::DoneWhen, Spelling::Command) => "--done-when",
+            (Self::DoneWhen, Spelling::Tool) => "done_when",
+        }
+    }
+}
+
+/// Fields a work item needs were not given.
+#[derive(Debug, Error)]
+#[error("a work item needs every field: give {}", .0.join(", "))]
+pub(crate) struct MissingError(Vec<&'static str>);
+
+/// A work item's fields as a command or tool gives them: the kind, priority and design already
+/// checked, the parts and text checked once the repository's parts are known.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Given {
+    pub(crate) title: Option<String>,
+    pub(crate) kind: Option<Kind>,
+    pub(crate) priority: Option<Priority>,
+    pub(crate) affects: Vec<String>,
+    pub(crate) broken: Option<bool>,
+    pub(crate) needs: Vec<String>,
+    pub(crate) problem: Option<String>,
+    pub(crate) done_when: Vec<String>,
+    /// A design to record, or `none` to remove it.
+    pub(crate) design: Option<DesignArg>,
+    pub(crate) details: Option<String>,
+}
+
+impl TryFrom<FieldArgs> for Given {
+    type Error = anyhow::Error;
+
+    fn try_from(args: FieldArgs) -> Result<Self> {
+        if args.description.is_some() || args.description_file.is_some() {
+            bail!(
+                "--description was replaced by the work item's fields: give --problem, \
+                 --done-when for each result that finishes it, and --details for anything else"
+            );
+        }
+        Ok(Self {
+            title: args.title,
+            kind: args.kind,
+            priority: args.priority,
+            affects: args.affects,
+            broken: args.broken,
+            needs: args.needs,
+            problem: args.problem,
+            done_when: args.done_when,
+            design: args.design,
+            details: args.details,
+        })
+    }
+}
+
+impl Given {
+    /// A new work item of these fields, every one of which must be given, with its parts among
+    /// `parts`. `keep`, an earlier description, becomes the details when none are given.
+    fn complete(self, parts: &Parts, spelling: Spelling, keep: Option<&str>) -> Result<Item> {
+        let mut missing = Vec::new();
+        let mut need = |named: Named, absent: bool| {
+            if absent {
+                missing.push(named.spelled(spelling));
+            }
+        };
+        need(Named::Title, self.title.is_none());
+        need(Named::Type, self.kind.is_none());
+        need(Named::Priority, self.priority.is_none());
+        need(Named::Affects, self.affects.is_empty());
+        need(Named::Needs, self.needs.is_empty());
+        need(Named::Problem, self.problem.is_none());
+        need(Named::DoneWhen, self.done_when.is_empty());
+        let (Some(title), Some(kind), Some(priority), Some(problem)) =
+            (self.title, self.kind, self.priority, self.problem)
+        else {
+            return Err(MissingError(missing).into());
+        };
+        if !missing.is_empty() {
+            return Err(MissingError(missing).into());
+        }
+        // An earlier description is kept whole, after any details given now.
+        let details = match (
+            self.details.as_deref().and_then(Details::new),
+            keep.and_then(Details::new),
+        ) {
+            (Some(given), Some(kept)) => {
+                Details::new(&format!("{}\n\n{}", given.as_str(), kept.as_str()))
+            }
+            (given, kept) => given.or(kept),
+        };
+        Ok(Item::new(
+            Title::parse(&title)?,
+            kind,
+            priority,
+            parts.affects(&self.affects, self.broken.unwrap_or(false))?,
+            parts.needs(&self.needs)?,
+            Description::new(
+                Problem::new(&problem)?,
+                DoneWhen::new(&self.done_when)?,
+                self.design.and_then(DesignArg::into_inner),
+                details,
+            ),
+        ))
+    }
+
+    /// These fields, with each one not given taken from what `incomplete` holds: its title,
+    /// any of its fields TJ could read, and its sections when it has them.
+    fn filling(self, incomplete: &Incomplete) -> Self {
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
+        let needs = if self.needs.is_empty() {
+            let needs: Vec<String> = names(incomplete.needs().parts());
+            if needs.is_empty() {
+                vec![Needs::NONE.to_owned()]
+            } else {
+                needs
+            }
+        } else {
+            self.needs
+        };
+        let sections = incomplete.sections();
         Self {
-            description: Some(text),
-            description_file: None,
+            title: self.title.or_else(|| Some(incomplete.title().to_owned())),
+            kind: self.kind.or(incomplete.kind()),
+            priority: self.priority.or(incomplete.priority()),
+            affects: if self.affects.is_empty() {
+                names(incomplete.affected())
+            } else {
+                self.affects
+            },
+            broken: self.broken.or(Some(incomplete.is_broken())),
+            needs,
+            problem: self.problem.or_else(|| {
+                sections
+                    .problem()
+                    .map(|problem| problem.as_str().to_owned())
+            }),
+            done_when: if self.done_when.is_empty() {
+                sections
+                    .done_when()
+                    .map_or_default(|done_when| done_when.lines().to_vec())
+            } else {
+                self.done_when
+            },
+            design: self.design.or_else(|| {
+                sections
+                    .design()
+                    .map(|design| DesignArg(Some(design.clone())))
+            }),
+            details: self.details.or_else(|| {
+                sections
+                    .details()
+                    .map(|details| details.as_str().to_owned())
+            }),
         }
     }
 
-    fn read(self) -> Result<String> {
-        match (self.description, self.description_file) {
-            (Some(text), _) => Ok(text),
-            (None, Some(path)) if path.as_os_str() == "-" => {
-                let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .context("cannot read the description from standard input")?;
-                Ok(text)
-            }
-            (None, Some(path)) => std::fs::read_to_string(&path)
-                .with_context(|| format!("cannot read the description from {}", path.display())),
-            (None, None) => Ok(String::new()),
-        }
+    /// `item` with these fields in place of its own, its parts among `parts`.
+    fn onto(self, item: &Item, parts: &Parts) -> Result<Item> {
+        let description = item.description();
+        let affects = if self.affects.is_empty() {
+            let names: Vec<&str> = item.affects().parts().iter().map(Part::as_str).collect();
+            parts.affects(&names, self.broken.unwrap_or(item.affects().is_broken()))?
+        } else {
+            parts.affects(
+                &self.affects,
+                self.broken.unwrap_or(item.affects().is_broken()),
+            )?
+        };
+        Ok(Item::new(
+            match self.title {
+                Some(title) => Title::parse(&title)?,
+                None => item.title().clone(),
+            },
+            self.kind.unwrap_or(item.kind()),
+            self.priority.unwrap_or(item.priority()),
+            affects,
+            if self.needs.is_empty() {
+                item.needs().clone()
+            } else {
+                parts.needs(&self.needs)?
+            },
+            Description::new(
+                match self.problem {
+                    Some(problem) => Problem::new(&problem)?,
+                    None => description.problem().clone(),
+                },
+                if self.done_when.is_empty() {
+                    description.done_when().clone()
+                } else {
+                    DoneWhen::new(&self.done_when)?
+                },
+                match self.design {
+                    Some(design) => design.into_inner(),
+                    None => description.design().cloned(),
+                },
+                match self.details {
+                    Some(details) => Details::new(&details),
+                    None => description.details().cloned(),
+                },
+            ),
+        )
+        .at(item.state().clone()))
     }
 }
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Create an item once in the tracker the current folder's project selects.
+    /// Create a work item once in the tracker the current folder's project selects, with every
+    /// field: --title, --type, --priority, --affects, --needs, --problem and --done-when.
     Create {
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
-        /// What the new item is called.
-        #[arg(long)]
-        title: String,
         /// Reuse this UUID for retries. A different UUID allows an identical second item.
         #[arg(long, value_parser = Request::parse_id)]
         request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
-        description: Description,
+        fields: FieldArgs,
         /// A field the destination declares, as NAME=VALUE.
         #[arg(long = "field", value_name = "NAME=VALUE")]
-        fields: Vec<Assignment>,
+        declared: Vec<Assignment>,
         /// The item to create this one under: an id, `#id`, a URL or `provider:scope:id`.
         #[arg(long)]
         parent: Option<String>,
+    },
+    /// Change a work item's fields. One without TJ's fields needs every field, and keeps its
+    /// old text as its details; one with them changes only the fields given.
+    Edit {
+        /// The work item: an id, `#id`, a URL or `provider:scope:id`.
+        item: String,
+        /// The project's name for the destination, when it selects several.
+        #[arg(long)]
+        tracker: Option<String>,
+        #[command(flatten)]
+        fields: FieldArgs,
+    },
+    /// Show a work item's fields, or what it lacks.
+    Show {
+        /// The work item: an id, `#id`, a URL or `provider:scope:id`.
+        item: String,
+        /// The project's name for the destination, when it selects several.
+        #[arg(long)]
+        tracker: Option<String>,
     },
     /// Show an item of the current folder's worktree: its owner, each transfer with its
     /// recipient and lane, its pull request waits and each notice's receipt.
@@ -113,6 +405,10 @@ pub(crate) enum Command {
         /// The request created nothing, so repeating it sends it again.
         #[arg(long)]
         absent: bool,
+        /// The project's name for the destination the request was sent to, when it selects
+        /// several, which TJ reads the item from before recording it.
+        #[arg(long, requires = "created")]
+        tracker: Option<String>,
     },
 }
 
@@ -174,9 +470,12 @@ struct Printed<'a> {
     /// The project's name for the destination `create` used.
     #[serde(skip_serializing_if = "Option::is_none")]
     tracker: Option<&'a str>,
-    /// What the caller does next, when the request is not complete.
+    /// What the item lacks of the fields TJ sent, when a repeat finished it without them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+    /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<&'static str>,
+    next: Option<String>,
 }
 
 /// An item's reference, field by field.
@@ -196,8 +495,8 @@ impl<'a> Printed<'a> {
             request: request.id().to_string(),
             state: request.progress().as_str(),
             destination: request.destination().to_string(),
-            title: request.draft().title().as_str(),
-            parent: request.draft().parent().map(ToString::to_string),
+            title: request.item().title().as_str(),
+            parent: request.placement().parent().map(ToString::to_string),
             url: item.and_then(Created::url),
             item: item.map(|item| {
                 let reference = item.reference();
@@ -210,12 +509,114 @@ impl<'a> Printed<'a> {
             }),
             outcome: None,
             tracker: None,
+            missing: Vec::new(),
             next: None,
         }
     }
 
     fn line(&self) -> String {
         serde_json::to_string(self).expect("a printed request serializes")
+    }
+}
+
+/// A work item as `show` and `edit` print it: every field, or what it lacks.
+#[derive(Serialize)]
+struct Shown {
+    #[serde(rename = "ref")]
+    reference: String,
+    url: Option<String>,
+    state: &'static str,
+    title: String,
+    complete: bool,
+    broken: bool,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affects: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    done_when: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    design: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<String>,
+    /// What an incomplete work item lacks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+}
+
+impl Shown {
+    fn state(state: &State) -> (&'static str, Option<&Created>) {
+        match state {
+            State::Unsent => ("unsent", None),
+            State::Open(created) => ("open", Some(created)),
+            State::Closed(created) => ("closed", Some(created)),
+        }
+    }
+
+    fn complete(item: &Item) -> Self {
+        let (state, created) = Self::state(item.state());
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
+        let description = item.description();
+        Self {
+            reference: created.map_or_default(|created| created.reference().to_string()),
+            url: created.and_then(Created::url).map(str::to_owned),
+            state,
+            title: item.title().as_str().to_owned(),
+            complete: true,
+            broken: item.affects().is_broken(),
+            kind: Some(item.kind().as_str()),
+            priority: Some(item.priority().as_str()),
+            affects: Some(names(item.affects().parts())),
+            needs: Some(names(item.needs().parts())),
+            problem: Some(description.problem().as_str().to_owned()),
+            done_when: Some(description.done_when().lines().to_vec()),
+            design: description.design().map(ToString::to_string),
+            details: description
+                .details()
+                .map(|details| details.as_str().to_owned()),
+            missing: Vec::new(),
+        }
+    }
+
+    /// What an incomplete work item lacks, beside every field it could read, so an edit that
+    /// replaces a list can give the parts it still has.
+    fn incomplete(item: &Incomplete) -> Self {
+        let (state, created) = Self::state(item.state());
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
+        let sections = item.sections();
+        Self {
+            reference: created.map_or_default(|created| created.reference().to_string()),
+            url: created.and_then(Created::url).map(str::to_owned),
+            state,
+            title: item.title().to_owned(),
+            complete: false,
+            broken: item.is_broken(),
+            kind: item.kind().map(Kind::as_str),
+            priority: item.priority().map(Priority::as_str),
+            affects: (!item.affected().is_empty()).then(|| names(item.affected())),
+            needs: Some(names(item.needs().parts())),
+            problem: sections
+                .problem()
+                .map(|problem| problem.as_str().to_owned()),
+            done_when: sections
+                .done_when()
+                .map(|done_when| done_when.lines().to_vec()),
+            design: sections.design().map(ToString::to_string),
+            details: sections
+                .details()
+                .map(|details| details.as_str().to_owned()),
+            missing: item.gaps().iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn line(&self) -> String {
+        serde_json::to_string(self).expect("a shown work item serializes")
     }
 }
 
@@ -241,9 +642,10 @@ impl CreateError {
             Self::Search { .. } => {
                 Some("Repeat the same request once the tracker can be reached.".to_owned())
             }
-            Self::Link { .. } => {
-                Some("Repeat the same request to retry only the parent link.".to_owned())
-            }
+            Self::Finish { .. } => Some(
+                "Repeat the same request to retry only reading it back and linking its parent."
+                    .to_owned(),
+            ),
             // Worded for the command's `--field` and the tool's `fields` alike.
             Self::Check(CheckError::Missing { usage, .. }) => Some(format!(
                 "Nothing was sent; repeat the request with the fields {}.",
@@ -253,7 +655,11 @@ impl CreateError {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            Self::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => Some(
+            Self::Check(
+                CheckError::Unconfirmed { .. }
+                | CheckError::Unread { .. }
+                | CheckError::Credential { .. },
+            ) => Some(
                 "Nothing was sent; repeat the same request once the cause is fixed.".to_owned(),
             ),
             _ => None,
@@ -269,25 +675,87 @@ pub(crate) fn adapter(
     approvals: &Approvals,
 ) -> Result<Box<dyn Tracker>> {
     Ok(match tracker {
-        project::Tracker::GitHub { repository } => Box::new(Issues::new(repository)),
+        project::Tracker::GitHub {
+            repository,
+            priority,
+        } => Box::new(Issues::new(repository, priority)),
         project::Tracker::Azure(settings) => {
             Box::new(Boards::new(*settings, credential, || approvals.servers())?)
         }
     })
 }
 
+/// Where work items are, for one command run from a folder: the repository's parts, its
+/// tracker and the project's name for it.
+struct Place {
+    worktree: Worktree,
+    parts: Parts,
+    name: String,
+    tracker: Box<dyn Tracker>,
+}
+
+impl Place {
+    /// The tracker the project of the invocation's folder selects as `tracker`, for `purpose`,
+    /// and the parts its main branch lists.
+    fn open(
+        invocation: &Invocation,
+        tracker: Option<&str>,
+        purpose: Purpose,
+        credential: azure::Credential,
+    ) -> Result<Self> {
+        let directory = invocation.directory()?;
+        let project::Destination { name, tracker } =
+            project::Destination::select_for(directory, tracker, purpose)?;
+        let worktree = Worktree::discover(directory)?;
+        let parts = Settings::read(&worktree)?.parts().clone();
+        let approvals = Approvals::new(invocation.folders.config()?);
+        let tracker = adapter(tracker, credential, &approvals)?;
+        Ok(Self {
+            worktree,
+            parts,
+            name,
+            tracker,
+        })
+    }
+
+    /// The item `text` names in this tracker.
+    fn reference(&self, text: &str) -> Result<Reference> {
+        Ok(Reference::parse(
+            text,
+            Some(self.tracker.destination().tracker()),
+        )?)
+    }
+
+    /// The work item `item` names, as its tracker holds it now, and the revision it was read
+    /// at, where the tracker keeps one.
+    fn found(&self, item: &str) -> Result<(Reference, Found, Option<Revision>)> {
+        let reference = self.reference(item)?;
+        let saved = self.tracker.read(&reference)?;
+        let revision = saved.revision;
+        Ok((reference, saved.check(&self.parts), revision))
+    }
+
+    /// Refuse `item`'s design unless it is on the main branch.
+    fn committed(&self, item: &Item) -> Result<()> {
+        if let Some(path) = item.description().design() {
+            design::committed(&self.worktree, path)?;
+        }
+        Ok(())
+    }
+}
+
 /// An item to create, as `item create`'s arguments or the `create_item` tool name it.
 pub(crate) struct Creation {
     /// The project's name for the destination, when it selects several.
     pub(crate) tracker: Option<String>,
-    /// What the new item is called.
-    pub(crate) title: String,
     /// The request's UUID, which retries reuse.
     pub(crate) request_id: Option<TypedUuid<Request>>,
-    /// The item's description, read only once the destination and title are known good.
-    pub(crate) description: Description,
+    /// The work item's fields.
+    pub(crate) given: Given,
+    /// How the caller names the fields.
+    pub(crate) spelling: Spelling,
     /// Values for the fields the destination declares.
-    pub(crate) fields: Vec<(FieldName, String)>,
+    pub(crate) declared: Vec<(FieldName, String)>,
     /// The item to create this one under, as `Reference::parse` reads it.
     pub(crate) parent: Option<String>,
 }
@@ -303,42 +771,56 @@ impl Creation {
     ) -> Result<String> {
         let Self {
             tracker,
-            title,
             request_id,
-            description,
-            fields,
+            given,
+            spelling,
+            declared,
             parent,
         } = self;
-        // Resolve the destination and check the draft before recording anything.
-        let project::Destination { name, tracker } =
-            project::Destination::select(invocation.directory()?, tracker.as_deref())?;
-        let title = Title::parse(&title)?;
-        let description = description.read()?;
-        let approvals = Approvals::new(invocation.folders.config()?);
-        let tracker = adapter(tracker, credential, &approvals)?;
+        // Resolve the destination and check the work item before recording anything.
+        let place = Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
+        let item = given.complete(&place.parts, spelling, None)?;
+        place.committed(&item)?;
         let parent = parent
             .as_deref()
-            .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
+            .map(|text| place.reference(text))
             .transpose()?;
-        let draft = Draft::new(title, &description, fields, parent)?;
-        let Outcome { request, source } = service::create(
-            &mut Store::open(invocation.folders.state()?)?,
-            tracker.as_ref(),
-            draft,
-            request_id,
-            clock,
-        )
-        // The error, its causes, then what the caller can do.
-        .map_err(|error| match error.hint() {
-            Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
-            None => error.into(),
-        })?;
+        let placement = Placement::new(declared, parent)?;
+        let Outcome {
+            request,
+            source,
+            lacks,
+        } = item
+            .submit(
+                &mut Store::open(invocation.folders.state()?)?,
+                place.tracker.as_ref(),
+                &place.parts,
+                placement,
+                request_id,
+                clock,
+            )
+            // The error, its causes, then what the caller can do.
+            .map_err(|error| match error.hint() {
+                Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+                None => error.into(),
+            })?;
         Ok(Printed {
             outcome: Some(source.as_str()),
-            tracker: Some(&name),
+            tracker: Some(&place.name),
+            next: (!lacks.is_empty()).then(|| Gap::ADVICE.to_owned()),
+            missing: lacks.iter().map(ToString::to_string).collect(),
             ..Printed::new(&request)
         }
         .line())
+    }
+}
+
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Place")
+            .field("name", &self.name)
+            .field("destination", self.tracker.destination())
+            .finish_non_exhaustive()
     }
 }
 
@@ -356,23 +838,99 @@ impl Items {
             Command::Status(args) => return super::handoff::status(&args, invocation),
             Command::Create {
                 tracker,
-                title,
                 request_id,
-                description,
                 fields,
+                declared,
                 parent,
             } => Creation {
                 tracker,
-                title,
                 request_id,
-                description,
-                fields: fields
+                given: Given::try_from(fields)?,
+                spelling: Spelling::Command,
+                declared: declared
                     .into_iter()
                     .map(|field| (field.name, field.value))
                     .collect(),
                 parent,
             }
             .create(invocation, credential, clock)?,
+            Command::Edit {
+                item,
+                tracker,
+                fields,
+            } => {
+                let given = Given::try_from(fields)?;
+                // Only a design the edit gives is checked, so an item whose design has since
+                // left the main branch can still have its other fields changed.
+                let designed = given.design.is_some();
+                let place =
+                    Place::open(invocation, tracker.as_deref(), Purpose::Write, credential)?;
+                let (reference, found, revision) = place.found(&item)?;
+                let edited = match found {
+                    Found::Complete(item) => given.onto(&item, &place.parts)?,
+                    // An item without TJ's fields keeps those it has, the sections that read
+                    // among them, and needs the rest. Text without TJ's sections is kept as the
+                    // details.
+                    Found::Incomplete(incomplete) => {
+                        // A design that doesn't read is given again or removed, never dropped.
+                        // The section's text is kept under the details below.
+                        let unreadable = incomplete.gaps().iter().any(|gap| {
+                            matches!(
+                                gap,
+                                Gap::Invalid {
+                                    field: Field::Design,
+                                    ..
+                                }
+                            )
+                        });
+                        if unreadable && given.design.is_none() {
+                            bail!(
+                                "{reference}'s design can't be read: give --design PATH, or \
+                                 --design none to remove it; the section's text is kept under \
+                                 Details"
+                            );
+                        }
+                        // Text without TJ's sections is kept whole, and the text of a section
+                        // that doesn't read is kept too, so nothing is dropped unasked.
+                        let sections = incomplete.sections();
+                        let unread = sections.unread();
+                        let keep = if sections.is_headed() {
+                            unread.as_deref()
+                        } else {
+                            Some(incomplete.description())
+                        };
+                        given
+                            .filling(&incomplete)
+                            .complete(&place.parts, Spelling::Command, keep)
+                            .with_context(|| {
+                                format!(
+                                    "{reference} lacks {}",
+                                    incomplete
+                                        .gaps()
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            })?
+                            .at(incomplete.state().clone())
+                    }
+                };
+                if designed {
+                    place.committed(&edited)?;
+                }
+                place
+                    .tracker
+                    .edit(&reference, &edited, &place.parts, revision)?;
+                Shown::complete(&edited).line()
+            }
+            Command::Show { item, tracker } => {
+                let place = Place::open(invocation, tracker.as_deref(), Purpose::Read, credential)?;
+                match place.found(&item)?.1 {
+                    Found::Complete(item) => Shown::complete(&item).line(),
+                    Found::Incomplete(item) => Shown::incomplete(&item).line(),
+                }
+            }
             Command::Allow { url } => {
                 let server = Server::parse(&url)?;
                 approvals.approve(&server)?;
@@ -386,6 +944,7 @@ impl Items {
                 request: id,
                 created,
                 absent,
+                tracker,
             } => {
                 let mut store = Store::open(state)?;
                 let resolution = match (created, absent) {
@@ -393,15 +952,37 @@ impl Items {
                         let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;
                         let reference =
                             Reference::parse(&text, Some(saved.destination().tracker()))?;
+                        // A mistyped item, once recorded, can't be corrected, so it is read
+                        // first, in the tracker the request was sent to.
+                        let unconfirmed = || {
+                            format!(
+                                "TJ reads {reference} before recording it, in {}, where item \
+                                 request {id} was sent: run this in its project, naming that \
+                                 tracker with --tracker if the project selects several",
+                                saved.destination()
+                            )
+                        };
+                        let place =
+                            Place::open(invocation, tracker.as_deref(), Purpose::Read, credential)
+                                .with_context(unconfirmed)?;
+                        if place.tracker.destination() != saved.destination() {
+                            bail!(unconfirmed());
+                        }
+                        place.tracker.read(&reference).with_context(|| {
+                            format!("{reference} can't be recorded for item request {id}")
+                        })?;
                         let url = text.starts_with("https://") || text.starts_with("http://");
                         Resolution::Created(Created::new(reference, url.then_some(text)))
                     }
                     _ => Resolution::Absent,
                 };
-                let request = service::resolve(&mut store, id, resolution)?;
+                let request = tj::domain::item::service::resolve(&mut store, id, resolution)?;
                 Printed {
-                    next: matches!(request.progress(), Progress::Created { .. })
-                        .then_some("Repeat the original create request to link its parent."),
+                    next: matches!(request.progress(), Progress::Created { .. }).then(|| {
+                        "Repeat the original create request to read it back, and to link its parent \
+                         if it has one."
+                            .to_owned()
+                    }),
                     ..Printed::new(&request)
                 }
                 .line()

@@ -612,6 +612,15 @@ impl Shown<'_> {
                 String::new(),
             ]);
         }
+        for (id, why) in decided.unfileable() {
+            lines.extend([
+                format!(
+                    "Not filed, so still open: {id}. {}",
+                    self.1.apply(why).inline()
+                ),
+                String::new(),
+            ]);
+        }
         if let Some((ids, why)) = decided.unfiled()
             && !ids.is_empty()
         {

@@ -23,6 +23,8 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
+        item::PriorityPlace,
+        part::Parts,
         plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
@@ -45,7 +47,7 @@ use tj::{
         Pass,
         claude::{self, Claude},
     },
-    project::{self, selection::Checkout},
+    project::{self, parts, selection::Checkout},
     revisions::Tree,
     sqlite::Store,
     worktree::{Detached, Worktree},
@@ -178,6 +180,16 @@ impl Review {
             pull.reference(),
             pull.base_head().as_str()
         );
+        // The parts the base branch lists, one of which each finding names, so a work item
+        // filed for it affects one.
+        let parts = project::parts::Settings::read_at(
+            checkout.repository(),
+            pull.base_head(),
+            "the base branch",
+        );
+        let listed = parts
+            .as_ref()
+            .map_or_default(|settings| settings.parts().clone());
         // Where findings are filed, and TJ's record of what it files there, which the item
         // service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
@@ -185,6 +197,7 @@ impl Review {
                 Self::backlog(
                     checkout.repository(),
                     &pull,
+                    parts.as_ref().map(project::parts::Settings::parts),
                     credential,
                     invocation.folders.config(),
                     &interrupted,
@@ -197,6 +210,7 @@ impl Review {
             ),
         };
         let backlog = pull.filing(
+            listed.clone(),
             target,
             requests,
             state.join("review-filing.lock"),
@@ -274,7 +288,8 @@ impl Review {
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
             interrupted,
-        );
+        )
+        .listing(listed);
         let passes = Claude::new(
             pass,
             setting.family().to_string(),
@@ -303,14 +318,39 @@ impl Review {
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
     /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
     /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
-    /// pull request that repairs the selection can be reviewed and pass.
+    /// pull request that repairs the selection can be reviewed and pass. Every work item names
+    /// a part it affects, so where the base branch lists no `parts`, or they can't be read, TJ
+    /// files nothing.
     fn backlog(
         repository: &Worktree,
         pull: &Pull,
+        parts: Result<&Parts, &parts::ReadError>,
         credential: azure::Credential,
         settings: Result<&Path, folders::UnknownError>,
         interrupted: &Arc<AtomicBool>,
     ) -> Target {
+        match parts {
+            Err(error) => {
+                return Target::unavailable(
+                    format!(
+                        "the parts {} lists on the base branch can't be read",
+                        project::review::FILE
+                    ),
+                    Some(error),
+                );
+            }
+            Ok(parts) if parts.is_empty() => {
+                return Target::unavailable(
+                    format!(
+                        "{} on the base branch lists no parts, and each work item TJ files \
+                         names the part it affects",
+                        project::review::FILE
+                    ),
+                    None,
+                );
+            }
+            Ok(_) => {}
+        }
         let selection = format!("{} on the base branch", project::FILE);
         let destination = match project::Destination::select_at(repository, pull.base_head(), None)
         {
@@ -318,6 +358,7 @@ impl Review {
             Err(project::SelectError::Missing { .. }) => {
                 return issues(
                     pull.repository(),
+                    PriorityPlace::default(),
                     &format!(", and {selection} selects no tracker"),
                     interrupted,
                 );
@@ -339,8 +380,12 @@ impl Review {
                 );
             }
         };
-        if let project::Tracker::GitHub { repository } = &destination.tracker {
-            return issues(repository, "", interrupted);
+        if let project::Tracker::GitHub {
+            repository,
+            priority,
+        } = &destination.tracker
+        {
+            return issues(repository, *priority, "", interrupted);
         }
         let config = match settings {
             Ok(config) => config,
@@ -607,17 +652,22 @@ impl Scratch {
     }
 }
 
-/// The issues of `repository`, whose requests stop once `interrupted` is set, or nowhere when it
-/// has Issues turned off, saying so with `more`.
-fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) -> Target {
+/// The issues of `repository`, keeping priorities in `priority`, whose requests stop once
+/// `interrupted` is set, or nowhere when it has Issues turned off, saying so with `more`.
+fn issues(
+    repository: &Repository,
+    priority: PriorityPlace,
+    more: &str,
+    interrupted: &Arc<AtomicBool>,
+) -> Target {
     Target::Issues {
-        issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
+        issues: Issues::new(repository.clone(), priority).stopped_by(Arc::clone(interrupted)),
         more: more.to_owned(),
     }
 }
 
 /// Say on the terminal how a run at `head` ended, and what only the terminal may hear: why
-/// `backlog`, when it filed, stopped, and a comment `pull` couldn't post. The exit code is the
+/// `backlog`, when it filed, stopped, what went wrong while it filed, and a comment `pull` couldn't post. The exit code is the
 /// status's.
 fn report<R: tj::domain::item::ports::Requests>(
     concluded: Result<Concluded, ReviewError>,
@@ -628,12 +678,16 @@ fn report<R: tj::domain::item::ports::Requests>(
     let mut stderr = std::io::stderr().lock();
     if let Some(backlog) = backlog {
         // Even when posting failed, since only the terminal says why filing stopped.
-        if let Some(detail) = backlog.detail() {
+        for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
                 "tj review filed no more findings outside the change or ticked to file: {}",
-                detail.for_terminal()
+                stop.for_terminal()
             );
+        }
+        // What went wrong without stopping the filing, or what a filed item lacks.
+        for note in backlog.notes() {
+            let _ = writeln!(stderr, "tj review: {}", note.for_terminal());
         }
         let places = backlog.places();
         if concluded.is_err() && !places.is_empty() {

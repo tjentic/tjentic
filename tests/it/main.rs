@@ -65,7 +65,15 @@ use std::{
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tj::domain::session::Caller;
+use tj::domain::{
+    item::{
+        Created, Item, Kind, Saved, Title,
+        description::{Description, DoneWhen, Problem},
+    },
+    part::{Name, Parts},
+    priority::Priority,
+    session::Caller,
+};
 use url::Url;
 
 /// Ends, when a test ends however it ends, every runtime it started under `root`: they are
@@ -192,4 +200,41 @@ fn connect(name: &str) -> SqliteConnection {
     let mut db = SqliteConnection::establish(name).expect("open the fixture database");
     db.set_busy_timeout(Duration::from_secs(5));
     db
+}
+
+/// The parts `review` and `ci`, which [`work`]'s items affect and need.
+fn parts() -> Parts {
+    Parts::new(["review", "ci"].map(|name| Name::parse(name).expect("a part's name")))
+}
+
+/// A complete work item of `kind` called `title`, affecting `review` and needing `ci`.
+fn work(title: &str, kind: Kind) -> Item {
+    let parts = parts();
+    Item::new(
+        Title::parse(title).expect("a title"),
+        kind,
+        Priority::P2,
+        parts.affects(&["review"], false).expect("a listed part"),
+        parts.needs(&["ci"]).expect("a listed part"),
+        Description::new(
+            Problem::new("line one\nline <two>").expect("a problem"),
+            DoneWhen::new(&["It works"]).expect("a result"),
+            None,
+            None,
+        ),
+    )
+}
+
+/// What a tracker holding exactly `item`, as `created`, reads back.
+fn holding(item: &Item, created: Created) -> Saved {
+    Saved {
+        created,
+        open: true,
+        title: item.title().as_str().to_owned(),
+        kind: Some(Ok(item.kind())),
+        priority: Some(item.priority().as_str().to_owned()),
+        labels: item.marks().iter().map(ToString::to_string).collect(),
+        description: item.description().render(),
+        revision: None,
+    }
 }

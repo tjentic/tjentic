@@ -141,6 +141,10 @@ pub enum FileError {
     /// The tracker refused it, or couldn't be reached. TJ files no more in this review.
     #[error("could not file a finding outside the change")]
     Refused(#[source] Cause),
+    /// This finding can't be filed as its record holds it, such as one that names no part of
+    /// the repository. TJ goes on to file the others.
+    #[error(transparent)]
+    Unfileable(Cause),
     /// There is no tracker TJ can file in, as the reason says. This review files nothing.
     #[error("{0}")]
     Unavailable(String),

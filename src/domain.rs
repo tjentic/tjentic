@@ -13,7 +13,11 @@ pub mod lane;
 pub mod message;
 /// The native session responsible for an item.
 pub mod owner;
+/// A repository's parts, and the parts a work item affects and needs.
+pub mod part;
 pub mod plugin;
+/// How soon a work item's work comes: P1, P2 or P3.
+pub mod priority;
 pub mod report;
 /// Reviews of a pull request's exact head, and the `review` status they set.
 pub mod review;

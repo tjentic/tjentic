@@ -157,9 +157,11 @@ What the work has to compare:
 
 | The work | The priority it counts at | The parts it needs |
 | --- | --- | --- |
-| A work item, named with `--item` | Its own. A direct sub-issue of a broken work item counts at that work item's priority, when it is higher | Its needs, and the repository's `needs` |
+| A work item, named with `--item` or kept by the piece | Its own | Its needs, and the repository's `needs` |
 | A task | None: below P3 | The repository's `needs` |
 | A work item missing a field | The one it has, if it is P1, P2 or P3; otherwise none | The needs it has, and the repository's `needs` |
+
+A direct sub-issue of a broken work item counts at that work item's priority, when it is higher than its own.
 
 A broken work item stops the work when both are true:
 
@@ -220,7 +222,7 @@ The check runs after every refusal `tj handoff` makes today without reading a tr
 In this order, stopping as soon as the answer is known. Only steps 5 and 6 send a request:
 
 1. **`--item`,** made a reference as [naming the work item](#42-naming-the-work-item) says.
-2. **The repository's parts and `needs`,** from the main branch, as step 1 reads them. No parts: the work starts, and nothing more is read or kept.
+2. **The repository's parts and `needs`,** from the main branch, as `tj item create` reads its parts today. No parts: the work starts, and nothing more is read or kept.
 3. **The repository's trackers,** every one `.tjentic/tracker.toml` lists on the main branch, those with `create = "deny"` too.
 4. **TJ's database:** the work item the piece keeps, and its refused start, if it has one.
 5. **The work's own work item,** when the handoff names one or the piece keeps one: its priority, its needs and its parent. The parent comes in the same reply: GitHub's `parent_issue_url`, or Azure Boards' `System.Parent`.
@@ -271,6 +273,7 @@ Where a refused start stands, and what moves it:
 
 - **A go-ahead is never removed.** Used or not, it stays in the database with who gave it and when.
 - **`tj priority allow` on one already allowed, used or not used** refuses, saying where it stands, and names the piece's waiting refused start if it has one.
+- **A handoff TJ couldn't check** starts with its warning and moves nothing: a waiting or allowed refused start stays as it is.
 - **Cancelling a handoff doesn't give its go-ahead back.** The next handoff of the piece is checked again.
 - **A handoff whose tab failed to open** still waits: `tj handoff --retry` opens it again, with no new check.
 

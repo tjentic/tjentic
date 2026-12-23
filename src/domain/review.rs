@@ -26,7 +26,9 @@ use super::{
     client::{Client, Effort},
     forge::Oid,
     lane::Lane,
+    part,
     plugin::{self, Identity, NameError, Revision},
+    priority::Priority,
     standards,
 };
 
@@ -159,6 +161,16 @@ impl Severity {
     fn blocks(self) -> bool {
         matches!(self, Self::Critical | Self::High)
     }
+
+    /// How soon the work item TJ files for a finding this serious comes: P2 for `MEDIUM`, P3
+    /// for `LOW`. A more serious finding blocks the pull request, so TJ files none.
+    pub fn priority(self) -> Option<Priority> {
+        match self {
+            Self::Critical | Self::High => None,
+            Self::Medium => Some(Priority::P2),
+            Self::Low => Some(Priority::P3),
+        }
+    }
 }
 
 /// Whether the pull request's own change brings a finding, or it was there before.
@@ -276,6 +288,8 @@ pub struct Finding {
     native: Option<u32>,
     scope: Scope,
     exposes: bool,
+    /// The part of the repository it affects, as the reviewer names it from the base branch's.
+    part: Option<part::Name>,
     filed: Option<Filed>,
     /// The fixed finding it says came back.
     reopens: Option<FindingId>,
@@ -316,6 +330,7 @@ impl Finding {
             native,
             scope: Scope::Change,
             exposes: false,
+            part: None,
             filed: None,
             reopens: None,
             recommendation: None,
@@ -357,6 +372,17 @@ impl Finding {
             exposes,
             ..self
         }
+    }
+
+    /// This finding, affecting `part` of the repository.
+    #[must_use]
+    pub(crate) fn affecting(self, part: Option<part::Name>) -> Self {
+        Self { part, ..self }
+    }
+
+    /// The part of the repository it affects, as the reviewer names it.
+    pub(crate) fn part(&self) -> Option<&part::Name> {
+        self.part.as_ref()
     }
 
     /// Whether it fails the review: a finding rated `CRITICAL` or `HIGH`, whatever its kind, or
@@ -586,6 +612,11 @@ impl Findings {
             let (filed, stopped) = match file(&findings) {
                 Ok(filed) => (Some(filed), None),
                 Err(FileError::Interrupted(filed)) => (filed, Some(FileError::Interrupted(None))),
+                // Only these findings can't be filed: the next subject still is.
+                Err(error @ FileError::Unfileable(_)) => {
+                    self.unfiled.get_or_insert_with(|| error.to_string());
+                    continue;
+                }
                 Err(error) => (None, Some(error)),
             };
             for &at in &subject {

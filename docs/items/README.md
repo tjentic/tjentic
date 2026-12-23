@@ -1,6 +1,6 @@
 # Create tracker items
 
-TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. The CLI and both hosts use the same request record in TJ's store, `store.sqlite3` in its state folder.
+TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. Every work item has the same fields, which TJ writes into GitHub's and Azure Boards' own types, priorities, labels or tags and description, so anyone can search them. The CLI and both hosts use the same request record in TJ's store, `store.sqlite3` in its state folder.
 
 ## Select the project's tracker
 
@@ -18,30 +18,112 @@ create = "allow"
 provider = "azure-devops"
 organization = "ORGANIZATION"
 project = "PROJECT"
-work_item_type = "Task"
 create = "allow"
+
+[trackers.boards.types]
+Bug = "Bug"
+Task = "Product Backlog Item"
+Feature = "Feature"
 
 [trackers.boards.fields.attribution]
 field = "Custom.Attribution"
 values = ["TechOps", "Product"]
 ```
 
-A tracker accepts new items only with `create = "allow"`. Declare under `fields` any field your Azure Boards process requires. Each new item must then supply it, and TJ checks the value against `values` when you list them. If you list several trackers, add `default = "NAME"` or choose one with `--tracker NAME`.
+- **`create = "allow"`.** A tracker accepts new items only with it.
+- **`project`.** Name an Azure Boards project by its name, not its ID, since a work item names its project by name. With an ID, TJ can't read back or edit the work items it creates.
+- **`types`.** An Azure Boards tracker maps each type of work item TJ creates to a work item type of its process, since TJ tells a work item's type by it. The older `work_item_type` is refused.
+- **`priority = "labels"`.** GitHub's priority goes in the owner's Priority issue field by default. With this setting it goes in the labels `P1`, `P2` and `P3` instead, or in tags in Azure Boards.
+- **`fields`.** Declare here any field your Azure Boards process requires. Each new item must then supply it, and TJ checks the value against `values` when you list them.
+- **`default = "NAME"`.** If you list several trackers, set it, or choose one with `--tracker NAME`.
 
 GitHub Issues uses your signed-in `gh`. Azure Boards uses `AZURE_DEVOPS_EXT_PAT` or the signed-in Azure CLI. Before using an Azure DevOps Server collection, approve it once with `tj item allow URL`. [Azure Boards organizations and credentials](azure.md)
 
-## Create an item
+## List the repository's parts
 
-Run the command from any directory in the project.
+Each work item says which parts of the repository it affects and which it needs. List them in `.tjentic/config.toml` and merge it: TJ reads them from the main branch, so a branch can't change them.
 
-```sh
-tj item create --title "Fix the login" --description "Steps to reproduce..."
-tj item create --title "Tag the release" --field attribution=TechOps --parent 1234
+```toml
+parts = ["review", "ci", "items"]
+needs = ["review", "ci"]   # what every change here needs
 ```
 
-Use `--description-file PATH` (or `-` for standard input) for longer text. A bare parent number refers to the selected tracker’s scope. GitHub also accepts a scoped parent in another repository under the same owner. TJ prints JSON with the item’s scoped `ref`, its `url` when available, and the request UUID.
+A part's name is lowercase letters, digits and `-`, at most 30 characters, and never `none`. A repository that lists no parts can't create work items, and `tj review` files nothing for it.
 
-In a `tj claude` or `tj codex` session, ask the agent to create the item. It uses TJ's `create_item` tool with the same rules. To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
+## Create an item
+
+Run the command from any directory in the project. Every field but the design and the details is required.
+
+```sh
+tj item create --title "Fix the login" --type Bug --priority P1 \
+  --affects items --broken --needs none \
+  --problem "Signing in fails after the token expires." \
+  --done-when "Signing in works after the token expires." \
+  --details "Seen on Windows."
+tj item create --title "Tag the release" --type Task --priority P3 --affects ci --needs ci \
+  --problem "The release has no tag." --done-when "The release is tagged." \
+  --field attribution=TechOps --parent 1234
+```
+
+| Option | What it holds |
+| --- | --- |
+| `--type` | `Bug`, `Task` or `Feature` |
+| `--priority` | `P1`, do it now, it stops other work or harms its users; `P2`, do it next; `P3`, when nothing above it is waiting |
+| `--affects PART` | A part the work item breaks or changes. Repeat for each. Add `--broken` when they are broken now |
+| `--needs PART` | A part its work depends on. Repeat for each, or give `--needs none` |
+| `--problem` | What is wrong |
+| `--done-when` | A result that finishes it, on one line. Repeat for each |
+| `--design PATH` | Its accepted design, a file on the main branch such as `designs/NAME/design.md` |
+| `--details` | Anything else |
+
+`--description` is refused: a work item's description is its problem, when it is done and its details. A bare parent number refers to the selected tracker’s scope. GitHub also accepts a scoped parent in another repository under the same owner. TJ prints JSON with the item’s scoped `ref`, its `url` when available, and the request UUID.
+
+In a `tj claude` or `tj codex` session, ask the agent to create the item. It uses TJ's `create_item` tool with the same fields and rules, and the tool lists the repository's parts.
+
+## Where the fields are kept
+
+| Field | GitHub Issues | Azure Boards |
+| --- | --- | --- |
+| Type | The issue type of that name: `Bug`, `Task` and `Feature` are GitHub's defaults, which organizations and personal accounts both have | The work item type `types` maps it to |
+| Priority | The owner's Priority issue field, whose options must be `P1`, `P2` and `P3` | The Priority field: P1 is 1, P2 is 2, P3 is 3 |
+| Priority, with `priority = "labels"` | Label `P1`, `P2` or `P3` | Tag `P1`, `P2` or `P3` |
+| Affects, needs, broken | Labels `affects:PART`, `needs:PART` and `broken`, for the parts `.tjentic/config.toml` lists | Tags of the same names |
+| Problem, done when, design, details | Markdown sections of the description | Markdown sections of the description |
+
+Before recording anything on GitHub, TJ checks three things, and refuses when one fails:
+
+- You can push to the repository, since GitHub silently drops the type, labels and field values otherwise.
+- The type is one of the repository's issue types.
+- The owner's Priority field has the options `P1`, `P2` and `P3`. The refusal says to rename the options in the owner's issue field settings or to set `priority = "labels"`. A personal account's issue fields need `gh auth refresh -s read:user`.
+
+TJ then creates any label the repository lacks, creates the issue, reads the work item back and adds any field the tracker dropped.
+
+How TJ reads labels and tags:
+
+- They match in any case, as the trackers' own names do, so `Affects:Review` is `affects:review`.
+- A label or tag that only looks like TJ's, such as `needs:triage` where no part is called `triage`, is your team's own: TJ neither reads nor removes it.
+- A work item with more than one priority label or tag has no priority until you give `--priority`.
+
+Find work items with the tracker's own search: `gh issue list --label broken`, `--label affects:review`, `gh search issues -- 'type:Bug field.priority:P1'`, or in Azure Boards `[System.Tags] CONTAINS 'broken'`.
+
+## Show and edit an item
+
+```sh
+tj item show '#42'
+tj item edit '#42' --priority P2 --design designs/login/design.md
+```
+
+`tj item show` prints a work item's fields as JSON. For one without all of TJ's fields, it prints each field it could read and, under `missing`, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`.
+
+`tj item edit` changes only the fields you give. `--affects` and `--needs` replace the whole list, so give every part the item should keep. `--design none` removes a design, and `--broken=false` the broken mark.
+
+- **What it refuses before changing anything.** An owner's Priority field without `P1` to `P3`, a GitHub title over 256 characters, a description over 65,536, or a priority value GitHub refuses.
+- **When it stops halfway.** GitHub sets the priority first. If GitHub then fails to save the other fields, run the same edit again. When the refusal comes from the edit itself, fix its cause first, since the same edit fails the same way.
+- **A work item without all the fields.** It keeps the fields it has and each section of its description that reads, and the edit must give the rest. Text outside TJ's sections, and the text of a section that doesn't read, is kept under Details. Text above the first section is part of the details, so `--details` replaces it.
+- **Its design section.** A design section that doesn't read needs `--design PATH` or `--design none`, so an edit never drops the design unasked. The section's text is kept under Details. An edit checks that a design is on the main branch only when it gives one.
+- **On Azure Boards.** An edit is refused when someone changed the work item since TJ read it, or when the ID is of a work item in another project. A work item whose type `types` doesn't map has none of TJ's types until you give `--type`, so an edit never converts it unasked.
+
+To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
 
 By default the destination and draft identify the request. Repeating it in the same TJ store returns the recorded item. To create two separate items with identical content, supply a different UUID for each with `--request-id` (tool field `request_id`). Reuse each UUID with its original draft and destination for retries. A Git clone carries the tracker selection. A different machine with a separate TJ database has its own request records.
 
@@ -50,16 +132,19 @@ By default the destination and draft identify the request. Repeating it in the s
 Use the outcome TJ reports to decide whether to retry.
 
 - **Nothing was created**, for example when the tracker denied the write, `gh` is not signed in, or the parent does not exist. Fix the cause and run the same command again. A different parent is a new request.
-- **The parent link failed.** The item exists. Run the same command again to retry only the link.
+- **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back and the link.
+  - A repeat leaves the item's fields as they are, since a field it lacks may be one someone removed in the meantime.
+  - Its output lists under `missing` what the item lacks, naming each label or tag it sent that is gone, such as `needs:ci` or `broken`. A part someone put in place of the one TJ sent isn't missing.
+  - To add them, run `tj item show` on the item, which lists the parts it still has, then `tj item edit` with each missing field, giving every part it should keep. Add `--tracker NAME` when the project selects several trackers.
 - **Unresolved.** The tracker may have created the item before the reply was lost. Repeating the request can list candidates for inspection. It stays pending until you check the tracker and resolve it, even if there is one match or time has passed.
 
-If you found the item, record its scoped reference or a bare ID in the original tracker scope. These commands are equivalent for a request in `OWNER/REPO`.
+If you found the item, record its scoped reference or a bare ID in the original tracker scope. Run it in the project that sent the request, adding `--tracker NAME` when the project selects several: TJ reads the item there first and refuses one it can't find, since a recorded item can't be changed. These commands are equivalent for a request in `OWNER/REPO`.
 
 ```sh
 tj item resolve REQUEST_ID --created github:github.com/OWNER/REPO:42
 tj item resolve REQUEST_ID --created 42
 ```
 
-Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item and finishes any outstanding parent link.
+Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item, reads it back and finishes any outstanding parent link.
 
 A TJ build with a new baseline resets TJ's store the first time it opens it. The old store stays beside it as a copy, `store.sqlite3.<version>.<time>.bak`, and the new one starts empty, item requests included, as [when the store is reset](../sessions/README.md#when-the-store-is-reset) says. To return to an earlier TJ build, restore that copy.

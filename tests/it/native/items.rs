@@ -43,12 +43,24 @@ fn creates_an_item_once_through_tjs_tool(client: Client) {
     let model = Model::start();
     let profile = Profile::new(&model);
     gh(&profile.bin());
-    let project = profile.project("project", &[(".tjentic/tracker.toml", SELECTION)]);
+    let project = profile.project(
+        "project",
+        &[
+            (".tjentic/tracker.toml", SELECTION),
+            (".tjentic/config.toml", "parts = [\"review\"]\n"),
+        ],
+    );
     let request = "019a0000-0000-7000-8000-00000000c0de";
     let arguments = json!({
         "tracker": "issues",
         "request_id": request,
         "title": format!("{}-native-item", client.name()),
+        "type": "Task",
+        "priority": "P3",
+        "affects": ["review"],
+        "needs": ["none"],
+        "problem": "The fixture needs an item.",
+        "done_when": ["The item exists"],
     });
 
     let mut outcomes = Vec::new();

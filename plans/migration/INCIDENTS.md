@@ -5,13 +5,13 @@
 | Kind | Part of the [migration plan](PLAN.md): a working page, deleted with it |
 | Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
 | Scope | Every failure hit while developing TJentic with agents, found by 5 Dec 2026, and the few met since while updating this page. Later ones weren't collected |
-| Updated | 20 Dec 2026 |
+| Updated | 23 Dec 2026 |
 | Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, or a design or requirements page, even one still to be written or accepted, owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. |
 
 ### In 30 seconds
 
 - TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([vision principles](../../VISION.md#3-principles)).
-- 48 incidents. 19 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 5 are [prevented now](#3-prevented-now).
+- 51 incidents. 22 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 5 are [prevented now](#3-prevented-now).
 - What started this page: the publishers' hooks went before their replacement existed (G2), so from 30 Nov to 8 Dec sessions loaded no standards unless the agent opened a skill (P1).
 - Most of what is planned waits for core steps 3 to 9, or for Tommy to accept a design.
 - A new failure gets a row here and an acceptance case in the step that prevents it.
@@ -27,7 +27,7 @@
 | G3 | 29 Nov | A session worked without reading the vision, and treated plugin selection as global against it. The same day's other failures are N1, P4 and P18. | Harness gap | Case: every session starts with the vision ([core rebuild](PLAN.md#core-rebuild)). How TJ delivers it is an [open question](../../VISION.md#8-open-questions), so no step owns it. | No plan yet |
 | G4 | 1 Dec | A session rated a check L4, then sent it with `SendMessage` to a running L1 subagent, so the lane's model was never used. | Agent error | Case in the [delegation list](PLAN.md#core-rebuild); no step owns it | No plan yet |
 | G5 | 1 Dec | A subagent started its own reviewer with `claude -p` from its shell: a delegation with no lane. | Agent error | Case: a client started from an agent's shell is refused ([core rebuild](PLAN.md#core-rebuild)); no step owns it | No plan yet |
-| G6 | 1, 4 and 5 Dec | Sessions edited a repository whose plugins they hadn't loaded. A subagent's `dev:review` reviewed the parent's checkout. The handoff for tommystandards/dev#38 ran in tjentic. On 5 Dec the handoff for tommystandards/documentation#31 ran in tjentic's `core-step-2a`. | Harness gap | [#341]. [#265] would refuse writes outside the item's worktree, not the wrong selection. | No plan yet |
+| G6 | 1, 4, 5 and 23 Dec | Sessions edited a repository whose plugins they hadn't loaded. A subagent's `dev:review` reviewed the parent's checkout. The handoff for tommystandards/dev#38 ran in tjentic. On 5 Dec the handoff for tommystandards/documentation#31 ran in tjentic's `core-step-2a`. On 23 Dec a session started in the home folder did all its work in tjentic with none of its standards. | Harness gap | [#341], [#634]. [#265] would refuse writes outside the item's worktree, not the wrong selection. | No plan yet |
 | G7 | 1 Dec | A session left its own pull requests as drafts and started new work. | Agent error | [#345]: list and refuse, to be designed after the switch | No plan yet |
 | G8 | 3 Dec | Three finished subagents left CI-watch loops running for up to 24 hours, so they looked busy and kept notifying. | Agent error; harness gap | [#258] | No plan yet |
 | G9 | 2 and 4 Dec | A handoff opened in the sender's worktree and switched its branch under another session. A worktree made by hand started from a stale `FETCH_HEAD`. | Harness gap | [#375], [#179] | No plan yet |
@@ -41,6 +41,9 @@
 | G17 | 5 Dec | A process killed mid-write left plugin-cache markers that blocked every `tj review` until removed by hand. | Harness gap | [#419] | No plan yet |
 | G18 | 5 Dec | A session changed three documentation skills and loaded `template:update-skill`, then skipped its last step: the package checker and loading each changed skill in Claude Code and Codex. Tommy caught it; the check then passed. Checking a plugin, the agent then loaded it profile-wide instead of through a repository's selection. | Agent error; harness gap | [#442]: sessions get only the repository's selection, and a command checks a plugin change per repository | No plan yet |
 | G19 | By 15 Dec | 28 pull requests were open in this repository, and nothing picked up one whose session had ended or told Tommy. | Harness gap | [#542] | No plan yet |
+| G20 | 23 Dec | An agent filed #629 although #505 already asked for the same work, without searching the tracker. | Agent error; harness gap | [#631]: search before an item is filed | No plan yet |
+| G21 | 23 Dec | `create_item` refused a session started in the home folder and working in tjentic, so it filed with `gh issue create` and skipped TJ's checks. | Harness gap | [#633] | No plan yet |
+| G22 | 23 Dec | An agent started two features without looking for open pull requests or planned work changing the same code. | Agent error; harness gap | [#632]: list overlaps before a branch is opened | No plan yet |
 
 ---
 
@@ -172,3 +175,7 @@ Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since
 [#497]: https://github.com/tjentic/tjentic/issues/497
 [#534]: https://github.com/tjentic/tjentic/issues/534
 [#542]: https://github.com/tjentic/tjentic/issues/542
+[#631]: https://github.com/tjentic/tjentic/issues/631
+[#632]: https://github.com/tjentic/tjentic/issues/632
+[#633]: https://github.com/tjentic/tjentic/issues/633
+[#634]: https://github.com/tjentic/tjentic/issues/634

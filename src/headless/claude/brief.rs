@@ -31,9 +31,12 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those of the tommystandards marketplace's plugins the base branch \
-    selects, plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
-    the comment names a selected plugin of another marketplace as not reviewed against.";
+    - The conventions are those of the plugins the base branch selects from the marketplace it \
+    declares, plus those of its plugins the pull request adds, read from TJ's own copies at the \
+    marketplace's pins, and those the reviewer's clone selects for itself. The pull request \
+    never changes which marketplace that is. The clone's personal layer names it only where the \
+    base branch uses none. The comment names each plugin the repository selects that TJ doesn't \
+    pin as not reviewed against, and names none that only the clone selects.";
 
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
 /// and each subject's procedure.

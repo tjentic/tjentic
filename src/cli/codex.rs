@@ -53,7 +53,7 @@ fn ask(folder: &Path, stop: &AtomicBool) -> Option<bool> {
         return None;
     }
     let question = format!(
-        "Do you trust the files in {}? Codex loads this folder's own settings and hooks, and the plugins its repository selects, only in a folder you trust. [y/N] ",
+        "Do you trust the files in {}? Codex loads this folder's own settings and hooks, and the plugins its repository selects from the marketplace it declares, hooks included, only in a folder you trust. [y/N] ",
         folder.display()
     );
     let mut terminal = std::io::stderr().lock();

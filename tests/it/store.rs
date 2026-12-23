@@ -18,7 +18,8 @@ use std::{
 };
 use tj::sqlite::{OpenError, Store};
 
-/// The baseline's tables, by name, with Diesel's record of the migrations it applied.
+/// The tables this build's migrations make, by name, with Diesel's record of the migrations it
+/// applied.
 const TABLES: [&str; 25] = [
     "__diesel_schema_migrations",
     "copies",
@@ -28,7 +29,7 @@ const TABLES: [&str; 25] = [
     "lane_decisions",
     "launches",
     "loaded",
-    "marketplace",
+    "marketplaces",
     "messages",
     "offers",
     "pr_decisions",
@@ -46,6 +47,15 @@ const TABLES: [&str; 25] = [
     "worktree_claims",
     "worktree_ids",
 ];
+
+/// The versions a store this build makes records.
+fn current() -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    drop(Store::open(root).unwrap());
+    versions(&mut read_only(&root.join("store.sqlite3")))
+}
 
 /// A version earlier than the baseline's, as a replaced baseline recorded it.
 const OLDER: &str = "20200101000000";
@@ -164,6 +174,43 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
 }
 
 #[test]
+fn a_store_the_baseline_alone_built_is_copied_then_migrated_with_its_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = sql(root);
+    db.batch_execute(
+        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO __diesel_schema_migrations(version) VALUES('20261205000000');",
+    )
+    .unwrap();
+    db.batch_execute(include_str!(
+        "../../migrations/2026-12-05-000000_baseline/up.sql"
+    ))
+    .unwrap();
+    db.batch_execute(
+        "INSERT INTO reports(recorded_at,tj_version,command,output) VALUES('2026-12-06T00:00:00Z','0.1.0','tj','kept');
+         INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('claude','11111111-1111-4111-8111-111111111111','/work','2026-12-06T00:00:00Z');
+         INSERT INTO marketplace VALUES(1,'aaaa',NULL,'{}','2026-12-06T00:00:00Z');",
+    )
+    .unwrap();
+    drop(db);
+
+    drop(Store::open(root).unwrap());
+
+    // The build before this one refuses the store from here on, so it can go back to the copy.
+    let [copy] = copies(root).try_into().unwrap();
+    assert_eq!(versions(&mut read_only(&copy)), ["20261205000000"]);
+    let mut db = read_only(&root.join("store.sqlite3"));
+    assert_eq!(tables(&mut db), TABLES);
+    assert_eq!(versions(&mut db), current());
+    for (table, kept) in [("reports", 1), ("sessions", 1), ("marketplaces", 0)] {
+        let rows = count(&mut db, &format!("SELECT count(*) FROM {table}"));
+        assert_eq!(rows, kept, "{table}");
+    }
+}
+
+#[test]
 fn an_older_store_is_reset_with_a_consistent_copy_and_a_report() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
@@ -275,7 +322,10 @@ fn a_reset_waits_for_every_other_opener_to_close_the_store() {
     let holder = Store::open(root).unwrap();
     // Another build's baseline, recorded while the holder has the store open.
     let mut db = sql(root);
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
+    sql_query("DELETE FROM __diesel_schema_migrations")
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO __diesel_schema_migrations(version) VALUES(?)")
         .bind::<Text, _>(OLDER)
         .execute(&mut db)
         .unwrap();
@@ -314,7 +364,7 @@ fn openers_of_a_new_or_older_store_take_turns_and_reset_it_once() {
             }
         });
         let mut db = read_only(&root.join("store.sqlite3"));
-        assert_eq!(versions(&mut db).len(), 1);
+        assert_eq!(versions(&mut db), current());
         assert_eq!(copies(root).len(), usize::from(start_older));
         assert_eq!(
             count(&mut db, "SELECT count(*) FROM reports"),

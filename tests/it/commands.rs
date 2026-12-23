@@ -44,7 +44,7 @@ fn every_removed_flag_and_command_is_refused_as_unknown_and_reads_nothing() {
             "--host",
             "claude",
             "--plugin",
-            "alpha@tommystandards=a=b",
+            "alpha@acme=a=b",
         ],
         &["recover", "--claude-profile", folder],
         &["recover", "--codex", "[\"codex\"]"],

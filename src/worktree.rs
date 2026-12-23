@@ -13,7 +13,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     hash::{Hash, Hasher},
     io,
@@ -444,28 +444,60 @@ impl Worktree {
         }))
     }
 
-    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
-    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
-    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
-        let remotes = self
-            .git(&["remote"])
-            .and_then(Answer::printed)
-            .map_err(QueryError::Git)?;
-        let remotes = String::from_utf8(remotes)
+    /// Whether [`Self::default_branch`] is only a guess: no remote says which of its branches is
+    /// the default one, so the commit the primary worktree has checked out stands for it, or one
+    /// of several remotes does that isn't `origin`, and may be anyone's fork.
+    pub(crate) fn default_is_guessed(&self) -> Result<bool, QueryError> {
+        let remotes = self.remotes()?.len();
+        Ok(match self.remote_head()? {
+            Some(head) => head.remote != "origin" && remotes > 1,
+            None => remotes > 0,
+        })
+    }
+
+    /// The names of the repository's remotes that can have branches here: those its own settings
+    /// give a URL or say what to fetch from. `git remote` would add any name with another setting,
+    /// the user's own for every repository included. A remote can be named by a URL, as a partial
+    /// fetch from one writes it. No ref is under such a name, and asking for one is an error.
+    fn remotes(&self) -> Result<Vec<String>, QueryError> {
+        let listed = self
+            .git(&[
+                "config",
+                "--local",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^remote\..*\.(url|fetch)$",
+            ])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?
+            .unwrap_or_default();
+        let listed = String::from_utf8(listed)
             .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
-        let mut heads = Vec::new();
-        for remote in remotes.lines() {
+        let named: BTreeSet<&str> = listed
+            .lines()
+            .filter_map(|key| Some(key.strip_prefix("remote.")?.rsplit_once('.')?.0))
+            .collect();
+        let mut remotes = Vec::new();
+        for remote in named {
             let head = format!("refs/remotes/{remote}/HEAD");
-            // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
-            // under such a name, and asking for one is an error.
-            if self
+            let named = self
                 .git(&["check-ref-format", &head])
                 .and_then(Answer::found)
-                .map_err(QueryError::Git)?
-                .is_none()
-            {
-                continue;
+                .map_err(QueryError::Git)?;
+            if named.is_some() {
+                remotes.push(remote.to_owned());
             }
+        }
+        Ok(remotes)
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only one recorded. A
+    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
+    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
+        let mut heads = Vec::new();
+        for remote in self.remotes()? {
+            let head = format!("refs/remotes/{remote}/HEAD");
             // `for-each-ref` would leave out a `HEAD` whose branch is gone.
             let Some(target) = self
                 .git(&["symbolic-ref", "--quiet", &head])
@@ -475,10 +507,10 @@ impl Worktree {
                 continue;
             };
             let head = RemoteHead {
-                remote: remote.to_owned(),
+                remote,
                 target: String::from_utf8_lossy(&target).trim_end().to_owned(),
             };
-            if remote == "origin" {
+            if head.remote == "origin" {
                 return Ok(Some(head));
             }
             heads.push(head);
@@ -547,14 +579,16 @@ impl Worktree {
     }
 
     /// Run a query of this repository's history. It ignores replacement objects, and a partial
-    /// clone must not contact its promisor remote just to answer it.
+    /// clone must not contact its promisor remote just to answer it. `GIT_CONFIG` would name a
+    /// second settings file, which `git config --local` refuses.
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "");
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env_remove("GIT_CONFIG");
         Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())
     }
 

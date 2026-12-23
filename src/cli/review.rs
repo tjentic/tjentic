@@ -2,6 +2,7 @@
 //! set the head's `review` status.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,7 +24,7 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        plugin::{self, Identity, Selection},
+        plugin::{self, Identity, Loader, Name, Selection, Unheld},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             record::{Cap, Ledger, Next, Record, Settled},
@@ -54,6 +55,7 @@ use tj::{
 use super::{
     Invocation,
     plugins::{self, GitHubApi, Upstream},
+    selection,
 };
 
 #[derive(Args)]
@@ -356,14 +358,16 @@ impl Review {
     }
 }
 
-/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
-/// of other and replaced marketplaces, which the review names as not reviewed against.
+/// The plugins the review applies, each as TJ's own copy at its pin, and the plugins the
+/// repository selects that TJ doesn't pin, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<Identity>,
-    replaced: Vec<String>,
-    /// Whether the personal layer selects a plugin of another marketplace.
+    /// Whether only the personal layer selects a plugin TJ doesn't pin, which the review never
+    /// names.
     private: bool,
+    /// The applied plugins only the personal layer selects, which the comment never names.
+    own: BTreeSet<Name>,
 }
 
 impl Plugins {
@@ -381,44 +385,55 @@ impl Plugins {
             .others()
             .map(|(identity, _)| identity.clone())
             .collect();
-        others.sort();
-        others.dedup();
-        let mut replaced: Vec<String> = selection
-            .replaced()
-            .map(|(identity, _)| identity.to_owned())
-            .collect();
         let private = selection.personal().next().is_some();
-        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+        selection::print_notes(&selection)?;
+        let prepared = plugins::prepare(selection, Loader::Review, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 format!(
-                    "tj review used the tommystandards marketplace at {}, as TJ last read it: {}",
+                    "tj review used the marketplace {} at {}, as TJ last read it: {}",
+                    stale.repository,
                     stale.commit.as_str(),
                     stale.reason
                 )
                 .for_terminal()
             );
         }
+        selection::print_unheld(&prepared.unheld)?;
+        let private = private || prepared.unheld.iter().any(Unheld::is_private);
+        others.extend(
+            prepared
+                .unheld
+                .iter()
+                .filter(|each| !each.is_private())
+                .map(|each| each.plugin().clone()),
+        );
+        others.sort();
+        others.dedup();
         let trees = prepared
             .replicas
             .iter()
             .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        replaced.retain(|identity| {
-            !prepared.replicas.iter().any(|replica| {
-                identity
-                    .split_once('@')
-                    .is_some_and(|(name, _)| replica.revision().plugin().to_string() == name)
-            })
-        });
+        for replica in &prepared.replicas {
+            let revision = replica.revision();
+            if prepared.private.contains(revision.plugin()) {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "tj review applies {} at {}, which only this clone's personal layer selects, so the comment doesn't name it",
+                    revision.plugin(),
+                    revision.pin().commit().as_str()
+                );
+            }
+        }
         Ok(Self {
             trees,
             others,
-            replaced,
             private,
+            own: prepared.private,
         })
     }
 
@@ -428,8 +443,8 @@ impl Plugins {
         let Self {
             trees,
             others,
-            replaced,
             private,
+            own,
         } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
@@ -439,7 +454,7 @@ impl Plugins {
         for (subject, paths) in subjects.iter() {
             let procedure = procedures
                 .of(subject)
-                .map(|skill| Self::procedure(&trees, &others, &replaced, skill))
+                .map(|skill| Self::procedure(&trees, &others, skill))
                 .transpose()
                 .with_context(|| {
                     format!(
@@ -455,27 +470,12 @@ impl Plugins {
             parts,
         )
         .with_skipped(others)
-        .with_replaced(replaced)
-        .with_private(private))
+        .with_private(private)
+        .with_own(own))
     }
 
     /// The task `skill` names, from its plugin's copy, which the review must apply.
-    fn procedure(
-        trees: &[Tree],
-        others: &[Identity],
-        replaced: &[String],
-        skill: &Skill,
-    ) -> Result<Procedure> {
-        if let Some(identity) = replaced.iter().find(|identity| {
-            identity
-                .split_once('@')
-                .is_some_and(|(name, _)| skill.plugin().to_string() == name)
-        }) {
-            bail!(
-                "TJ can't apply {skill}: this repository selects {identity}, whose marketplace \
-                 tommystandards replaced, so select the plugin from tommystandards instead"
-            );
-        }
+    fn procedure(trees: &[Tree], others: &[Identity], skill: &Skill) -> Result<Procedure> {
         let revision =
             plugin::service::applied(trees.iter().map(Tree::revision), others, skill.plugin())
                 .with_context(|| format!("TJ can't apply {skill}"))?;

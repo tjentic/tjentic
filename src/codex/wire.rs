@@ -398,20 +398,14 @@ mod tests {
         let answer: ConfigAnswer = serde_json::from_value(json!({
             "config": {
                 "developer_instructions": null,
-                "plugins": {"example@tommystandards": {}, "alpha@tommystandards": {"enabled": false}},
+                "plugins": {"example@acme": {}, "alpha@acme": {"enabled": false}},
                 "model": "gpt",
             },
         }))
         .unwrap();
 
         assert_eq!(answer.config.developer_instructions, None);
-        assert_eq!(
-            answer.config.plugins["example@tommystandards"].enabled,
-            None
-        );
-        assert_eq!(
-            answer.config.plugins["alpha@tommystandards"].enabled,
-            Some(false)
-        );
+        assert_eq!(answer.config.plugins["example@acme"].enabled, None);
+        assert_eq!(answer.config.plugins["alpha@acme"].enabled, Some(false));
     }
 }

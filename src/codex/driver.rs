@@ -68,6 +68,9 @@ pub enum StartError {
     /// A folder can't be passed to Codex, whose settings hold only text.
     #[error("Codex can't be given a folder that isn't Unicode text")]
     Text(#[from] NotUnicodeError),
+    /// Codex's settings can't be read.
+    #[error(transparent)]
+    Settings(#[from] ReadError),
     /// Codex's app-server failed.
     #[error(transparent)]
     Server(#[from] server::Error),
@@ -304,7 +307,8 @@ impl Port for Driver {
         Ok(trusted)
     }
 
-    /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,
+    /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted
+    /// where the repository vouches for their marketplace,
     /// TJ's tools, and the user's developer instructions joined with the launch's label, the
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
@@ -372,7 +376,12 @@ impl Driver {
     /// Codex's screen for `start`, as [`Port::start`] gives it.
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
-        let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
+        let first = Loading::new(
+            self.trust.clone(),
+            &start.plugins,
+            &start.displaced,
+            &BTreeMap::new(),
+        );
         if let Conversation::Resume(handle) = start.conversation {
             self.check_free(&first, handle.native_id(), &start.folder)?;
         }
@@ -403,8 +412,22 @@ impl Driver {
             None => None,
         };
         server.close();
-        let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
-        loading.trust_hooks(&hooks);
+        // Codex merges the folder's settings into yours, so yours are read on their own.
+        let displaced = start
+            .displaced
+            .clone()
+            .keeping(&trust::enabled(&self.home)?);
+        let mut loading = Loading::new(
+            self.trust.clone(),
+            &start.plugins,
+            &displaced,
+            &config.config.plugins,
+        );
+        // Trust in the repository covers what its default branch accepted. Codex runs no hook
+        // of a plugin nobody vouched for.
+        if start.vouched {
+            loading.trust_hooks(&hooks);
+        }
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,

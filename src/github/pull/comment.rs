@@ -6,7 +6,7 @@ use super::{
     CUT, Hidden, StrExt as _,
     record::{self, StrExt as _},
 };
-use crate::domain::plugin::Marketplace;
+use crate::domain::plugin::Revision;
 use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
     record::{Ledger, Record, Settled, Settlement, Tracked},
@@ -250,21 +250,40 @@ impl<'a> Comment<'a> {
             })
             .collect();
         lines.push(format!("Procedures: {}.", parts.join("; ")));
-        let plugins: Vec<String> = standards
+        // A plugin can hold other things than conventions, and the review applied none of those.
+        let (plugins, bare): (Vec<_>, Vec<_>) = standards
             .revisions()
             .iter()
-            .map(|revision| {
-                format!(
-                    "`{}` at `{}`",
-                    revision.plugin(),
-                    &revision.pin().commit().as_str()[..12]
-                )
-            })
-            .collect();
+            .partition(|revision| standards.has_conventions(revision.plugin()));
+        let named = |revisions: Vec<&Revision>| -> Vec<String> {
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    format!(
+                        "`{}` at `{}`",
+                        revision.plugin(),
+                        &revision.pin().commit().as_str()[..12]
+                    )
+                })
+                .collect()
+        };
+        let (mut plugins, bare) = (named(plugins), named(bare));
+        // Only counted, since the repository's readers may not know what one clone selects.
+        let own = standards
+            .own()
+            .iter()
+            .filter(|plugin| standards.has_conventions(plugin))
+            .count();
+        if own > 0 {
+            plugins.push(format!(
+                "{} only the reviewer's clone selects",
+                Counted(own, "plugin")
+            ));
+        }
         lines.push(
-            if plugins.is_empty()
+            if standards.revisions().is_empty()
+                && standards.own().is_empty()
                 && standards.skipped().is_empty()
-                && standards.replaced().is_empty()
                 && !standards.private()
             {
                 "Conventions: none selected.".to_owned()
@@ -274,6 +293,12 @@ impl<'a> Comment<'a> {
                 format!("Conventions: {}.", plugins.join(", "))
             },
         );
+        if !bare.is_empty() {
+            lines.push(format!(
+                "Not reviewed against, since they hold no `skills/conventions/`: {}.",
+                bare.join(", ")
+            ));
+        }
         if !standards.skipped().is_empty() {
             let skipped: Vec<String> = standards
                 .skipped()
@@ -281,21 +306,8 @@ impl<'a> Comment<'a> {
                 .map(|identity| self.inline(&identity.to_string()))
                 .collect();
             lines.push(format!(
-                "Not reviewed against, being from another marketplace: {}.",
+                "Not reviewed against, since TJ doesn't pin them: {}.",
                 skipped.join(", ")
-            ));
-        }
-        if !standards.replaced().is_empty() {
-            let replaced: Vec<String> = standards
-                .replaced()
-                .iter()
-                .map(|identity| self.inline(identity))
-                .collect();
-            lines.push(format!(
-                "Not reviewed against, being from a replaced marketplace: {}. Select each from \
-                 the `{}` marketplace instead.",
-                replaced.join(", "),
-                Marketplace::NAME
             ));
         }
         lines
@@ -970,7 +982,12 @@ mod tests {
                         Name::parse("example").unwrap(),
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
-                    standards::Skills::new([]),
+                    standards::Skills::new([standards::Skill::new(
+                        Name::parse("example").unwrap(),
+                        "rules".to_owned(),
+                        String::new(),
+                    )
+                    .unwrap()]),
                     vec![
                         Part::new(
                             Subject::Code,

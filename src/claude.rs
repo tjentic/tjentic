@@ -7,7 +7,7 @@ mod installs;
 mod monitor;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     ffi::OsString,
     fs, io,
@@ -22,7 +22,7 @@ use crate::{
     domain::{
         client::Client,
         item::handoff,
-        plugin::{Identity, Marketplace, replica::Place},
+        plugin::{Identity, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{SkillNameError, TagName, TwiceError},
     },
@@ -80,11 +80,17 @@ pub enum StartError {
     Installs(#[from] installs::ReadError),
     /// Claude has no install of a personal plugin for this repository, so it won't load it.
     #[error(
-        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository: run `claude plugin install {plugin} --scope local` in it, or remove it from the personal layer"
+        "{plugin}, which this clone's personal layer selects, isn't installed in Claude for this repository, and {}. To load it unpinned, run `claude plugin install {plugin} --scope local` in the repository. Or remove it from the personal layer",
+        match .pinned {
+            Some(pinned) => format!("TJ pins only the marketplace {pinned} here"),
+            None => format!("TJ pins no marketplace here. For TJ to load it at its pin, declare its marketplace in the personal layer: {} = \"<owner>/<repository>\" under [marketplaces]", .plugin.marketplace()),
+        }
     )]
     NotInstalled {
         /// The plugin.
         plugin: Identity,
+        /// The marketplace TJ pins, if any: it pins one, so declaring another would be refused.
+        pinned: Option<String>,
     },
     /// A personal plugin's name can't name its skills in their tags.
     #[error("{plugin} has no plugin name TJ can name its skills by")]
@@ -141,10 +147,9 @@ impl Driver {
         }
     }
 
-    /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and of
-    /// every other plugin of the tommystandards marketplace, or of one it replaced, that the
-    /// profile's settings or a project's settings enable, in the folder or above it up to its
-    /// repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
+    /// `--settings`, turning off Claude's own copy of each plugin TJ loads at its pin, and each
+    /// [displaced](crate::domain::plugin::Displaced) one that the profile's settings or a project's settings enable, in
+    /// the folder or above it up to its repository's root. TJ's copies load through `--plugin-dir` as `<plugin>@inline` (R4).
     /// It also gives Claude's skill list room for `listing` characters with every description,
     /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
@@ -164,18 +169,33 @@ impl Driver {
             );
         }
         let mut off = BTreeMap::new();
-        for plugin in &start.plugins {
-            off.insert(
-                format!("{}@{}", plugin.revision().plugin(), Marketplace::NAME),
-                false,
-            );
+        if let Some(marketplace) = start.displaced.pinned() {
+            for plugin in &start.plugins {
+                off.insert(
+                    format!("{}@{marketplace}", plugin.revision().plugin()),
+                    false,
+                );
+            }
         }
         let mut own: Option<f64> = None;
-        for file in files {
-            let settings = file.read()?;
+        let files: Vec<(bool, Value)> = files
+            .into_iter()
+            .map(|file| Ok((file.is_yours(&self.profile), file.read()?)))
+            .collect::<Result<_, StartError>>()?;
+        let yours: BTreeSet<String> = files
+            .iter()
+            .filter(|(yours, _)| *yours)
+            .filter_map(|(_, settings)| settings.get("enabledPlugins")?.as_object())
+            .flatten()
+            // Claude turns one on only for `true`.
+            .filter(|(_, enabled)| **enabled == Value::Bool(true))
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let displaced = start.displaced.clone().keeping(&yours);
+        for (_, settings) in files {
             let enabled = settings.get("enabledPlugins").and_then(Value::as_object);
             for identity in enabled.into_iter().flat_map(serde_json::Map::keys) {
-                if Marketplace::covers(identity) {
+                if displaced.covers(identity) {
                     off.insert(identity.clone(), false);
                 }
             }
@@ -207,6 +227,7 @@ impl Driver {
                 let path = installs.find(plugin, &start.folder).ok_or_else(|| {
                     StartError::NotInstalled {
                         plugin: plugin.clone(),
+                        pinned: start.displaced.pinned().map(str::to_owned),
                     }
                 })?;
                 let name =
@@ -254,7 +275,9 @@ impl ports::Driver for Driver {
         Place::Own
     }
 
-    /// Claude asks nothing before loading a repository's plugins.
+    /// Claude asks whether you trust the folder on its own screen, and runs no plugin's hooks,
+    /// those of `--plugin-dir` included, before you say yes, on a resume too, so TJ asks nothing.
+    /// A native case checks this on the version `clients.toml` pins.
     fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
         std::future::ready(Ok(true))
     }
@@ -372,6 +395,12 @@ fn listing_fraction(listing: usize) -> f64 {
 struct SettingsFile(PathBuf);
 
 impl SettingsFile {
+    /// Whether you wrote it for yourself, in `profile` or beside the project's, rather than the
+    /// repository.
+    fn is_yours(&self, profile: &Path) -> bool {
+        self.0.parent() == Some(profile) || self.0.ends_with("settings.local.json")
+    }
+
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
     fn read(&self) -> Result<Value, StartError> {
         let text = match fs::read_to_string(&self.0) {
@@ -405,7 +434,7 @@ mod tests {
         client::{Effort, Family},
         lane::Setting,
         plugin::{
-            Name, Pin, Revision,
+            Displaced, Name, Pin, Revision,
             replica::{Generation, Replica},
         },
         session::Title,
@@ -449,6 +478,11 @@ mod tests {
                     self.path("revisions/example/0000000003-aaaaaaa"),
                     None,
                 )],
+                displaced: Displaced::new(
+                    Some("acme".to_owned()),
+                    ["notes@journal".to_owned()].into(),
+                ),
+                vouched: true,
                 always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),
@@ -493,7 +527,7 @@ mod tests {
     #[test]
     fn a_new_conversation_gets_its_id_and_tj_s_plugins_instructions_and_tools() {
         let rig = Rig::new(
-            r#""example@tommystandards": true, "old@tjentic-learning": true, "own@elsewhere": true"#,
+            r#""example@acme": true, "old@acme": true, "notes@journal": true, "own@elsewhere": true"#,
         );
 
         let screen = rig.screen(&rig.start(Conversation::New));
@@ -516,7 +550,9 @@ mod tests {
         assert_eq!(
             settings,
             json!({
-                "enabledPlugins": {"example@tommystandards": false, "old@tjentic-learning": false},
+                "enabledPlugins": {
+                    "example@acme": false, "notes@journal": false, "old@acme": false
+                },
                 // Claude's default 1%, and room for the 12,000 characters the start's skills
                 // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,

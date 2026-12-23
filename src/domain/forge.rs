@@ -9,7 +9,7 @@ const ISSUES: &str = "issues";
 const PULL: &str = "pull";
 
 /// A GitHub repository: `owner/name`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Repository {
     owner: String,
     name: String,
@@ -47,6 +47,18 @@ impl Repository {
             .ok_or_else(|| RepositoryError(url.to_owned()))?
             .trim_end_matches('/');
         Self::parse(name.strip_suffix(".git").unwrap_or(name))
+    }
+
+    /// Parse the GitHub repository `address` names in any way git or Claude takes one: an HTTPS
+    /// or SSH address, or `owner/name`.
+    pub fn parse_address(address: &str) -> Result<Self, RepositoryError> {
+        let ssh = ["git@github.com:", "ssh://git@github.com/"]
+            .into_iter()
+            .find_map(|host| address.strip_prefix(host));
+        match ssh {
+            Some(path) => Self::parse(path.strip_suffix(".git").unwrap_or(path)),
+            None => Self::parse_url(address).or_else(|_| Self::parse(address)),
+        }
     }
 
     /// The user or organization that owns it.

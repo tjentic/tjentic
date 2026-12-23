@@ -1,40 +1,37 @@
-[marketplaces.tjentic]
+[marketplaces.tommystandards]
 source_type = "git"
-source = "https://github.com/tjentic/marketplace.git"
+source = "https://github.com/tommystandards/marketplace.git"
 
 # Codex doesn't install a plugin's dependencies, so rust is listed beside diesel.
-[plugins."agent@tjentic"]
+[plugins."agent@tommystandards"]
 enabled = true
 
-[plugins."diesel@tjentic"]
+[plugins."diesel@tommystandards"]
 enabled = true
 
-[plugins."python@tjentic"]
+[plugins."rust@tommystandards"]
 enabled = true
 
-[plugins."rust@tjentic"]
+[plugins."documentation@tommystandards"]
 enabled = true
 
-[plugins."documentation@tjentic"]
+[plugins."dev@tommystandards"]
 enabled = true
 
-[plugins."dev@tjentic"]
+[plugins."github@tommystandards"]
 enabled = true
 
-[plugins."github@tjentic"]
+[plugins."github-actions@tommystandards"]
 enabled = true
 
-[plugins."github-actions@tjentic"]
+[plugins."learning@tommystandards"]
 enabled = true
 
-[plugins."learning@tjentic"]
+[plugins."personal@tommystandards"]
 enabled = true
 
-[plugins."personal@tjentic"]
+[plugins."design@tommystandards"]
 enabled = true
 
-[plugins."design@tjentic"]
-enabled = true
-
-[plugins."template@tjentic"]
+[plugins."template@tommystandards"]
 enabled = true

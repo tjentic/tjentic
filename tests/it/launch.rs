@@ -1,0 +1,826 @@
+//! What a launch keeps from the environment and the repository it was started from, and what it
+//! does when it is asked to end or can't start, through `tj claude`, `tj codex` and the commands
+//! beside them, on the scratch user and local GitHub of the Claude rig.
+
+use std::{
+    fs::{self, File, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
+
+use diesel::{RunQueryDsl, sql_query, sql_types::Text};
+use serde_json::{Value, json};
+use tj::worktree::LOCATION_VARIABLES;
+use uuid::Uuid;
+
+use super::{
+    Reaper,
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
+    scratch, sql, state,
+};
+
+/// What `tj` printed to standard error.
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// `tj` with `arguments` in the rig's project, from a plain shell.
+fn tj(rig: &Rig, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, rig.root.path());
+    command
+        .args(arguments)
+        .current_dir(&rig.project)
+        .env("HOME", rig.path("home"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let another = rig.path("another-repository");
+    for variable in LOCATION_VARIABLES {
+        let output = rig
+            .command(&rig.project, None)
+            .env(variable, &another)
+            // What adjusts what Git reads isn't a location, and stays for the person who set it.
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .output()
+            .unwrap();
+
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT),
+            "{variable}: {}",
+            stderr(&output)
+        );
+        let inherited = fs::read_to_string(rig.path("git-env")).unwrap();
+        let has = |name: &str| {
+            inherited
+                .lines()
+                .any(|line| line.starts_with(&format!("{name}=")))
+        };
+        assert!(!has(variable), "{variable} reached the client: {inherited}");
+        assert!(has("GIT_NO_REPLACE_OBJECTS"), "{variable}: {inherited}");
+        // The project's own selection was read, not another repository's.
+        assert!(
+            rig.arguments()
+                .iter()
+                .any(|argument| argument.contains("revisions/example")),
+            "{variable}: {:#?}",
+            rig.arguments()
+        );
+    }
+}
+
+#[test]
+fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_skip_its_rules() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let folder = rig.path("corrupt");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".git"), "gitdir: missing/metadata\n").unwrap();
+
+    let output = rig.claude(&folder, None);
+
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(said.contains("cannot identify the Git worktree"), "{said}");
+    assert!(!rig.path("args").exists(), "Claude started");
+}
+
+impl Rig {
+    /// Replace the rig's `gh` with one that records being asked, in the file this returns.
+    fn record_gh(&self) -> PathBuf {
+        let asked = self.path("bin/gh.asked");
+        fs::write(
+            self.path("bin/gh"),
+            "#!/bin/sh\ntouch \"$0.asked\"\nexit 1\n",
+        )
+        .unwrap();
+        asked
+    }
+
+    /// The plugin copies TJ holds under the rig's state folder.
+    fn plugin_copies(&self) -> Vec<PathBuf> {
+        fs::read_dir(state(self.root.path()).join("revisions"))
+            .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+    }
+}
+
+#[test]
+fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let folder = rig.path("plain");
+    fs::create_dir(&folder).unwrap();
+    // No pin is needed, so a GitHub TJ has never read doesn't stop the start.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.claude(&folder, None);
+
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    let arguments = rig.arguments();
+    assert!(
+        !arguments
+            .iter()
+            .any(|argument| argument.contains("revisions/")),
+        "{arguments:#?}"
+    );
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let asked = rig.record_gh();
+
+    let output = rig.claude(&rig.project, None);
+
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    assert!(asked.exists(), "gh was not asked for a token");
+}
+
+#[test]
+fn a_codex_folder_not_trusted_starts_with_no_plugins_and_reads_nothing_from_github() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // The project selects `example`, but Codex won't load an untrusted folder's selection.
+    rig.github.state().down = true;
+    let asked = rig.record_gh();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
+    assert!(!asked.exists(), "gh was asked for a token");
+}
+
+#[test]
+fn codex_app_servers_keep_the_users_codex_settings_and_lose_only_the_session_markers() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let another = rig.path("another-repository");
+
+    let output = rig
+        .codex_command(&rig.project)
+        .env("CODEX_SQLITE_HOME", "/sqlite")
+        .env("CODEX_CA_CERTIFICATE", "/ca.pem")
+        .env("CODEX_THREAD_ID", Uuid::new_v4().to_string())
+        .env("GIT_DIR", &another)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let logged = fs::read_to_string(rig.path("app-server.env")).unwrap();
+    let servers: Vec<&str> = logged
+        .split("--\n")
+        .filter(|server| !server.is_empty())
+        .collect();
+    assert!(!servers.is_empty(), "no app-server started");
+    for server in servers {
+        let has = |name: &str| server.lines().any(|line| line == name);
+        assert!(has("CODEX_SQLITE_HOME"), "{server}");
+        assert!(has("CODEX_CA_CERTIFICATE"), "{server}");
+        assert!(!has("CODEX_THREAD_ID"), "{server}");
+        assert!(!has("GIT_DIR"), "{server}");
+    }
+}
+
+#[test]
+fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_report() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // One always-on skill longer than Linux's limit on one argument.
+    let long = format!(
+        "---\nname: rules\nmetadata:\n  always-on: true\n---\n{}\n",
+        "x".repeat(200_000)
+    );
+    rig.github.publish(
+        "example",
+        EXAMPLE,
+        &[
+            (".claude-plugin/plugin.json", MANIFEST),
+            ("skills/conventions/rules/SKILL.md", &long),
+        ],
+        &[],
+    );
+    trust_codex(&rig);
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(said.contains("mark fewer skills always-on"), "{said}");
+    let reported = String::from_utf8(tj(&rig, &["report"]).stdout).unwrap();
+    assert!(reported.contains("command   tj codex"), "{reported}");
+    assert!(
+        reported.contains("mark fewer skills always-on"),
+        "{reported}"
+    );
+}
+
+/// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
+fn trust_codex(rig: &Rig) {
+    let codex = rig.path("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            fs::canonicalize(&rig.project).unwrap().display()
+        ),
+    )
+    .unwrap();
+}
+
+/// Have the clone's personal layer select `notes@journal`, and Codex's cache hold it in
+/// `1.0.0` and `1.0.0-rc1`, each with an always-on skill `pace` beside an ordinary `quiz`. When
+/// `listed` names one of those folders, Codex's skill list holds its skills, as Codex loads them,
+/// with `1.0.0-rc1`'s `pace` turned off and an always-on skill of another plugin, `other@journal`.
+fn codex_notes(rig: &Rig, listed: Option<&str>) {
+    rig.personal("notes@journal", &[]);
+    let always_on =
+        |text: &str| format!("---\nname: pace\nmetadata:\n  always-on: true\n---\n{text}\n");
+    let write = |file: &Path, text: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let entry = |file: &Path, plugin: &str, enabled: bool| {
+        json!({
+            "name": "pace", "description": "", "enabled": enabled, "path": file,
+            "scope": "user", "pluginId": plugin,
+        })
+    };
+    let cache = rig.path("codex/plugins/cache/journal");
+    let mut skills = Vec::new();
+    for version in ["1.0.0", "1.0.0-rc1"] {
+        let skills_of = cache.join("notes").join(version).join("skills");
+        let pace = skills_of.join("conventions/pace/SKILL.md");
+        write(&pace, &always_on(&format!("the rule of {version}.")));
+        let quiz = skills_of.join("tasks/quiz/SKILL.md");
+        write(&quiz, "---\nname: quiz\n---\nnotes' quiz.\n");
+        if let Some(listed) = listed {
+            if listed == version {
+                skills.push(entry(&pace, "notes@journal", true));
+                skills.push(entry(&quiz, "notes@journal", true));
+            } else {
+                skills.push(entry(&pace, "notes@journal", false));
+            }
+        }
+    }
+    let other = cache.join("other/1.0.0/skills/pace/SKILL.md");
+    write(&other, &always_on("other's rule."));
+    if listed.is_some() {
+        skills.push(entry(&other, "other@journal", true));
+    }
+    fs::write(
+        rig.path("skills.json"),
+        json!({"data": [{"cwd": rig.project, "errors": [], "skills": skills}]}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_loads() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, Some("1.0.0"));
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let arguments = rig.codex_arguments().join("\n");
+    assert!(
+        arguments.contains("<skill name=\"notes:pace\">\nthe rule of 1.0.0.\n</skill>"),
+        "{arguments}"
+    );
+    for absent in ["1.0.0-rc1", "notes' quiz", "other's rule"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+    }
+}
+
+#[test]
+fn a_personal_plugin_codex_does_not_load_adds_nothing() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, None);
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+}
+
+#[test]
+fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_holds() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    codex_notes(&rig, None);
+    let cache = rig.path("codex/plugins/cache/journal/notes");
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "a file where the plugin's folder belongs").unwrap();
+
+    let output = rig.codex_command(&rig.project).output().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+}
+
+#[test]
+fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_reporting_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.github.state().stall = true;
+    let mut launch = rig.command(&rig.project, None).spawn().unwrap();
+    eventually("the launch never asked for the pins", || {
+        rig.github.state().stalled > 0
+    });
+
+    Command::new("kill")
+        .args(["-INT", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    rig.github.state().stall = false;
+    let _ = launch.kill();
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
+    assert!(!rig.path("args").exists(), "Claude started");
+    // Ending is no failure to record.
+    let reported = String::from_utf8(tj(&rig, &["report"]).stdout).unwrap();
+    assert!(!reported.contains("hold the plugins"), "{reported}");
+}
+
+#[test]
+fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    // A terminal for the question, which TJ asks only of one.
+    let terminal = nix::pty::openpty(None, None).unwrap();
+    let asked = rig.path("asked");
+    let mut launch = rig
+        .codex_command(&rig.project)
+        .stdin(Stdio::from(terminal.slave))
+        .stderr(File::create(&asked).unwrap())
+        .spawn()
+        .unwrap();
+    eventually("the question never came", || {
+        fs::read_to_string(&asked).is_ok_and(|text| text.contains("Do you trust"))
+    });
+
+    Command::new("kill")
+        .args(["-INT", &launch.id().to_string()])
+        .status()
+        .unwrap();
+    let ended = exit_within(&mut launch, ENDS_WITHIN);
+    let _ = launch.kill();
+    drop(terminal.master);
+
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
+}
+
+#[test]
+fn a_task_or_next_action_that_is_blank_is_refused_before_anything_is_offered() {
+    let rig = Rig::new();
+    let sender = Uuid::new_v4().to_string();
+    let lane = [
+        "--title",
+        "A task",
+        "--lane",
+        "L4",
+        "--reason",
+        "Ordinary work",
+    ];
+    for arguments in [
+        vec!["  "],
+        vec!["  ", "--next", "Review"],
+        vec!["Task", "--next", "  "],
+        vec!["Task", "--next", ""],
+    ] {
+        let output = rig.handoff(&sender, &[arguments.as_slice(), &lane].concat());
+
+        assert!(!output.status.success(), "{arguments:?}");
+        let said = stderr(&output);
+        assert!(said.contains("blank"), "{arguments:?}: {said}");
+        assert!(
+            !rig.path("kitten-args").exists(),
+            "{arguments:?} opened a tab"
+        );
+    }
+}
+
+/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
+/// A runtime of an older build, which holds the store, and a store of a baseline this build
+/// replaces: the runtime was started from a copy of `tj` that an update has since replaced.
+fn an_older_build_holds_the_store(rig: &Rig) {
+    let installed = rig.path("installed");
+    fs::create_dir(&installed).unwrap();
+    let program = installed.join("tj");
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    let mut ensure = Command::new(&program);
+    scratch(&mut ensure, rig.root.path());
+    ensure.arg("ensure").env("HOME", rig.path("home"));
+    let started = output_of_a_copy(&mut ensure);
+    assert!(started.status.success(), "{}", stderr(&started));
+    // The runtime listens before it opens the store, which it then holds shared for as long as
+    // it runs.
+    let lock = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(state(rig.root.path()).join("store.sqlite3.lock"))
+        .unwrap();
+    eventually("the runtime never opened the store", || {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) => true,
+            held => {
+                if held.is_ok() {
+                    lock.unlock().unwrap();
+                }
+                false
+            }
+        }
+    });
+    // The baseline another build recorded, while the runtime has the store open.
+    sql_query("UPDATE __diesel_schema_migrations SET version=?")
+        .bind::<Text, _>("20200101000000")
+        .execute(&mut sql(&state(rig.root.path())))
+        .unwrap();
+    // The update puts a new file in the program's place.
+    let update = installed.join("tj.new");
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &update).unwrap();
+    fs::rename(update, &program).unwrap();
+}
+
+/// The copies a reset left beside the store.
+fn copies(rig: &Rig) -> usize {
+    fs::read_dir(state(rig.root.path()))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".bak")
+        })
+        .count()
+}
+
+#[test]
+fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds() {
+    type Run = fn(&Rig) -> Output;
+    let commands: [(&str, Run); 5] = [
+        ("ensure", |rig| tj(rig, &["ensure"])),
+        ("selection", |rig| {
+            tj(
+                rig,
+                &["selection", "--github-api", rig.github.api().as_str()],
+            )
+        }),
+        ("handoff", |rig| {
+            rig.handoff(
+                &Uuid::new_v4().to_string(),
+                &[
+                    "Task",
+                    "--title",
+                    "A task",
+                    "--lane",
+                    "L4",
+                    "--reason",
+                    "Ordinary work",
+                ],
+            )
+        }),
+        ("register", |rig| {
+            forge(rig, "https://github.com/paper/widget/pull/17");
+            register(rig, &Uuid::new_v4().to_string(), "Task")
+        }),
+        // It waits for a notice, so it is ended once the store has been reset.
+        ("watch", |rig| {
+            let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
+            scratch(&mut watch, rig.root.path());
+            let mut watch = watch
+                .args(["watch", "--host", "claude", "--once", "--thread"])
+                .arg(Uuid::new_v4().to_string())
+                .current_dir(&rig.project)
+                .env("HOME", rig.path("home"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            eventually("the watch never reset the store", || copies(rig) == 1);
+            watch.kill().unwrap();
+            watch.wait_with_output().unwrap()
+        }),
+    ];
+    for (name, run) in commands {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        an_older_build_holds_the_store(&rig);
+
+        let output = run(&rig);
+
+        assert!(
+            !stderr(&output).contains("another TJ process"),
+            "{name}: {}",
+            stderr(&output)
+        );
+        assert_eq!(copies(&rig), 1, "{name}: the store wasn't reset");
+    }
+}
+
+/// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
+/// pull request at its head, as the `gh` stand-in answers.
+fn forge(rig: &Rig, issue_closed_by: &str) {
+    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&rig.project)
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+    let links = json!({"totalCount": 1, "nodes": [{
+        "url": issue_closed_by, "headRefOid": head, "state": "OPEN", "mergeCommit": null
+    }]});
+    fs::write(
+        rig.path("bin/forge.json"),
+        json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+/// `tj register` for the Codex thread `thread`, on the item `item`.
+fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut command, rig.root.path());
+    let path = std::env::join_paths(
+        std::iter::once(rig.path("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    command
+        .args([
+            "register", "--host", "codex", "--thread", thread, "--item", item,
+        ])
+        .args(["--issue", "https://github.com/paper/widget/issues/7"])
+        .current_dir(&rig.project)
+        .env("PATH", path)
+        .env("HOME", rig.path("home"))
+        .output()
+        .unwrap()
+}
+
+/// The launch that opens the handoff's recipient in the tests below.
+const LAUNCH: &str = "019a0000-0000-7000-8000-0000000000aa";
+
+/// A Codex session in `rig` hands the item `item` off, and the transfer's ID.
+fn offer(rig: &Rig, item: &str) -> String {
+    let sender = Uuid::new_v4().to_string();
+    let offered = rig.handoff_as(
+        &[("CODEX_THREAD_ID", &sender)],
+        &[
+            item,
+            "--title",
+            "Parser review",
+            "--lane",
+            "L4",
+            "--reason",
+            "Ordinary review",
+        ],
+    );
+    assert!(offered.status.success(), "{}", stderr(&offered));
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    receipt["transfer"].as_str().unwrap().to_owned()
+}
+
+/// The claim a launch holds on `transfer` while its recipient opens, and the record in which it
+/// says it is the process `holder` and started Codex in the rig's project. The record outlives
+/// the claim when dropping the claim's file is all that is done.
+fn claim(rig: &Rig, transfer: &str, holder: u32) -> File {
+    let folder = state(rig.root.path()).join("transfers");
+    fs::create_dir_all(&folder).unwrap();
+    let claim = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(folder.join(format!("{transfer}.lock")))
+        .unwrap();
+    claim.lock().unwrap();
+    fs::write(
+        folder.join(format!("{transfer}.holder")),
+        format!("{holder} {LAUNCH} 0 {}", rig.project.display()),
+    )
+    .unwrap();
+    claim
+}
+
+/// A thread of the launch, as the Codex stand-in lists it.
+struct Listed<'a> {
+    id: &'a str,
+    created_at: i64,
+    /// The field that names its parent, `forkedFromId` or `parentThreadId`, and the parent.
+    parent: Option<(&'static str, &'a str)>,
+}
+
+impl<'a> Listed<'a> {
+    /// A main thread.
+    fn main(id: &'a str, created_at: i64) -> Self {
+        Self {
+            id,
+            created_at,
+            parent: None,
+        }
+    }
+
+    /// A fork of `parent`.
+    fn fork(id: &'a str, created_at: i64, parent: &'a str) -> Self {
+        Self {
+            parent: Some(("forkedFromId", parent)),
+            ..Self::main(id, created_at)
+        }
+    }
+
+    /// A subagent of `parent`.
+    fn subagent(id: &'a str, created_at: i64, parent: &'a str) -> Self {
+        Self {
+            parent: Some(("parentThreadId", parent)),
+            ..Self::main(id, created_at)
+        }
+    }
+}
+
+/// Make the Codex stand-in list `threads` of the launch, newest first.
+fn list_threads(rig: &Rig, threads: &[Listed]) {
+    let listed: Vec<Value> = threads
+        .iter()
+        .map(|thread| {
+            let rollout = rig.path(&format!("rollout-{}.jsonl", thread.id));
+            fs::write(
+                &rollout,
+                json!({"type": "response_item", "payload": {
+                    "type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": format!("TJ managed launch {LAUNCH}")}],
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let mut listed = json!({
+                "id": thread.id,
+                "createdAt": thread.created_at,
+                "cwd": rig.project,
+                "path": rollout,
+            });
+            if let Some((field, parent)) = thread.parent {
+                listed[field] = json!(parent);
+            }
+            listed
+        })
+        .collect();
+    fs::write(rig.path("list.json"), json!({"data": listed}).to_string()).unwrap();
+}
+
+#[test]
+fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let recipient = Uuid::new_v4().to_string();
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
+
+    // No recipient is opening: the thread is anyone's, so the item stays the sender's.
+    let refused = register(&rig, &recipient, item);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("different owner"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+
+    // Another session registering meanwhile isn't that launch's: nothing of it runs under the
+    // process that holds the claim.
+    let mut another = Command::new("sleep").arg("600").spawn().unwrap();
+    let held = claim(&rig, &transfer, another.id());
+    list_threads(&rig, &[Listed::main(&recipient, 100)]);
+    let intruder = register(&rig, &recipient, item);
+    another.kill().unwrap();
+    another.wait().unwrap();
+    drop(held);
+    assert!(!intruder.status.success());
+    assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+
+    // The launch's Codex runs under it, as `tj mcp` does, and this is its first conversation.
+    let held = claim(&rig, &transfer, std::process::id());
+    let registered = register(&rig, &recipient, item);
+    drop(held);
+
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let status = rig.status(item);
+    assert_eq!(status["owner"], recipient.as_str());
+    assert_eq!(status["transfers"][0]["state"], "accepted");
+    assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn only_the_first_conversation_of_a_recipient_s_codex_takes_the_item() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
+    let first = Uuid::new_v4().to_string();
+    let later = Uuid::new_v4().to_string();
+    let subagent = Uuid::new_v4().to_string();
+    let fork = Uuid::new_v4().to_string();
+    list_threads(
+        &rig,
+        &[
+            Listed::fork(&fork, 400, &first),
+            Listed::subagent(&subagent, 300, &first),
+            // Started with `/new`, after the first, by the same launch.
+            Listed::main(&later, 200),
+            Listed::main(&first, 100),
+        ],
+    );
+
+    let held = claim(&rig, &transfer, std::process::id());
+    for thread in [&subagent, &fork, &later] {
+        let refused = register(&rig, thread, item);
+        assert!(!refused.status.success(), "{thread} took the item");
+        assert!(
+            stderr(&refused).contains("different owner"),
+            "{thread}: {}",
+            stderr(&refused)
+        );
+        assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+    }
+    let registered = register(&rig, &first, item);
+    drop(held);
+
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(rig.status(item)["owner"], first.as_str());
+}
+
+#[test]
+fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let item = "Review the parser change";
+    let transfer = offer(&rig, item);
+    let first = Uuid::new_v4().to_string();
+    list_threads(&rig, &[Listed::main(&first, 100)]);
+
+    // The launch is gone but its record stays, and this process, standing in for the launch,
+    // still has the registering process running under it.
+    drop(claim(&rig, &transfer, std::process::id()));
+    let refused = register(&rig, &first, item);
+
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("different owner"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+}

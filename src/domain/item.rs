@@ -465,8 +465,9 @@ impl Gap {
     /// removal, so it adds nothing itself.
     pub const ADVICE: &str = "TJ doesn't add these on a repeat, since someone may have removed \
         them. To add them, run `tj item show` on the item, then `tj item edit` with each missing \
-        field. `--affects` and `--needs` replace the whole list, so give every part the item \
-        should keep.";
+        field, adding `--tracker NAME` when the project selects several trackers. `--affects` and \
+        `--needs` replace the whole list, so give every part the item should keep. Where the \
+        project selects no tracker, add them in the tracker itself.";
 
     /// The field it is in.
     fn field(&self) -> Field {

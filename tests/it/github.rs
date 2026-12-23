@@ -751,6 +751,33 @@ fn show_prints_a_complete_work_item_and_what_an_incomplete_one_lacks() {
 }
 
 #[test]
+fn show_lists_the_parts_an_incomplete_item_still_has() {
+    let project = Project::new(Some(SELECTION));
+    let issues = project.fixture().join("issues");
+    fs::create_dir_all(&issues).unwrap();
+    // Its `affects:` label is gone, but it still needs `items`, which an edit must keep.
+    let body =
+        serde_json::to_string("## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n").unwrap();
+    fs::write(
+        issues.join("12.json"),
+        format!(
+            r#"{{"number":12,"id":1012,"html_url":"https://github.com/paper/widget/issues/12","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"needs:items"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    let shown = json(&project.run(&["show", "#12"]));
+
+    assert_eq!(shown["complete"], false);
+    assert_eq!(shown["missing"], serde_json::json!(["affects"]));
+    assert_eq!(shown["needs"], serde_json::json!(["items"]));
+    assert_eq!(shown["type"], "Bug");
+    assert_eq!(shown["priority"], "P2");
+    assert_eq!(shown["problem"], "It fails");
+    assert!(shown.get("affects").is_none(), "{shown}");
+}
+
+#[test]
 fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details() {
     let project = Project::new(Some(SELECTION));
     let issues = project.fixture().join("issues");

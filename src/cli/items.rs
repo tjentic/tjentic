@@ -584,8 +584,12 @@ impl Shown {
         }
     }
 
+    /// What an incomplete work item lacks, beside every field it could read, so an edit that
+    /// replaces a list can give the parts it still has.
     fn incomplete(item: &Incomplete) -> Self {
         let (state, created) = Self::state(item.state());
+        let names = |parts: &BTreeSet<Part>| parts.iter().map(ToString::to_string).collect();
+        let sections = item.sections();
         Self {
             reference: created.map_or_default(|created| created.reference().to_string()),
             url: created.and_then(Created::url).map(str::to_owned),
@@ -593,14 +597,20 @@ impl Shown {
             title: item.title().to_owned(),
             complete: false,
             broken: item.is_broken(),
-            kind: None,
-            priority: None,
-            affects: None,
-            needs: None,
-            problem: None,
-            done_when: None,
-            design: None,
-            details: None,
+            kind: item.kind().map(Kind::as_str),
+            priority: item.priority().map(Priority::as_str),
+            affects: (!item.affected().is_empty()).then(|| names(item.affected())),
+            needs: Some(names(item.needs().parts())),
+            problem: sections
+                .problem()
+                .map(|problem| problem.as_str().to_owned()),
+            done_when: sections
+                .done_when()
+                .map(|done_when| done_when.lines().to_vec()),
+            design: sections.design().map(ToString::to_string),
+            details: sections
+                .details()
+                .map(|details| details.as_str().to_owned()),
             missing: item.gaps().iter().map(ToString::to_string).collect(),
         }
     }

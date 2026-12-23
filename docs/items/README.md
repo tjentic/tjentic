@@ -113,7 +113,7 @@ tj item show '#42'
 tj item edit '#42' --priority P2 --design designs/login/design.md
 ```
 
-`tj item show` prints a work item's fields as JSON, or, for one without TJ's fields, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`.
+`tj item show` prints a work item's fields as JSON. For one without all of TJ's fields, it prints each field it could read and, under `missing`, what it lacks, such as a priority that isn't `P1`, `P2` or `P3`.
 
 `tj item edit` changes only the fields you give. `--affects` and `--needs` replace the whole list, so give every part the item should keep. `--design none` removes a design, and `--broken=false` the broken mark.
 
@@ -135,7 +135,7 @@ Use the outcome TJ reports to decide whether to retry.
 - **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back and the link.
   - A repeat leaves the item's fields as they are, since a field it lacks may be one someone removed in the meantime.
   - Its output lists under `missing` what the item lacks, naming each label or tag it sent that is gone, such as `needs:ci` or `broken`. A part someone put in place of the one TJ sent isn't missing.
-  - To add them, run `tj item show` on the item, then `tj item edit` with each missing field, giving every part it should keep.
+  - To add them, run `tj item show` on the item, which lists the parts it still has, then `tj item edit` with each missing field, giving every part it should keep. Add `--tracker NAME` when the project selects several trackers.
 - **Unresolved.** The tracker may have created the item before the reply was lost. Repeating the request can list candidates for inspection. It stays pending until you check the tracker and resolve it, even if there is one match or time has passed.
 
 If you found the item, record its scoped reference or a bare ID in the original tracker scope. Run it in the project that sent the request, adding `--tracker NAME` when the project selects several: TJ reads the item there first and refuses one it can't find, since a recorded item can't be changed. These commands are equivalent for a request in `OWNER/REPO`.

@@ -194,8 +194,8 @@ enum Action {
     /// config.toml.
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read here. Its
-    /// [claude] table, which sets the permission mode `tj claude` opens Claude Code in, is read
-    /// by `tj claude`.
+    /// [claude] table, which sets the permission mode TJ opens Claude Code in, is read by
+    /// `tj claude`, `tj recover` and a handoff's recipient.
     Lanes,
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.

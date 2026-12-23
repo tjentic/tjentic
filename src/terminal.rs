@@ -24,7 +24,7 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    command::{Group, OutsideExt as _},
+    command::{Group, Variable},
     excerpt::StrExt as _,
     processes,
 };
@@ -153,10 +153,12 @@ pub trait Terminal {
         let mut command = Command::new(&program);
         command
             .args(arguments)
-            .outside_the_session()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for name in Variable::of_this_session() {
+            command.env_remove(name);
+        }
         let output = Group::new(command)
             .spawn()
             .map_err(run)?

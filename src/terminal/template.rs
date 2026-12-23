@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+use easy_ext::ext;
 use thiserror::Error;
 
 use super::{Tab, Terminal};
@@ -44,11 +45,15 @@ impl Template {
     }
 }
 
-/// `command` as a POSIX shell reads it back.
-pub(super) fn quoted(command: &[OsString]) -> String {
-    let words: Vec<_> = command.iter().map(|word| word.to_string_lossy()).collect();
-    shlex::try_join(words.iter().map(AsRef::as_ref))
-        .expect("a program's path, arguments and variables hold no NUL")
+/// A command's words.
+#[ext(WordsExt)]
+pub(super) impl [OsString] {
+    /// The words as a POSIX shell reads them back.
+    fn quoted(&self) -> String {
+        let words: Vec<_> = self.iter().map(|word| word.to_string_lossy()).collect();
+        shlex::try_join(words.iter().map(AsRef::as_ref))
+            .expect("a program's path, arguments and variables hold no NUL")
+    }
 }
 
 impl Terminal for Template {
@@ -59,7 +64,7 @@ impl Terminal for Template {
     fn command(&self, tab: &Tab<'_>) -> (OsString, Vec<OsString>) {
         let command = tab.command_with_environment();
         let folder = tab.folder.to_string_lossy();
-        let line = quoted(&command);
+        let line = command.quoted();
         let mut arguments = Vec::new();
         for argument in &self.arguments {
             if argument == COMMAND {

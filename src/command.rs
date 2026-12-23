@@ -1,5 +1,5 @@
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Read, Write},
     process::{Child, ChildStdin, Command, Output},
     sync::{
@@ -71,6 +71,14 @@ pub(crate) impl Child {
 pub(crate) struct Variable<'a>(pub(crate) &'a OsStr);
 
 impl Variable<'_> {
+    /// The names of this process's variables that belong to one client session, for a command
+    /// that outlives it to leave out.
+    pub(crate) fn of_this_session() -> impl Iterator<Item = OsString> {
+        std::env::vars_os()
+            .map(|(name, _)| name)
+            .filter(|name| Variable(name).belongs_to_one_session())
+    }
+
     /// Whether the variable belongs to one client session, so what outlives that session, such
     /// as the runtime or a handoff's recipient, doesn't take it: a client's markers, such as
     /// `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session
@@ -84,20 +92,6 @@ impl Variable<'_> {
             || name.starts_with("CLAUDE_CODE_")
             || (name.starts_with("CODEX_") && name != "CODEX_HOME")
             || name.starts_with("TJ_")
-    }
-}
-
-/// A command that outlives the client session TJ runs in.
-#[ext(OutsideExt)]
-pub(crate) impl Command {
-    /// Without the variables that belong to that session.
-    fn outside_the_session(&mut self) -> &mut Self {
-        for (name, _) in std::env::vars_os() {
-            if Variable(&name).belongs_to_one_session() {
-                self.env_remove(name);
-            }
-        }
-        self
     }
 }
 

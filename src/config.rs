@@ -10,7 +10,7 @@ use std::{
 };
 
 use easy_ext::ext;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
 use crate::{
@@ -198,9 +198,9 @@ pub enum ClaudeError {
         #[source]
         source: ReadError,
     },
-    /// The file is not TOML, or `[claude]` holds a field TJ doesn't know or a value of the
-    /// wrong kind.
-    #[error("cannot parse the [claude] table in {}", .path.display())]
+    /// The file is not TOML, or it holds a table, or `[claude]` a key, that TJ doesn't know, or
+    /// a value of the wrong kind.
+    #[error("cannot parse {} for its [claude] table; a newer TJ may know a key this one doesn't", .path.display())]
     Parse {
         /// The settings file.
         path: PathBuf,
@@ -209,22 +209,29 @@ pub enum ClaudeError {
         source: toml::de::Error,
     },
     /// `permission_mode` is empty.
-    #[error("permission_mode in the [claude] table of {} is empty", .path.display())]
+    #[error("claude.permission_mode in {} is empty: give a mode, such as plan, or remove the key", .path.display())]
     EmptyMode {
         /// The settings file.
         path: PathBuf,
     },
 }
 
-/// The part of the file [`File::claude`] reads.
+/// The file as [`File::claude`] reads it. A misspelled table or a key outside its table is
+/// refused, so a mode the user asked for is never dropped unsaid.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClaudeDocument {
     #[serde(default)]
     claude: Claude,
+    /// Another feature's table, which that feature checks.
+    #[serde(default, rename = "lanes")]
+    _lanes: IgnoredAny,
+    #[serde(default, rename = "terminal")]
+    _terminal: IgnoredAny,
 }
 
-/// The `[claude]` table: how TJ starts Claude Code. Only `tj claude` reads it, so a plain
-/// `claude` keeps its own settings.
+/// The `[claude]` table: how TJ starts Claude Code, for `tj claude`, `tj recover` and a
+/// handoff's recipient. A plain `claude` keeps its own settings.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Claude {
@@ -248,7 +255,7 @@ pub enum TerminalError {
     },
     /// The file is not TOML, or `[terminal]` holds a field TJ doesn't know, no `command`, or one
     /// that isn't a list of words.
-    #[error("cannot parse the [terminal] table in {}", .path.display())]
+    #[error("cannot parse {} for its [terminal] table, which holds command, a list of words; a newer TJ may know a key this one doesn't", .path.display())]
     Parse {
         /// The settings file.
         path: PathBuf,
@@ -257,7 +264,7 @@ pub enum TerminalError {
         source: toml::de::Error,
     },
     /// `command` can't open a tab.
-    #[error("invalid command in the [terminal] table of {}", .path.display())]
+    #[error("invalid terminal.command in {}", .path.display())]
     Command {
         /// The settings file.
         path: PathBuf,
@@ -267,10 +274,17 @@ pub enum TerminalError {
     },
 }
 
-/// The part of the file [`File::terminal`] reads.
+/// The file as [`File::terminal`] reads it, refusing a misspelled table as [`ClaudeDocument`]
+/// does.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TerminalDocument {
     terminal: Option<TerminalTable>,
+    /// Other features' tables, which those features check.
+    #[serde(default, rename = "lanes")]
+    _lanes: IgnoredAny,
+    #[serde(default, rename = "claude")]
+    _claude: IgnoredAny,
 }
 
 /// The `[terminal]` table.
@@ -360,9 +374,11 @@ impl File {
             return Ok(Claude::default());
         };
         let document: ClaudeDocument =
-            toml::from_str(&text).map_err(|source| ClaudeError::Parse {
-                path: self.0.clone(),
-                source,
+            toml::from_str(text.without_byte_order_mark()).map_err(|source| {
+                ClaudeError::Parse {
+                    path: self.0.clone(),
+                    source,
+                }
             })?;
         if document
             .claude
@@ -400,9 +416,11 @@ impl File {
             return Ok(None);
         };
         let document: TerminalDocument =
-            toml::from_str(&text).map_err(|source| TerminalError::Parse {
-                path: path(),
-                source,
+            toml::from_str(text.without_byte_order_mark()).map_err(|source| {
+                TerminalError::Parse {
+                    path: path(),
+                    source,
+                }
             })?;
         document
             .terminal
@@ -478,6 +496,11 @@ mod tests {
         let table = claude("[claude]\npermission_mode = \"bypassPermissions\"\n").unwrap();
 
         assert_eq!(table.permission_mode.as_deref(), Some("bypassPermissions"));
+        // Some Windows editors start a file with a byte order mark.
+        assert_eq!(
+            claude("\u{feff}[claude]\npermission_mode = \"bypassPermissions\"\n").unwrap(),
+            table
+        );
     }
 
     #[test]
@@ -496,10 +519,16 @@ mod tests {
 
     #[test]
     fn an_unknown_field_or_an_empty_mode_is_refused() {
-        assert!(matches!(
-            claude("[claude]\npermissions = \"bypassPermissions\"\n"),
-            Err(ClaudeError::Parse { .. })
-        ));
+        for text in [
+            "[claude]\npermissions = \"bypassPermissions\"\n",
+            "[Claude]\npermission_mode = \"plan\"\n",
+            "permission_mode = \"plan\"\n",
+        ] {
+            assert!(
+                matches!(claude(text), Err(ClaudeError::Parse { .. })),
+                "{text}"
+            );
+        }
         assert!(matches!(
             claude("[claude]\npermission_mode = \" \"\n"),
             Err(ClaudeError::EmptyMode { .. })
@@ -525,7 +554,11 @@ mod tests {
 
     #[test]
     fn a_terminal_table_that_can_t_open_a_tab_is_refused() {
-        for text in ["[terminal]\n", "[terminal]\ncommand = \"t {command}\"\n"] {
+        for text in [
+            "[terminal]\n",
+            "[terminal]\ncommand = \"t {command}\"\n",
+            "[Terminal]\ncommand = [\"t\", \"{command}\"]\n",
+        ] {
             assert!(
                 matches!(terminal(text), Err(TerminalError::Parse { .. })),
                 "{text}"

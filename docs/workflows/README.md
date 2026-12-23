@@ -40,7 +40,7 @@ decides what replaces it.
 
 ## Hand off a task
 
-From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
+From a managed Claude or Codex session in your Git worktree, in any terminal, run the following command.
 
 ```sh
 tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
@@ -77,10 +77,10 @@ launch. An item stays owned until its merged pull request's closeout, so one
 finished without a watched pull request is still owned. TJ does not yet check
 that a new task is genuinely separate work.
 
-The receiving Claude Code or Codex conversation opens in another tab in the
-same window, in the item's worktree, or for `--to` in the folder that session
+The receiving Claude Code or Codex conversation opens in [a tab or window of its
+own](#where-the-recipient-opens), in the item's worktree, or for `--to` in the folder that session
 was recorded in. TJ sends the assignment as the first prompt and transfers
-ownership once the client records the session. Claude records it as it starts.
+ownership once the client records the session. Claude records it as it starts, or for `--to` once it adds to the session.
 A new Codex thread is found only after its tab's Codex exits, but its recipient
 can register a pull request meanwhile: its first `watch_pull_request` on the
 item takes the item then, if it is the tab's first conversation. A subagent, a
@@ -105,6 +105,23 @@ reuses the recorded lane. Repeating the original command with a different lane
 or reason is refused.
 
 A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+
+### Where the recipient opens
+
+A handoff works from any terminal, on Linux, macOS and Windows, with nothing to set up. TJ asks the system to open the recipient in your default terminal, and the window outlives your session.
+
+Three terminals take a command that opens a tab beside yours, so TJ uses that when you are in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). Without it, Ghostty would ask you to confirm each handoff.
+
+On Linux, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. Over SSH, or with no screen, the recipient runs in a tmux session, and TJ prints the command that attaches to it. TJ refuses the handoff, before it records anything, only when there is no screen and no tmux.
+
+To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above:
+
+```toml
+[terminal]
+command = ["wezterm", "cli", "spawn", "--cwd", "{folder}", "--", "{command}"]
+```
+
+`{folder}` and `{title}` stand for the recipient's. An argument that is only `{command}` becomes the recipient's command, one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold `{command}`.
 
 ## Wait for a linked pull request
 

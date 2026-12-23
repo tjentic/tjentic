@@ -11,8 +11,8 @@ use std::{
 
 use process_wrap::std::CommandWrap;
 
-use super::{Tab, TabError, Terminal, template::quoted};
-use crate::{command::OutsideExt as _, folders::PathExt as _};
+use super::{Tab, TabError, Terminal, template::WordsExt as _};
+use crate::{command::Variable, folders::PathExt as _};
 
 /// How long a terminal that can't start has to say so. One that opened keeps running.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -103,9 +103,9 @@ impl System {
     /// The script that runs `tab`, as this system's shell reads it.
     fn text(&self, tab: &Tab<'_>) -> String {
         if self.opener == Opener::Explorer {
-            batch(tab)
+            tab.batch()
         } else {
-            shell(tab)
+            tab.shell()
         }
     }
 
@@ -121,10 +121,12 @@ impl System {
         let mut command = Command::new(&program);
         command
             .args(arguments)
-            .outside_the_session()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        for name in Variable::of_this_session() {
+            command.env_remove(name);
+        }
         let mut wrapped = CommandWrap::from(command);
         #[cfg(unix)]
         wrapped.wrap(process_wrap::std::ProcessSession);
@@ -148,49 +150,51 @@ impl System {
     }
 }
 
-/// The POSIX shell script that runs `tab`, and waits at the end so its last words can be read.
-fn shell(tab: &Tab<'_>) -> String {
-    let word = |text: OsString| quoted(&[text]);
-    let mut script = String::from("#!/bin/sh\n");
-    for pair in tab.pairs() {
-        let _ = writeln!(script, "export {}", word(pair));
+impl Tab<'_> {
+    /// The POSIX shell script that runs it, and waits at the end so its last words can be read.
+    fn shell(&self) -> String {
+        let word = |text: OsString| [text].quoted();
+        let mut script = String::from("#!/bin/sh\n");
+        for pair in self.pairs() {
+            let _ = writeln!(script, "export {}", word(pair));
+        }
+        let _ = writeln!(
+            script,
+            "printf '\\033]0;%s\\007' {}",
+            word(self.title.into())
+        );
+        let _ = writeln!(script, "cd {} || exit", word(self.folder.into()));
+        let _ = writeln!(script, "{}", self.command.quoted());
+        script.push_str("printf '\\n[Press Enter to close]'\nread -r _\n");
+        script
     }
-    let _ = writeln!(
-        script,
-        "printf '\\033]0;%s\\007' {}",
-        word(tab.title.into())
-    );
-    let _ = writeln!(script, "cd {} || exit", word(tab.folder.into()));
-    let _ = writeln!(script, "{}", quoted(tab.command));
-    script.push_str("printf '\\n[Press Enter to close]'\nread -r _\n");
-    script
-}
 
-/// The batch file that runs `tab`, and waits at the end so its last words can be read.
-fn batch(tab: &Tab<'_>) -> String {
-    // Within quotes only `%` is special in a batch file, and no Windows path holds a quote.
-    let whole = |text: &str| text.replace('%', "%%");
-    let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
-    for pair in tab.pairs() {
-        let _ = write!(script, "set \"{}\"\r\n", whole(&pair.to_string_lossy()));
+    /// The batch file that runs it, and waits at the end so its last words can be read.
+    fn batch(&self) -> String {
+        // Within quotes only `%` is special in a batch file, and no Windows path holds a quote.
+        let whole = |text: &str| text.replace('%', "%%");
+        let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
+        for pair in self.pairs() {
+            let _ = write!(script, "set \"{}\"\r\n", whole(&pair.to_string_lossy()));
+        }
+        let title: String = whole(self.title)
+            .chars()
+            .filter(|character| !"&|<>^".contains(*character))
+            .collect();
+        let _ = write!(script, "title {title}\r\n");
+        let _ = write!(
+            script,
+            "cd /d \"{}\" || exit /b\r\n",
+            whole(&self.folder.to_string_lossy())
+        );
+        let words: Vec<String> = self
+            .command
+            .iter()
+            .map(|word| format!("\"{}\"", whole(&word.to_string_lossy())))
+            .collect();
+        let _ = write!(script, "{}\r\npause\r\n", words.join(" "));
+        script
     }
-    let title: String = whole(tab.title)
-        .chars()
-        .filter(|character| !"&|<>^".contains(*character))
-        .collect();
-    let _ = write!(script, "title {title}\r\n");
-    let _ = write!(
-        script,
-        "cd /d \"{}\" || exit /b\r\n",
-        whole(&tab.folder.to_string_lossy())
-    );
-    let words: Vec<String> = tab
-        .command
-        .iter()
-        .map(|word| format!("\"{}\"", whole(&word.to_string_lossy())))
-        .collect();
-    let _ = write!(script, "{}\r\npause\r\n", words.join(" "));
-    script
 }
 
 impl Terminal for System {
@@ -286,10 +290,11 @@ mod tests {
     #[test]
     fn a_batch_file_sets_the_variables_and_folder_and_keeps_percent_signs() {
         let script = with_tab(|tab| {
-            batch(&Tab {
+            Tab {
                 environment: &[("PATH".into(), r"C:\100%;C:\b".into())],
                 ..*tab
-            })
+            }
+            .batch()
         });
 
         assert_eq!(
@@ -385,12 +390,13 @@ mod tests {
             "@echo off\r\necho %PROBE%\r\necho %~1\r\n> said echo x\r\n",
         )
         .unwrap();
-        let text = batch(&Tab {
+        let text = Tab {
             folder: &folder,
             title: "a & b",
             command: &[say.into(), "x y".into()],
             environment: &[("PROBE".into(), r"C:\50%\z".into())],
-        });
+        }
+        .batch();
         fs::write(&script, text).unwrap();
 
         let output = Command::new("cmd")

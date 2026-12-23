@@ -29,7 +29,7 @@ use super::{
     wire::{Down, Frames, Pinned, Sink, Up},
 };
 use crate::{
-    command::OutsideExt as _,
+    command::Variable,
     domain::{
         message::{Body, EmptyBody, Message},
         plugin::{
@@ -282,8 +282,10 @@ impl Connector {
             .append(true)
             .open(self.folder.join("store-runtime.log"))?;
         let mut command = Command::new(&self.program);
+        for name in Variable::of_this_session() {
+            command.env_remove(name);
+        }
         command
-            .outside_the_session()
             .args(&self.arguments)
             .current_dir(&self.folder)
             .stdin(Stdio::null())
@@ -485,7 +487,7 @@ impl Revisions for Copies {
 mod tests {
     use std::ffi::OsStr;
 
-    use crate::command::Variable;
+    use super::Variable;
 
     #[test]
     fn the_runtime_takes_the_user_s_variables_but_not_one_session_s() {

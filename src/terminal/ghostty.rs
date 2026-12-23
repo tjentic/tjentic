@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
-use super::{Tab, Terminal};
+use super::{Tab, Terminal, template::WordsExt as _};
 
 /// The script that opens a tab on macOS, where Ghostty takes one only from `AppleScript`.
 const SCRIPT: &str = include_str!("ghostty.applescript");
@@ -44,7 +44,7 @@ impl Terminal for Ghostty {
                     SCRIPT.into(),
                     ancestors.join("\n").into(),
                     tab.folder.into(),
-                    super::template::quoted(tab.command).into(),
+                    tab.command.quoted().into(),
                     tab.title.into(),
                 ];
                 arguments.extend(tab.pairs());

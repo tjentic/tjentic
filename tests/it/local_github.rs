@@ -1,4 +1,4 @@
-//! A local GitHub REST API for the tests: the tjentic marketplace's default branch and its
+//! A local GitHub REST API for the tests: the tommystandards marketplace's default branch and its
 //! manifests, and publishers' tarballs.
 
 use std::{
@@ -99,7 +99,7 @@ impl GitHub {
         state.manifests.insert(
             commit.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{}]}}"#,
+                r#"{{"name": "tommystandards", "plugins": [{}]}}"#,
                 entries.join(",")
             ),
         );
@@ -236,7 +236,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
     let mut state = state.lock().unwrap();
     let (status, headers, body, cut) = if state.down {
         (503, String::new(), b"down".to_vec(), false)
-    } else if target == "/repos/tjentic/marketplace/commits/HEAD" {
+    } else if target == "/repos/tommystandards/marketplace/commits/HEAD" {
         let current = format!("\"{}\"", state.head);
         if etag.as_deref() == Some(current.as_str()) {
             (304, format!("ETag: {current}\r\n"), Vec::new(), false)
@@ -248,9 +248,9 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) {
                 false,
             )
         }
-    } else if let Some(commit) = target
-        .strip_prefix("/repos/tjentic/marketplace/contents/.claude-plugin/marketplace.json?ref=")
-    {
+    } else if let Some(commit) = target.strip_prefix(
+        "/repos/tommystandards/marketplace/contents/.claude-plugin/marketplace.json?ref=",
+    ) {
         match state.manifests.get(commit) {
             Some(manifest) => (200, String::new(), manifest.clone().into_bytes(), false),
             None => (404, String::new(), b"{}".to_vec(), false),

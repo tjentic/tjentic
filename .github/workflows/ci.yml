@@ -107,7 +107,7 @@ jobs:
       - name: Check the Rust crate against the Rust standards
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/tommystandards/rust-standards.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
+          cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
           check-rust-standards --root .
       # `schema.rs` must describe the store the baseline under `migrations/` builds.
       - name: Check the Diesel schema against a store the baseline built
@@ -122,16 +122,16 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: runner.os == 'Linux'
         with:
-          version: "0.13.13"
+          version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation-standards.git@4421f414be92c6dd852bba65fec0dfa8c65d5245#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@14a4d4964a02a8ff0f32777a0ec9af0ff14cb635#subdirectory=packages/check-docs" check-docs --root .
 
   workflows:
     name: Workflows
     permissions:
       contents: read
-    uses: tommystandards/github-standards/.github/workflows/check-workflows.yml@dd55071452e4bf27664dd286d73aa9879972c937 # main on 5 Dec 2026, which has no release
+    uses: tommystandards/github/.github/workflows/check-workflows.yml@dd55071452e4bf27664dd286d73aa9879972c937 # main on 5 Dec 2026, which has no release
 
   item-cases:
     name: Item check cases

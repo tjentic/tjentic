@@ -286,13 +286,13 @@ It lists a refused start only while a broken work item still stops it. Which ope
 
 ### 4.8 Taking back a broken mark
 
-`tj item edit` already changes a work item's fields. Inside or under a session, or without a terminal, it now refuses an edit to an open work item that stops work today, when the edit would:
+`tj item edit` already changes a work item's fields. Inside or under a session, or without a terminal, it now refuses an edit to an open work item that has every field and is marked broken, when the edit would:
 
 - remove its broken mark (`--broken=false`);
 - lower its priority;
 - drop a part it affects.
 
-A person runs the same edit in their own terminal, under the same test as `tj priority allow`, or removes the label in GitHub or Azure Boards. Marking a work item broken, raising a priority and adding a part stay open to agents: agents mark, and a person takes back (Tommy, 19 Dec).
+A person runs the same edit in their own terminal, where TJ asks for the work item's number as `tj priority allow` does, or removes the label in GitHub or Azure Boards. Marking a work item broken, raising a priority and adding a part stay open to agents: agents mark while a person can overrule (Tommy, 19 Dec, in the [requirements](requirements.md)' sources).
 
 ---
 
@@ -420,7 +420,7 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 
 | Option | What happens | Decision |
 | --- | --- | --- |
-| In a session, `tj item edit` refuses to take back a broken mark, or the priority or a part of a work item marked broken | A person takes back what an agent marked | Chosen: [done when 5](requirements.md#5-done-when) says a person removes the mark |
+| In a session, `tj item edit` refuses to take back a broken mark, or the priority or a part of a work item marked broken | A person takes back what an agent marked | Chosen: [done when 5](requirements.md#5-done-when) says a person removes the mark. The first design's detail had the same refusal, outside D1 to D16 |
 | `tj item edit` stays open | A refused agent runs `tj item edit '#374' --broken=false`, and the fault stops nothing in any session | Rejected: a mistake TJ can see and prevent |
 | Also refuse raising the work's own priority, dropping its needs or filing a sub-issue | Agents can't state a work item's fields | Rejected: they state them at creation ([goal 1](requirements.md#2-goals)), and TJ can't tell an honest change from a dodge |
 
@@ -452,6 +452,7 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 | Agents leave `--item` out | For a part every change needs, a task is stopped more often, never less. For a part only some work items need, TJ can't know a task needs it and doesn't guess |
 | Two repositories keep work items in one tracker | They share its part names, as step 1 says, so a part named in both is broken in both. A part only the other lists reads as missing here and stops nothing |
 | The store starts again when this ships, losing unfinished records | [Running it](#9-running-it): finish them first. TJ keeps the old store as a copy |
+| A session left open across the merge holds the old store, so the new build can't start its own | Seen on 23 Dec 2026, when step 1 merged with eight sessions open: `tj review` and every other command that needs the store refused to run. [Running it](#9-running-it) closes every session first. TJ doing that itself is outside step 2 |
 | A handoff stops between its check and its record | Nothing is recorded, and running it again checks again. A go-ahead is spent only by the write that records the handoff |
 | Two handoffs use one go-ahead at once | The write spends a go-ahead only if it is still unspent, so the second is refused |
 | The main branch is this clone's, not GitHub's | A merge not yet fetched isn't seen until `git fetch`, and a local commit to it counts, as for parts and plugins today |
@@ -486,9 +487,10 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 **Before it is used:** the build that holds step 1; a repository that lists `parts` and `needs` on its main branch and selects a tracker; and a `gh` or Azure sign-in. A repository without these isn't checked, and nothing changes for it.
 
 1. **Before the pull request that builds step 2 merges,** on each machine: finish every unfinished request to create a work item with `tj item resolve`, and let pull-request waits and waiting handoffs finish. The store's layout changes, so TJ starts a new store.
-2. **Merge it.** Every `tj` that follows `main` updates itself the next time it starts a session or a handoff, on Linux and macOS. On Windows it prints the `cargo install` command to run, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says.
-3. **The first run of the new build** copies the store beside itself and starts an empty one, as [when the store is reset](../../docs/sessions/README.md#when-the-store-is-reset) says.
-4. **Nothing is refused yet.** On 23 Dec 2026 no open issue of `tjentic/tjentic` carried the `broken` label. The check takes effect when a work item with every field is marked broken.
+2. **Close every session TJ opened on the machine.** One left open holds the old store, and the new build then refuses each command that needs the store, `tj review` and `tj handoff` among them, until it ends.
+3. **Merge it.** Every `tj` that follows `main` updates itself the next time it starts a session or a handoff, on Linux and macOS. On Windows it prints the `cargo install` command to run, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says.
+4. **The first run of the new build** copies the store beside itself and starts an empty one, as [when the store is reset](../../docs/sessions/README.md#when-the-store-is-reset) says.
+5. **Nothing is refused yet.** On 23 Dec 2026 no open issue of `tjentic/tjentic` carried the `broken` label. The check takes effect when a work item with every field is marked broken.
 
 **Going back:** install the earlier build pinned to its commit and restore the store's copy, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says. Step 2 writes nothing to a tracker, so nothing there needs undoing.
 

@@ -2,31 +2,25 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 23 Dec 2026. Tommy accepts the high-level design: this table, "In 30 seconds" and [section 1](#1-does-tj-start-the-work). |
-| Level | Full ([requirements](requirements.md#6-blast-radius-and-level)) |
+| Status | Proposed, 23 Dec 2026. Tommy accepts the high-level design: this table, "In 30 seconds" and [does TJ start the work?](#1-does-tj-start-the-work) |
+| Level | Full ([blast radius and level](requirements.md#6-blast-radius-and-level)) |
 | Requirements | [What comes first](requirements.md), accepted by Tommy on 19 and 20 Dec 2026. This page links them and doesn't repeat them. |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
 | Scope | Step 2, the check: [done when](requirements.md#5-done-when) 2, 3, 4, 5 and 8, and [goals](requirements.md#2-goals) 2 to 5 |
-| Builds on | Step 1, the fields, as [`docs/items`](../../docs/items/README.md) describes them, and the [decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions) Tommy accepted on 20 Dec 2026: section 1 restates D4, D7, D8, D9 and D11 |
+| Builds on | Step 1, the fields, as [`docs/items`](../../docs/items/README.md) describes them, and the [decisions](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md#5-decisions) Tommy accepted on 20 Dec 2026: the table below restates D4, D7, D8, D9 and D11 |
 | Code read | `main` at `ed58633e`, 23 Dec 2026 |
 
 ### In 30 seconds
 
 - **`tj handoff` checks before it starts work.** It refuses work that needs a part of the repository, such as its review, that a more important open work item says is broken. It names that work item.
-- **A handoff says which work item it is for with `--item`.** Without one it still works, as a task: it needs what every change in the repository needs, and counts below every priority.
-- **The fix always starts.** So do its direct sub-issues, and work of the same or a higher priority. When the work items can't be read, work starts with a warning.
-- **A person allows one refused start** with `tj priority allow`, in their own terminal. `tj priority` lists what is broken, what was refused and who allowed what.
-- **The limit.** This stops an agent's mistake, not an agent that sets out to get round it. Tommy's rule of 23 Dec 2026, that what an agent may not do it can't do, isn't met yet ([section 5](#5-what-an-agent-can-still-do)).
+- **A handoff says which work item it is for with `--item`.** Without one it is a task: it still works, needs what every change in the repository needs, and counts below every priority.
+- **A broken work item never stops its own fix,** nor a direct sub-issue of it, nor work of the same or a higher priority. When the work items can't be read, work starts with a warning.
+- **A person allows one refused start** with `tj priority allow`, in their own terminal: a go-ahead. `tj priority` lists what is broken, what was refused and every go-ahead given.
+- **The limit.** This stops an agent's mistake, not an agent that sets out to get round it. Tommy's rule of 23 Dec 2026, that what an agent may not do it can't do, isn't met yet ([what an agent can still do](#5-what-an-agent-can-still-do)).
 
 ---
 
 ## 1. Does TJ start the work?
-
-The words this page uses:
-
-- A **part** is a named piece of a repository. Since step 1, a work item says which parts it **affects** and which it **needs**, and may be marked **broken**.
-- **The work** is what one handoff starts: a work item, or a **task**, which has none.
-- A broken work item **stops** the work when TJ refuses to start it because of that work item.
 
 ```mermaid
 ---
@@ -41,8 +35,7 @@ flowchart TB
     warn["TJ says what it couldn't check"]
     broken{"Does an open work<br>item say a part this<br>work needs is broken?"}
     starts("The work starts")
-    higher{"Is that work item's priority<br>higher than this work's?"}
-    own{"Is this work on that<br>work item, or on a<br>direct sub-issue of it?"}
+    higher{"Is that work item more<br>important than this work?"}
     allowed{"Has a person allowed<br>this one start?"}
     refuse("TJ refuses, naming the<br>broken work item and how<br>a person allows the start")
 
@@ -53,9 +46,7 @@ flowchart TB
     broken -->|"no"| starts
     broken -->|"yes"| higher
     higher -->|"no"| starts
-    higher -->|"yes"| own
-    own -->|"yes"| starts
-    own -->|"no"| allowed
+    higher -->|"yes"| allowed
     allowed -->|"yes"| starts
     allowed -->|"no"| refuse
 ```
@@ -68,8 +59,7 @@ kind = "decision-flow"
 start = { text = "tj handoff is asked to start work", then = "read" }
 questions.read = { text = "Could TJ read the work items?", answers = { no = "warn", yes = "broken" } }
 questions.broken = { text = "Does an open work item say a part this work needs is broken?", answers = { no = "starts", yes = "higher" } }
-questions.higher = { text = "Is that work item's priority higher than this work's?", answers = { no = "starts", yes = "own" } }
-questions.own = { text = "Is this work on that work item, or on a direct sub-issue of it?", answers = { yes = "starts", no = "allowed" } }
+questions.higher = { text = "Is that work item more important than this work?", answers = { no = "starts", yes = "allowed" } }
 questions.allowed = { text = "Has a person allowed this one start?", answers = { yes = "starts", no = "refuse" } }
 steps.warn = { text = "TJ says what it couldn't check", then = "starts" }
 outcomes.starts = { text = "The work starts" }
@@ -78,20 +68,18 @@ outcomes.refuse = { text = "TJ refuses, naming the broken work item and how a pe
 
 </details>
 
-"Tommy" marks a decision already made, restated here for acceptance. "New" is made by this design. [Section 6](#6-options-considered) has the options behind each.
+"Tommy" marks a decision already made, restated here for acceptance. "New" is made by this design. [Options considered](#6-options-considered) has the options behind each.
 
 | # | Decision | Status | Why | What it affects |
 | --- | --- | --- | --- | --- |
 | 1 | `tj handoff` checks before it records the handoff (D7) | Tommy, 20 Dec | The refusal shows in the tab that asked, and nothing is recorded or opened | Control: what an agent may start |
-| 2 | A new option, `--item`, names a handoff's work item. Without it the handoff is a task, and still works | New | Handoffs keep working without a work item (Tommy, 23 Dec), and TJ never guesses one from a task's words | What you see: the new option |
-| 3 | A task needs what every change in the repository needs, its `needs` setting, and counts below P3 | New | A task states no fields, and nobody ranked it | Control: a broken part every change needs stops every task |
-| 4 | "More important" is a higher priority: P1 over P2 over P3. The same priority starts | New, from Tommy's words of 23 Dec | Priority says which comes first. Equal work can't stop each other both ways | Control |
-| 5 | One `broken` mark covers every part a work item affects (D4). That work item and its direct sub-issues start | Tommy, 20 Dec | The fix must be able to start, split or not | Control |
-| 6 | TJ reads what is broken at every handoff, from the list of open work items of each tracker the main branch selects | New | A closed work item or a removed mark counts at once, and a list is current where a search lags | Cost: a few requests a handoff, no model request |
-| 7 | When a tracker can't be read, the work starts and TJ says so (D11). A work item that doesn't exist is refused | Tommy, 19 Dec; the refusal is new | An outage mustn't stop work. A mistyped reference isn't one | What you see |
-| 8 | A person allows one refused start with `tj priority allow`. TJ's database records it and `tj priority` shows it (D9). It covers only the broken work items that refusal named | Tommy, 20 Dec; what it covers is new | One yes is for one start, past the faults the person saw | Shared data: each machine's store starts again, keeping a copy |
-| 9 | A person is told from an agent by the clients' variables, the parent processes and a question at a terminal (D8) | Tommy, 20 Dec | TJ can build no channel today that an agent's shell can't reach | It stops mistakes only: Tommy's rule of 23 Dec isn't met ([section 5](#5-what-an-agent-can-still-do)) |
-| 10 | In a session, `tj item edit` refuses to take back a broken mark, or the priority or an affected part of a work item marked broken | New | Otherwise TJ's own command lifts every refusal with no person | Control: agents mark, a person takes back |
+| 2 | A new option, `--item`, names the handoff's work item, and a piece of work keeps the first one TJ reads for it. Without one the handoff is a task: it still works, needs what every change in the repository needs, its `needs` setting, and counts below P3 | New | Handoffs keep working without a work item (Tommy, 23 Dec). TJ never guesses one from a task's words, and nobody ranked a task | What you see: the new option. Control: a broken part every change needs stops every task |
+| 3 | "More important" is a higher priority: P1 over P2 over P3. The same priority starts | New, from Tommy's words of 23 Dec | Priority says which comes first. Equal work can't stop each other both ways | Control |
+| 4 | A broken work item never stops its own fix: one `broken` mark covers every part it affects (D4), and a direct sub-issue counts at its priority. A more important broken work item still stops a less important fix | Tommy, 20 Dec; counting a sub-issue at its parent's priority is new | The fix starts, split or not, and P1 comes before everything else | Control |
+| 5 | TJ reads what is broken at every handoff, from the open work items of each tracker the main branch selects. When a tracker can't be read, the work starts and TJ says so (D11). A work item that doesn't exist is refused | New; the warning is Tommy's, 19 Dec | A closed work item counts at once. An outage mustn't stop work, and a mistyped reference isn't one | Cost: a few requests a handoff, no model request |
+| 6 | A person allows one refused start with `tj priority allow`. TJ's database keeps every go-ahead and `tj priority` lists them (D9). One covers only the broken work items its refusal named | Tommy, 20 Dec; what it covers is new | One yes is for one start, past the faults the person saw | Shared data: each machine's store starts again, keeping a copy |
+| 7 | A person is told from an agent by the clients' variables, the parent processes and a question at a terminal (D8) | Tommy, 20 Dec | TJ can build no channel today that an agent's shell can't reach | It stops mistakes only: Tommy's rule of 23 Dec isn't met ([what an agent can still do](#5-what-an-agent-can-still-do)) |
+| 8 | Only a person at a terminal, who types the work item's number, takes back a broken mark with `tj item edit`, or lowers the priority or drops an affected part of a work item marked broken. In a session or a script it refuses | New | Otherwise TJ's own command lifts every refusal with no person | Control. What you see: your own such edit asks a question |
 
 ---
 
@@ -105,36 +93,36 @@ In a repository whose settings say `needs = ["review", "ci"]`, so every change t
 
    ```text
    tj: not started. #546 (P2) needs review, as every change here does, and #374 (P1) says
-   review is broken: Re-reviews never settle.
-   Work on #374 itself, or on a direct sub-issue of it, starts as usual.
+   review is broken: Re-reviews never settle. #374 comes first.
    To start this once anyway, a person runs `tj priority allow 3f2a9c1e` in their own
    terminal, outside any session. Tell them; don't work around it.
    ```
 
-3. **A task is refused too.** `tj handoff "Review the parser change" …` names no work item, so it counts below every priority.
+3. **The agent repeats it as another work item's.** The same handoff with `--item '#374'` is refused: this work was refused as #546, and stays #546's.
+4. **A task is refused too.** `tj handoff "Review the parser change" …` names no work item, so it counts below every priority.
    - The refusal adds: "This handoff names no work item: if it is for one, name it with --item."
-4. **The fix starts.** `tj handoff "Stop re-reviews repeating" --item '#374' …` starts, and so does #700, a P3 sub-issue of #374.
+5. **The fix starts.** `tj handoff "Stop re-reviews repeating" --item '#374' …` starts, and so does #700, a P3 sub-issue of #374.
    - #560, a P1 work item, starts too: #374 isn't more important than it.
-5. **Tommy allows the rename once.** In his own terminal:
+6. **Tommy allows the rename once.** In his own terminal:
 
    ```text
    $ tj priority allow 3f2a9c1e
    Refused today at 14:02 in /home/tommy/projects/tjentic/tjentic:
-     #546 (P2), which needs review
+     #546 (P2) "Rename the parser module", which needs review
      stopped by #374 (P1), which says review is broken: Re-reviews never settle
    Type 374 to allow this one start: 374
-   Allowed. The next handoff of #546 from that folder starts. The one after is checked again.
+   Allowed. The next handoff of this work from that folder starts. The one after is checked again.
    ```
 
-   - The agent repeats its handoff and it starts. `tj priority` shows "#546, by tommy@arch at 14:05, used at 14:06".
+   - The agent repeats its handoff and it starts. `tj priority` shows "by tommy@arch on 23 Dec at 14:05, used at 14:06", and keeps showing it.
    - Handing off #551 next is refused.
-6. **GitHub can't be reached.** A handoff starts, and prints:
+7. **GitHub can't be reached.** A handoff starts, and prints:
 
    ```text
    tj: couldn't check what is broken in tjentic/tjentic: GitHub couldn't be reached. The start goes ahead.
    ```
 
-7. **#374's fix merges and #374 closes.** Nothing is refused.
+8. **#374's fix merges and #374 closes.** Nothing is refused.
 
 ---
 
@@ -154,8 +142,8 @@ What it talks to:
 | --- | --- | --- |
 | The main branch | Git, on this machine | The repository's `parts` and `needs` in `.tjentic/config.toml`, and its trackers in `.tjentic/tracker.toml` |
 | A tracker: GitHub Issues or Azure Boards | The `Tracker` interface step 1 built, with your own sign-in | The work's own work item, and the open work items marked broken. Step 2 writes nothing there |
-| TJ's database | SQLite, as today | Refused starts, go-aheads, and the work item a handoff names |
-| The terminal | Standard input and standard error | The question `tj priority allow` asks |
+| TJ's database | SQLite, as today | Refused starts, go-aheads, and the work item a piece of work keeps |
+| The terminal | Standard input and standard error | The question `tj priority allow` and a person's `tj item edit` ask |
 
 ---
 
@@ -163,28 +151,40 @@ What it talks to:
 
 ### 4.1 The rule
 
+Below, a **broken work item** is an open one that has every field and is marked broken. One missing a field stops nothing, as step 1 decided: `tj priority` lists it so a person can complete it.
+
 What the work has to compare:
 
-| The work | Its priority | The parts it needs |
+| The work | The priority it counts at | The parts it needs |
 | --- | --- | --- |
-| A work item, named with `--item` | The work item's | The work item's needs, and the repository's `needs` |
+| A work item, named with `--item` | Its own. A direct sub-issue of a broken work item counts at that work item's priority, when it is higher | Its needs, and the repository's `needs` |
 | A task | None: below P3 | The repository's `needs` |
 | A work item missing a field | The one it has, if it is P1, P2 or P3; otherwise none | The needs it has, and the repository's `needs` |
 
-An open work item stops the work when all four are true:
+A broken work item stops the work when both are true:
 
-1. **It has every field and is marked broken.** One missing a field stops nothing, as step 1 decided: `tj priority` lists it so a person can complete it.
-2. **A part it affects is one the work needs.**
-3. **Its priority is higher than the work's.**
-4. **It isn't the work's own work item, nor that work item's parent.**
+1. **A part it affects is one the work needs.**
+2. **Its priority is higher than the one the work counts at.**
+
+With `needs = ["review", "ci"]`, #374 at P1 breaking `review`, and #400 at P2 breaking `ci`:
+
+| The work | Counts at | What happens |
+| --- | --- | --- |
+| #374's fix, and #560, another P1 work item | P1 | Start |
+| #700, a P3 direct sub-issue of #374 | P1 | Starts |
+| #400's fix, and #546, another P2 work item | P2 | Refused because of #374 |
+| A task | Below P3 | Refused because of #374 and #400 |
 
 Why each holds:
 
 - **Only what is written down.** The rule reads the work items and the repository's settings, and nothing else ([goal 3](requirements.md#2-goals)).
-- **No deadlock.** Only a higher priority stops. Of two broken work items that need each other's parts, the higher starts, and two of the same priority both start.
+- **A broken work item never stops its own fix.** Its priority isn't higher than its own, nor than a direct sub-issue's, which counts at it.
+- **A more important fault comes first.** #400's fix needs `review`, as every change does, so it waits for #374: P1 "comes before everything else" ([priorities](requirements.md#7-open-questions)).
+- **No deadlock.** Only a higher priority stops, so the most important broken work item and its direct sub-issues always start, and work of one priority never stops each other.
 - **One mark, every part.** A broken work item says every part it affects is broken (D4), so a fault in one part belongs in a work item of its own.
-- **Direct sub-issues only.** A sub-issue's work is work on its parent. A sub-issue of a sub-issue is checked like any other work (Tommy, 20 Dec).
-- **Nothing to stop, nothing read.** A repository that lists no parts isn't checked, and work that needs no part reads no tracker.
+- **Direct sub-issues only.** A sub-issue's work is work on its parent. A sub-issue of a sub-issue counts at its own priority (Tommy, 20 Dec).
+- **The fix names its work item.** A fix handed off without `--item` is a task and is refused like one. The refusal says to name the work item.
+- **Nothing to stop, nothing read.** A repository that lists no parts isn't checked and reads no tracker. Nor does a task where the repository's `needs` is empty.
 
 ### 4.2 Naming the work item
 
@@ -192,11 +192,14 @@ Why each holds:
 tj handoff "Rename the parser module" --item '#546' --title "Parser rename" --lane L4 --reason "Specified rename"
 ```
 
+A **piece of work** is what `tj handoff` already tells apart: the worktree and the first argument, the task's words or, with `--next`, TJ's name for the piece.
+
 - **What `--item` takes.** A work item as `tj item show` reads one: `#546`, `546`, its URL, or `provider:scope:id`. `tj sessions link` names a work item with an option of the same name.
-- **The first argument stays what it is today:** the task's text or, with `--next`, TJ's own name for a piece of work in this folder.
-- **Several trackers.** A bare number is read in the default tracker. With several and no default it is refused, naming them; a URL names its own. A reference no listed tracker holds is refused.
-- **Kept with the work.** TJ's record of the piece of work keeps the work item, and `tj item status` shows it. A later handoff of the same piece may leave `--item` out, and a piece that has none takes the one a later handoff names.
-- **One work item a piece.** A handoff that names another work item for the same piece is refused, naming the first.
+- **Made a reference first,** before anything else and with no request, from the main branch's trackers. A bare number is in the only tracker, or the default one. With several and no default it is refused, naming them.
+- **Refused references.** One that no listed tracker holds is refused, and so is `--item` where the main branch lists no tracker.
+- **Kept once read.** When TJ has read the work item, the piece keeps it, whether the handoff started or was refused, and `tj item status` shows it. TJ keeps none it didn't read: in a repository with no parts, or when the tracker couldn't be read.
+- **A later handoff of the piece** may leave `--item` out: it is checked as the kept work item. A piece that keeps none takes the one a later handoff names.
+- **One work item a piece.** A handoff that names another work item for the piece is refused, naming the kept one. So a refused handoff can't be repeated as another work item's, the broken one's included.
 - **Agents are told.** The instructions TJ gives every session about `tj handoff` gain `--item`, and a task's refusal names it.
 
 ### 4.3 Which commands are checked
@@ -214,15 +217,16 @@ The check runs after every refusal `tj handoff` makes today without reading a tr
 
 ### 4.4 What TJ reads
 
-In this order, stopping as soon as the answer is known:
+In this order, stopping as soon as the answer is known. Only steps 5 and 6 send a request:
 
-1. **The repository's parts and `needs`,** from the main branch, as step 1 reads them. No parts: the work starts.
-2. **The repository's trackers,** every one `.tjentic/tracker.toml` lists on the main branch, those with `create = "deny"` too. None: a task starts, and a handoff that names a work item is refused, as `tj item show` refuses one where no tracker is selected.
-3. **The work's own work item,** when `--item` names one: its priority, its needs and its parent. The parent comes in the same reply: GitHub's `parent_issue_url`, or Azure Boards' `System.Parent`.
-4. **The open work items marked broken,** from each tracker, unless the work needs no part.
+1. **`--item`,** made a reference as [naming the work item](#42-naming-the-work-item) says.
+2. **The repository's parts and `needs`,** from the main branch, as step 1 reads them. No parts: the work starts, and nothing more is read or kept.
+3. **The repository's trackers,** every one `.tjentic/tracker.toml` lists on the main branch, those with `create = "deny"` too.
+4. **TJ's database:** the work item the piece keeps, and its refused start, if it has one.
+5. **The work's own work item,** when the handoff names one or the piece keeps one: its priority, its needs and its parent. The parent comes in the same reply: GitHub's `parent_issue_url`, or Azure Boards' `System.Parent`.
+6. **The open work items marked broken,** from each tracker, unless the work needs no part.
    - **GitHub Issues:** the repository's issue list, filtered to open issues with the label `broken`. One request returns each issue's type, labels and priority, 100 issues at a time. Pull requests in the list are left out.
    - **Azure Boards:** one query for open work items tagged `broken`, of the types the settings map, then one read of their fields.
-5. **TJ's database,** for a go-ahead, only when a broken work item stops the work.
 
 Both settings are read from the main branch, not the checkout, so a branch can't loosen its own check.
 
@@ -231,8 +235,8 @@ Both settings are read from the main branch, not the checkout, so a branch can't
 | What fails | What TJ does |
 | --- | --- |
 | A tracker's list of broken work items: no network, a server error, no sign-in, a request limit, no answer in a minute | The work starts, with one line for that tracker. Broken work items read from another tracker still count |
-| The work's own work item, for any of those reasons | The work starts, with one line. TJ can't compare a priority it didn't read |
-| The tracker says the work's own work item doesn't exist | Refused, naming it: a mistyped reference isn't an outage. Nothing is recorded |
+| The work's own work item, for any of those reasons | The work starts, with one line. TJ can't compare a priority it didn't read, and a piece that keeps no work item yet keeps none |
+| The tracker says the work's own work item doesn't exist | Refused, naming it: a mistyped reference isn't an outage. Nothing is recorded or kept |
 | This repository's `.tjentic/config.toml` or `tracker.toml` doesn't read | Refused, with the error, as `tj item create` does: it is a local mistake |
 
 - **TJ refuses only on what it read.**
@@ -240,10 +244,10 @@ Both settings are read from the main branch, not the checkout, so a branch can't
 
 ### 4.6 A refused start and a go-ahead
 
-A **refused start** is TJ's record of one refusal. A **go-ahead** is a person's permission for it.
+A **refused start** is TJ's record of one refusal of a piece of work. A **go-ahead** is a person's permission for it.
 
-- **What TJ records when it refuses:** an ID, the folder's worktree, the work (its work item, or the task's text), each broken work item that stopped it with its priority, parts and title, and when.
-- **The same work refused again** keeps its record and ID, with the broken work items that stop it now.
+- **What TJ records when it refuses:** an ID, the piece of work, its work item if it has one, each broken work item that stops it with its priority, parts and title, and when.
+- **One at a time.** A piece of work has at most one refused start that is waiting or allowed.
 
 `tj priority allow ID` takes the ID or its first eight characters or more. It refuses, recording nothing, when it runs:
 
@@ -251,48 +255,67 @@ A **refused start** is TJ's record of one refusal. A **go-ahead** is a person's 
 - **under a session:** a parent process is the `tj` of a session the database records as open, matched by process ID and start time. This catches the variables being removed;
 - **without a terminal,** or when the answer to its question isn't the broken work item's number. With several, it asks for the first it lists.
 
-Then it records who allowed it, as the computer's account and name, and when. That says where and when, not who: an agent runs as the same account ([section 5](#5-what-an-agent-can-still-do)).
+Then it records who allowed it, as the computer's account and name, and when. That says where and when, not who: an agent runs as the same account ([what an agent can still do](#5-what-an-agent-can-still-do)).
 
-What the next handoff of that work, from that worktree, does:
+Where a refused start stands, and what moves it:
 
-| What stops it now | What happens |
-| --- | --- |
-| Only broken work items the go-ahead named | It starts. The database write that records the handoff marks the go-ahead used, so one yes never covers two starts |
-| A broken work item filed or marked since | Refused again. The record goes back to waiting, with the new list, and the person allows again |
-| Nothing | It starts, and the record is removed, its go-ahead unused |
+| It stands | What happens | It becomes |
+| --- | --- | --- |
+| Waiting | The piece is handed off, and is still stopped | Waiting, with the broken work items that stop it now. The handoff is refused |
+| Waiting | The piece is handed off, and nothing stops it | Removed: the work starts, and nobody allowed anything |
+| Waiting | A person allows it | Allowed |
+| Allowed | The piece is handed off, and only broken work items the go-ahead named stop it | Used: the work starts. The database write that records the handoff marks it used, so one yes never covers two starts |
+| Allowed | The piece is handed off, and a broken work item filed or marked since stops it | Not used. The handoff is refused, and a new refused start, with a new ID, waits for a new yes |
+| Allowed | The piece is handed off, and nothing stops it | Not used: the work starts without it |
+| Used, or not used | Anything | Kept as it is, for good. The same piece refused later gets a new refused start |
 
-A handoff whose tab failed to open still waits: `tj handoff --retry` opens it again, with no new check. Cancelling it gives its go-ahead up.
+- **A go-ahead is never removed.** Used or not, it stays in the database with who gave it and when.
+- **`tj priority allow` on one already allowed, used or not used** refuses, saying where it stands, and names the piece's waiting refused start if it has one.
+- **Cancelling a handoff doesn't give its go-ahead back.** The next handoff of the piece is checked again.
+- **A handoff whose tab failed to open** still waits: `tj handoff --retry` opens it again, with no new check.
 
 ### 4.7 What `tj priority` shows
 
-Run in a repository, it reads what [4.4](#44-what-tj-reads) reads, and TJ's database:
+Run in a repository, it reads [what TJ reads](#44-what-tj-reads) at a handoff, and TJ's database:
 
 ```text
 Broken
   #374  P1  affects review   Re-reviews never settle
-        Every change here needs review: only P1 work, #374 and its direct sub-issues start.
+        Every change here needs review: only P1 work and #374's direct sub-issues start.
   #391  P3  affects docs     The docs build fails
 Marked broken, but missing fields, so they stop nothing
   #380  missing: priority, done when
 Couldn't check
   boards: Azure Boards couldn't be reached
 Refused, waiting for a person
-  3f2a9c1e  #546, stopped by #374, today at 14:02
-Allowed
-  9c1d07aa  #551, by tommy@arch at 14:05, used at 14:06
+  3f2a9c1e  #546 "Rename the parser module", stopped by #374, today at 14:02
+  71b0e4d2  task "Review the parser change and report each finding with its fi…", stopped by #374, today at 14:10
+Go-aheads, newest first
+  9c1d07aa  #551 "Split the lexer", by tommy@arch on 23 Dec at 14:05, used at 14:06
+  52aa1f09  #530 "Rename the store module", by tommy@arch on 21 Dec at 09:12, not used
 ```
 
-It lists a refused start only while a broken work item still stops it. Which open work items wait on each part is step 3's, with what a session shows.
+- **Waiting refused starts** are listed only while a broken work item still stops them.
+- **Go-aheads** are all listed, for every worktree of the repository, whatever has closed since.
+- **A piece's words** take one line: the first line of the handoff's first argument, cut to 60 characters, with control characters shown escaped as TJ's other output for a terminal shows them. `tj priority allow` prints them the same way.
+
+Which open work items wait on each part is step 3's, with what a session shows.
 
 ### 4.8 Taking back a broken mark
 
-`tj item edit` already changes a work item's fields. Inside or under a session, or without a terminal, it now refuses an edit to an open work item that has every field and is marked broken, when the edit would:
+`tj item edit` already changes a work item's fields. For an open work item marked broken, with or without every field, it now makes these edits only for a person at a terminal:
 
-- remove its broken mark (`--broken=false`);
-- lower its priority;
-- drop a part it affects.
+- removing its broken mark (`--broken=false`);
+- lowering its priority;
+- dropping a part it affects.
 
-A person runs the same edit in their own terminal, where TJ asks for the work item's number as `tj priority allow` does, or removes the label in GitHub or Azure Boards. Marking a work item broken, raising a priority and adding a part stay open to agents: agents mark while a person can overrule (Tommy, 19 Dec, in the [requirements](requirements.md)' sources).
+How it tells:
+
+- **Inside or under a session, or without a terminal,** it refuses, as `tj priority allow` does.
+- **A person at a terminal** is asked to type the work item's number, and a wrong answer changes nothing. Removing the label in GitHub or Azure Boards needs no TJ.
+- **A checkout's own `tracker.toml` can't get round it.** The mark and the parts are labels or tags whatever the settings say. An edit made under other settings writes the priority where the main branch doesn't read it.
+
+Marking a work item broken, raising a priority and adding a part stay open to agents: agents mark while a person can overrule (Tommy, 19 Dec, in the [requirements](requirements.md)' sources).
 
 ---
 
@@ -302,12 +325,14 @@ Tommy, 23 Dec 2026, on [#612](https://github.com/tjentic/tjentic/issues/612): "a
 
 **Step 2 doesn't meet that rule for "only a person allows".** An agent runs as your account, with your sign-ins, so step 2 can refuse it only where it uses TJ's own commands as given.
 
-That is what Tommy accepted on 20 Dec as enough for now ([requirements](requirements.md#7-open-questions)). Accepting this design accepts it again, knowing the rule of 23 Dec.
+That is what Tommy accepted on 20 Dec as enough for now ([open questions](requirements.md#7-open-questions)). Accepting this design accepts it again, knowing the rule of 23 Dec.
 
 | What an agent does | After step 2 | What would close it |
 | --- | --- | --- |
 | Runs `tj priority allow` from its session, with or without the session's variables | Refused | Nothing more |
-| Runs `tj item edit` from its session to take back a broken mark | Refused | Nothing more |
+| Runs `tj item edit` from its session to take back a broken mark, whatever its checkout's settings | Refused | Nothing more |
+| Repeats a refused handoff as another work item's, the broken one's included | Refused: the piece keeps the work item it was refused as | Nothing more |
+| Hands the same work off in other words, as the broken work item's or a P1 one's. Or names the broken work item for a task that named none | Works: TJ believes what a handoff says it is for | Nothing in step 2 can: TJ can't tell which work item a task serves. `tj item status` shows what each piece named |
 | Opens a terminal tab of its own and types the answer into it, as Kitty's remote control, `script` or `setsid` allow | Works | The go-ahead given through TJ's own view, which takes your keys ([core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)), or through TJ's GitHub App, whose key agents never hold ([#192](https://github.com/tjentic/tjentic/issues/192)) |
 | Writes TJ's database, or replaces `tj` with a build that doesn't check | Works | The check and its record kept where your account's shell can't write, which the App gives and a local file can't |
 | Edits work items with `gh`, `az` or `curl`: removes the mark, lowers the broken work item's priority | Works | TJ counting only changes made through its App |
@@ -316,7 +341,8 @@ That is what Tommy accepted on 20 Dec as enough for now ([requirements](requirem
 | Does the work without `tj handoff`, in its own session or a client's own subagent | Not checked (Tommy, 20 Dec) | Revisited when TJ's own view sees the first prompt |
 
 - **What step 2 gives:** the agent that is refused, shown the command, and runs it itself, is refused again. That is the mistake seen on 23 Dec with the review's tick boxes.
-- **What shows a forgery afterwards:** `tj priority` lists every go-ahead with its account, computer and time, so you see one you didn't give.
+- **What shows a forgery afterwards:** `tj priority` lists every go-ahead with its account, computer and time, whatever has closed since, so you see one you didn't give.
+- **What that list can lose:** an agent that writes the database can remove a go-ahead, and a store that starts again keeps them only in its copy.
 - **Closing the broken work item isn't in the table.** It lifts the refusal whoever closes it ([done when 5](requirements.md#5-done-when)), so an agent that merges the fix unblocks the work.
 - **The gap stays in the [plan](../../plans/migration/PLAN.md#core-rebuild),** beside the review status's, with its acceptance case. The pull request that builds step 2 adds the rows above that the plan lacks.
 
@@ -329,7 +355,7 @@ That is what Tommy accepted on 20 Dec as enough for now ([requirements](requirem
 
 | Option | What happens | Decision |
 | --- | --- | --- |
-| A new option, `--item REF` | The reference is typed and read before anything is recorded | Chosen |
+| A new option, `--item REF` | The reference is typed, and checked before anything is recorded | Chosen |
 | Read the first argument as a work item when it looks like one, such as `#546` | A task's wording decides how it is checked, and other text with a colon reads as a reference today | Rejected: the same work would be checked two ways by its spelling |
 | Find `#N` in the task's words | "Review the PR for #150" isn't work on #150 | Rejected: a guess ([goal 3](requirements.md#2-goals)) |
 | Require a work item for every handoff | Reviews and investigations have none | Rejected: handoffs keep working without one (Tommy, 23 Dec) |
@@ -337,7 +363,19 @@ That is what Tommy accepted on 20 Dec as enough for now ([requirements](requirem
 </details>
 
 <details>
-<summary>How is a handoff with no work item checked? (decision 3)</summary>
+<summary>What does a piece of work keep, and can a later handoff name another work item? (decision 2)</summary>
+
+| Option | What happens | Decision |
+| --- | --- | --- |
+| The piece keeps the first work item TJ reads for it, started or refused, and naming another is refused | A refused handoff can't be repeated as the broken work item's. A work item TJ never read is never kept | Chosen |
+| Every handoff names its work item afresh | A handoff refused as #546 is repeated with `--item '#374'`, counts at #374's priority and starts with no person asked | Rejected: TJ's own refusal would show the way round it |
+| Nothing is kept | A later handoff of the piece that leaves `--item` out is checked as a task, with fewer needs | Rejected: a mistake TJ can prevent by remembering |
+| The piece keeps what the handoff names, read or not | A mistyped number given during an outage is kept, and every later handoff of the piece is refused as a work item that doesn't exist | Rejected |
+
+</details>
+
+<details>
+<summary>How is a handoff with no work item checked? (decision 2)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -350,7 +388,7 @@ That is what Tommy accepted on 20 Dec as enough for now ([requirements](requirem
 </details>
 
 <details>
-<summary>What does "more important" mean, and what of equal priority? (decision 4)</summary>
+<summary>What does "more important" mean, and what of equal priority? (decision 3)</summary>
 
 Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should work on that over say a p3 ... but the p2 affects something else that needs to be done first".
 
@@ -364,7 +402,7 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 </details>
 
 <details>
-<summary>Where does TJ read what is broken, and which settings choose the trackers? (decisions 6 and 7)</summary>
+<summary>Where does TJ read what is broken, and which settings choose the trackers? (decision 5)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -380,7 +418,7 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 </details>
 
 <details>
-<summary>How does TJ know a direct sub-issue? (decision 5)</summary>
+<summary>How does TJ know a direct sub-issue? (decision 4)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -390,7 +428,18 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 </details>
 
 <details>
-<summary>What does a go-ahead belong to, and what does it cover? (decision 8)</summary>
+<summary>What priority does a direct sub-issue of a broken work item count at? (decision 4)</summary>
+
+| Option | What happens | Decision |
+| --- | --- | --- |
+| Its parent's, when that is higher | The fix of a P1 fault starts whole, whatever priority its sub-issues were filed at. The parent is among the broken work items already read | Chosen: [done when 3](requirements.md#5-done-when) starts a direct sub-issue, whose work is work on its parent |
+| Its own, and only its parent can't stop it | #700, a P3 sub-issue of P1 #374, waits for P2 #400, whose fix waits for #374, which waits for #700 | Rejected: a deadlock only a person ends |
+| A lower-priority fix isn't stopped by a more important fault either | #400's fix starts while `review`, which it needs, is broken | Rejected: that is the work [done when 2](requirements.md#5-done-when) refuses, and how #602 began |
+
+</details>
+
+<details>
+<summary>What does a go-ahead belong to, what does it cover, and how long is it kept? (decision 6)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -398,11 +447,13 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 | The work, whatever stops it when the go-ahead is used | An unused yes covers a fault filed later, which the person never saw | Rejected |
 | A period, such as an hour | It covers more than one start | Rejected: [done when 4](requirements.md#5-done-when) |
 | A comment on the work item | Agents write with the same sign-in, so it proves nothing more | Rejected in D9 |
+| Every go-ahead is kept, used or not, and a later refusal of the piece gets a new refused start | `tj priority` shows who allowed each start after the fault is fixed, and a person can allow the same piece again | Chosen |
+| The record is removed once its work starts, or reused for the next refusal | A forged go-ahead is gone before the person looks, and a used one can't be allowed again | Rejected: [done when 4](requirements.md#5-done-when) records who allowed it |
 
 </details>
 
 <details>
-<summary>How is a person told from an agent? (decision 9, D8)</summary>
+<summary>How is a person told from an agent? (decision 7, D8)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -416,12 +467,14 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 </details>
 
 <details>
-<summary>Can TJ's own edit command lift a refusal from a session? (decision 10)</summary>
+<summary>Can TJ's own edit command lift a refusal from a session? (decision 8)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
-| In a session, `tj item edit` refuses to take back a broken mark, or the priority or a part of a work item marked broken | A person takes back what an agent marked | Chosen: [done when 5](requirements.md#5-done-when) says a person removes the mark. The first design's detail had the same refusal, outside D1 to D16 |
+| For any open work item marked broken, only a person at a terminal takes back the mark, the priority or an affected part with `tj item edit` | A person takes back what an agent marked, and answers one question to do it | Chosen: [done when 5](requirements.md#5-done-when) says a person removes the mark. The first design's detail had the same refusal, outside D1 to D16 |
 | `tj item edit` stays open | A refused agent runs `tj item edit '#374' --broken=false`, and the fault stops nothing in any session | Rejected: a mistake TJ can see and prevent |
+| Only a work item that has every field is covered | A checkout whose `tracker.toml` reads the priority elsewhere makes #374 look incomplete, and the edit goes through | Rejected: the mark is the same label under any settings |
+| A person's edit asks nothing | A script an agent starts outside its session's process tree edits unasked | Rejected: the same test as the go-ahead, so one rule to learn |
 | Also refuse raising the work's own priority, dropping its needs or filing a sub-issue | Agents can't state a work item's fields | Rejected: they state them at creation ([goal 1](requirements.md#2-goals)), and TJ can't tell an honest change from a dodge |
 
 </details>
@@ -443,22 +496,25 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 
 | Risk | What is done about it |
 | --- | --- |
-| An agent gets round "only a person" on purpose | Not stopped. [Section 5](#5-what-an-agent-can-still-do) lists each way and what would close it, and the plan keeps the gap |
-| Every handoff waits on GitHub or Azure Boards | One request for the work's own work item, and one or two for each tracker's list. A repository with no parts, and work that needs no part, read nothing. A tracker that fails once isn't asked again in that handoff |
+| An agent gets round "only a person" on purpose | Not stopped. [What an agent can still do](#5-what-an-agent-can-still-do) lists each way and what would close it, and the plan keeps the gap |
+| Every handoff waits on GitHub or Azure Boards | One request for the work's own work item, and one or two for each tracker's list. A repository with no parts reads nothing, nor does a task where `needs` is empty. A tracker that fails once isn't asked again in that handoff |
 | GitHub or Azure Boards limits requests | The refused request counts as "couldn't check": the work starts with the warning |
 | A check that couldn't read goes unnoticed | The handoff prints a line for each place, and `tj priority` shows the same when it runs. Nothing collects them: TJ has no alerting. Step 3 puts what is broken in front of each session |
 | One broad broken work item stops too much | Only less important work that needs its parts waits. A person allows a start, lowers the priority or takes the mark back |
 | A P3 fault in a part every change needs stops every task | As designed: a task has no priority. The refusal says to name the work item, and a P3 work item starts |
-| Agents leave `--item` out | For a part every change needs, a task is stopped more often, never less. For a part only some work items need, TJ can't know a task needs it and doesn't guess |
+| Agents leave `--item` out | For a part every change needs, a task is stopped more often, never less. For a part only some work items need, TJ can't know a task needs it and doesn't guess. A piece that keeps a work item is checked as it anyway |
+| A piece keeps the wrong work item, such as a mistyped number that exists | Naming another for that piece is refused. The work is handed off afresh, in its own words, with the right one |
+| The list of go-aheads grows | One is added only when a person allows a start. `tj priority` lists them newest first |
 | Two repositories keep work items in one tracker | They share its part names, as step 1 says, so a part named in both is broken in both. A part only the other lists reads as missing here and stops nothing |
 | The store starts again when this ships, losing unfinished records | [Running it](#9-running-it): finish them first. TJ keeps the old store as a copy |
-| A session left open across the merge holds the old store, so the new build can't start its own | Seen on 23 Dec 2026, when step 1 merged with eight sessions open: `tj review` and every other command that needs the store refused to run. [Running it](#9-running-it) closes every session first. TJ doing that itself is outside step 2 |
+| A session left open across the merge holds the old store, so the new build can't start its own | Seen on 23 Dec 2026, when step 1 merged with eight sessions open: `tj review` and every other command that needs the store refused to run. [Running it](#9-running-it) closes every session after the merge, the merging one too. TJ doing that itself is outside step 2 |
 | A handoff stops between its check and its record | Nothing is recorded, and running it again checks again. A go-ahead is spent only by the write that records the handoff |
 | Two handoffs use one go-ahead at once | The write spends a go-ahead only if it is still unspent, so the second is refused |
 | The main branch is this clone's, not GitHub's | A merge not yet fetched isn't seen until `git fetch`, and a local commit to it counts, as for parts and plugins today |
 | A person's own handoff is refused | The check doesn't ask who runs the handoff. They allow it and repeat it |
+| A task's words reach the person's terminal | They are an agent's text, many lines long. `tj priority` and `tj priority allow` print one line of them, cut and with control characters escaped |
 | Other open pull requests change `tj handoff` ([#635](https://github.com/tjentic/tjentic/pull/635), [#541](https://github.com/tjentic/tjentic/pull/541)) | The check is one call before the handoff is recorded. Whichever merges second merges `main` in first |
-| An Azure DevOps Server gives no `System.Parent` | Not verified on a server. A sub-issue is then refused like other work, and a person allows it |
+| An Azure DevOps Server gives no `System.Parent` | Not verified on a server. A sub-issue then counts at its own priority, and a person allows it where that refuses it |
 | Who reads `tj handoff`'s output | Agents and TJ's tests. A refusal is text on standard error and a failing exit, like its other refusals, and its JSON line is unchanged |
 
 ---
@@ -469,16 +525,21 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 
 | Done when | Passes when | Where |
 | --- | --- | --- |
-| 2. A broken part refuses | With #374 open, P1, broken and affecting `review`, and `needs = ["review"]`: `tj handoff TASK --item '#546'`, P2, exits non-zero naming #374 and `tj priority allow`, records no handoff and opens no tab. A task with no `--item`, a piece of work nobody holds with `--next`, and `--to` are refused the same way. A broken P2 refuses P3 work | `claude.rs`; unit tests for the rule |
-| 3. Others start | With `docs` broken, work that needs only `ci` starts. `--item '#374'` starts, and so does #700, a P3 sub-issue of #374; #700's own sub-issue is refused. P1 work, and P1 work against a P1 fault, start. A broken work item missing a field stops nothing. `--item '#5460'`, which the tracker says doesn't exist, is refused | `claude.rs`; unit tests |
-| 4. A person allows one | In `tmux`, `tj priority allow ID` answered `374` records the account, the computer and the time. The repeated handoff starts and marks the go-ahead used. Handing off #551 next is refused, and so is #546 again once its handoff is cancelled. A wrong answer, `CLAUDECODE=1`, a recorded open session's `tj` as a parent with the variables removed, or piped input: refused, nothing recorded. A go-ahead doesn't cover a work item marked broken after it. Two handoffs at once start one | `processes.rs`, a new `priority.rs`, `store.rs`; unit tests |
-| 5. Closed or unmarked | With #374 closed, or its `broken` label gone, the handoff starts and its refused start is removed. In a session, `tj item edit '#374'` with `--broken=false`, with `--priority P3`, or with an `--affects` that drops `review` is refused; adding `--broken` to another work item isn't | `claude.rs`, `items.rs` |
-| 8. Unreachable | With the fake `gh` failing the list, the handoff starts, exits 0 and prints the "couldn't check" line, and the same when it fails the work item's own read. With two trackers and one failing, the other's broken work item still refuses | `claude.rs` |
+| 2. A broken part refuses | With #374 open, P1, broken and affecting `review`, and `needs = ["review"]`: `tj handoff TASK --item '#546'`, P2, exits non-zero naming #374 and `tj priority allow`, records no handoff and opens no tab. A task with no `--item`, a piece of work nobody holds with `--next`, and `--to` are refused the same way. A broken P2 refuses P3 work. With P2 #400 breaking `ci` as well, #400's own fix is refused because of #374 | `claude.rs`; unit tests for the rule |
+| 2. The work item stays | The refused handoff repeated with `--item '#374'`, or with no `--item`, is refused as #546. A refused task repeated with `--item '#560'`, P1, starts and keeps #560. A piece that started as #546 is refused `--item '#374'` on its next handoff | `claude.rs` |
+| 3. Others start | With `docs` broken, work that needs only `ci` starts. `--item '#374'` starts. #700, a P3 sub-issue of #374, starts though P2 #400 breaks `ci`; #700's own sub-issue is refused. P1 work, and P1 work against a P1 fault, start. A broken work item missing a field stops nothing. `--item '#5460'`, which the tracker says doesn't exist, is refused, and nothing is kept | `claude.rs`; unit tests |
+| 3. Nothing read | In a repository with no parts, `--item '#5460'` starts with no request sent and the piece keeps no work item. `--item` where the main branch lists no tracker is refused | `claude.rs` |
+| 4. A person allows one | In `tmux`, `tj priority allow ID` answered `374` records the account, the computer and the time. The repeated handoff starts and marks the go-ahead used. Handing off #551 next is refused. #546, cancelled and handed off again, is refused under a new ID, which a person allows again. A wrong answer, `CLAUDECODE=1`, a recorded open session's `tj` as a parent with the variables removed, or piped input: refused, nothing recorded. A go-ahead doesn't cover a work item marked broken after it, and is then kept as not used. Two handoffs at once start one | `processes.rs`, a new `priority.rs`, `store.rs`; unit tests |
+| 4. Who allowed stays recorded | After #374 closes and #546 is handed off again, `tj priority` still lists the used go-ahead with its account, computer and time | `priority.rs` |
+| 5. Closed or unmarked | With #374 closed, or its `broken` label gone, the handoff starts and its waiting refused start is removed. In a session, `tj item edit '#374'` with `--broken=false`, with `--priority P3`, or with an `--affects` that drops `review` is refused, and so it is for a broken work item missing a field and in a checkout whose `tracker.toml` says `priority = "labels"`. Adding `--broken` to another work item isn't refused | `claude.rs`, `items.rs` |
+| 5. A person takes the mark back | In `tmux`, `tj item edit '#374' --broken=false` answered `374` removes the label, and the next handoff starts. A wrong answer or piped input changes nothing | `processes.rs` |
+| 8. Unreachable | With the fake `gh` failing the list, the handoff starts, exits 0 and prints the "couldn't check" line. The same when it fails the work item's own read, and the piece keeps no work item. With two trackers and one failing, the other's broken work item still refuses | `claude.rs` |
 | Both trackers | GitHub is asked for open issues labelled `broken`, a pull request so labelled is left out, and a sub-issue's reply gives its parent. Azure Boards is asked for open work items tagged `broken`, and `System.Parent` gives the parent | `github.rs`, `azure.rs` |
 
-- **`tj priority`** prints each section of [4.7](#47-what-tj-priority-shows) from a fake tracker and a database holding a waiting and a used refused start (`priority.rs`).
-- **Unit tests beside the code:** each row of [4.1](#41-the-rule)'s two tables; a refused start's three states and what each refuses; which edits take back what stops work.
-- **The `tmux` case** runs on Linux and macOS, as `processes.rs` does. Windows runs every refusal of `tj priority allow`, which need no terminal.
+- **`tj priority`** prints each part of [what `tj priority` shows](#47-what-tj-priority-shows) from a fake tracker and a database holding a waiting, a used and an unused refused start (`priority.rs`).
+- **A task's words:** a refused task of 60 lines holding an escape sequence prints as one cut line, escaped, in `tj priority` and above the question in `tj priority allow` (`priority.rs`).
+- **Unit tests beside the code:** each row of [the rule](#41-the-rule)'s tables; each row of a refused start's table in [a refused start and a go-ahead](#46-a-refused-start-and-a-go-ahead); which edits take back what stops work.
+- **The `tmux` cases** run on Linux and macOS, as `processes.rs` does. Windows runs every refusal of `tj priority allow` and `tj item edit`, which need no terminal.
 
 ---
 
@@ -487,10 +548,12 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 **Before it is used:** the build that holds step 1; a repository that lists `parts` and `needs` on its main branch and selects a tracker; and a `gh` or Azure sign-in. A repository without these isn't checked, and nothing changes for it.
 
 1. **Before the pull request that builds step 2 merges,** on each machine: finish every unfinished request to create a work item with `tj item resolve`, and let pull-request waits and waiting handoffs finish. The store's layout changes, so TJ starts a new store.
-2. **Close every session TJ opened on the machine.** One left open holds the old store, and the new build then refuses each command that needs the store, `tj review` and `tj handoff` among them, until it ends.
-3. **Merge it.** Every `tj` that follows `main` updates itself the next time it starts a session or a handoff, on Linux and macOS. On Windows it prints the `cargo install` command to run, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says.
-4. **The first run of the new build** copies the store beside itself and starts an empty one, as [when the store is reset](../../docs/sessions/README.md#when-the-store-is-reset) says.
-5. **Nothing is refused yet.** On 23 Dec 2026 no open issue of `tjentic/tjentic` carried the `broken` label. The check takes effect when a work item with every field is marked broken.
+2. **Merge it,** from a session as usual.
+3. **Then close every session TJ opened on the machine,** the one that merged too, before the next session or handoff starts. That next start updates `tj`, and the new build can't start its store while an older session holds the old one.
+   - Until the last one ends, each command that needs the store refuses to run, `tj review` and `tj handoff` among them, as on 23 Dec 2026.
+4. **Start a session.** On Linux and macOS `tj` updates itself; on Windows it prints the `cargo install` command to run, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says.
+5. **The first run of the new build** copies the store beside itself and starts an empty one, as [when the store is reset](../../docs/sessions/README.md#when-the-store-is-reset) says.
+6. **Nothing is refused yet.** On 23 Dec 2026 no open issue of `tjentic/tjentic` carried the `broken` label. The check takes effect when a work item with every field is marked broken.
 
 **Going back:** install the earlier build pinned to its commit and restore the store's copy, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says. Step 2 writes nothing to a tracker, so nothing there needs undoing.
 
@@ -503,11 +566,11 @@ This design is one pull request, for Tommy's acceptance. The code is one more, f
 | Step | Ships | Acceptance cases | State |
 | --- | --- | --- | --- |
 | 1 | Both trackers list the open work items marked broken, and a work item read back says its parent | "Both trackers" | Not started |
-| 2 | The rule | Unit tests for [4.1](#41-the-rule) | Not started |
-| 3 | `tj handoff --item`, the check, the refused start, the store's new tables | Done when 2, 3, 5 and 8 | Not started |
+| 2 | The rule | Unit tests for [the rule](#41-the-rule) | Not started |
+| 3 | `tj handoff --item`, the work item a piece keeps, the check, the refused start, the store's new tables | Done when 2, 3, 5 and 8 | Not started |
 | 4 | `tj priority` and `tj priority allow` | Done when 4, and `tj priority`'s output | Not started |
-| 5 | The refusal in `tj item edit` | Done when 5's edits | Not started |
-| 6 | The docs: [`docs/workflows`](../../docs/workflows/README.md), [`docs/items`](../../docs/items/README.md) and [`docs/architecture`](../../docs/architecture/README.md); the plan's gap, with [section 5](#5-what-an-agent-can-still-do)'s rows | The docs check | Not started |
+| 5 | The refusal and the question in `tj item edit` | Done when 5's edits | Not started |
+| 6 | The docs: [`docs/workflows`](../../docs/workflows/README.md), [`docs/items`](../../docs/items/README.md) and [`docs/architecture`](../../docs/architecture/README.md); the plan's gap, with the rows of [what an agent can still do](#5-what-an-agent-can-still-do) | The docs check | Not started |
 
 That pull request marks this page Built. Steps 3 to 5 of the [requirements](requirements.md) get designs of their own.
 
@@ -518,30 +581,30 @@ That pull request marks this page Built. Steps 3 to 5 of the [requirements](requ
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing package `tj` |
-| Modules | `domain::priority`, which holds `Priority`, gains the check's model: `Start`, `Subject`, `Stopper`, `Refusal`, `Standing`, `Person`, `Verdict` and `Unchecked`. New `domain::priority::ports` holds `Refusals`, and new `domain::priority::service` holds `admit`. New `sqlite::refusals` stores refused starts. New `cli::priority` runs `tj priority` and `tj priority allow`. New `cli::person` holds the test of who is asking, which `cli::priority` and `cli::items` use |
+| Modules | `domain::priority`, which holds `Priority`, gains the check's model: `Start`, `Stopper`, `Refusal`, `Standing`, `Person`, `Verdict` and `Unchecked`. New `domain::priority::ports` holds `Refusals`. New `domain::priority::service` holds the check, `Start::admit`. New `sqlite::refusals` stores refused starts. New `cli::priority` runs `tj priority` and `tj priority allow`. New `cli::person` asks whether a person is at the terminal, for `cli::priority` and `cli::items` |
 | Visibility | As the crate does: what the binary uses from the library is `pub`, and the rest is `pub(crate)` or private |
-| Wiring | `cli::handoff` reads the main branch's parts and `needs` and every listed tracker, builds each adapter as `cli::items` does, and passes them, the store and the clock to `service::admit` before `Store::record_offer`. `cli::priority` runs `cli::person`'s test, then `Refusal::allow`, then saves. `cli::items` runs the same test before an edit `Item::releases` reports |
-| Names | `Start` is what one handoff asks to start. `Subject` is what it is for. `Stopper` is a broken work item that stops it. `Refusal` is a refused start. `Standing` is where a refusal stands. `Person` is who allowed one. `Verdict` is what the check found. `Unchecked` is a place it couldn't read. None has a category word |
-| Values | `Subject` is `Item(Reference)` or `Task(String)`, the task's text as given. `Stopper` holds a work item's `Reference`, `Priority` and `Title`, and the parts it shares with the start, at least one. `Person` holds the computer's account and name, unchecked. `--item` parses to a `Reference`, which exists, where the command reads it |
+| Wiring | `cli::handoff` makes `--item` a `Reference`, reads the main branch's parts, `needs` and every listed tracker, builds each adapter as `cli::items` does, and calls `Start::admit` with them, the store and the clock before `Store::record_offer`. `cli::priority` calls `person::confirm`, then `Refusal::allow`, then saves. `cli::items` calls `person::confirm` before an edit that `Found::releases` reports. `cli::priority` prints a piece's words through `escape`'s `for_terminal`, cut to one line |
+| Names | `Start` is what one handoff asks to start. `Stopper` is a broken work item that stops it. `Refusal` is a refused start. `Standing` is where a refusal stands. `Person` is who allowed one. `Verdict` is what the check found. `Unchecked` is a place it couldn't read. None has a category word |
+| Values | `Start` holds the piece of work, as `handoff::Work` names it, and the repository's needs. Where it has a work item it also holds its `Reference`, priority, needs and parent. `Stopper` holds a work item's `Reference`, `Priority` and `Title`, and the parts it shares with the start, at least one. `Person` holds the computer's account and name, unchecked. `--item` parses to a `Reference`, which exists, where the command reads it |
 | Entities | `Refusal`, with a `TypedUuid<Refusal>` assigned before the store sees it, private fields and getters |
-| Aggregates | `Refusal` owns its stoppers and its standing by value, and names the handoff that used it by `TypedUuid<Transfer>`. `handoff::Work` gains its work item, an `Option<Reference>` |
-| State | `Standing` is `Waiting`, `Allowed { by, at }` or `Used { by, at, transfer, used_at }`. `Refusal::refuse_again` replaces the stoppers, and returns a go-ahead that no longer covers them to `Waiting`. `allow` moves `Waiting` to `Allowed`, and `spend` moves `Allowed` to `Used`. Each returns a result |
-| Behaviour | `Start::stopped_by(&[Item])` is the rule. `Refusal::covers(&[Stopper])` says whether a go-ahead still holds. `Item::releases(&Item)` says whether an edit takes back what stops work. One free function, `service::admit`, which has no single receiver |
+| Aggregates | `Refusal` owns its stoppers and its standing by value, and names the handoff that used it by `TypedUuid<Transfer>`. `handoff::Work` gains the work item it keeps, an `Option<Reference>` |
+| State | `Standing` is `Waiting`, `Allowed { by, at }`, `Used { by, at, transfer, used_at }` or `Lapsed { by, at }`, a go-ahead not used. `Refusal::refuse_again` replaces a waiting refusal's stoppers, `allow` moves `Waiting` to `Allowed`, `spend` moves `Allowed` to `Used`, and `lapse` moves `Allowed` to `Lapsed`. Each returns a result, and none leaves `Used` or `Lapsed` |
+| Behaviour | `Start::stopped_by(&[Item])` is the rule, with the priority a direct sub-issue counts at. `Start::admit`, in `priority::service` as `Item::submit` is in the item's service, reads through the ports, applies the rule and moves the piece's refusal. `Refusal::covers(&[Stopper])` says whether a go-ahead still holds. `Found::releases(&Item)` says whether an edit takes back what stops work, for a work item with or without every field. No free function |
 | Events | None: the next handoff reads a go-ahead, and nothing is published |
 | Ports | `Tracker` gains `open_broken`, the open work items marked broken, unchecked, and `Saved` gains `parent`, which `read` and `open_broken` fill. `Refusals` is TJ's store. Neither exists only to be mocked. The clock is passed in |
 | Wire and row types | `github::issues` reads `parent_issue_url`. `azure` reads `System.Parent`, and gains the query for open work items tagged `broken`. `project` gains reading every tracker the main branch lists. `sqlite::refusals` owns its rows. No domain type derives serde |
-| Storage | Diesel on SQLite. New tables `refusals` and `refusal_stoppers`, and `items` gains a nullable work item. The baseline under `migrations/` is rewritten and `schema.rs` regenerated, so each store starts again ([section 9](#9-running-it)). `Store::record_offer` owns the one transaction that records a handoff and spends its go-ahead. Failures map as today, with a go-ahead already spent as a conflict. `Refusal::restore` runs the live transitions |
-| Error enums | `ports::BrokenError` for `open_broken`. `service::AdmitError`: the work item doesn't exist, no listed tracker holds it, the settings don't read, or the store failed. `priority::AllowError` and `priority::SpendError` for the two transitions. `cli::person::PersonError`: in a session, under one, no terminal, or a wrong answer. A tracker TJ couldn't read is an `Unchecked` value, not an error |
+| Storage | Diesel on SQLite. New tables `refusals` and `refusal_stoppers`, and `items` gains a nullable work item. The baseline under `migrations/` is rewritten and `schema.rs` regenerated, so each store starts again ([running it](#9-running-it)). `Store::record_offer` owns the one transaction that records a handoff, keeps its work item and spends its go-ahead. Failures map as today, with a go-ahead already spent as a conflict. Only a waiting refusal is ever deleted. `Refusal::restore` runs the live transitions |
+| Error enums | `ports::BrokenError` for `open_broken`. `service::AdmitError`: the work item doesn't exist, the piece keeps another, or the store failed. One for each transition: `priority::RefuseError`, `AllowError`, `SpendError` and `LapseError`. `cli::person::ConfirmError`: in a session, under one, no terminal, or a wrong answer. A reference that doesn't parse keeps `tracker::ParseError`. A tracker TJ couldn't read is an `Unchecked` value, not an error |
 | Panics | None new |
 | Crates compared | **The account and computer name:** `sysinfo` 0.40.5 (30 Nov 2026, 2,460 dependents), already a dependency, with its `user` feature added, chosen; `whoami` 2.1.3 (11 Aug 2026, 514), a new crate for the same two values; `hostname` 0.4.2 (793) and `gethostname` 1.1.0 (393), the name only. **Parent processes:** `sysinfo`, as `runs_under` uses it today. **The question:** the standard library, as `cli::codex`'s trust question does; `dialoguer` 0.12.1 (7 Dec 2026, 2,539) and `inquire` 0.9.5 (15 Nov 2026, 1,177) draw richer prompts than one typed line needs |
-| Tests | [Section 8](#8-the-tests). Unit tests sit in the file they test. Integration tests are modules of `tests/it`, against real SQLite in a temporary folder and the suite's fake `gh`, Azure server and Kitty. No port is mocked |
+| Tests | [The tests](#8-the-tests). Unit tests sit in the file they test. Integration tests are modules of `tests/it`, against real SQLite in a temporary folder and the suite's fake `gh`, Azure server and Kitty. No port is mocked |
 | Toolchain | `sysinfo`'s `user` feature. No change to the edition, the toolchain pin, the features or the checks. No `unsafe` |
 
 ---
 
 ## 12. Open questions
 
-None. Each decision in [section 1](#1-does-tj-start-the-work) is made, and waits only for Tommy's acceptance.
+None. Each decision in [does TJ start the work?](#1-does-tj-start-the-work) is made, and waits only for Tommy's acceptance.
 
 ---
 
@@ -550,18 +613,19 @@ None. Each decision in [section 1](#1-does-tj-start-the-work) is made, and waits
 | Word | Meaning |
 | --- | --- |
 | Affects | The parts a work item breaks or changes |
-| Broken | A work item's mark that the parts it affects are broken now |
-| Go-ahead | A person's permission for one refused start |
+| Broken | A work item's mark that the parts it affects are broken now. A broken work item, on this page, is an open one with every field and that mark |
+| Go-ahead | A person's permission for one refused start, kept whether or not it is used |
 | Main branch | The repository's default branch, as this clone last fetched it |
 | Needs | The parts a work item depends on. The repository's `needs` are what every change there needs |
 | Part | A named piece of a repository, listed in its `parts` |
+| Piece of work | What `tj handoff` tells apart by the worktree and its first argument: the task's words, or TJ's name for the piece |
 | Priority | P1, P2 or P3, as the [requirements](requirements.md#7-open-questions) define them |
-| Refused start | TJ's record of a handoff it refused because of what is broken |
+| Refused start | TJ's record of one refusal of a piece of work because of what is broken |
 | Session | One conversation with Claude or Codex |
-| Stops | A broken work item stops less important work that needs a part it affects |
+| Stops | A broken work item stops less important work that needs a part it affects: TJ refuses to start it |
 | Task | A handoff that names no work item |
 | Tracker | Where a repository keeps its work items: GitHub Issues or Azure Boards |
-| The work | What one handoff starts: a work item, or a task |
+| The work | What one handoff starts: a work item's work, or a task |
 | Work item | A GitHub issue or an Azure Boards work item |
 | Worktree | A checkout of the repository in a folder of its own |
 
@@ -578,5 +642,6 @@ Sources, read 23 Dec 2026:
 - **What was decided:** [the requirements](requirements.md); the [dropped design](https://github.com/tjentic/tjentic/blob/870764a6/designs/priority/design.md) and its [fuller draft](https://github.com/tjentic/tjentic/blob/f4746be6/designs/priority/design.md); [`VISION.md`](../../VISION.md); [`AGENTS.md`](../../AGENTS.md); the [plan](../../plans/migration/PLAN.md).
 - **How TJ works now:** [`docs/items`](../../docs/items/README.md), [`docs/workflows`](../../docs/workflows/README.md) and [`docs/sessions`](../../docs/sessions/README.md).
 - **Work items:** [#602](https://github.com/tjentic/tjentic/issues/602) and [#612](https://github.com/tjentic/tjentic/issues/612).
-- **Code, under `src/`:** `cli/handoff.rs`, `cli/items.rs`, `cli/codex.rs`, `domain/item.rs` with its `handoff` and `ports`, `domain/part.rs`, `domain/priority.rs`, `domain/session.rs`, `project.rs`, `project/parts.rs`, `github/issues.rs`, `azure.rs`, `sqlite/schema.rs` and `sqlite/baseline.rs`.
+- **Code, under `src/`:** `cli/handoff.rs`, `cli/items.rs`, `cli/codex.rs`, `escape.rs`, `project.rs`, `project/parts.rs`, `github/issues.rs`, `azure.rs`, `sqlite.rs`, `sqlite/schema.rs` and `sqlite/baseline.rs`.
+- **Its domain, under `src/domain/`:** `item.rs` with its `handoff`, `ports` and `service`, `part.rs`, `priority.rs`, `session.rs` and `tracker.rs`.
 - **Outside:** GitHub's API for `tjentic/tjentic`'s issue list, #602's sub-issues and #624, read with `gh`; crates.io for the crates compared.

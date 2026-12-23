@@ -46,7 +46,7 @@ impl Template {
 }
 
 /// A command's words.
-#[ext(WordsExt)]
+#[ext(SliceExt)]
 pub(super) impl [OsString] {
     /// The words as a POSIX shell reads them back.
     fn quoted(&self) -> String {

@@ -864,6 +864,77 @@ fn a_recipient_whose_claude_records_no_conversation_leaves_the_offer_waiting() {
     assert_eq!(status["transfers"][0]["state"], "offered");
 }
 
+/// Claude's history can't be read, as when it holds two transcripts of one conversation.
+#[test]
+fn a_recipient_whose_history_cannot_be_read_takes_the_item_only_while_claude_runs() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let saved = |folder: &str| {
+        let path = rig.path(&format!("claude/projects/{folder}/{recipient}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = serde_json::json!(
+            {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+        );
+        fs::write(path, format!("{record}\n")).unwrap();
+    };
+    saved("one");
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    saved("two");
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command
+            .args(["--handoff", &transfer])
+            .env("STAND_IN_NO_RECORD", "1");
+        command
+    };
+
+    let exited = launch().output().unwrap();
+
+    let said = String::from_utf8_lossy(&exited.stderr);
+    assert!(said.contains("is still offered"), "{said}");
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    let mut running = launch().env("STAND_IN_WAIT", "1").spawn().unwrap();
+    eventually("the recipient never took the item", || {
+        rig.status("Task")["owner"] == recipient.as_str()
+    });
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
+#[test]
+fn a_clone_s_settings_cannot_set_the_permission_mode() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let clone = rig.project.join(".git/tjentic");
+    fs::create_dir_all(&clone).unwrap();
+    fs::write(
+        clone.join("config.toml"),
+        "[claude]\npermission_mode = \"plan\"\n",
+    )
+    .unwrap();
+
+    let ran = rig.command(&rig.project, None).output().unwrap();
+
+    assert_ne!(ran.status.code(), Some(EXIT));
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(said.contains("your TJ settings folder"), "{said}");
+}
+
 #[test]
 fn claude_opens_in_the_permission_mode_the_config_sets() {
     let rig = Rig::new();

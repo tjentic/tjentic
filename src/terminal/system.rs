@@ -11,7 +11,7 @@ use std::{
 
 use process_wrap::std::CommandWrap;
 
-use super::{Tab, TabError, Terminal, template::WordsExt as _};
+use super::{Tab, TabError, Terminal, template::SliceExt as _};
 use crate::{command::Variable, folders::PathExt as _};
 
 /// How long a terminal that can't start has to say so. One that opened keeps running.

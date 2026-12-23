@@ -468,12 +468,12 @@ fn an_unchanged_marketplace_costs_one_304_and_a_moved_pin_is_used_next() {
     assert_eq!(again, first);
     assert_eq!(
         rig.github
-            .requests("/repos/tjentic/marketplace/commits/HEAD"),
+            .requests("/repos/tommystandards/marketplace/commits/HEAD"),
         [200, 304, 200]
     );
     assert_eq!(
         rig.github
-            .requests("/repos/tjentic/marketplace/contents/")
+            .requests("/repos/tommystandards/marketplace/contents/")
             .len(),
         2,
         "only a new commit's manifest is fetched"
@@ -583,7 +583,7 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
         state.manifests.insert(
             SECOND.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
+                r#"{{"name": "tommystandards", "plugins": [{{"name": "example", "source": {{"source": "url", "url": "https://gitlab.com/tjentic/example-standards.git", "sha": "{MOVED}"}}}}]}}"#
             ),
         );
     }
@@ -654,7 +654,7 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
         state.manifests.insert(
             FIRST.to_owned(),
             format!(
-                r#"{{"name": "tjentic", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
+                r#"{{"name": "tommystandards", "plugins": [{{"name": "example", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/example-standards.git", "path": "plugins/old", "sha": "{EXAMPLE}"}}}}]}}"#
             ),
         );
     }

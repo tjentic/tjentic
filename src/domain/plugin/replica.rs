@@ -1,5 +1,9 @@
 use sha2::{Digest as _, Sha256};
-use std::{collections::BTreeMap, fmt, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use thiserror::Error;
 
@@ -42,7 +46,7 @@ impl Generation {
     /// Its name for a folder holding `commit`: ten digits, then the commit's first seven, such
     /// as `0000000012-71f9b6e`.
     pub fn folder(self, commit: &Oid) -> String {
-        format!("{:010}-{}", self.0, &commit.as_str()[..7])
+        format!("{self}-{}", commit.short())
     }
 }
 
@@ -61,6 +65,16 @@ pub enum Place {
     Codex(PathBuf),
 }
 
+impl Place {
+    /// The Codex profile whose cache this is, or `None` for TJ's own folder.
+    pub fn codex_home(&self) -> Option<&Path> {
+        match self {
+            Self::Own => None,
+            Self::Codex(home) => Some(home),
+        }
+    }
+}
+
 /// A file's SHA-256.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Digest([u8; 32]);
@@ -76,7 +90,7 @@ impl Digest {
         Self(Sha256::digest(contents).into())
     }
 
-    /// Its bytes.
+    /// The 32 bytes TJ's store keeps it as.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -141,47 +155,52 @@ impl Contents {
     /// How `found`, read from disk, differs from these contents, the ones recorded, or `None`
     /// when it holds exactly them.
     pub fn difference(&self, found: &Self) -> Option<Difference> {
-        let mut difference = Difference::default();
+        let (mut changed, mut missing) = (Vec::new(), Vec::new());
         for (path, recorded) in &self.0 {
             match found.0.get(path) {
-                None => difference.missing.push(path.clone()),
+                None => missing.push(path.clone()),
                 Some(entry) if entry != recorded || *entry == Entry::Other => {
-                    difference.changed.push(path.clone());
+                    changed.push(path.clone());
                 }
                 Some(_) => {}
             }
         }
-        difference.added = found
+        let added = found
             .0
             .keys()
             .filter(|path| !self.0.contains_key(*path))
             .cloned()
             .collect();
-        (!difference.is_empty()).then_some(difference)
+        Changes::new(changed, missing, added).map(Difference::Files)
     }
 }
 
-/// How a copy on disk differs from what it should hold: paths in name order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Difference {
+/// How a copy on disk differs from what it should hold.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Difference {
+    /// Its folder is gone, and every file with it.
+    Gone,
+    /// Its folder is there and holds something else.
+    Files(Changes),
+}
+
+/// The paths in a copy that aren't as they should be, at least one, each list in name order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Changes {
     changed: Vec<String>,
     missing: Vec<String>,
     added: Vec<String>,
 }
 
-impl Difference {
-    /// The paths that changed, went missing and were added.
-    pub fn new(changed: Vec<String>, missing: Vec<String>, added: Vec<String>) -> Self {
-        Self {
+impl Changes {
+    /// The paths that changed, went missing and were added, or `None` when there are none.
+    pub fn new(changed: Vec<String>, missing: Vec<String>, added: Vec<String>) -> Option<Self> {
+        let none = changed.is_empty() && missing.is_empty() && added.is_empty();
+        (!none).then_some(Self {
             changed,
             missing,
             added,
-        }
-    }
-
-    /// A copy whose folder is gone, which holds none of its files.
-    pub fn gone() -> Self {
-        Self::default()
+        })
     }
 
     /// The paths whose files changed.
@@ -198,17 +217,19 @@ impl Difference {
     pub fn added(&self) -> &[String] {
         &self.added
     }
-
-    fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.missing.is_empty() && self.added.is_empty()
-    }
 }
 
 impl fmt::Display for Difference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_empty() {
-            return f.write_str("its folder is gone");
+        match self {
+            Self::Gone => f.write_str("its folder is gone"),
+            Self::Files(changes) => changes.fmt(f),
         }
+    }
+}
+
+impl fmt::Display for Changes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
         for (paths, what) in [
             (&self.changed, "changed"),
@@ -274,7 +295,7 @@ impl Replica {
     }
 
     /// The plugin's folder, the one a client loads.
-    pub fn folder(&self) -> &std::path::Path {
+    pub fn folder(&self) -> &Path {
         &self.folder
     }
 

@@ -8,7 +8,17 @@ use super::lane::{Lane, Setting};
 
 /// A client TJ drives. Its name is its key in settings and in TJ's output.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    VariantArray,
+    strum::VariantNames,
+    strum::IntoStaticStr,
+    Enum,
 )]
 #[strum(serialize_all = "lowercase")]
 pub enum Client {
@@ -44,10 +54,7 @@ impl Client {
 
     /// The client's name, as settings, the store and TJ's output spell it.
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
+        self.into()
     }
 
     /// The product's name, as people know it.
@@ -187,13 +194,6 @@ mod tests {
     fn every_client_parses_from_its_name() {
         for &client in Client::VARIANTS {
             assert_eq!(Client::parse(&client.to_string()), Ok(client));
-        }
-    }
-
-    #[test]
-    fn every_clients_name_is_the_one_it_parses_from() {
-        for &client in Client::VARIANTS {
-            assert_eq!(Client::parse(client.as_str()), Ok(client));
         }
     }
 

@@ -5,17 +5,19 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::Deserialize;
 use thiserror::Error;
-use url::Url;
 
-use crate::domain::forge::Oid;
+use crate::{
+    domain::forge::{Oid, OidError},
+    excerpt::StrExt,
+};
 
-use super::{Origin, Reference, Source};
+use super::{
+    Origin, PACKAGE, Reference, Source,
+    remote::{ParseError, Url},
+};
 
 /// The record's file in an install root.
 pub(super) const FILE_NAME: &str = ".crates2.json";
-
-/// The package `tj` is installed as.
-const PACKAGE: &str = "tj";
 
 /// The record could not be read.
 #[derive(Debug, Error)]
@@ -27,19 +29,31 @@ pub enum ReadError {
     #[error("{FILE_NAME} is not Cargo's install record")]
     Json(#[source] serde_json::Error),
     /// The entry's source is not a URL.
-    #[error("{FILE_NAME} records tj's source as {id:?}, which isn't a URL")]
+    #[error("{FILE_NAME} records tj's source as {id}, which isn't a URL")]
     Url {
-        /// The source as recorded.
+        /// The source as recorded, quoted, unless it may hold a credential.
         id: String,
         /// Why it isn't a URL.
         #[source]
-        source: url::ParseError,
+        source: ParseError,
     },
-    /// A Git source names no full commit.
-    #[error("{FILE_NAME} records tj's source as {id:?}, with no commit")]
+    /// The followed source's URL holds a credential, which `cargo` would print.
+    #[error("the source's URL holds a credential")]
+    Credential,
+    /// A Git source names no commit.
+    #[error("{FILE_NAME} records tj's source as {id}, with no commit")]
     Commit {
-        /// The source as recorded.
+        /// As in [`Self::Url`].
         id: String,
+    },
+    /// What a Git source names as its commit isn't a full one.
+    #[error("{FILE_NAME} records tj's source as {id}, without a full commit")]
+    Oid {
+        /// As in [`Self::Url`].
+        id: String,
+        /// Why it isn't a full commit.
+        #[source]
+        source: OidError,
     },
 }
 
@@ -83,30 +97,41 @@ impl Origin {
     /// `a&b#c%d=e`. So the commit is what follows the last `#`, and the name all after `=`.
     fn parse(id: &str) -> Result<Self, ReadError> {
         let Some(git) = id.strip_prefix("git+") else {
+            let source = id.split_once('+').map_or(id, |(_, rest)| rest);
             return Ok(Self::Untracked {
-                source: id.split_once('+').map_or(id, |(_, rest)| rest).to_owned(),
+                source: source.without_userinfo(),
             });
+        };
+        let shown = || {
+            if id.contains('@') {
+                "text that may hold a credential".to_owned()
+            } else {
+                format!("{id:?}")
+            }
         };
         let (rest, commit) = git
             .rsplit_once('#')
-            .and_then(|(rest, fragment)| Some((rest, Oid::parse(fragment).ok()?)))
-            .ok_or_else(|| ReadError::Commit { id: id.to_owned() })?;
-        let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let url = Url::parse(url).map_err(|source| ReadError::Url {
-            id: id.to_owned(),
+            .ok_or_else(|| ReadError::Commit { id: shown() })?;
+        let commit = Oid::parse(commit).map_err(|source| ReadError::Oid {
+            id: shown(),
             source,
         })?;
+        let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
         let reference = match query.split_once('=') {
             Some(("rev", _)) => return Ok(Self::Pinned { commit }),
             Some(("branch", name)) => Reference::Branch(name.to_owned()),
             Some(("tag", name)) => Reference::Tag(name.to_owned()),
             _ => Reference::Head,
         };
-        Ok(Self::Tracking {
-            source: Source {
-                url: url.into(),
-                reference,
+        let url = Url::parse(url).map_err(|source| match source {
+            ParseError::Credential => ReadError::Credential,
+            source => ReadError::Url {
+                id: shown(),
+                source,
             },
+        })?;
+        Ok(Self::Tracking {
+            source: Source { url, reference },
             commit,
         })
     }
@@ -150,7 +175,7 @@ mod tests {
             origin,
             Origin::Tracking {
                 source: Source {
-                    url: "https://github.com/tjentic/tjentic.git".to_owned(),
+                    url: Url::parse("https://github.com/tjentic/tjentic.git").unwrap(),
                     reference: Reference::Branch("feature/a+b&c#d%e=f".to_owned()),
                 },
                 commit: Oid::parse(COMMIT).unwrap(),
@@ -170,7 +195,7 @@ mod tests {
         assert!(matches!(
             head,
             Origin::Tracking { source: Source { reference: Reference::Head, url }, .. }
-                if url == "file:///srv/tj.git"
+                if url.to_string() == "file:///srv/tj.git"
         ));
     }
 
@@ -201,12 +226,17 @@ mod tests {
     }
 
     #[test]
-    fn a_git_source_without_a_commit_is_refused() {
+    fn a_git_source_without_a_full_commit_is_refused() {
         let root = tempfile::tempdir().unwrap();
         record(root.path(), "git+file:///srv/tj.git?branch=main", &["tj"]);
         assert!(matches!(
             Origin::read(root.path(), "tj"),
             Err(ReadError::Commit { .. })
+        ));
+        record(root.path(), "git+file:///srv/tj.git#82136bc", &["tj"]);
+        assert!(matches!(
+            Origin::read(root.path(), "tj"),
+            Err(ReadError::Oid { .. })
         ));
         fs::write(root.path().join(FILE_NAME), "{").unwrap();
         assert!(matches!(

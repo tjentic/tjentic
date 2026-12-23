@@ -400,7 +400,7 @@ Given up on rollback: anything written to the database after the copy, such as n
 
 ## 11. Python and Rust checklists
 
-The answers to the [Python design checklist](https://github.com/tjentic/python-standards/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md):
+The answers to the [Python design checklist](https://github.com/tommystandards/python/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md):
 
 | Decision | Answer |
 | --- | --- |
@@ -423,7 +423,7 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 | Tests | [Section 7](#7-the-tests). The clock is passed in, and no test reaches the network. |
 | Toolchain | No change to the Python version, the dependencies or the gate |
 
-The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md), for the hand-over in `serve`:
+The [Rust design checklist](https://github.com/tommystandards/rust/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md), for the hand-over in `serve`:
 
 | Decision | Answer |
 | --- | --- |

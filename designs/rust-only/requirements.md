@@ -88,7 +88,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 
 ## 8. Links
 
-[#330](https://github.com/tjentic/tjentic/issues/330), [#331](https://github.com/tjentic/tjentic/issues/331), [#334](https://github.com/tjentic/tjentic/issues/334); [personal-standards#27](https://github.com/tjentic/personal-standards/pull/27), the replacement rule; the [core design](../core.md) and [self-update](../self-update.md); the [vision](../../VISION.md); [PR #195](https://github.com/tjentic/tjentic/pull/195), which this replaces.
+[#330](https://github.com/tjentic/tjentic/issues/330), [#331](https://github.com/tjentic/tjentic/issues/331), [#334](https://github.com/tjentic/tjentic/issues/334); [tommystandards/personal#27](https://github.com/tommystandards/personal/pull/27), the replacement rule; the [core design](../core.md) and [self-update](../self-update.md); the [vision](../../VISION.md); [PR #195](https://github.com/tjentic/tjentic/pull/195), which this replaces.
 
 ---
 
@@ -97,7 +97,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - `tj workflow` goes, and #334 replaces it. [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed; [#151](https://github.com/tjentic/tjentic/pull/151) stays open. `main` is frozen until the switch.
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
-- Review lanes by kind join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
+- Review lanes by kind join the switch (R9); every setting follows the configuration convention, [tommystandards/dev#38](https://github.com/tommystandards/dev/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
 - `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17); #151's other L13 forms come after the switch.
 

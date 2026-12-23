@@ -182,31 +182,7 @@ impl Ancestor {
         found
     }
 
-    /// Every process's parent and name, by its ID, or none when they can't be read. sysinfo
-    /// gives no parent for another user's process on macOS, such as the `login` that terminals
-    /// there start a shell under, and `ps` does.
-    #[cfg(target_os = "macos")]
-    fn table() -> HashMap<u32, (u32, OsString)> {
-        let Ok(output) = std::process::Command::new("/bin/ps")
-            .args(["-axo", "pid=,ppid=,ucomm="])
-            .stdin(std::process::Stdio::null())
-            .output()
-        else {
-            return HashMap::new();
-        };
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let (pid, rest) = line.trim().split_once(' ')?;
-                let (parent, name) = rest.trim().split_once(' ')?;
-                let name = name.trim().into();
-                Some((pid.parse().ok()?, (parent.parse().ok()?, name)))
-            })
-            .collect()
-    }
-
     /// Every process's parent and name, by its ID, or none when they can't be read.
-    #[cfg(not(target_os = "macos"))]
     fn table() -> HashMap<u32, (u32, OsString)> {
         let Ok(mut system) = System::new() else {
             return HashMap::new();
@@ -216,12 +192,33 @@ impl Ancestor {
             true,
             ProcessRefreshKind::nothing(),
         );
-        system
-            .processes()
-            .iter()
-            .map(|(pid, process)| {
-                let parent = process.parent().map_or(0, Pid::as_u32);
-                (pid.as_u32(), (parent, process.name().to_owned()))
+        let table = system.processes().iter().map(|(pid, process)| {
+            let parent = process.parent().map_or(0, Pid::as_u32);
+            (pid.as_u32(), (parent, process.name().to_owned()))
+        });
+        // sysinfo gives no parent for another user's process on macOS, such as the `login` that
+        // terminals there start a shell under, and `ps` does.
+        #[cfg(target_os = "macos")]
+        let table = table.chain(Self::listed());
+        table.collect()
+    }
+
+    /// Every process's ID, parent and name as macOS's `ps` lists them, or none when it can't
+    /// run, as in a sandbox.
+    #[cfg(target_os = "macos")]
+    fn listed() -> Vec<(u32, (u32, OsString))> {
+        let listing = std::process::Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=", "-o", "ppid=", "-o", "ucomm="])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_or_default(|output| output.stdout);
+        String::from_utf8_lossy(&listing)
+            .lines()
+            .filter_map(|line| {
+                let (pid, rest) = line.trim().split_once(' ')?;
+                let (parent, name) = rest.trim().split_once(' ')?;
+                let name = name.trim().into();
+                Some((pid.parse().ok()?, (parent.parse().ok()?, name)))
             })
             .collect()
     }
@@ -538,5 +535,18 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(entry.read().unwrap().is_none());
+    }
+
+    /// Up to the first process, past those of other users.
+    #[cfg(unix)]
+    #[test]
+    fn the_ancestors_reach_from_this_process_to_the_first() {
+        let ancestors = Ancestor::all();
+
+        assert_eq!(ancestors[0].pid, std::process::id());
+        assert_eq!(ancestors[1].pid, std::os::unix::process::parent_id());
+        // A container may start a process under none of its own.
+        #[cfg(target_os = "macos")]
+        assert_eq!(ancestors.last().unwrap().pid, 1, "{ancestors:?}");
     }
 }

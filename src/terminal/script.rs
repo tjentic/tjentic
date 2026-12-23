@@ -1,5 +1,5 @@
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
@@ -57,16 +57,15 @@ impl Script {
         Self::save(folder, &text)
     }
 
-    /// Write the script by which Windows' desktop starts `program` with `arguments` and exactly
-    /// the variables `environment`, under a new name in `folder`.
+    /// Write the script by which Windows' desktop starts `program` with `arguments`, under a new
+    /// name in `folder`.
     #[cfg(windows)]
     pub(super) fn starting(
         folder: &Path,
         program: &Path,
         arguments: &[OsString],
-        environment: &[(OsString, OsString)],
     ) -> Result<Self, WriteError> {
-        Self::save(folder, starting(program, arguments, environment).as_bytes())
+        Self::save(folder, starting(program, arguments).as_bytes())
     }
 
     /// Write `text` as a script under a new name in `folder`, and remove the old ones there.
@@ -175,38 +174,53 @@ fn shell(title: &str, command: &[OsString], environment: &[(OsString, OsString)]
     script.into_encoded_bytes()
 }
 
-/// `text` within quotes in a batch file, where only `%` and a quote are special.
-fn whole(text: &OsStr) -> String {
-    text.to_string_lossy()
-        .replace('%', "%%")
-        .replace('"', "\"\"")
-}
+/// A batch file's first lines.
+const OPENING: &str = "@echo off\r\nchcp 65001 >nul\r\n";
 
-/// `words` as a batch file's command.
+/// `words` as a batch file's command, which the program reads back as they are. Only a word that
+/// needs quotes gets them, since `cmd` and its built-in commands take their own words bare.
 fn line(words: &[OsString]) -> String {
     let words: Vec<String> = words
         .iter()
-        .map(|word| format!("\"{}\"", whole(word)))
+        .map(|word| {
+            let word = word.to_string_lossy().replace('%', "%%");
+            if !word.is_empty()
+                && !word.contains([
+                    ' ', '\t', '"', '&', '|', '<', '>', '^', '(', ')', ',', ';', '=', '!',
+                ])
+            {
+                return word;
+            }
+            // A program reads two quotes as one, and `cmd` stays within quotes over them. A
+            // backslash is itself but before a quote, where it is doubled.
+            let mut quoted = String::from("\"");
+            let mut slashes = 0;
+            for character in word.chars() {
+                if character == '"' {
+                    quoted.push_str(&"\\".repeat(slashes));
+                    quoted.push('"');
+                }
+                slashes = if character == '\\' { slashes + 1 } else { 0 };
+                quoted.push(character);
+            }
+            quoted.push_str(&"\\".repeat(slashes));
+            quoted.push('"');
+            quoted
+        })
         .collect();
     words.join(" ")
 }
 
-/// A batch file's start, which sets the variables `environment`. One whose value holds a quote
-/// or a line break can't be set there, so it is left out.
-fn opening(environment: &[(OsString, OsString)]) -> String {
-    let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
-    for (name, value) in environment {
-        if value.to_string_lossy().contains(['"', '\r', '\n']) {
-            continue;
-        }
-        // Writing to a `String` can't fail.
-        let _ = write!(script, "set \"{}={}\"\r\n", whole(name), whole(value));
-    }
-    script
-}
-
 /// The batch file.
 fn batch(title: &str, command: &[OsString], environment: &[(OsString, OsString)]) -> String {
+    let mut script = String::from(OPENING);
+    for (name, value) in environment {
+        // Each is a path or a list of them. No path holds a quote, and `PATH` needs none around
+        // its folders.
+        let value = value.to_string_lossy().replace('"', "").replace('%', "%%");
+        // Writing to a `String` can't fail.
+        let _ = write!(script, "set \"{}={value}\"\r\n", name.to_string_lossy());
+    }
     let title: String = title
         .replace('%', "%%")
         .chars()
@@ -214,25 +228,21 @@ fn batch(title: &str, command: &[OsString], environment: &[(OsString, OsString)]
         .collect();
     // `cmd` opens the file again for each line, and it may be gone once the command has ended,
     // so the wait and the end are on the command's own line.
-    format!(
-        "{}title {title}\r\n{} & pause & exit\r\n",
-        opening(environment),
+    let _ = write!(
+        script,
+        "title {title}\r\n{} & pause & exit\r\n",
         line(command)
-    )
+    );
+    script
 }
 
 /// The batch file that starts `program` and leaves it running, and stays only when it can't.
 #[cfg(windows)]
-fn starting(
-    program: &Path,
-    arguments: &[OsString],
-    environment: &[(OsString, OsString)],
-) -> String {
+fn starting(program: &Path, arguments: &[OsString]) -> String {
     let mut words = vec![program.as_os_str().to_owned()];
     words.extend_from_slice(arguments);
     format!(
-        "{}start \"\" {}\r\nif errorlevel 1 pause\r\n",
-        opening(environment),
+        "{OPENING}start \"\" {}\r\nif errorlevel 1 pause\r\n",
         line(&words)
     )
 }
@@ -250,7 +260,17 @@ mod tests {
                 &[("PATH".into(), r"C:\100%;C:\b".into())]
             ),
             "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\100%%;C:\\b\"\r\n\
-             title 50%% a  b\r\n\"tj\" \"claude\" & pause & exit\r\n"
+             title 50%% a  b\r\ntj claude & pause & exit\r\n"
+        );
+    }
+
+    #[test]
+    fn a_batch_file_quotes_only_the_words_that_need_it_and_keeps_backslashes_and_quotes() {
+        let words = ["cmd", "/c", r"C:\a\", r"C:\a b\", r#"say \"x""#, "100%", ""];
+
+        assert_eq!(
+            line(&words.map(OsString::from)),
+            r#"cmd /c C:\a\ "C:\a b\\" "say \\""x""" 100%% """#
         );
     }
 
@@ -334,38 +354,48 @@ mod tests {
         assert!(said.contains("Press any key"), "{output:?}");
     }
 
-    /// The desktop's script starts a program with its variables and arguments, and ends.
+    /// The desktop's script starts a program and gives it its arguments whole.
     #[cfg(windows)]
     #[test]
-    fn the_desktop_s_script_starts_the_terminal_with_its_variables() {
+    fn the_desktop_s_script_starts_a_program_with_its_arguments_whole() {
         let folder = tempfile::tempdir().unwrap();
-        let said = folder.path().join("said");
-        let line = format!("Set-Content '{}' \"$env:PROBE\"", said.display());
-        let script = Script::starting(
-            folder.path(),
-            &which::which("powershell").unwrap(),
-            &["-NoProfile", "-Command", &line].map(OsString::from),
-            &[
-                ("PROBE".into(), r"C:\50% & (x)".into()),
-                ("QUOTED".into(), "a\"&b".into()),
-            ],
+        let tell = folder.path().join("tell.ps1");
+        fs::write(
+            &tell,
+            "$args | ForEach-Object { Add-Content \"$PSScriptRoot\\part\" $_ }\r\n\
+             Rename-Item \"$PSScriptRoot\\part\" said\r\n",
         )
         .unwrap();
+        let given = [r"C:\a b\", "x & (y)", "100%"];
+        let powershell = which::which("powershell").unwrap();
+        let mut direct = vec!["-NoProfile".into(), "-ExecutionPolicy".into()];
+        direct.extend(["Bypass".into(), "-File".into(), tell.into_os_string()]);
+        direct.extend(given.map(OsString::from));
+        let mut through = vec!["/c".into(), "start".into(), powershell.clone().into()];
+        through.extend(direct.clone());
+        let said = folder.path().join("said");
+        for (program, arguments) in [
+            (powershell, direct),
+            (which::which("cmd").unwrap(), through),
+        ] {
+            let script = Script::starting(folder.path(), &program, &arguments).unwrap();
 
-        let words = script.words();
-        let output = std::process::Command::new(&words[0])
-            .args(&words[1..])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            let words = script.words();
+            let output = std::process::Command::new(&words[0])
+                .args(&words[1..])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
 
-        assert!(output.status.success(), "{output:?}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let read = || fs::read_to_string(&said).unwrap_or_default();
-        while read().is_empty() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(output.status.success(), "{output:?}");
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !said.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let text = fs::read_to_string(&said).unwrap_or_default();
+            assert_eq!(text.lines().collect::<Vec<_>>(), given, "{output:?}");
+            fs::remove_file(&said).unwrap();
         }
-        assert_eq!(read().trim(), r"C:\50% & (x)", "{output:?}");
     }
 
     /// `cmd` runs the batch file with its variables and arguments.

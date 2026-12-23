@@ -27,7 +27,10 @@ use std::{
 use process_wrap::std::CommandWrap;
 use thiserror::Error;
 
-use crate::{command::Group, domain::session::Caller, excerpt::StrExt as _, processes::Ancestor};
+use crate::{
+    command::Group, domain::session::Caller, excerpt::StrExt as _, processes::Ancestor,
+    worktree::LOCATION_VARIABLES,
+};
 
 use self::{ghostty::Ghostty, kitty::Kitty, script::Script, system::System, tmux::Tmux};
 
@@ -136,10 +139,15 @@ pub fn open(
         terminal: name,
         said,
     };
-    // The recipient isn't the sender's session.
+    // The recipient isn't the sender's session, nor does a Git hook's repository follow it.
     let environment: Vec<(OsString, OsString)> = environment
         .iter()
-        .filter(|(name, _)| !Caller::MARKERS.iter().any(|marker| name == marker))
+        .filter(|(name, _)| {
+            !Caller::MARKERS
+                .iter()
+                .chain(&LOCATION_VARIABLES)
+                .any(|dropped| name == dropped)
+        })
         .cloned()
         .collect();
     // The job TJ runs its client in would end the terminal with the sender's session, so the
@@ -155,11 +163,9 @@ pub fn open(
             .map_err(|error| run(std::io::Error::new(std::io::ErrorKind::NotFound, error)))?;
         let folder = tab.script.path().parent().unwrap_or(tab.script.path());
         let script =
-            Script::starting(folder, &found, &arguments, &environment).map_err(|source| {
-                TabError::Start {
-                    terminal: name,
-                    source,
-                }
+            Script::starting(folder, &found, &arguments).map_err(|source| TabError::Start {
+                terminal: name,
+                source,
             })?;
         let tab = Tab {
             title: tab.title,

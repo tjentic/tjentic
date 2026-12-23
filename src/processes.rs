@@ -132,6 +132,25 @@ impl TryFrom<Group> for nix::unistd::Pid {
     }
 }
 
+/// The processes this one runs under, itself first, or none when they can't be read.
+pub fn ancestors() -> Vec<u32> {
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut found = Vec::new();
+    let mut next = Some(Pid::from_u32(std::process::id()));
+    while let Some(pid) = next {
+        // A reused ID could name a process under itself.
+        if found.contains(&pid.as_u32()) {
+            break;
+        }
+        found.push(pid.as_u32());
+        next = system.process(pid).and_then(sysinfo::Process::parent);
+    }
+    found
+}
+
 /// The operating system's process table.
 #[derive(Debug, Default)]
 pub struct Table;

@@ -38,7 +38,7 @@ pub mod project;
 pub mod revisions;
 /// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
-/// The terminal a handoff opens its recipient's tab in: Kitty, through its remote control.
+/// The terminal a handoff opens its recipient's tab in, and how each one opens it.
 pub mod terminal;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;

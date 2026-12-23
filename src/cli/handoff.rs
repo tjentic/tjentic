@@ -1,8 +1,7 @@
-//! `tj handoff`: give a task, or an item no session owns, to a new session in a Kitty tab of its
-//! own, on the lane's model and effort; and `tj item status`, which shows what became of it.
+//! `tj handoff`: give a task, or an item no session owns, to a new session in a terminal tab of
+//! its own, on the lane's model and effort; and `tj item status`, which shows what became of it.
 
 use std::{
-    collections::HashSet,
     ffi::OsString,
     fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
@@ -18,7 +17,6 @@ use clap::Args;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tj::{
     codex::{Program, binding, server::Server},
     config,
@@ -29,11 +27,12 @@ use tj::{
         session::{Handle, Launch},
     },
     folders::PathExt as _,
+    processes,
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
     },
-    terminal::{Kitty, Tab},
+    terminal::{self, Tab, Terminal},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -41,7 +40,7 @@ use uuid::Uuid;
 use super::{Invocation, Service, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since Kitty starts a tab from its own environment.
+/// profiles, since a terminal starts a tab from its own environment.
 const PASSED: [&str; 9] = [
     "PATH",
     "HOME",
@@ -271,22 +270,7 @@ impl Drop for RecipientClaim {
 /// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
 /// the `tj` that launched Codex.
 fn runs_under(pid: u32) -> bool {
-    let Ok(mut system) = System::new() else {
-        return false;
-    };
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut seen = HashSet::new();
-    let mut next = Some(Pid::from_u32(std::process::id()));
-    while let Some(process) = next {
-        if process.as_u32() == pid {
-            return true;
-        }
-        if !seen.insert(process) {
-            return false;
-        }
-        next = system.process(process).and_then(sysinfo::Process::parent);
-    }
-    false
+    processes::ancestors().contains(&pid)
 }
 
 impl Handoff {
@@ -328,8 +312,25 @@ impl Handoff {
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
         }
-        let kitty = Kitty::from_environment(|name| std::env::var_os(name))
-            .context("run tj handoff in a Kitty terminal with remote control, so TJ can open the recipient's tab")?;
+        let settings = config::File::new(invocation.folders.config()?);
+        let terminal: Box<dyn Terminal> = match settings.terminal()? {
+            Some(template) => Box::new(template),
+            None => terminal::detect(
+                |name| std::env::var_os(name),
+                &invocation
+                    .folders
+                    .state()?
+                    .join("transfers")
+                    .join(Uuid::new_v4().to_string()),
+            )
+            .with_context(|| {
+                format!(
+                    "there is no screen to open the recipient's window on, and no tmux to run it \
+                     in instead: install tmux, or set command in the [terminal] table of {}",
+                    settings.path().display()
+                )
+            })?,
+        };
         if let ControlFlow::Break(code) =
             update::require_current(invocation, "handoff", ExitCode::FAILURE)
         {
@@ -376,7 +377,7 @@ impl Handoff {
             .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
             .collect();
         eprintln!("TJ transfer {id}");
-        kitty.open(
+        terminal.open(
             &Tab {
                 folder: item.worktree(),
                 title: &title,
@@ -385,6 +386,9 @@ impl Handoff {
             },
             &AtomicBool::new(false),
         )?;
+        if let Some(whereabouts) = terminal.whereabouts() {
+            eprintln!("{whereabouts}");
+        }
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),

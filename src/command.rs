@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     io::{self, Read, Write},
     process::{Child, ChildStdin, Command, Output},
     sync::{
@@ -63,6 +64,40 @@ pub(crate) impl Child {
             stdout,
             stderr,
         }))
+    }
+}
+
+/// An environment variable's name.
+pub(crate) struct Variable<'a>(pub(crate) &'a OsStr);
+
+impl Variable<'_> {
+    /// Whether the variable belongs to one client session, so what outlives that session, such
+    /// as the runtime or a handoff's recipient, doesn't take it: a client's markers, such as
+    /// `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session
+    /// variables, and TJ's own. `CODEX_HOME` names the user's Codex profile, which both use.
+    pub(crate) fn belongs_to_one_session(&self) -> bool {
+        let Some(name) = self.0.to_str() else {
+            return false;
+        };
+        let name = name.to_ascii_uppercase();
+        name == "CLAUDECODE"
+            || name.starts_with("CLAUDE_CODE_")
+            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
+            || name.starts_with("TJ_")
+    }
+}
+
+/// A command that outlives the client session TJ runs in.
+#[ext(OutsideExt)]
+pub(crate) impl Command {
+    /// Without the variables that belong to that session.
+    fn outside_the_session(&mut self) -> &mut Self {
+        for (name, _) in std::env::vars_os() {
+            if Variable(&name).belongs_to_one_session() {
+                self.env_remove(name);
+            }
+        }
+        self
     }
 }
 

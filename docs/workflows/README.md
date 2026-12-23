@@ -108,7 +108,7 @@ A handoff with a task, `--retry` or `--to` first updates a build that is behind.
 
 ### Where the recipient opens
 
-A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. The window outlives your session, and waits at the end so you can read the last words.
+A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. A terminal that TJ starts gets the variables your own `tj` started with, not what your client added for the commands it runs. The window outlives your session, and waits at the end so you can read the last words.
 
 Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session runs in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
 
@@ -121,6 +121,8 @@ To open recipients another way, give the command in the `[terminal]` table of `c
 [terminal]
 command = ["wezterm", "cli", "spawn", "--", "{command}"]
 ```
+
+On Windows, the desktop starts this command, so that it doesn't end with your session. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
 
 `{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 

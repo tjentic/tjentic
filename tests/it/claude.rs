@@ -664,6 +664,20 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
 }
 
+/// Take from `command` what would have it open tabs in the terminal these tests run in.
+fn in_no_known_terminal(command: &mut Command) {
+    for name in [
+        "TMUX",
+        "KITTY_LISTEN_ON",
+        "GHOSTTY_SURFACE_ID",
+        "TERM_PROGRAM",
+        "TERMINAL",
+        "SSH_CONNECTION",
+    ] {
+        command.env_remove(name);
+    }
+}
+
 impl Rig {
     /// `tj handoff` of a task from a plain shell, in a terminal TJ has no command for.
     fn plain_handoff(&self) -> Command {
@@ -676,11 +690,8 @@ impl Rig {
             ])
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
-            .env("TERM_PROGRAM", "a-terminal-tj-has-never-heard-of")
             .stdin(Stdio::null());
-        for name in ["TMUX", "KITTY_LISTEN_ON", "TERMINAL", "SSH_CONNECTION"] {
-            command.env_remove(name);
-        }
+        in_no_known_terminal(&mut command);
         command
     }
 
@@ -732,6 +743,78 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
         "{script}"
     );
     assert_eq!(fs::read_to_string(rig.path("marker")).unwrap(), "\n");
+}
+
+#[test]
+fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE\" \
+         > \"$(dirname \"$0\")/../given\"\n",
+    );
+    // Claude, which adds a variable to the commands it runs and hands a task off.
+    let client = format!(
+        "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+         while [ \"$1\" != --session-id ]; do shift; done\n\
+         export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" ONLY_THE_CLIENT_S=1\n\
+         '{}' handoff Task --title 'A task' --lane L4 --reason r > \"$out/said\" 2>&1\n",
+        env!("CARGO_BIN_EXE_tj")
+    );
+    rig.path_with(&["claude"], &client);
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[terminal]\ncommand = [\"my-terminal\", \"{command}\"]\n",
+    )
+    .unwrap();
+
+    let ran = rig
+        .command(&rig.project, None)
+        .env("PATH", path)
+        .env("THE_USER_S", "a b")
+        .output()
+        .unwrap();
+
+    let said = fs::read_to_string(rig.path("said"))
+        .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
+    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
+    assert_eq!(given, "a b||\n", "{said}");
+}
+
+#[test]
+fn a_terminal_that_refuses_is_followed_by_the_default_one_and_one_that_may_have_opened_is_not() {
+    for (kitten, opens) in [("exit 1", true), ("sleep 30", false)] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        rig.path_with(&["kitten"], &format!("#!/bin/sh\n{kitten}\n"));
+        let path = rig.path_with(
+            &["open", "xdg-terminal-exec"],
+            "#!/bin/sh\n: > \"$(dirname \"$0\")/../opened\"\n",
+        );
+
+        let offered = rig
+            .plain_handoff()
+            .env("PATH", path)
+            .env("DISPLAY", ":0")
+            .env("KITTY_LISTEN_ON", "unix:/kitty")
+            .env("KITTY_WINDOW_ID", "3")
+            .env("KITTY_PID", std::process::id().to_string())
+            .output()
+            .unwrap();
+
+        let said = String::from_utf8_lossy(&offered.stderr);
+        assert_eq!(offered.status.success(), opens, "{said}");
+        assert_eq!(rig.path("opened").exists(), opens, "{said}");
+        let why = if opens {
+            "trying another way"
+        } else {
+            "did not confirm"
+        };
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[test]
@@ -978,22 +1061,24 @@ fn a_saved_conversation_dated_ahead_does_not_count_as_the_recipient_starting() {
 }
 
 #[test]
-fn a_clone_s_settings_cannot_set_the_permission_mode() {
+fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let clone = rig.project.join(".git/tjentic");
     fs::create_dir_all(&clone).unwrap();
-    fs::write(
-        clone.join("config.toml"),
-        "[claude]\npermission_mode = \"plan\"\n",
-    )
-    .unwrap();
+    for (table, key) in [
+        ("[claude]", "permission_mode = \"plan\""),
+        ("[terminal]", "command = [\"t\", \"{command}\"]"),
+    ] {
+        fs::write(clone.join("config.toml"), format!("{table}\n{key}\n")).unwrap();
 
-    let ran = rig.command(&rig.project, None).output().unwrap();
+        let ran = rig.command(&rig.project, None).output().unwrap();
 
-    assert_ne!(ran.status.code(), Some(EXIT));
-    let said = String::from_utf8_lossy(&ran.stderr);
-    assert!(said.contains("your TJ settings folder"), "{said}");
+        assert_ne!(ran.status.code(), Some(EXIT));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(said.contains(table), "{said}");
+        assert!(said.contains("your TJ settings folder"), "{said}");
+    }
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub enum Ghostty {
 
 impl Ghostty {
     /// The terminal this process runs in, when Ghostty is among `ancestors`, with the
-    /// `GHOSTTY_SURFACE_ID` that `variable` reads.
+    /// `TERM_PROGRAM` on macOS, or elsewhere the `GHOSTTY_SURFACE_ID`, that `variable` reads.
     pub fn detect(
         variable: impl Fn(&str) -> Option<OsString>,
         ancestors: &[Ancestor],
@@ -47,6 +47,7 @@ impl Ghostty {
             .iter()
             .find(|ancestor| ancestor.name == "ghostty")?;
         if cfg!(target_os = "macos") {
+            variable("TERM_PROGRAM").filter(|program| program == "ghostty")?;
             let ancestors = ancestors.iter().map(|ancestor| ancestor.pid).collect();
             return Some(Self::MacOs(ancestors));
         }
@@ -67,7 +68,7 @@ impl Terminal for Ghostty {
                     "-e".into(),
                     SCRIPT.into(),
                     ancestors.join("\n").into(),
-                    tab.script.words().quoted().into(),
+                    tab.script.words().quoted(),
                     tab.title.into(),
                 ];
                 ("osascript".into(), arguments)
@@ -99,7 +100,10 @@ mod tests {
             name: "alacritty".into(),
         }];
 
-        assert_eq!(Ghostty::detect(|_| Some("x".into()), &ancestors), None);
+        assert_eq!(
+            Ghostty::detect(|_| Some("ghostty".into()), &ancestors),
+            None
+        );
     }
 
     #[cfg(unix)]

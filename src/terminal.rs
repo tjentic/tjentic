@@ -69,6 +69,15 @@ pub enum TabError {
         /// The terminal.
         terminal: &'static str,
     },
+    /// The script by which Windows' desktop starts the terminal couldn't be written.
+    #[error("cannot have the desktop start {terminal}")]
+    Start {
+        /// The terminal.
+        terminal: &'static str,
+        /// Why.
+        #[source]
+        source: script::WriteError,
+    },
     /// The terminal refused.
     #[error("{terminal} could not open the recipient's tab: {said}")]
     Refused {
@@ -104,12 +113,18 @@ pub trait Terminal {
     }
 }
 
-/// Run `terminal`'s command for `tab`, unless `stop` is set first.
+/// Run `terminal`'s command for `tab` with the variables `environment`, unless `stop` is set
+/// first.
 ///
 /// # Errors
 ///
 /// [`TabError`] when the terminal doesn't confirm the tab.
-pub fn open(terminal: &dyn Terminal, tab: Tab<'_>, stop: &AtomicBool) -> Result<(), TabError> {
+pub fn open(
+    terminal: &dyn Terminal,
+    tab: Tab<'_>,
+    environment: &[(OsString, OsString)],
+    stop: &AtomicBool,
+) -> Result<(), TabError> {
     let name = terminal.name();
     let (program, arguments) = terminal.command(tab);
     let run = |source| TabError::Run {
@@ -121,12 +136,43 @@ pub fn open(terminal: &dyn Terminal, tab: Tab<'_>, stop: &AtomicBool) -> Result<
         terminal: name,
         said,
     };
-    let mut command = Command::new(&program);
-    command.args(arguments).stdin(Stdio::null());
     // The recipient isn't the sender's session.
-    for marker in Caller::MARKERS {
-        command.env_remove(marker);
+    let environment: Vec<(OsString, OsString)> = environment
+        .iter()
+        .filter(|(name, _)| !Caller::MARKERS.iter().any(|marker| name == marker))
+        .cloned()
+        .collect();
+    // The job TJ runs its client in would end the terminal with the sender's session, so the
+    // desktop's own process starts it.
+    #[cfg(windows)]
+    if terminal.may_stay() {
+        let path = environment
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value);
+        let folder = std::env::current_dir().unwrap_or_default();
+        let found = which::which_in(&program, path, folder)
+            .map_err(|error| run(std::io::Error::new(std::io::ErrorKind::NotFound, error)))?;
+        let folder = tab.script.path().parent().unwrap_or(tab.script.path());
+        let script =
+            Script::starting(folder, &found, &arguments, &environment).map_err(|source| {
+                TabError::Start {
+                    terminal: name,
+                    source,
+                }
+            })?;
+        let tab = Tab {
+            title: tab.title,
+            script: &script,
+        };
+        return open(&System::Explorer, tab, &environment, stop);
     }
+    let mut command = Command::new(&program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .env_clear()
+        .envs(environment);
     if terminal.may_stay() {
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let mut wrapped = CommandWrap::from(command);
@@ -248,7 +294,9 @@ mod tests {
             script: &script,
         };
 
-        open(&Direct("env"), tab, &AtomicBool::new(false)).unwrap();
+        let environment: Vec<_> = std::env::vars_os().collect();
+
+        open(&Direct("env"), tab, &environment, &AtomicBool::new(false)).unwrap();
 
         let end = root.path().join("it's said.end");
         assert!(!end.exists(), "open waited for the terminal");
@@ -259,7 +307,7 @@ mod tests {
         assert!(end.exists(), "the terminal was ended with open");
         assert_eq!(std::fs::read_to_string(&said).unwrap(), "a 'b' $c");
         assert!(matches!(
-            open(&Direct("false"), tab, &AtomicBool::new(false)),
+            open(&Direct("false"), tab, &environment, &AtomicBool::new(false)),
             Err(TabError::Refused { .. })
         ));
     }

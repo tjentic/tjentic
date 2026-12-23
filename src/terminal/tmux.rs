@@ -63,3 +63,23 @@ impl Terminal for Tmux {
         ("tmux".into(), arguments)
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{super::script::Script, *};
+
+    #[test]
+    fn a_title_reaches_tmux_with_nothing_for_it_to_run_or_end_at() {
+        let script = Script::at("/s x/id.command".into());
+        let title = |title| {
+            let (_, arguments) = Tmux.command(Tab {
+                title,
+                script: &script,
+            });
+            arguments[3].clone()
+        };
+
+        assert_eq!(title("Fix #(touch /tmp/x)"), "Fix ##(touch /tmp/x)");
+        assert_eq!(title("Fix; it;"), r"Fix; it\;");
+    }
+}

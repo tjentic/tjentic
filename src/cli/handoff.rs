@@ -27,7 +27,7 @@ use tj::{
         session::{Handle, Launch},
     },
     folders::PathExt as _,
-    processes::Ancestor,
+    processes::{Ancestor, Table},
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
@@ -312,6 +312,11 @@ impl Handoff {
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
         }
+        if let ControlFlow::Break(code) =
+            update::require_current(invocation, "handoff", ExitCode::FAILURE)
+        {
+            return Ok(code);
+        }
         let settings = config::File::new(invocation.folders.config()?);
         let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
             vec![Box::new(template)]
@@ -329,11 +334,6 @@ impl Handoff {
             }
             found
         };
-        if let ControlFlow::Break(code) =
-            update::require_current(invocation, "handoff", ExitCode::FAILURE)
-        {
-            return Ok(code);
-        }
         Service::at(invocation.folders.state()?).reach_running();
         let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
@@ -385,9 +385,16 @@ impl Handoff {
             title: &title,
             script: &script,
         };
+        // As the sender's `tj` started, without what its client added for the commands it runs.
+        let sender = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        }
+        .and_then(|session| Table.environment(session.wrapper()?))
+        .unwrap_or_else(|| std::env::vars_os().collect());
         let mut left = terminals.iter();
         while let Some(terminal) = left.next() {
-            match terminal::open(terminal.as_ref(), tab, &AtomicBool::new(false)) {
+            match terminal::open(terminal.as_ref(), tab, &sender, &AtomicBool::new(false)) {
                 Ok(()) => {
                     if let Some(whereabouts) = terminal.whereabouts(tab) {
                         eprintln!("{whereabouts}");

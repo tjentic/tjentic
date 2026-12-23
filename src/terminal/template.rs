@@ -58,7 +58,14 @@ impl Terminal for Template {
                 if argument == COMMAND {
                     words.clone()
                 } else {
-                    vec![argument.replace(COMMAND, &line).into()]
+                    let mut whole = OsString::new();
+                    for (index, part) in argument.split(COMMAND).enumerate() {
+                        if index > 0 {
+                            whole.push(&line);
+                        }
+                        whole.push(part);
+                    }
+                    vec![whole]
                 }
             })
             .collect();

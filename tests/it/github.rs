@@ -822,46 +822,54 @@ fn edit_keeps_the_sections_that_read_and_never_drops_a_design_unasked() {
 
     let edited = json(&project.run(&["edit", "#8", "--problem", "It fails", "--design", "none"]));
 
-    // Only what was missing is added: the sections that read appear once, as they were.
+    // Only what was missing is added: the sections that read appear once, as they were, and
+    // the design's text that didn't read is kept under the details.
     assert_eq!(edited["complete"], true);
     assert_eq!(
         project.issue(8)["body"],
-        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Details\n\nSeen twice.\n"
+        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Details\n\nSeen twice.\n\n`../outside.md`\n"
     );
 }
 
 #[test]
-fn edit_refuses_to_replace_a_design_section_holding_other_text() {
+fn edit_keeps_the_text_of_a_design_section_that_does_not_read() {
     let project = Project::new(Some(SELECTION));
     let issues = project.fixture().join("issues");
     fs::create_dir_all(&issues).unwrap();
-    // A heading TJ doesn't know runs on inside the design section, so the design doesn't read.
-    let body = serde_json::to_string(
-        "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Design\n\n`designs/x.md`\n\n## Screenshots\n\nshot.png\n",
-    )
-    .unwrap();
-    fs::write(
-        issues.join("10.json"),
-        format!(
-            r#"{{"number":10,"id":1010,"html_url":"https://github.com/paper/widget/issues/10","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+    // A heading TJ doesn't know runs on inside one design section, and text follows the path on
+    // the same line in the other, so neither design reads.
+    for (number, design) in [
+        (10, "`designs/x.md`\n\n## Screenshots\n\nshot.png"),
+        (
+            11,
+            "`designs/x.md`, agreed with Dana except for the retry limit",
         ),
-    )
-    .unwrap();
-
-    for args in [
-        &["edit", "#10", "--priority", "P1"][..],
-        &["edit", "#10", "--priority", "P1", "--design", "none"],
     ] {
-        let error = failure(&project.run(args));
-        assert!(error.contains("isn't a design's path"), "{error}");
+        let body = serde_json::to_string(&format!(
+            "## Problem\n\nIt fails\n\n## Done when\n\n- It signs in\n\n## Design\n\n{design}\n"
+        ))
+        .unwrap();
+        fs::write(
+            issues.join(format!("{number}.json")),
+            format!(
+                r#"{{"number":{number},"id":10{number},"html_url":"https://github.com/paper/widget/issues/{number}","title":"Login fails","body":{body},"created_at":"2026-11-27T12:00:00Z","type":{{"name":"Bug"}},"labels":[{{"name":"affects:review"}}],"issue_field_values":[{{"issue_field_name":"Priority","single_select_option":{{"name":"P2"}}}}]}}"#
+            ),
+        )
+        .unwrap();
     }
+
+    // The design is given again or removed, never dropped unasked.
+    let error = failure(&project.run(&["edit", "#10", "--priority", "P1"]));
+    assert!(error.contains("give --design PATH"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
-    assert!(
-        project.issue(10)["body"]
-            .as_str()
-            .unwrap()
-            .contains("## Screenshots\n\nshot.png")
-    );
+
+    for (number, kept) in [(10, "## Screenshots\n\nshot.png"), (11, "agreed with Dana")] {
+        let reference = format!("#{number}");
+        json(&project.run(&["edit", &reference, "--priority", "P1", "--design", "none"]));
+        let body = project.issue(number)["body"].as_str().unwrap().to_owned();
+        let details = body.split("## Details").nth(1).unwrap_or_default();
+        assert!(details.contains(kept), "{body}");
+    }
 }
 
 #[test]

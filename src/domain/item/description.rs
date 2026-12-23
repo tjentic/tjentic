@@ -370,6 +370,7 @@ impl Sections {
                         field: Field::Design,
                         value: text.to_owned(),
                     });
+                    unread.push(text.to_owned());
                     None
                 }
             }
@@ -432,8 +433,8 @@ impl Sections {
         &self.gaps
     }
 
-    /// The text of the problem and done when sections TJ couldn't read, if any, which an
-    /// edit keeps as details rather than drop.
+    /// The text of the problem, done when and design sections TJ couldn't read, if any, which
+    /// an edit keeps as details rather than drop.
     pub fn unread(&self) -> Option<String> {
         (!self.unread.is_empty()).then(|| self.unread.join("\n\n"))
     }

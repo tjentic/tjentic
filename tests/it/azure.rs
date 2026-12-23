@@ -1177,6 +1177,20 @@ fn an_azure_priority_of_4_reads_back_as_incomplete_and_an_unmapped_type_is_never
         patch.ops()
     );
 
+    // Someone changes the item right after the command's own read: the edit is refused on the
+    // revision it read, and their change stays.
+    h.fake.state().meddle = true;
+    let raced = run(&["edit", "100", "--priority", "P3"]);
+    assert!(
+        !raced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raced.stdout)
+    );
+    assert_eq!(
+        h.fake.state().items[0].fields["Microsoft.VSTS.Common.Priority"],
+        1
+    );
+
     // A project that maps Task to another type reads Azure's own Task as none of TJ's kinds,
     // and an edit that doesn't name the type is refused rather than converting it.
     std::fs::write(

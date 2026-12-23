@@ -475,7 +475,7 @@ struct Printed<'a> {
     missing: Vec<String>,
     /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
-    next: Option<&'static str>,
+    next: Option<String>,
 }
 
 /// An item's reference, field by field.
@@ -780,6 +780,7 @@ impl Creation {
             request,
             source,
             lacks,
+            restore,
         } = item
             .submit(
                 &mut Store::open(invocation.folders.state()?)?,
@@ -797,10 +798,14 @@ impl Creation {
         Ok(Printed {
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
-            next: (!lacks.is_empty()).then_some(
-                "The item lacks fields TJ sent, which a repeat doesn't add since someone may have \
-                 removed them: add them with `tj item edit`.",
-            ),
+            next: (!lacks.is_empty()).then(|| {
+                let item = request.progress().item().map(Created::reference);
+                format!(
+                    "The item lacks fields TJ sent, which a repeat doesn't add since someone may \
+                     have removed them: {}.",
+                    restore.advice(item)
+                )
+            }),
             missing: lacks.iter().map(ToString::to_string).collect(),
             ..Printed::new(&request)
         }
@@ -865,35 +870,23 @@ impl Items {
                     // among them, and needs the rest. Text without TJ's sections is kept as the
                     // details.
                     Found::Incomplete(incomplete) => {
-                        // A design that doesn't read is given again or removed, never dropped,
-                        // and a section holding more than the one line written as its path is
-                        // left for you to sort out, since replacing it would drop the rest.
-                        let unread = incomplete.gaps().iter().find_map(|gap| match gap {
-                            Gap::Invalid {
-                                field: Field::Design,
-                                value,
-                            } => Some(value),
-                            _ => None,
+                        // A design that doesn't read is given again or removed, never dropped.
+                        // The section's text is kept under the details below.
+                        let unreadable = incomplete.gaps().iter().any(|gap| {
+                            matches!(
+                                gap,
+                                Gap::Invalid {
+                                    field: Field::Design,
+                                    ..
+                                }
+                            )
                         });
-                        if let Some(unread) = unread {
-                            if unread
-                                .lines()
-                                .filter(|line| !line.trim().is_empty())
-                                .count()
-                                > 1
-                            {
-                                bail!(
-                                    "{reference}'s design section holds text that isn't a design's \
-                                     path, which an edit would lose: move that text out of the \
-                                     section in the tracker, then edit it again"
-                                );
-                            }
-                            if given.design.is_none() {
-                                bail!(
-                                    "{reference}'s design can't be read: give --design PATH, or \
-                                     --design none to remove it"
-                                );
-                            }
+                        if unreadable && given.design.is_none() {
+                            bail!(
+                                "{reference}'s design can't be read: give --design PATH, or \
+                                 --design none to remove it; the section's text is kept under \
+                                 Details"
+                            );
                         }
                         // Text without TJ's sections is kept whole, and the text of a section
                         // that doesn't read is kept too, so nothing is dropped unasked.
@@ -983,10 +976,11 @@ impl Items {
                 };
                 let request = tj::domain::item::service::resolve(&mut store, id, resolution)?;
                 Printed {
-                    next: matches!(request.progress(), Progress::Created { .. }).then_some(
+                    next: matches!(request.progress(), Progress::Created { .. }).then(|| {
                         "Repeat the original create request to read it back, and to link its parent \
-                         if it has one.",
-                    ),
+                         if it has one."
+                            .to_owned()
+                    }),
                     ..Printed::new(&request)
                 }
                 .line()

@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
-        Gap, Item, Kind as ItemKind, Placement, Progress, Request, Title,
+        Gap, Item, Kind as ItemKind, Placement, Progress, Request, Restore, Title,
         description::{Description, Details, DoneWhen, Problem},
         ports::{Requests, StoreError, Tracker},
         service::{CreateError, Outcome, Source},
@@ -127,8 +127,10 @@ pub struct Filing<'a, R> {
     /// When an item request is recorded.
     clock: fn() -> DateTime<Utc>,
     interrupted: Arc<AtomicBool>,
-    /// The error that stopped the filing, in full, for you alone.
-    detail: RefCell<Option<String>>,
+    /// Each error that stopped the filing, in full, for you alone, in the order it happened:
+    /// the boxes ticked before the review, the findings outside the change and the boxes ticked
+    /// late each file again after an earlier one stopped.
+    stops: RefCell<Vec<String>>,
     /// What went wrong without stopping the filing, or what a filed item lacks, in full, for
     /// you alone, in the order it happened.
     notes: RefCell<Vec<String>>,
@@ -156,7 +158,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             lock,
             clock,
             interrupted,
-            detail: RefCell::new(None),
+            stops: RefCell::new(Vec::new()),
             notes: RefCell::new(Vec::new()),
             places: RefCell::new(Vec::new()),
         }
@@ -174,19 +176,26 @@ impl<'a, R: Requests> Filing<'a, R> {
         self.notes.borrow().clone()
     }
 
-    /// The error that stopped the filing, in full, when the review tried to file anything. It may name
-    /// things on your machine, so it is for your terminal, never the comment.
-    pub fn detail(&self) -> Option<String> {
+    /// Each error that stopped the filing, in full, when the review tried to file anything, or
+    /// why the tracker is unavailable. They may name things on your machine, so they are for
+    /// your terminal, never the comment.
+    pub fn stops(&self) -> Vec<String> {
         if !self.tried.get() {
-            return None;
+            return Vec::new();
         }
-        self.detail
-            .borrow()
-            .clone()
-            .or_else(|| match &*self.target.borrow() {
-                Target::Unavailable { detail, .. } => detail.clone(),
-                Target::Tracker(_) | Target::Issues { .. } => None,
-            })
+        let stops = self.stops.borrow().clone();
+        if !stops.is_empty() {
+            return stops;
+        }
+        match &*self.target.borrow() {
+            Target::Unavailable {
+                detail: Some(detail),
+                ..
+            } => vec![detail.clone()],
+            Target::Unavailable { detail: None, .. }
+            | Target::Tracker(_)
+            | Target::Issues { .. } => Vec::new(),
+        }
     }
 
     /// Check, once, that the tracker takes the items TJ files, a Bug for a defect and a Task for
@@ -539,20 +548,22 @@ impl<'a, R: Requests> Filing<'a, R> {
             Some(id),
             self.clock,
         ) {
-            Ok(outcome) => self.lacking(item, &outcome.lacks),
+            Ok(outcome) => self.lacking(item, &outcome.lacks, &outcome.restore),
             Err(error) => keep(error.to_string_full()),
         }
     }
 
-    /// Keep for your terminal what `item` lacks, its `gaps`, and how to add it.
-    fn lacking(&self, item: &Reference, gaps: &[Gap]) {
+    /// Keep for your terminal what `item` lacks, its `gaps`, and how to add it: `restore` gives
+    /// the options that add back each lost mark.
+    fn lacking(&self, item: &Reference, gaps: &[Gap], restore: &Restore) {
         if gaps.is_empty() {
             return;
         }
         let gaps: Vec<String> = gaps.iter().map(ToString::to_string).collect();
         self.notes.borrow_mut().push(format!(
-            "{item} lacks {}, which TJ doesn't add on a repeat since someone may have removed it: add it with `tj item edit`",
-            gaps.join(", ")
+            "{item} lacks {}, which TJ doesn't add on a repeat since someone may have removed it: {}",
+            gaps.join(", "),
+            restore.advice(Some(item))
         ));
     }
 
@@ -601,6 +612,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                 request,
                 source,
                 lacks,
+                restore,
             } = match submitted {
                 Ok(outcome) => outcome,
                 // The item exists, so the review names it; reading it back failed or was
@@ -625,7 +637,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                 .progress()
                 .item()
                 .expect("a request that finished holds its item");
-            self.lacking(item.reference(), &lacks);
+            self.lacking(item.reference(), &lacks, &restore);
             // An item TJ recorded for this same draft that the search didn't find open is
             // closed, so TJ files another, naming it.
             if source == Source::Recorded {
@@ -671,16 +683,14 @@ impl<R: Requests> Filing<'_, R> {
         };
         // Only an unfileable finding lets the review file the rest, so any other error is the one
         // that stopped it.
-        let filed = self
-            .item(tracker, marker, draft)
-            .inspect_err(|error| match error {
-                FileError::Unfileable(_) => self.notes.borrow_mut().push(error.to_string_full()),
-                _ => {
-                    self.detail
-                        .borrow_mut()
-                        .get_or_insert_with(|| error.to_string_full());
-                }
-            });
+        let filed = self.item(tracker, marker, draft).inspect_err(|error| {
+            let text = error.to_string_full();
+            if matches!(error, FileError::Unfileable(_)) {
+                self.notes.borrow_mut().push(text);
+            } else if !self.stops.borrow().contains(&text) {
+                self.stops.borrow_mut().push(text);
+            }
+        });
         if let Ok(filed) = &filed {
             self.places.borrow_mut().push(filed.place().to_owned());
         }
@@ -1340,7 +1350,7 @@ mod tests {
             "{notes:?}"
         );
         // Nothing stopped the filing, so the terminal hears no such thing.
-        assert_eq!(later.detail(), None);
+        assert_eq!(later.stops(), Vec::<String>::new());
     }
 
     /// A store that can't be read.
@@ -1405,7 +1415,7 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("disk is full"))
         );
-        assert_eq!(later.detail(), None);
+        assert_eq!(later.stops(), Vec::<String>::new());
         assert_eq!(created.borrow().len(), 1);
     }
 
@@ -1453,9 +1463,93 @@ mod tests {
 
         assert!(stopped.is_err());
         assert_eq!(created.borrow().len(), 1);
-        assert!(later.detail().unwrap().contains("disk is full"));
+        assert_eq!(later.stops().len(), 1, "{:?}", later.stops());
+        assert!(later.stops()[0].contains("disk is full"));
         assert_eq!(later.notes().len(), 1, "{:?}", later.notes());
         assert!(later.notes()[0].contains("disk is full"));
+    }
+
+    /// A store whose every call fails, each time for another reason.
+    #[derive(Default)]
+    struct Failing(Cell<usize>);
+
+    impl Failing {
+        fn fail(&self) -> StoreError {
+            self.0.set(self.0.get() + 1);
+            StoreError(format!("failure {}", self.0.get()).into())
+        }
+    }
+
+    impl Requests for Failing {
+        type Guard = ();
+
+        fn exclusive(&self) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn try_exclusive(&self) -> Result<Option<()>, StoreError> {
+            Ok(Some(()))
+        }
+
+        fn request(&mut self, _: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
+            Err(self.fail())
+        }
+
+        fn owner(&mut self, _: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError> {
+            Err(self.fail())
+        }
+
+        fn record(&mut self, _: &Request) -> Result<(), StoreError> {
+            Err(self.fail())
+        }
+    }
+
+    #[test]
+    fn each_error_that_stops_a_phase_of_the_filing_is_kept() {
+        let state = tempfile::tempdir().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            parts(),
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Failing::default()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let elsewhere = |path: &str| {
+            Finding::new(
+                Location::new(path.to_owned(), Some(8)).unwrap(),
+                Kind::Defect,
+                Severity::Low,
+                None,
+                "The queue never drains".to_owned(),
+                "Jobs pile up".to_owned(),
+                None,
+            )
+            .unwrap()
+            .reaching(Scope::Outside, false)
+            .affecting(Some(review()))
+        };
+
+        // Two phases, such as the boxes ticked before the review and the findings outside the
+        // change, each stop for their own reason.
+        assert!(
+            filing
+                .file(&candidate(), &[&elsewhere("./src/a.rs")])
+                .is_err()
+        );
+        assert!(
+            filing
+                .file(&candidate(), &[&elsewhere("./src/b.rs")])
+                .is_err()
+        );
+
+        let stops = filing.stops();
+        assert_eq!(stops.len(), 2, "{stops:?}");
+        assert!(stops[0].contains("failure 1"), "{stops:?}");
+        assert!(stops[1].contains("failure 2"), "{stops:?}");
+        assert!(created.borrow().is_empty());
     }
 
     #[test]

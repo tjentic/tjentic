@@ -678,11 +678,11 @@ fn report<R: tj::domain::item::ports::Requests>(
     let mut stderr = std::io::stderr().lock();
     if let Some(backlog) = backlog {
         // Even when posting failed, since only the terminal says why filing stopped.
-        if let Some(detail) = backlog.detail() {
+        for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
                 "tj review filed no more findings outside the change or ticked to file: {}",
-                detail.for_terminal()
+                stop.for_terminal()
             );
         }
         // What went wrong without stopping the filing, or what a filed item lacks.

@@ -920,6 +920,10 @@ fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
     ));
     // Only the first attempt's edit: TJ never writes over what someone changed.
     assert_eq!(board.edits.load(Ordering::SeqCst), 1);
+    // A changed title alone still leaves the same work item, so the marks it lost are named.
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["affects:review", "needs:ci"]);
+    assert_eq!(outcome.restore.to_string(), "--affects review --needs ci");
     assert_eq!(
         board.items.lock().unwrap()[0].item.title().as_str(),
         "Fix the login"

@@ -479,6 +479,49 @@ impl fmt::Display for Gap {
     }
 }
 
+/// The options of `tj item edit` that add lost marks back to a work item and remove no other,
+/// since `--affects` and `--needs` replace the whole list: for each field that lost a mark,
+/// every listed part the work item still carries there, and those it lost.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Restore(Vec<Mark>);
+
+impl Restore {
+    /// Whether no mark was lost.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// How to add back what a repeat found `item` lacks: the `tj item edit` command that adds
+    /// each lost mark and keeps the item's other parts, or the command alone when no mark was
+    /// lost or the item is unknown.
+    pub fn advice(&self, item: Option<&Reference>) -> String {
+        match item {
+            Some(item) if !self.is_empty() => format!(
+                "add them with `tj item edit '{item}' {self}`, which keeps its other parts, \
+                 since `--affects` and `--needs` replace the whole list"
+            ),
+            _ => "add them with `tj item edit`".to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Restore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, mark) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(" ")?;
+            }
+            match mark {
+                Mark::Affects(part) => write!(f, "--affects {part}")?,
+                Mark::Needs(part) => write!(f, "--needs {part}")?,
+                Mark::Broken => f.write_str("--broken")?,
+                Mark::Priority(priority) => write!(f, "--priority {}", priority.as_str())?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The revision a tracker keeps of a work item, which changes with each save, so a write can
 /// be refused when the item changed since TJ read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -561,6 +604,68 @@ impl Saved {
                     .any(|label| label.eq_ignore_ascii_case(&mark))
             })
             .collect()
+    }
+
+    /// The marks `item` carries, as TJ sent it, that this lost. A part's mark is left out where
+    /// its field now carries a listed part TJ didn't send, which someone put in its place, or
+    /// where `parts` no longer lists the part, which `tj item edit` couldn't add back.
+    pub fn lost(&self, item: &Item, parts: &Parts) -> Vec<Mark> {
+        let sent = item.marks();
+        let carried = self.part_marks(parts);
+        let replaced = |affects: bool| {
+            carried.iter().any(|mark| {
+                let same_field = match mark {
+                    Mark::Affects(_) => affects,
+                    Mark::Needs(_) => !affects,
+                    Mark::Broken | Mark::Priority(_) => false,
+                };
+                same_field && !sent.contains(mark)
+            })
+        };
+        self.unmarked(item)
+            .into_iter()
+            .filter(|mark| match mark {
+                Mark::Affects(part) => !replaced(true) && parts.part(part.as_str()).is_ok(),
+                Mark::Needs(part) => !replaced(false) && parts.part(part.as_str()).is_ok(),
+                Mark::Broken | Mark::Priority(_) => true,
+            })
+            .collect()
+    }
+
+    /// The `tj item edit` options that add `lost` back and remove no other mark.
+    pub fn restore(&self, lost: &[Mark], parts: &Parts) -> Restore {
+        let field = |mark: &Mark| std::mem::discriminant(mark);
+        let mut marks: BTreeSet<Mark> = lost.iter().cloned().collect();
+        marks.extend(
+            self.part_marks(parts)
+                .into_iter()
+                .filter(|mark| lost.iter().any(|lost| field(lost) == field(mark))),
+        );
+        Restore(marks.into_iter().collect())
+    }
+
+    /// The marks of listed parts it carries, as TJ writes them.
+    fn part_marks(&self, parts: &Parts) -> Vec<Mark> {
+        self.labels
+            .iter()
+            .filter_map(|label| {
+                let (affects, name) = Mark::part(label)?;
+                let part = parts.part(&name).ok()?;
+                Some(if affects {
+                    Mark::Affects(part)
+                } else {
+                    Mark::Needs(part)
+                })
+            })
+            .collect()
+    }
+
+    /// Whether this is plainly another work item than `item`: neither its title nor its
+    /// description is the one TJ sent, as when `tj item resolve --created` named another. A
+    /// person who changed only one of them changed the same work item.
+    pub fn is_other_than(&self, item: &Item) -> bool {
+        self.title != item.title.as_str()
+            && !same_text(&self.description, &item.description.render())
     }
 
     /// Whether this is the work item TJ sent as `item`: the same title and description, which
@@ -1387,6 +1492,77 @@ pub(crate) mod tests {
             description: work("Fix the login").description().render(),
             revision: None,
         }
+    }
+
+    /// `work("Fix the login")` needing `ci` and `items`.
+    fn needing_two() -> Item {
+        let item = work("Fix the login");
+        Item {
+            needs: parts().needs(&["ci", "items"]).unwrap(),
+            ..item
+        }
+    }
+
+    #[test]
+    fn restoring_a_lost_need_keeps_the_needs_still_there() {
+        let sent = needing_two();
+        let saved = saved(&["affects:review", "needs:items"], Some("P2"));
+        let lost = saved.lost(&sent, &parts());
+        assert_eq!(lost, [Mark::Needs(parts().part("ci").unwrap())]);
+        let restore = saved.restore(&lost, &parts());
+        assert_eq!(restore.to_string(), "--needs ci --needs items");
+        let reference = item("7").reference().clone();
+        assert!(
+            restore.advice(Some(&reference)).contains(
+                "`tj item edit 'github:github.com/paper/widget:7' --needs ci --needs items`"
+            ),
+            "{}",
+            restore.advice(Some(&reference))
+        );
+        let broken = saved.restore(&[Mark::Broken], &parts());
+        assert_eq!(broken.to_string(), "--broken");
+    }
+
+    #[test]
+    fn a_part_someone_put_in_place_of_a_sent_one_is_not_lost() {
+        let sent = work("Fix the login");
+        // Moved from `affects:review` to `affects:ci`: a person's change, not a lost mark.
+        let saved = saved(&["affects:ci", "needs:ci"], Some("P2"));
+        assert_eq!(saved.lost(&sent, &parts()), []);
+        // A part the repository no longer lists can't be added back.
+        let unlisted = Parts::new(["ci"].map(|name| part::Name::parse(name).unwrap()));
+        let saved = Saved {
+            labels: vec!["needs:ci".to_owned()],
+            ..saved
+        };
+        assert_eq!(saved.lost(&sent, &unlisted), []);
+        // Only `affects:` was replaced: a lost need still shows.
+        let saved = Saved {
+            labels: vec!["affects:ci".to_owned()],
+            ..saved
+        };
+        assert_eq!(
+            saved.lost(&sent, &parts()),
+            [Mark::Needs(parts().part("ci").unwrap())]
+        );
+    }
+
+    #[test]
+    fn only_a_changed_title_and_description_together_make_another_work_item() {
+        let sent = work("Fix the login");
+        let saved = saved(&[], Some("P2"));
+        assert!(!saved.is_other_than(&sent));
+        let retitled = Saved {
+            title: "Fix the sign-in".to_owned(),
+            ..saved.clone()
+        };
+        assert!(!retitled.is_other_than(&sent));
+        assert!(!retitled.is_of(&sent));
+        let other = Saved {
+            description: "Another work item".to_owned(),
+            ..retitled
+        };
+        assert!(other.is_other_than(&sent));
     }
 
     #[test]

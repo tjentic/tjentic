@@ -135,7 +135,7 @@ flowchart TB
 
 - **One program, one process per session.** `tj codex` and `tj claude` each run one session and its driver. A background `tj runtime` serves every session: it watches the marketplace, reloads sessions when a pin moves, waits on pull requests and routes messages.
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
-- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
+- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔, so `tj claude` runs it in a terminal TJ owns and types `/reload-plugins --force` when Claude is idle and its box is empty, and a merge reaches a running main Claude conversation within seconds ([live updates](live-updates/design.md#5-claude-reloading-plugins), [decision D4](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
 - **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
 
@@ -1180,7 +1180,7 @@ The default policy, in order:
 | --- | --- | --- | --- | --- |
 | A. Claude's screen with native subagents | Claude's screen | Claude's screen ✔ | Not enforced: the agent picks the model | No control point ✔ |
 | **B. Claude's screen with TJ's delegate (until step 9)** | Claude's screen | `tj open` in an ACP client | TJ's delegate | No control point ✔; subagents reload |
-| C. TJ's ACP view (from step 9) | ACP client | ACP client | TJ's delegate | Yes, by a resume in a new process between turns ✔ |
+| C. TJ's ACP view (from step 9) | ACP client | ACP client | TJ's delegate | Yes, by `reload_plugins` between turns with each plugin's folder re-pointed ([live updates](live-updates/design.md#5-claude-reloading-plugins)) |
 
 Why B over A:
 
@@ -1547,7 +1547,7 @@ These two cases stay with this step, beside the design's:
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control | Native |
 | Newest release | Each Claude family reaches Claude Code as its family alias, which Claude Code resolves to the newest release, so a newly released model is used with no change to TJ or the settings file. Source: Tommy, 2026-11-30. | Native |
 | Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
-| A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through a resume in a new process | Native |
+| A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through `reload_plugins` between turns with each plugin's folder re-pointed | Native |
 | Reload with a background shell | A headless session runs `sleep 600` with Claude's Bash in the background. On a pin move, the reload waits for the turn's `result`, the old process and the shell are gone within 3 seconds of standard input closing, the resumed conversation's first request carries the new conventions, and a dummy started with TJ's process tool is still running | Native |
 | Resume after a pin moved | A subagent runs a turn on pin A and is closed. The pin moves to B. After `resume_agent`, its first request's system prompt carries B's conventions and none of A's. Every Claude process TJ starts has `--system-prompt-snapshot off` on its command line. | Native |
 | Compaction | After `/compact` and after an automatic compaction, the first request's system prompt still carries the conventions once, and a reload never puts them in a user message | Native |
@@ -1571,7 +1571,7 @@ These two cases stay with this step, beside the design's:
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor | Native, `tmux` |
 | Own shell and pattern kills on the screen | The step 6 process-tool and pattern-kill cases pass on Claude's own screen | Native, `tmux` |
 | Clickable references | A bare `#14` is a link in the ACP subagent view. On Claude's own screen, which TJ doesn't draw, it is a link only if Claude makes it one; otherwise the plan records the gap until step 9's view replaces the screen. | Native, `tmux` |
-| Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only in step 9. | Native, `tmux` |
+| Update shown | After a merge, `tj sessions` shows a running Claude screen that hasn't reloaded yet as "update waiting since …, because …", as the [live updates design](live-updates/design.md#5-claude-reloading-plugins) says | Native, `tmux` |
 | Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` (*`tj recover <session id>` after the [Rust-only switch](rust-only/design.md)*) shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. | Native, `tmux` |
 
 ### 6.8 Step 8: cutover to one `tj`

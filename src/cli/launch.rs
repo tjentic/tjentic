@@ -387,7 +387,7 @@ const CLOCK_TICK: TimeDelta = TimeDelta::milliseconds(10);
 
 /// How many of those looks in a row may fail before the recipient takes the item without them.
 /// Claude can remove a file as TJ reads it, so one failure means nothing.
-const UNREADABLE_POLLS: u32 = 10;
+const UNREADABLE_POLLS: u32 = 20;
 
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {

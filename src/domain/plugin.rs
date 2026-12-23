@@ -1,21 +1,28 @@
 //! The plugins a project selects, and the commit the marketplace pins for each.
 
+/// The ports a session and the runtime reach plugin copies through.
+pub mod ports;
+/// The copies of pinned revisions on disk, and what each should hold.
+pub mod replica;
+/// Holding each selected plugin at its pin, and preparing a session's plugins.
+pub mod service;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use petgraph::{graphmap::DiGraphMap, visit::Dfs};
 use thiserror::Error;
 
-use super::forge::Oid;
+use super::forge::{Oid, Repository};
 
-/// A plugin's name in the `tjentic` marketplace: lowercase letters, digits and `-`.
+/// A plugin's name in the `tommystandards` marketplace: lowercase letters, digits and `-`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
-/// Why text does not name a plugin of the `tjentic` marketplace.
+/// Why text does not name a plugin of the `tommystandards` marketplace.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NameError {
     /// No name was given.
@@ -28,13 +35,15 @@ pub enum NameError {
         name: String,
     },
     /// The text says no marketplace.
-    #[error("{name:?} names no marketplace: write it as <plugin>@tjentic")]
+    #[error("{name:?} names no marketplace: write it as <plugin>@tommystandards")]
     Unqualified {
         /// The refused text.
         name: String,
     },
     /// The text names another marketplace.
-    #[error("{name:?} is from the marketplace {marketplace:?}: TJ loads only <plugin>@tjentic")]
+    #[error(
+        "{name:?} is from the marketplace {marketplace:?}: TJ loads only <plugin>@tommystandards"
+    )]
     OtherMarketplace {
         /// The refused text, as written.
         name: String,
@@ -44,7 +53,7 @@ pub enum NameError {
 }
 
 impl Name {
-    /// Accept a name as the marketplace lists it, such as `rust`.
+    /// Accept a name as the marketplace lists it, without its marketplace.
     pub fn parse(name: &str) -> Result<Self, NameError> {
         if name.is_empty() {
             Err(NameError::Empty)
@@ -60,7 +69,7 @@ impl Name {
         }
     }
 
-    /// Accept a name as settings write it, such as `rust@tjentic`.
+    /// Accept a name as settings write it, `<plugin>@tommystandards`.
     pub(crate) fn parse_qualified(text: &str) -> Result<Self, NameError> {
         let Some((name, marketplace)) = text.split_once('@') else {
             return Err(NameError::Unqualified {
@@ -85,6 +94,52 @@ impl Name {
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A plugin as a client's settings enable it, `plugin@marketplace`, from a marketplace whose
+/// pins TJ doesn't hold, so its name follows that marketplace's rules, not [`Name`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Identity {
+    plugin: String,
+    marketplace: String,
+}
+
+/// The text is not a plugin's `plugin@marketplace`.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{0:?} is not a plugin's plugin@marketplace")]
+pub struct IdentityError(String);
+
+impl Identity {
+    /// Parse `plugin@marketplace`: one `@`, neither part empty.
+    pub fn parse(text: &str) -> Result<Self, IdentityError> {
+        match text.split_once('@') {
+            Some((plugin, marketplace))
+                if !plugin.is_empty() && !marketplace.is_empty() && !marketplace.contains('@') =>
+            {
+                Ok(Self {
+                    plugin: plugin.to_owned(),
+                    marketplace: marketplace.to_owned(),
+                })
+            }
+            _ => Err(IdentityError(text.to_owned())),
+        }
+    }
+
+    /// The plugin's name within its marketplace.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// Whether it names the plugin TJ knows as `name`.
+    pub fn is(&self, name: &Name) -> bool {
+        self.plugin == name.as_str()
+    }
+}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.plugin, self.marketplace)
     }
 }
 
@@ -148,21 +203,95 @@ impl fmt::Display for Revision {
     }
 }
 
+/// Where a plugin's files are published: a GitHub repository, with the plugin at its root or in
+/// one of its folders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Source {
+    repository: Repository,
+    folder: Option<String>,
+}
+
+/// The folder is not one inside the repository.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "{folder:?} is not a folder inside the repository: use a relative path such as plugins/example"
+)]
+pub struct FolderError {
+    folder: String,
+}
+
+impl Source {
+    /// The plugin at the root of `repository`.
+    pub fn root(repository: Repository) -> Self {
+        Self {
+            repository,
+            folder: None,
+        }
+    }
+
+    /// The plugin in `folder` of `repository`, a relative path whose parts are `/`-separated
+    /// names, such as `plugins/example`.
+    pub fn folder(repository: Repository, folder: &str) -> Result<Self, FolderError> {
+        let folder = folder.trim_end_matches('/');
+        let inside = !folder.is_empty()
+            && !folder.contains('\\')
+            && folder.split('/').all(|part| {
+                let mut components = Path::new(part).components();
+                matches!(
+                    (components.next(), components.next()),
+                    (Some(Component::Normal(_)), None)
+                )
+            });
+        if inside {
+            Ok(Self {
+                repository,
+                folder: Some(folder.to_owned()),
+            })
+        } else {
+            Err(FolderError {
+                folder: folder.to_owned(),
+            })
+        }
+    }
+
+    /// The repository that publishes it.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// Its folder in the repository, `/`-separated, or `None` at the root.
+    pub fn subfolder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+}
+
 /// One plugin the marketplace lists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Plugin {
     name: Name,
     pin: Pin,
+    source: Source,
     dependencies: BTreeSet<Name>,
 }
 
 impl Plugin {
-    pub(crate) fn new(name: Name, pin: Pin, dependencies: BTreeSet<Name>) -> Self {
+    pub(crate) fn new(name: Name, pin: Pin, source: Source, dependencies: BTreeSet<Name>) -> Self {
         Self {
             name,
             pin,
+            source,
             dependencies,
         }
+    }
+
+    /// Where its files are published.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// The revision the marketplace pins it to.
+    pub fn revision(&self) -> Revision {
+        Revision::new(self.name.clone(), self.pin.clone())
     }
 
     /// What the marketplace calls it.
@@ -217,15 +346,28 @@ pub enum ResolveError {
 
 impl Marketplace {
     /// Its name in both clients' manifests, which ends every plugin's identity.
-    pub(crate) const NAME: &str = "tjentic";
+    pub(crate) const NAME: &str = "tommystandards";
+
+    /// The name its manifest had before [`Marketplace::NAME`], still read so this build works
+    /// until the manifest is renamed. #535 removes the name check altogether.
+    pub(crate) const FORMER_NAME: &str = "tjentic";
 
     /// The marketplaces it replaced. Branches cut before then still select their plugins.
-    const REPLACED: [&str; 4] = [
+    const REPLACED: [&str; 5] = [
+        "tjentic",
         "tjentic-project",
         "tjentic-rust",
         "tjentic-python",
         "tjentic-learning",
     ];
+
+    /// Whether `identity`, a client's `plugin@marketplace`, is a plugin of this marketplace or of
+    /// one it replaced: one whose own copy a TJ session turns off.
+    pub(crate) fn covers(identity: &str) -> bool {
+        identity.rsplit_once('@').is_some_and(|(_, marketplace)| {
+            marketplace == Self::NAME || Self::REPLACED.contains(&marketplace)
+        })
+    }
 
     pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
         let mut listed = BTreeMap::new();
@@ -235,6 +377,11 @@ impl Marketplace {
             }
         }
         Ok(Self { plugins: listed })
+    }
+
+    /// The plugin it lists by `name`.
+    pub fn plugin(&self, name: &Name) -> Option<&Plugin> {
+        self.plugins.get(name)
     }
 
     /// Every selected plugin and everything each one needs, once each, in name order.
@@ -364,11 +511,15 @@ impl Versions {
     /// The versions of this file that could not be read, when `error` is about an entry of
     /// the checkout's file. They may be why TJ counted that entry as the branch's own.
     pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
-        let (SelectError::Name { location, .. }
-        | SelectError::Differ {
-            present_in: location,
-            ..
-        }) = error;
+        let location = match error {
+            SelectError::Name { location, .. }
+            | SelectError::Identity { location, .. }
+            | SelectError::Differ {
+                present_in: location,
+                ..
+            } => location,
+            SelectError::Personal { .. } => return &[],
+        };
         if *location == self.checkout.location {
             &self.unread
         } else {
@@ -398,7 +549,7 @@ impl Versions {
     fn selection(
         &self,
         replaced: &mut BTreeMap<String, Location>,
-        others: &mut BTreeMap<String, Location>,
+        others: &mut BTreeMap<Identity, Location>,
     ) -> Result<Selection, SelectError> {
         let added = self
             .checkout
@@ -416,9 +567,12 @@ impl Versions {
                         .or_insert_with(|| location.clone());
                 }
                 Err(NameError::OtherMarketplace { .. }) => {
-                    others
-                        .entry(identity.clone())
-                        .or_insert_with(|| location.clone());
+                    let identity =
+                        Identity::parse(identity).map_err(|source| SelectError::Identity {
+                            location: location.clone(),
+                            source,
+                        })?;
+                    others.entry(identity).or_insert_with(|| location.clone());
                 }
                 Err(source) => {
                     return Err(SelectError::Name {
@@ -432,12 +586,14 @@ impl Versions {
     }
 }
 
-/// The plugins a project's sessions load, each with the settings file that named it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The plugins a project's sessions load, each with the file that selects it: those the
+/// repository and the clone's personal layer select.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Selection {
     names: BTreeMap<Name, Location>,
     replaced: BTreeMap<String, Location>,
-    others: BTreeMap<String, Location>,
+    others: BTreeMap<Identity, Location>,
+    personal: BTreeMap<Identity, Location>,
     unread: Vec<Location>,
 }
 
@@ -453,9 +609,27 @@ pub enum SelectError {
         #[source]
         source: NameError,
     },
+    /// A settings file enables a plugin of another marketplace by no plugin name.
+    #[error("invalid plugin in {location}")]
+    Identity {
+        /// The file.
+        location: Location,
+        /// Why its entry is refused.
+        #[source]
+        source: IdentityError,
+    },
+    /// The clone's personal layer names something that is not a plugin it can load.
+    #[error("invalid plugin in {location}")]
+    Personal {
+        /// The file.
+        location: Location,
+        /// Why its entry is refused.
+        #[source]
+        source: PersonalError,
+    },
     /// The two clients would load different plugins.
     #[error(
-        "{plugin}@tjentic is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
+        "{plugin}@tommystandards is enabled in {present_in} but not in {missing_from}: enable it for both clients or for neither"
     )]
     Differ {
         /// The plugin one client lacks.
@@ -464,6 +638,27 @@ pub enum SelectError {
         present_in: Location,
         /// The other client's file.
         missing_from: Location,
+    },
+}
+
+/// Why an entry of the clone's personal layer is refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PersonalError {
+    /// The entry is not one plugin of one marketplace.
+    #[error("{entry:?} is not one plugin of one marketplace: write it as <plugin>@<marketplace>")]
+    Malformed {
+        /// The refused entry.
+        entry: String,
+    },
+    /// The entry names a replaced marketplace.
+    #[error(
+        "{entry:?} is from the replaced marketplace {marketplace:?}: name the plugin from the tommystandards marketplace instead"
+    )]
+    Replaced {
+        /// The refused entry.
+        entry: String,
+        /// The marketplace it names.
+        marketplace: String,
     },
 }
 
@@ -476,14 +671,13 @@ impl Selection {
         }
         Self {
             names,
-            replaced: BTreeMap::new(),
-            others: BTreeMap::new(),
-            unread: Vec::new(),
+            ..Self::default()
         }
     }
 
     /// What a checkout's sessions load: each client's committed plugins, which must be the same
-    /// for both, and then the personal ones.
+    /// for both, and then the personal ones. A personal plugin may come from any marketplace
+    /// but a replaced one.
     pub(crate) fn from_settings(
         claude: &Versions,
         codex: &Versions,
@@ -495,33 +689,55 @@ impl Selection {
         let theirs = codex.selection(&mut replaced, &mut others)?;
         ours.check_within(&theirs, codex)?;
         theirs.check_within(&ours, claude)?;
-        let personal = personal
-            .into_iter()
-            .flat_map(Listing::entries)
-            .map(
-                |(identity, location)| match Name::parse_qualified(identity) {
-                    Ok(name) => Ok((name, location.clone())),
-                    Err(source) => Err(SelectError::Name {
+        let mut mine = Vec::new();
+        let mut elsewhere = BTreeMap::new();
+        for (identity, location) in personal.into_iter().flat_map(Listing::entries) {
+            let refuse = |source| SelectError::Personal {
+                location: location.clone(),
+                source,
+            };
+            // Its shape first, so a malformed entry gets advice for the personal layer.
+            let Ok(parsed) = Identity::parse(identity) else {
+                return Err(refuse(PersonalError::Malformed {
+                    entry: identity.clone(),
+                }));
+            };
+            match Name::parse_qualified(identity) {
+                Ok(name) => mine.push((name, location.clone())),
+                Err(NameError::OtherMarketplace { marketplace, .. })
+                    if Marketplace::REPLACED.contains(&marketplace.as_str()) =>
+                {
+                    return Err(refuse(PersonalError::Replaced {
+                        entry: identity.clone(),
+                        marketplace,
+                    }));
+                }
+                Err(NameError::OtherMarketplace { .. }) => {
+                    elsewhere.entry(parsed).or_insert_with(|| location.clone());
+                }
+                Err(source) => {
+                    return Err(SelectError::Name {
                         location: location.clone(),
                         source,
-                    }),
-                },
-            )
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut selection = Self::new(ours.names.into_iter().chain(personal));
+                    });
+                }
+            }
+        }
+        let mut selection = Self::new(ours.names.into_iter().chain(mine));
         selection.replaced = replaced;
         selection.others = others;
+        selection.personal = elsewhere;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
 
     /// Refuse a plugin that `other`, the selection `theirs` gave, lacks.
     fn check_within(&self, other: &Self, theirs: &Versions) -> Result<(), SelectError> {
-        match self
+        let missing = self
             .names
             .iter()
-            .find(|(name, _)| !other.names.contains_key(name))
-        {
+            .find(|(name, _)| !other.names.contains_key(*name));
+        match missing {
             None => Ok(()),
             Some((plugin, present_in)) => Err(SelectError::Differ {
                 plugin: plugin.clone(),
@@ -536,7 +752,12 @@ impl Selection {
         self.names.keys()
     }
 
-    /// The file that selects the plugin, or `None` for a plugin that is not selected itself.
+    /// Whether the selection names no plugin, so it needs no pin.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The file that selects the plugin, or `None` for one that is not selected itself.
     pub fn location(&self, name: &Name) -> Option<&Location> {
         self.names.get(name)
     }
@@ -545,6 +766,12 @@ impl Selection {
     /// the checkout enables in them counts as the branch's own.
     pub fn unread(&self) -> &[Location] {
         &self.unread
+    }
+
+    /// The personal plugins from another marketplace: each `plugin@marketplace` and the file
+    /// that names it. The client loads them; TJ neither pins nor reviews against them.
+    pub fn personal(&self) -> impl Iterator<Item = (&Identity, &Location)> {
+        self.personal.iter()
     }
 
     /// What was left out because the marketplace replaced its own: each `plugin@marketplace`
@@ -558,10 +785,8 @@ impl Selection {
     /// What was left out because it comes from another marketplace, which loads as each client
     /// decides and which TJ's pins don't cover: each `plugin@marketplace` and the file that
     /// enables it.
-    pub fn others(&self) -> impl Iterator<Item = (&str, &Location)> {
-        self.others
-            .iter()
-            .map(|(identity, location)| (identity.as_str(), location))
+    pub fn others(&self) -> impl Iterator<Item = (&Identity, &Location)> {
+        self.others.iter()
     }
 }
 
@@ -580,6 +805,7 @@ mod tests {
             Plugin::new(
                 name(plugin),
                 Pin::parse(PIN).unwrap(),
+                Source::root(Repository::parse(&format!("tjentic/{plugin}")).unwrap()),
                 dependencies.iter().copied().map(name).collect(),
             )
         }))
@@ -636,10 +862,10 @@ mod tests {
 
     #[test]
     fn a_name_is_lowercase_letters_digits_and_hyphens() {
-        for text in ["rust", "github-actions", "net8"] {
+        for text in ["example", "sample-plugin", "net8"] {
             assert_eq!(Name::parse(text).unwrap().as_str(), text);
             assert_eq!(
-                Name::parse_qualified(&format!("{text}@tjentic")),
+                Name::parse_qualified(&format!("{text}@tommystandards")),
                 Name::parse(text)
             );
         }
@@ -648,8 +874,18 @@ mod tests {
     #[test]
     fn other_text_is_not_a_name() {
         assert_eq!(Name::parse(""), Err(NameError::Empty));
-        assert_eq!(Name::parse_qualified("@tjentic"), Err(NameError::Empty));
-        for text in ["Rust", "a_b", "a b", "rust@tjentic", "é", "a\u{1b}"] {
+        assert_eq!(
+            Name::parse_qualified("@tommystandards"),
+            Err(NameError::Empty)
+        );
+        for text in [
+            "Rust",
+            "a_b",
+            "a b",
+            "example@tommystandards",
+            "é",
+            "a\u{1b}",
+        ] {
             assert_eq!(
                 Name::parse(text),
                 Err(NameError::Invalid {
@@ -658,25 +894,25 @@ mod tests {
             );
         }
         assert_eq!(
-            Name::parse_qualified("rust"),
+            Name::parse_qualified("example"),
             Err(NameError::Unqualified {
-                name: "rust".to_owned()
+                name: "example".to_owned()
             })
         );
     }
 
     #[test]
     fn an_old_identity_is_refused_by_name_and_never_read_as_the_plugin() {
-        let error = Name::parse_qualified("rust@tjentic-rust").unwrap_err();
+        let error = Name::parse_qualified("example@tjentic-rust").unwrap_err();
 
         assert_eq!(
             error,
             NameError::OtherMarketplace {
-                name: "rust@tjentic-rust".to_owned(),
+                name: "example@tjentic-rust".to_owned(),
                 marketplace: "tjentic-rust".to_owned()
             }
         );
-        assert!(error.to_string().contains("\"rust@tjentic-rust\""));
+        assert!(error.to_string().contains("\"example@tjentic-rust\""));
     }
 
     #[test]
@@ -698,18 +934,18 @@ mod tests {
 
     #[test]
     fn a_revision_names_its_plugin_and_whole_commit() {
-        let revision = Revision::new(name("rust"), Pin::parse(&"A".repeat(40)).unwrap());
+        let revision = Revision::new(name("example"), Pin::parse(&"A".repeat(40)).unwrap());
 
-        assert_eq!(revision.to_string(), format!("rust at {PIN}"));
+        assert_eq!(revision.to_string(), format!("example at {PIN}"));
     }
 
     #[test]
     fn selecting_a_plugin_brings_what_it_depends_on() {
-        let marketplace = marketplace(&[("diesel", &["rust"]), ("python", &[]), ("rust", &[])]);
+        let marketplace = marketplace(&[("beta", &["example"]), ("omega", &[]), ("example", &[])]);
 
-        let resolved = marketplace.resolve(&selection(&["diesel"])).unwrap();
+        let resolved = marketplace.resolve(&selection(&["beta"])).unwrap();
 
-        assert_eq!(names(&resolved), ["diesel", "rust"]);
+        assert_eq!(names(&resolved), ["beta", "example"]);
     }
 
     #[test]
@@ -724,17 +960,17 @@ mod tests {
 
     #[test]
     fn nothing_selected_resolves_to_nothing() {
-        let marketplace = marketplace(&[("rust", &[])]);
+        let marketplace = marketplace(&[("example", &[])]);
 
         assert_eq!(marketplace.resolve(&selection(&[])), Ok(Vec::new()));
     }
 
     #[test]
     fn an_unlisted_selection_is_refused_with_its_name_and_file() {
-        let marketplace = marketplace(&[("rust", &[])]);
+        let marketplace = marketplace(&[("example", &[])]);
 
         let error = marketplace
-            .resolve(&selection(&["rust", "rsut"]))
+            .resolve(&selection(&["example", "rsut"]))
             .unwrap_err();
 
         assert_eq!(
@@ -752,9 +988,9 @@ mod tests {
 
     #[test]
     fn an_unlisted_dependency_is_refused_with_the_plugin_that_needs_it() {
-        let marketplace = marketplace(&[("diesel", &["sql"]), ("sql", &["gone"])]);
+        let marketplace = marketplace(&[("beta", &["sql"]), ("sql", &["gone"])]);
 
-        let error = marketplace.resolve(&selection(&["diesel"])).unwrap_err();
+        let error = marketplace.resolve(&selection(&["beta"])).unwrap_err();
 
         assert_eq!(
             error,
@@ -767,11 +1003,21 @@ mod tests {
 
     #[test]
     fn a_marketplace_listing_a_name_twice_is_refused() {
-        let plugin = Plugin::new(name("rust"), Pin::parse(PIN).unwrap(), BTreeSet::new());
+        let plugin = Plugin::new(
+            name("example"),
+            Pin::parse(PIN).unwrap(),
+            Source::root(Repository::parse("tjentic/example").unwrap()),
+            BTreeSet::new(),
+        );
 
         let error = Marketplace::new([plugin.clone(), plugin]).unwrap_err();
 
-        assert_eq!(error, DuplicateError { name: name("rust") });
+        assert_eq!(
+            error,
+            DuplicateError {
+                name: name("example")
+            }
+        );
     }
 
     #[test]
@@ -779,12 +1025,12 @@ mod tests {
         let first = Location::new("first".into());
 
         let selection = Selection::new([
-            (name("rust"), first.clone()),
-            (name("rust"), Location::new("second".into())),
+            (name("example"), first.clone()),
+            (name("example"), Location::new("second".into())),
         ]);
 
-        assert_eq!(selection.location(&name("rust")), Some(&first));
-        assert_eq!(selection.location(&name("dev")), None);
+        assert_eq!(selection.location(&name("example")), Some(&first));
+        assert_eq!(selection.location(&name("alpha")), None);
     }
 
     #[test]
@@ -797,42 +1043,46 @@ mod tests {
     #[test]
     fn without_a_default_branch_the_checkout_is_the_selection() {
         let selection = Selection::from_settings(
-            &uncommitted("claude", &["rust@tjentic"]),
-            &uncommitted("codex", &["rust@tjentic"]),
+            &uncommitted("claude", &["example@tommystandards"]),
+            &uncommitted("codex", &["example@tommystandards"]),
             None,
         )
         .unwrap();
 
-        assert_eq!(selected(&selection), ["rust"]);
+        assert_eq!(selected(&selection), ["example"]);
         assert_eq!(
-            selection.location(&name("rust")),
+            selection.location(&name("example")),
             Some(&Location::new("claude".into()))
         );
     }
 
     #[test]
     fn a_branch_keeps_the_default_selection_and_its_own_additions() {
-        // The default branch added `dev` after this branch left it, and this branch added
-        // `python` and removed `github`.
+        // The default branch added `alpha` after this branch left it, and this branch added
+        // `omega` and removed `gamma`.
         let versions = |file| {
             branched(
                 file,
-                &["rust@tjentic", "github@tjentic", "dev@tjentic"],
-                &["rust@tjentic", "github@tjentic"],
-                &["rust@tjentic", "python@tjentic"],
+                &[
+                    "example@tommystandards",
+                    "gamma@tommystandards",
+                    "alpha@tommystandards",
+                ],
+                &["example@tommystandards", "gamma@tommystandards"],
+                &["example@tommystandards", "omega@tommystandards"],
             )
         };
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
 
-        assert_eq!(selected(&selection), ["dev", "github", "python", "rust"]);
+        assert_eq!(selected(&selection), ["alpha", "example", "gamma", "omega"]);
         assert_eq!(
-            selection.location(&name("python")),
+            selection.location(&name("omega")),
             Some(&Location::new("claude".into()))
         );
         assert_eq!(
-            selection.location(&name("rust")),
+            selection.location(&name("example")),
             Some(&Location::committed(
                 "claude".into(),
                 "origin/main".to_owned()
@@ -842,7 +1092,14 @@ mod tests {
 
     #[test]
     fn a_plugin_the_default_branch_removed_is_not_the_branchs_addition() {
-        let versions = |file| branched(file, &[], &["rust@tjentic"], &["rust@tjentic"]);
+        let versions = |file| {
+            branched(
+                file,
+                &[],
+                &["example@tommystandards"],
+                &["example@tommystandards"],
+            )
+        };
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
@@ -871,35 +1128,45 @@ mod tests {
     #[test]
     fn replaced_marketplaces_are_left_out_and_reported_once() {
         let old = [
-            "agent@tjentic-project",
-            "rust@tjentic-rust",
-            "python@tjentic-python",
-            "learning@tjentic-learning",
+            "sigma@tjentic-project",
+            "example@tjentic-rust",
+            "omega@tjentic-python",
+            "kappa@tjentic-learning",
         ];
-        let versions = |file| branched(file, &old, &[], &["dev@tjentic", "rust@tjentic-rust"]);
+        let versions = |file| {
+            branched(
+                file,
+                &old,
+                &[],
+                &["alpha@tommystandards", "example@tjentic-rust"],
+            )
+        };
 
         let selection =
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
 
-        assert_eq!(selected(&selection), ["dev"]);
+        assert_eq!(selected(&selection), ["alpha"]);
         let replaced: Vec<_> = selection.replaced().map(|(identity, _)| identity).collect();
         assert_eq!(
             replaced,
             [
-                "agent@tjentic-project",
-                "learning@tjentic-learning",
-                "python@tjentic-python",
-                "rust@tjentic-rust"
+                "example@tjentic-rust",
+                "kappa@tjentic-learning",
+                "omega@tjentic-python",
+                "sigma@tjentic-project"
             ]
         );
     }
 
     #[test]
     fn clients_that_differ_are_refused_naming_the_plugin_and_both_files() {
-        let both = uncommitted("claude", &["dev@tjentic", "rust@tjentic"]);
-        let one = uncommitted("codex", &["dev@tjentic"]);
+        let both = uncommitted(
+            "claude",
+            &["alpha@tommystandards", "example@tommystandards"],
+        );
+        let one = uncommitted("codex", &["alpha@tommystandards"]);
         let missing = SelectError::Differ {
-            plugin: name("rust"),
+            plugin: name("example"),
             present_in: Location::new("claude".into()),
             missing_from: Location::new("codex".into()),
         };
@@ -909,13 +1176,13 @@ mod tests {
         assert_eq!(error, missing);
         assert_eq!(
             error.to_string(),
-            "rust@tjentic is enabled in claude but not in codex: \
+            "example@tommystandards is enabled in claude but not in codex: \
              enable it for both clients or for neither"
         );
 
         let error = Selection::from_settings(
             &uncommitted("claude", &[]),
-            &uncommitted("codex", &["rust@tjentic"]),
+            &uncommitted("codex", &["example@tommystandards"]),
             None,
         )
         .unwrap_err();
@@ -923,7 +1190,7 @@ mod tests {
         assert_eq!(
             error,
             SelectError::Differ {
-                plugin: name("rust"),
+                plugin: name("example"),
                 present_in: Location::new("codex".into()),
                 missing_from: Location::new("claude".into()),
             }
@@ -932,8 +1199,8 @@ mod tests {
 
     #[test]
     fn a_difference_on_the_default_branch_is_reported_there() {
-        // The default branch lacks `rust` for Codex, and this branch inherited it for both.
-        let inherited = ["rust@tjentic"];
+        // The default branch lacks `example` for Codex, and this branch inherited it for both.
+        let inherited = ["example@tommystandards"];
         let claude = branched("claude", &inherited, &inherited, &inherited);
         let codex = branched("codex", &[], &inherited, &inherited);
 
@@ -942,7 +1209,7 @@ mod tests {
         assert_eq!(
             error,
             SelectError::Differ {
-                plugin: name("rust"),
+                plugin: name("example"),
                 present_in: Location::committed("claude".into(), "origin/main".to_owned()),
                 missing_from: Location::committed("codex".into(), "origin/main".to_owned()),
             }
@@ -952,23 +1219,23 @@ mod tests {
     #[test]
     fn a_personal_plugin_is_added_without_a_place_in_the_client_files() {
         let empty = |file| uncommitted(file, &[]);
-        let personal = listing("personal", &["work@tjentic"]);
+        let personal = listing("personal", &["zeta@tommystandards"]);
 
         let selection =
             Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
 
         assert_eq!(
-            selection.location(&name("work")),
+            selection.location(&name("zeta")),
             Some(&Location::new("personal".into()))
         );
     }
 
     #[test]
     fn a_personal_plugin_does_not_settle_a_difference_between_the_clients() {
-        let personal = listing("personal", &["rust@tjentic"]);
+        let personal = listing("personal", &["example@tommystandards"]);
 
         let error = Selection::from_settings(
-            &uncommitted("claude", &["rust@tjentic"]),
+            &uncommitted("claude", &["example@tommystandards"]),
             &uncommitted("codex", &[]),
             Some(&personal),
         )
@@ -979,30 +1246,99 @@ mod tests {
 
     #[test]
     fn another_marketplaces_plugin_is_left_out_and_named_with_its_file() {
-        let foreign = ["design@claude-plugins-official", "rust@tjentic"];
+        let foreign = ["acme@claude-plugins-official", "example@tommystandards"];
         let claude = uncommitted("claude", &foreign);
-        let codex = uncommitted("codex", &["rust@tjentic"]);
+        let codex = uncommitted("codex", &["example@tommystandards"]);
 
         let selection = Selection::from_settings(&claude, &codex, None).unwrap();
 
         assert_eq!(
             selection.names().map(Name::as_str).collect::<Vec<_>>(),
-            ["rust"]
+            ["example"]
         );
         assert_eq!(
             selection.others().collect::<Vec<_>>(),
             [(
-                "design@claude-plugins-official",
+                &Identity::parse("acme@claude-plugins-official").unwrap(),
                 &Location::new("claude".into())
             )]
         );
     }
 
     #[test]
-    fn a_personal_plugin_of_another_marketplace_is_refused_with_its_file() {
+    fn the_marketplace_covers_its_plugins_and_those_of_the_marketplaces_it_replaced() {
+        for identity in [
+            "example@tommystandards",
+            "example@tjentic",
+            "example@tjentic-rust",
+            "kappa@tjentic-learning",
+        ] {
+            assert!(Marketplace::covers(identity), "{identity}");
+        }
+        for identity in [
+            "example@elsewhere",
+            "example",
+            "tjentic@other",
+            "example@tjentic-other",
+        ] {
+            assert!(!Marketplace::covers(identity), "{identity}");
+        }
+    }
+
+    #[test]
+    fn a_personal_plugin_from_another_marketplace_is_kept_apart_from_tjs() {
+        let empty = |file| uncommitted(file, &[]);
+        let personal = listing("personal", &["notes@journal", "zeta@tommystandards"]);
+
+        let selection =
+            Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal)).unwrap();
+
+        assert_eq!(
+            selection.personal().collect::<Vec<_>>(),
+            [(
+                &Identity::parse("notes@journal").unwrap(),
+                &Location::new("personal".into())
+            )]
+        );
+        assert!(selection.location(&name("notes")).is_none());
+        assert!(selection.location(&name("zeta")).is_some());
+    }
+
+    #[test]
+    fn a_personal_entry_without_a_plugin_and_one_marketplace_is_refused() {
+        let empty = |file| uncommitted(file, &[]);
+        for entry in [
+            "@journal",
+            "@tommystandards",
+            "@tjentic-rust",
+            "notes@",
+            "a@b@c",
+            "notes",
+        ] {
+            let personal = listing("personal", &[entry]);
+
+            let error =
+                Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+                    .unwrap_err();
+
+            assert!(
+                matches!(
+                    error,
+                    SelectError::Personal {
+                        source: PersonalError::Malformed { .. },
+                        ..
+                    }
+                ),
+                "{entry}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_personal_plugin_from_a_replaced_marketplace_is_refused_with_its_file() {
         let empty = |file| uncommitted(file, &[]);
         // A replaced marketplace is tolerated in committed history only.
-        let personal = listing("personal", &["rust@tjentic-rust"]);
+        let personal = listing("personal", &["example@tjentic-rust"]);
 
         let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
             .unwrap_err();
@@ -1010,7 +1346,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                SelectError::Name { location, source: NameError::OtherMarketplace { .. } }
+                SelectError::Personal { location, source: PersonalError::Replaced { .. } }
                     if *location == Location::new("personal".into())
             ),
             "{error:?}"

@@ -9,9 +9,9 @@ use tempfile::TempDir;
 use tj::{
     domain::{
         plugin::{Name, Pin, Revision},
-        standards::Conventions,
+        standards::Skills,
     },
-    revisions::{Folder, ReadError},
+    revisions::{ConventionsError, MissingError, SkillFileError, Tree},
 };
 
 use super::SHA;
@@ -62,21 +62,20 @@ impl Trees {
     }
 
     /// The publisher's conventions, as the text put in front of the model.
-    fn text(&self) -> Result<String, ReadError> {
-        Folder::new(self.folder.path())
-            .conventions(&publisher())
-            .map(|conventions| Conventions::new(conventions).to_string())
+    fn text(&self) -> Result<String, ConventionsError> {
+        Tree::new(publisher(), &self.tree())
+            .conventions()
+            .map(|conventions| Skills::new(conventions).to_string())
     }
 }
 
 #[test]
 fn a_revisions_conventions_are_its_convention_files_in_name_order() {
-    let conventions = Folder::new(&fixtures().join("revisions"))
-        .conventions(&publisher())
-        .unwrap();
+    let tree = fixtures().join("revisions").join("publisher").join(SHA);
+    let conventions = Tree::new(publisher(), &tree).conventions().unwrap();
 
     let expected = fs::read_to_string(fixtures().join("expected-conventions.md")).unwrap();
-    assert_eq!(Conventions::new(conventions).to_string(), expected);
+    assert_eq!(Skills::new(conventions).to_string(), expected);
 }
 
 #[test]
@@ -97,7 +96,7 @@ fn only_a_folder_with_a_skill_file_is_a_convention() {
 
     assert_eq!(
         trees.text().unwrap(),
-        "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
+        "<skill name=\"publisher:naming\">\nName it.\n</skill>\n"
     );
 }
 
@@ -110,7 +109,7 @@ fn an_unreadable_convention_is_refused_by_name() {
     let error = trees.text().unwrap_err();
 
     assert!(
-        matches!(&error, ReadError::Read { path, .. } if *path == file),
+        matches!(&error, ConventionsError::File(SkillFileError::Read { path, .. }) if *path == file),
         "{error:?}"
     );
     assert!(
@@ -126,7 +125,7 @@ fn a_revision_not_on_disk_is_refused_naming_it_and_its_folder() {
     let error = trees.text().unwrap_err();
 
     assert!(
-        matches!(&error, ReadError::Missing { revision, path }
+        matches!(&error, ConventionsError::Missing(MissingError { revision, path })
             if *revision == publisher() && *path == trees.tree()),
         "{error:?}"
     );
@@ -144,7 +143,7 @@ fn a_convention_that_is_not_utf8_is_refused_by_name() {
     let error = trees.text().unwrap_err();
 
     assert!(
-        matches!(&error, ReadError::NotUtf8 { path } if *path == file),
+        matches!(&error, ConventionsError::File(SkillFileError::NotUtf8 { path }) if *path == file),
         "{error:?}"
     );
 }

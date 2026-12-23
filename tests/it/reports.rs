@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{RunQueryDsl, sql_query};
@@ -40,12 +40,7 @@ impl Opened {
 }
 
 fn report(root: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--state")
-        .arg(root)
-        .arg("report")
-        .output()
-        .unwrap()
+    super::tj_at(root).arg("report").output().unwrap()
 }
 
 fn time(text: &str) -> DateTime<Utc> {
@@ -72,7 +67,7 @@ fn outside_session() -> Failure {
         session: None,
         tj_version: "0.1.0".to_owned(),
         client_version: None,
-        command: "gh api repos/tjentic/marketplace/commits/main".to_owned(),
+        command: "gh api repos/tommystandards/marketplace/commits/main".to_owned(),
         output: "HTTP 503".to_owned(),
     }
 }
@@ -80,7 +75,8 @@ fn outside_session() -> Failure {
 #[test]
 fn a_recorded_report_holds_everything_and_is_listed_by_number() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let store = open(root);
     let empty = report(root);
     assert!(empty.status.success());
@@ -120,7 +116,7 @@ output:
 Report 2
 recorded  2026-12-02T10:16:00.250Z
 tj        0.1.0
-command   gh api repos/tjentic/marketplace/commits/main
+command   gh api repos/tommystandards/marketplace/commits/main
 output:
   HTTP 503
 "
@@ -131,7 +127,8 @@ output:
 #[test]
 fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let store = open(root);
     store.record(&in_session()).unwrap();
     sql_query("UPDATE reports SET native_id='not-a-uuid'")
@@ -152,7 +149,8 @@ fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
 #[test]
 fn a_report_number_below_1_is_an_error_naming_the_row_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let store = open(root);
     store.record(&in_session()).unwrap();
     for number in [0, -4] {

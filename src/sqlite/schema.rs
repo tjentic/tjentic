@@ -1,6 +1,28 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    copies (generation) {
+        generation -> Nullable<BigInt>,
+        plugin -> Text,
+        revision -> Text,
+        repository -> Text,
+        subfolder -> Nullable<Text>,
+        codex_home -> Nullable<Text>,
+        folder -> Text,
+        written_at -> Text,
+    }
+}
+
+diesel::table! {
+    copy_files (copy, path) {
+        copy -> BigInt,
+        path -> Text,
+        digest -> Binary,
+        executable -> Bool,
+    }
+}
+
+diesel::table! {
     item_requests (id) {
         id -> Text,
         provider -> Text,
@@ -68,6 +90,25 @@ diesel::table! {
 }
 
 diesel::table! {
+    loaded (copy, process, started) {
+        copy -> BigInt,
+        process -> BigInt,
+        started -> BigInt,
+        held_at -> Text,
+    }
+}
+
+diesel::table! {
+    marketplace (id) {
+        id -> Nullable<BigInt>,
+        revision -> Text,
+        etag -> Nullable<Text>,
+        manifest -> Text,
+        read_at -> Text,
+    }
+}
+
+diesel::table! {
     messages (sequence) {
         sequence -> Nullable<BigInt>,
         id -> Text,
@@ -115,6 +156,16 @@ diesel::table! {
         condition -> Text,
         state -> Text,
         last_error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    process_groups (leader, leader_started_at) {
+        leader -> BigInt,
+        leader_started_at -> Text,
+        owner -> BigInt,
+        owner_started_at -> Text,
+        session -> Nullable<BigInt>,
     }
 }
 
@@ -237,8 +288,10 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(copy_files -> copies (copy));
 diesel::joinable!(launches -> sessions (session));
 diesel::joinable!(launches -> tracker_references (reference));
+diesel::joinable!(loaded -> copies (copy));
 diesel::joinable!(offers -> transfers (transfer));
 diesel::joinable!(pr_decisions -> pr_waits (item));
 diesel::joinable!(pr_waits -> items (item));
@@ -251,14 +304,19 @@ diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    copies,
+    copy_files,
     item_requests,
     items,
     lane_decisions,
     launches,
+    loaded,
+    marketplace,
     messages,
     offers,
     pr_decisions,
     pr_waits,
+    process_groups,
     receipts,
     recipient_launches,
     reports,

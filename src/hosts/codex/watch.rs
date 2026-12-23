@@ -2,17 +2,17 @@ use crate::hosts::Transport;
 use std::{io, process::Stdio};
 use thiserror::Error;
 use tj::domain::{
+    client::Client,
     delivery::{Failure, Notice, Receipt, Submission},
-    owner::Host,
 };
 
 /// Wakes a Codex session by queueing a notice for its thread.
 pub(crate) struct Queue;
 
 impl Queue {
-    /// Whether TJ checks a thread before waking it. Until it does, which stage 6b builds, the
-    /// runtime's poller sends no Codex notice, so each stays pending without a failure logged
-    /// every round.
+    /// Whether TJ checks a thread before waking it. Until it does, the runtime's poller sends no
+    /// Codex notice: each stays pending, without a failure logged every round, until the session is
+    /// next opened through TJ, which gives it the notice in its first prompt.
     pub(crate) const CHECKS_THREADS: bool = false;
 }
 
@@ -21,7 +21,9 @@ impl Queue {
 pub(crate) enum PrepareError {
     /// Before a wake, TJ must check the thread with its own code: that it exists, belongs to the
     /// item's worktree and runs on the pinned plugins. Until it can, the notice stays pending.
-    #[error("TJ can't yet check a Codex thread before waking it, so the notice waits")]
+    #[error(
+        "TJ can't yet check a Codex thread before waking it, so the notice waits for the session's next tj recover"
+    )]
     Unchecked,
 }
 
@@ -36,7 +38,7 @@ pub(crate) enum SendError {
 }
 
 impl Transport for Queue {
-    const HOST: Host = Host::Codex;
+    const HOST: Client = Client::Codex;
     type PreflightError = PrepareError;
     type SendError = SendError;
 

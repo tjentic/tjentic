@@ -3,12 +3,21 @@
 
 /// What a review needs from GitHub, the reviewing client and the checkout.
 pub mod ports;
+/// A pull request's review record: its findings tracked by ID across reviews, the cap and the
+/// handover.
+pub mod record;
 /// The review itself, from `pending` to its result.
 pub mod service;
+/// What each changed path is, which decides the review's lane.
+pub mod subject;
 
-use std::{fmt, path::Path};
+use std::{collections::BTreeMap, fmt};
 
-use self::ports::FileError;
+use self::{
+    ports::FileError,
+    record::{FindingId, Progress, Recommendation, Record, Since, Verdict},
+    subject::{Paths, Subject, Subjects},
+};
 
 use strum::Display;
 use thiserror::Error;
@@ -17,25 +26,84 @@ use super::{
     client::{Client, Effort},
     forge::Oid,
     lane::Lane,
-    plugin::{self, NameError, Revision},
-    standards::Conventions,
+    plugin::{self, Identity, NameError, Revision},
+    standards,
 };
 
-/// A pull request's whole change: its merge base with the base branch, and its head.
+/// A pull request's base branch: its name, and the commit at its tip.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Base {
+    name: String,
+    tip: Oid,
+}
+
+impl Base {
+    /// The branch `name`, at `tip`.
+    pub fn new(name: String, tip: Oid) -> Self {
+        Self { name, tip }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The commit at its tip.
+    pub fn tip(&self) -> &Oid {
+        &self.tip
+    }
+}
+
+/// A pull request's whole change: its merge base with the base branch, and its head, and for a
+/// later review, the change since the head an earlier one reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Candidate {
+    base: String,
     merge_base: Oid,
     head: Oid,
+    since: Option<Since>,
 }
 
 impl Candidate {
-    /// The change from `merge_base` to `head`.
-    pub(crate) fn new(merge_base: Oid, head: Oid) -> Self {
-        Self { merge_base, head }
+    /// The change from `merge_base`, where it left the branch named `base`, to `head`.
+    pub(crate) fn new(base: String, merge_base: Oid, head: Oid) -> Self {
+        Self {
+            base,
+            merge_base,
+            head,
+            since: None,
+        }
+    }
+
+    /// This change, of which a later review reads only what changed `since` an earlier one.
+    #[must_use]
+    pub fn with_since(self, since: Since) -> Self {
+        Self {
+            since: Some(since),
+            ..self
+        }
+    }
+
+    /// What changed since the head an earlier review covered, when this review reads only that.
+    pub fn since(&self) -> Option<&Since> {
+        self.since.as_ref()
+    }
+
+    /// `<tree>..<head>`, the change since an earlier review, or the whole range.
+    pub(crate) fn reviewed_range(&self) -> String {
+        match &self.since {
+            Some(since) => format!("{}..{}", since.tree().as_str(), self.head.as_str()),
+            None => self.range(),
+        }
+    }
+
+    /// The name of the base branch.
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
     /// The commit the pull request left its base branch at.
-    pub(crate) fn merge_base(&self) -> &Oid {
+    pub fn merge_base(&self) -> &Oid {
         &self.merge_base
     }
 
@@ -119,6 +187,15 @@ impl Filed {
     pub(crate) fn place(&self) -> &str {
         self.url.as_deref().unwrap_or(&self.reference)
     }
+
+    /// The item's reference, as its tracker names it.
+    pub(crate) fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    pub(crate) fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
 }
 
 /// Where a finding is: a file, and a line when the reviewer gave one.
@@ -140,6 +217,41 @@ impl Location {
             return Err(Blank("file"));
         }
         Ok(Self { file, line })
+    }
+
+    /// The file, as the reviewer named it.
+    pub(crate) fn file(&self) -> &str {
+        &self.file
+    }
+
+    pub(crate) fn line(&self) -> Option<u32> {
+        self.line
+    }
+
+    /// This location with its file as a path from the repository's root, however the reviewer
+    /// spelled it: `/` for each `\`, `@` for the brief's full-width `＠`, and neither `./` nor
+    /// the folder the reviewer read in front, given each spelling of that folder in
+    /// `checkout`. A file that would be left blank stays as the reviewer named it.
+    pub(crate) fn relative(&self, checkout: &[String]) -> Self {
+        let file = self.file.replace('\\', "/").replace('\u{ff20}', "@");
+        let inside = checkout
+            .iter()
+            .map(|folder| folder.replace('\\', "/"))
+            .filter(|folder| !folder.trim_end_matches('/').is_empty())
+            .find_map(|folder| {
+                file.strip_prefix(folder.trim_end_matches('/'))
+                    .and_then(|path| path.strip_prefix('/'))
+                    .map(str::to_owned)
+            })
+            .unwrap_or(file);
+        let path = inside.trim_start_matches("./");
+        if path.trim().is_empty() {
+            return self.clone();
+        }
+        Self {
+            file: path.to_owned(),
+            line: self.line,
+        }
     }
 }
 
@@ -165,6 +277,11 @@ pub struct Finding {
     scope: Scope,
     exposes: bool,
     filed: Option<Filed>,
+    /// The fixed finding it says came back.
+    reopens: Option<FindingId>,
+    recommendation: Option<Recommendation>,
+    /// The ID the record tracks it by, once a review's answer is merged into it.
+    tracked: Option<FindingId>,
 }
 
 impl Finding {
@@ -200,7 +317,35 @@ impl Finding {
             scope: Scope::Change,
             exposes: false,
             filed: None,
+            reopens: None,
+            recommendation: None,
+            tracked: None,
         })
+    }
+
+    /// This finding, saying it is the fixed finding `earlier` come back, when it names one, and
+    /// recommending `recommendation` should it reach a handover.
+    #[must_use]
+    pub(crate) fn following(
+        self,
+        earlier: Option<FindingId>,
+        recommendation: Recommendation,
+    ) -> Self {
+        Self {
+            reopens: earlier,
+            recommendation: Some(recommendation),
+            ..self
+        }
+    }
+
+    /// The ID the record tracks it by, or none when it is shown and not tracked.
+    pub(crate) fn tracked(&self) -> Option<FindingId> {
+        self.tracked
+    }
+
+    /// The earlier finding it names as the same problem, if any.
+    pub(crate) fn reopens(&self) -> Option<FindingId> {
+        self.reopens
     }
 
     /// This finding, in `scope`, and exposing a secret, credential or private file when
@@ -220,9 +365,10 @@ impl Finding {
         self.exposes || self.severity.blocks()
     }
 
-    /// What makes a later review's finding the same item: its file as the reviewer named it,
-    /// and the convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding
-    /// afresh each run, and may rate its kind afresh, so neither can.
+    /// What makes a later review's finding the same item: its file, the changed path when the
+    /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
+    /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
+    /// run, and may rate its kind afresh, so neither can.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,
@@ -315,6 +461,8 @@ impl Dismissal {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Findings {
     kept: Vec<Finding>,
+    /// A later review's verdict on each finding open before it.
+    verdicts: BTreeMap<FindingId, Verdict>,
     dismissed: Vec<Dismissal>,
     gaps: Vec<String>,
     unread: Vec<String>,
@@ -331,11 +479,23 @@ impl Findings {
     ) -> Self {
         Self {
             kept: findings,
+            verdicts: BTreeMap::new(),
             dismissed,
             gaps,
             unread: Vec::new(),
             unfiled: None,
         }
+    }
+
+    /// These findings, with a later review's `verdicts` on the findings open before it.
+    #[must_use]
+    pub(crate) fn with_verdicts(self, verdicts: BTreeMap<FindingId, Verdict>) -> Self {
+        Self { verdicts, ..self }
+    }
+
+    /// The verdict on the earlier finding `id`.
+    pub(crate) fn verdict(&self, id: FindingId) -> Option<&Verdict> {
+        self.verdicts.get(&id)
     }
 
     /// These findings from a reviewer that couldn't read all of `paths`: the diff or a
@@ -358,14 +518,22 @@ impl Findings {
         self
     }
 
-    /// These findings, with each unread entry that `real` knows as another spelling of a path
-    /// given as that path.
-    pub(crate) fn unread_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
-        for entry in &mut self.unread {
-            if let Some(path) = real(entry) {
-                *entry = path;
+    /// These findings, with each finding's file and each unread entry that `real` knows as
+    /// another spelling of a path given as that path, and each unread path once.
+    pub(crate) fn spelled_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
+        for finding in &mut self.kept {
+            if let Some(path) = real(&finding.location.file) {
+                finding.location.file = path;
             }
         }
+        let mut unread: Vec<String> = Vec::with_capacity(self.unread.len());
+        for entry in self.unread {
+            let path = real(&entry).unwrap_or(entry);
+            if !unread.contains(&path) {
+                unread.push(path);
+            }
+        }
+        self.unread = unread;
         self
     }
 
@@ -374,6 +542,11 @@ impl Findings {
         let paths: Vec<&str> = paths.into_iter().collect();
         self.unread.retain(|path| !paths.contains(&path.as_str()));
         self
+    }
+
+    /// Every finding the review kept, in the order the reviewer gave them.
+    pub(crate) fn kept(&self) -> &[Finding] {
+        &self.kept
     }
 
     /// The findings that fail the review.
@@ -387,10 +560,11 @@ impl Findings {
     }
 
     /// File the findings outside the change that don't block with `file`, those with one
-    /// `subject` as one item, until the first it can't or a stop. Filing never changes the
-    /// review's status, so a finding that doesn't block never blocks the merge: the comment says
-    /// why the rest weren't filed, and the next review files them. An item a request filed as
-    /// the stop came stays named.
+    /// `subject` as one item, until the first it can't or a stop. A finding the record tracks,
+    /// such as one that names a waived or reopened finding, is never filed here. Filing never
+    /// changes the review's status, so a finding that doesn't block never blocks the merge: the
+    /// comment says why the rest weren't filed. An item a request filed as the stop came stays
+    /// named.
     pub(crate) fn file(
         &mut self,
         subject: impl Fn(&Finding) -> String,
@@ -398,7 +572,7 @@ impl Findings {
     ) {
         let mut subjects: Vec<(String, Vec<usize>)> = Vec::new();
         for (at, finding) in self.kept.iter().enumerate() {
-            if !finding.to_file() || finding.filed.is_some() {
+            if !finding.to_file() || finding.filed.is_some() || finding.tracked.is_some() {
                 continue;
             }
             let key = subject(finding);
@@ -447,23 +621,18 @@ impl Findings {
         }
     }
 
-    /// How many findings that don't block are the author's to fix, how many items TJ filed or
-    /// linked for the rest, and how many of the rest it didn't file.
-    pub(crate) fn followed_up(&self) -> (usize, usize, usize) {
-        let fix = self.others().filter(|finding| finding.in_change()).count();
-        let mut places: Vec<&str> = self
-            .others()
+    /// How many items TJ filed or linked for the findings outside the change that don't block,
+    /// and how many of those findings it didn't file.
+    pub(crate) fn followed_up(&self) -> (usize, usize) {
+        let outside = || self.others().filter(|finding| !finding.in_change());
+        let mut places: Vec<&str> = outside()
             .filter_map(Finding::filed)
             .map(Filed::place)
             .collect();
         let filed_findings = places.len();
         places.sort_unstable();
         places.dedup();
-        (
-            fix,
-            places.len(),
-            self.others().count() - fix - filed_findings,
-        )
+        (places.len(), outside().count() - filed_findings)
     }
 
     /// The built-in findings the second pass dropped.
@@ -532,7 +701,7 @@ pub struct Skill {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SkillError {
     /// It isn't `<plugin>:<skill>`, with a skill of lowercase letters, digits and `-`.
-    #[error("{text:?} names no skill: write it as <plugin>:<skill>, such as dev:review")]
+    #[error("{text:?} names no skill: write it as <plugin>:<skill>")]
     Form {
         /// The refused text.
         text: String,
@@ -549,7 +718,7 @@ pub enum SkillError {
 }
 
 impl Skill {
-    /// Accept `<plugin>:<skill>`, such as `dev:review`.
+    /// Accept `<plugin>:<skill>`: a plugin's name and one of its skills.
     pub fn parse(text: &str) -> Result<Self, SkillError> {
         let form = || SkillError::Form {
             text: text.to_owned(),
@@ -717,40 +886,47 @@ impl Change {
         self.paths.is_empty()
     }
 
-    /// Whether every path is a Markdown file: its name ends in `.md`, in any case, as a file
-    /// named only `.md` does too.
-    pub(crate) fn is_documentation(&self) -> bool {
-        !self.paths.is_empty()
-            && self.paths.iter().all(|path| {
-                Path::new(path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".md"))
-            })
+    /// The subjects of the paths it touches, given the repository's patterns for each subject.
+    pub fn subjects(&self, paths: &Paths) -> Subjects {
+        Subjects::of(self.paths.iter().map(String::as_str), paths)
     }
 }
 
-/// The review procedures a repository names: one for every pull request, and one for a
-/// change of documentation only.
+/// The review procedures a repository names, one for each subject. One it doesn't name is TJ's
+/// default, except critical code's, which is code's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Procedures {
-    review: Option<Skill>,
+    code: Option<Skill>,
+    critical: Option<Skill>,
     documents: Option<Skill>,
+    design: Option<Skill>,
 }
 
 impl Procedures {
-    /// `review` for every pull request, and `documents` for documentation alone.
-    pub(crate) fn new(review: Option<Skill>, documents: Option<Skill>) -> Self {
-        Self { review, documents }
+    /// The procedures for `code`, `critical` code, `documents` and `design`.
+    pub(crate) fn new(
+        code: Option<Skill>,
+        critical: Option<Skill>,
+        documents: Option<Skill>,
+        design: Option<Skill>,
+    ) -> Self {
+        Self {
+            code,
+            critical,
+            documents,
+            design,
+        }
     }
 
-    /// The procedure `change` gets: `documents` for documentation when it is named, otherwise
-    /// `review`.
-    pub fn for_change(&self, change: &Change) -> Option<&Skill> {
-        if change.is_documentation() {
-            self.documents.as_ref().or(self.review.as_ref())
-        } else {
-            self.review.as_ref()
+    /// The procedure `subject` gets: its own, or for critical code the code's, because
+    /// critical code is code. None is TJ's default, never another subject's, so a design is
+    /// never reviewed as code.
+    pub fn of(&self, subject: Subject) -> Option<&Skill> {
+        match subject {
+            Subject::Design => self.design.as_ref(),
+            Subject::CriticalCode => self.critical.as_ref().or(self.code.as_ref()),
+            Subject::Code => self.code.as_ref(),
+            Subject::Documents => self.documents.as_ref(),
         }
     }
 }
@@ -778,42 +954,107 @@ impl Procedure {
     }
 }
 
-/// What the review applies: the selected plugins at their pins, their conventions and the
-/// procedure.
+/// The part of a change with one subject, and the procedure the second pass follows for it,
+/// or none for TJ's default.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Part {
+    subject: Subject,
+    paths: Vec<String>,
+    procedure: Option<Procedure>,
+}
+
+impl Part {
+    /// `subject`'s `paths`, reviewed as `procedure` says.
+    pub fn new(subject: Subject, paths: Vec<String>, procedure: Option<Procedure>) -> Self {
+        Self {
+            subject,
+            paths,
+            procedure,
+        }
+    }
+
+    pub(crate) fn subject(&self) -> Subject {
+        self.subject
+    }
+
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    pub(crate) fn procedure(&self) -> Option<&Procedure> {
+        self.procedure.as_ref()
+    }
+}
+
+/// What the review applies: the selected plugins at their pins, their conventions, and each
+/// part of the change with its procedure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Standards {
     revisions: Vec<Revision>,
-    conventions: Conventions,
-    procedure: Option<Procedure>,
-    /// The selected plugins from another marketplace, which TJ doesn't read yet.
-    skipped: Vec<String>,
+    conventions: standards::Skills,
+    parts: Vec<Part>,
+    /// The selected plugins from another marketplace, which TJ doesn't read.
+    skipped: Vec<Identity>,
+    /// The selected plugins of replaced marketplaces, left out and not applied under their new
+    /// identities, as the settings spell them.
+    replaced: Vec<String>,
+    /// Whether the clone's personal layer selects a plugin of another marketplace, which the
+    /// comment never names.
+    private: bool,
 }
 
 impl Standards {
-    /// The `revisions` whose `conventions` apply, and the `procedure` the second pass follows.
+    /// The `revisions` whose `conventions` apply, and each of the change's `parts`, in the
+    /// order of their subjects.
     pub fn new(
         revisions: Vec<Revision>,
-        conventions: Conventions,
-        procedure: Option<Procedure>,
+        conventions: standards::Skills,
+        mut parts: Vec<Part>,
     ) -> Self {
+        parts.sort_by_key(Part::subject);
         Self {
             revisions,
             conventions,
-            procedure,
+            parts,
             skipped: Vec::new(),
+            replaced: Vec::new(),
+            private: false,
         }
     }
 
     /// These standards, naming the selected plugins of another marketplace, by their full
     /// identities, as not applied.
     #[must_use]
-    pub fn with_skipped(self, skipped: Vec<String>) -> Self {
+    pub fn with_skipped(self, skipped: Vec<Identity>) -> Self {
         Self { skipped, ..self }
     }
 
+    /// These standards, naming the selected plugins of replaced marketplaces that nothing
+    /// applies, as not applied.
+    #[must_use]
+    pub fn with_replaced(self, replaced: Vec<String>) -> Self {
+        Self { replaced, ..self }
+    }
+
+    /// These standards, saying that the personal layer selects a plugin of another marketplace.
+    #[must_use]
+    pub fn with_private(self, private: bool) -> Self {
+        Self { private, ..self }
+    }
+
+    /// Whether the personal layer selects a plugin of another marketplace, not applied.
+    pub(crate) fn private(&self) -> bool {
+        self.private
+    }
+
     /// The selected plugins not applied, by their full identities.
-    pub(crate) fn skipped(&self) -> &[String] {
+    pub(crate) fn skipped(&self) -> &[Identity] {
         &self.skipped
+    }
+
+    /// The selected plugins of replaced marketplaces that nothing applies.
+    pub(crate) fn replaced(&self) -> &[String] {
+        &self.replaced
     }
 
     /// The plugins applied, each at its pin.
@@ -822,13 +1063,21 @@ impl Standards {
     }
 
     /// The conventions applied.
-    pub(crate) fn conventions(&self) -> &Conventions {
+    pub(crate) fn conventions(&self) -> &standards::Skills {
         &self.conventions
     }
 
-    /// The procedure the second pass follows.
-    pub(crate) fn procedure(&self) -> Option<&Procedure> {
-        self.procedure.as_ref()
+    /// Each part of the change, in the order of its subject.
+    pub(crate) fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The subject whose lane the review gets: the most capable of the parts'.
+    pub(crate) fn lead(&self) -> Option<Subject> {
+        self.parts
+            .iter()
+            .map(Part::subject)
+            .min_by_key(|subject| subject.lane())
     }
 }
 
@@ -883,6 +1132,47 @@ pub enum Outcome<'a> {
     Incomplete(&'a ports::Unfinished),
 }
 
+/// A finished review's part in the record: the record after it, what it did there, and
+/// whether TJ can file a finding ticked to follow up, so its comment offers that box.
+#[derive(Debug, Clone, Copy)]
+pub struct Round<'a> {
+    ledger: &'a record::Ledger,
+    progress: &'a Progress,
+    follows_up: bool,
+}
+
+impl<'a> Round<'a> {
+    /// `ledger`'s record, after a review that did `progress`, where TJ can file ticked findings when
+    /// `follows_up`.
+    pub(crate) fn new(
+        ledger: &'a record::Ledger,
+        progress: &'a Progress,
+        follows_up: bool,
+    ) -> Self {
+        Self {
+            ledger,
+            progress,
+            follows_up,
+        }
+    }
+
+    pub(crate) fn ledger(&self) -> &'a record::Ledger {
+        self.ledger
+    }
+
+    pub(crate) fn record(&self) -> &'a Record {
+        self.ledger.record()
+    }
+
+    pub(crate) fn progress(&self) -> &'a Progress {
+        self.progress
+    }
+
+    pub(crate) fn follows_up(&self) -> bool {
+        self.follows_up
+    }
+}
+
 /// A finished review, as TJ reports it on the pull request.
 #[derive(Debug, Clone, Copy)]
 pub struct Report<'a> {
@@ -890,6 +1180,7 @@ pub struct Report<'a> {
     reviewer: &'a Reviewer,
     standards: &'a Standards,
     outcome: Outcome<'a>,
+    round: Option<Round<'a>>,
 }
 
 impl<'a> Report<'a> {
@@ -905,7 +1196,22 @@ impl<'a> Report<'a> {
             reviewer,
             standards,
             outcome,
+            round: None,
         }
+    }
+
+    /// This report, with the review's `round` in the record, which a review that finished has.
+    #[must_use]
+    pub(crate) fn with_round(self, round: Round<'a>) -> Self {
+        Self {
+            round: Some(round),
+            ..self
+        }
+    }
+
+    /// The review's part in the record, when it finished.
+    pub(crate) fn round(&self) -> Option<Round<'a>> {
+        self.round
     }
 
     pub(crate) fn candidate(&self) -> &'a Candidate {
@@ -924,12 +1230,23 @@ impl<'a> Report<'a> {
         self.outcome
     }
 
-    /// The status it sets: the findings' verdict, or `error` when a pass failed.
+    /// The status it sets: `error` when a pass failed or the reviewer didn't read the whole
+    /// change, and otherwise the record's: `failure` while a tracked finding blocks, and
+    /// `success` when none does.
     pub(crate) fn status(&self) -> Status {
-        match self.outcome {
-            Outcome::Reviewed { findings, .. } => findings.status(),
-            Outcome::Incomplete(_) => Status::Error,
+        match (self.outcome, self.round) {
+            (Outcome::Incomplete(_), _) => Status::Error,
+            (Outcome::Reviewed { findings, .. }, _) if !findings.unread().is_empty() => {
+                Status::Error
+            }
+            (Outcome::Reviewed { .. }, Some(round)) => round.record().status(),
+            (Outcome::Reviewed { findings, .. }, None) => findings.status(),
         }
+    }
+
+    /// Whether the user stopped the review before it had a result.
+    pub(crate) fn is_stopped(&self) -> bool {
+        matches!(self.outcome, Outcome::Incomplete(unfinished) if unfinished.is_stop())
     }
 }
 
@@ -949,34 +1266,49 @@ impl fmt::Display for Report<'_> {
                 Counted(findings.unread().len(), "path")
             ),
             Outcome::Reviewed { findings, .. } => {
-                let blocking = findings.blocking().count();
-                if blocking == 0 {
-                    write!(f, "No blocking findings in {range}")?;
-                    return match findings.followed_up() {
-                        (0, 0, 0) => Ok(()),
-                        (fix, filed, 0) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
-                        (fix, filed, unfiled) => write!(
-                            f,
-                            ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
-                        ),
+                // TJ merges every review that read all of the change into the record, so only a
+                // test reports one without a round.
+                let Some(round) = self.round else {
+                    return match findings.blocking().count() {
+                        0 => write!(f, "No blocking findings in {range}"),
+                        blocking => {
+                            write!(f, "{} in {range}", Counted(blocking, "blocking finding"))
+                        }
                     };
-                }
-                let counted = |kind| {
-                    findings
-                        .blocking()
-                        .filter(|finding| finding.kind == kind)
-                        .count()
                 };
-                write!(
-                    f,
-                    "{} in {range}: {}, {}",
-                    Counted(blocking, "blocking finding"),
-                    Counted(counted(Kind::Defect), "defect"),
-                    Counted(counted(Kind::Standards), "standards finding")
-                )?;
-                match counted(Kind::Preference) {
-                    0 => Ok(()),
-                    other => write!(f, ", {}", Counted(other, "other finding")),
+                let record = round.record();
+                let blocking = record.blockers().count();
+                if record.handover() {
+                    let wait = if blocking == 1 { "waits" } else { "wait" };
+                    return write!(
+                        f,
+                        "Handed over after round {}: {} in {range} {wait} for a decision",
+                        record.round(),
+                        Counted(blocking, "blocking finding")
+                    );
+                }
+                if blocking > 0 {
+                    return write!(
+                        f,
+                        "{} in {range} after round {}",
+                        Counted(blocking, "blocking finding"),
+                        record.round()
+                    );
+                }
+                write!(f, "No blocking findings in {range}")?;
+                // What the author has to fix is what the record holds open in the change,
+                // whichever round found it.
+                let fix = record
+                    .open()
+                    .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
+                    .count();
+                match (fix, findings.followed_up()) {
+                    (0, (0, 0)) => Ok(()),
+                    (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
+                    (fix, (filed, unfiled)) => write!(
+                        f,
+                        ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
+                    ),
                 }
             }
         }
@@ -1005,7 +1337,11 @@ mod tests {
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn candidate() -> Candidate {
-        Candidate::new(Oid::parse(BASE).unwrap(), Oid::parse(HEAD).unwrap())
+        Candidate::new(
+            "main".to_owned(),
+            Oid::parse(BASE).unwrap(),
+            Oid::parse(HEAD).unwrap(),
+        )
     }
 
     fn finding(kind: Kind) -> Finding {
@@ -1056,7 +1392,7 @@ mod tests {
             .unwrap()
             .kind()
         };
-        assert_eq!(named(Some("rust:naming")), Kind::Standards);
+        assert_eq!(named(Some("example:naming")), Kind::Standards);
         assert_eq!(named(None), Kind::Preference);
     }
 
@@ -1104,10 +1440,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(finding(Some("python:errors")).subject().1, "python:errors");
+        assert_eq!(finding(Some("sample:errors")).subject().1, "sample:errors");
         assert_ne!(
-            finding(Some("rust:errors")).subject(),
-            finding(Some("python:errors")).subject()
+            finding(Some("example:errors")).subject(),
+            finding(Some("sample:errors")).subject()
         );
         assert_eq!(finding(None).subject(), ("app.txt", ""));
     }
@@ -1250,7 +1586,18 @@ mod tests {
     }
 
     #[test]
-    fn the_verdict_counts_blocking_findings_by_kind() {
+    fn a_finding_the_record_tracks_is_never_filed_as_one_outside_the_change() {
+        let mut waived = rated(Kind::Defect, Severity::Low).reaching(Scope::Outside, false);
+        waived.tracked = Some(FindingId::parse("R1-1").unwrap());
+        let mut findings = Findings::new(vec![waived], Vec::new(), Vec::new());
+
+        findings.file(|_| "subject".to_owned(), |_| unreachable!("never filed"));
+
+        assert_eq!(findings.kept[0].filed, None);
+    }
+
+    #[test]
+    fn a_review_that_did_not_finish_says_why() {
         let candidate = candidate();
         let reviewer = Reviewer::new(
             Client::Claude,
@@ -1258,45 +1605,7 @@ mod tests {
             "sonnet".to_owned(),
             Effort::new("high".to_owned()).unwrap(),
         );
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
-        let line = |findings: &Findings| {
-            Report::new(
-                &candidate,
-                &reviewer,
-                &standards,
-                Outcome::Reviewed {
-                    findings,
-                    native: "",
-                },
-            )
-            .to_string()
-        };
-        let one = Findings::new(vec![finding(Kind::Defect)], Vec::new(), Vec::new());
-        assert_eq!(
-            line(&one),
-            "1 blocking finding in aaaaaaa..bbbbbbb: 1 defect, 0 standards findings"
-        );
-        let none = Findings::new(
-            vec![rated(Kind::Preference, Severity::Low)],
-            Vec::new(),
-            Vec::new(),
-        );
-        assert_eq!(
-            line(&none),
-            "No blocking findings in aaaaaaa..bbbbbbb: 1 to fix in this PR, 0 filed"
-        );
-        let clean = Findings::new(Vec::new(), Vec::new(), Vec::new());
-        assert_eq!(line(&clean), "No blocking findings in aaaaaaa..bbbbbbb");
-        let exposing = Findings::new(
-            vec![rated(Kind::Preference, Severity::Low).reaching(Scope::Change, true)],
-            Vec::new(),
-            Vec::new(),
-        );
-        assert_eq!(
-            line(&exposing),
-            "1 blocking finding in aaaaaaa..bbbbbbb: 0 defects, 0 standards findings, 1 other \
-             finding"
-        );
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);
         let report = Report::new(
             &candidate,
@@ -1320,11 +1629,17 @@ mod tests {
 
     #[test]
     fn a_skill_is_a_plugin_and_a_skill_name() {
-        let skill = Skill::parse("dev:review").unwrap();
-        assert_eq!(skill.plugin().as_str(), "dev");
+        let skill = Skill::parse("example:review").unwrap();
+        assert_eq!(skill.plugin().as_str(), "example");
         assert_eq!(skill.name(), "review");
-        assert_eq!(skill.to_string(), "dev:review");
-        for text in ["review", "dev:", ":review", "dev:Review", "dev:a/b"] {
+        assert_eq!(skill.to_string(), "example:review");
+        for text in [
+            "review",
+            "example:",
+            ":review",
+            "example:Review",
+            "example:a/b",
+        ] {
             assert!(Skill::parse(text).is_err(), "{text}");
         }
         assert!(matches!(
@@ -1334,19 +1649,59 @@ mod tests {
     }
 
     #[test]
-    fn documentation_gets_its_own_procedure_and_falls_back_to_review() {
-        let review = Skill::parse("dev:review").unwrap();
-        let documents = Skill::parse("documentation:review").unwrap();
-        let docs = Change::new(vec!["a.md".to_owned(), "b/c.md".to_owned()]);
-        let code = Change::new(vec!["a.md".to_owned(), "b.rs".to_owned()]);
-        let both = Procedures::new(Some(review.clone()), Some(documents.clone()));
-        assert_eq!(both.for_change(&docs), Some(&documents));
-        assert_eq!(both.for_change(&code), Some(&review));
-        let only = Procedures::new(Some(review.clone()), None);
-        assert_eq!(only.for_change(&docs), Some(&review));
-        assert_eq!(Procedures::default().for_change(&code), None);
-        assert!(!Change::new(Vec::new()).is_documentation());
-        assert!(Change::new(vec!["docs/.md".to_owned(), "A.MD".to_owned()]).is_documentation());
-        assert!(!Change::new(vec!["md".to_owned()]).is_documentation());
+    fn critical_code_falls_back_to_code_s_procedure_and_every_other_subject_to_tj_s() {
+        let skill = |text| Some(Skill::parse(text).unwrap());
+        let code = Procedures::new(skill("example:review"), None, None, None);
+        assert_eq!(code.of(Subject::Code), skill("example:review").as_ref());
+        assert_eq!(
+            code.of(Subject::CriticalCode),
+            skill("example:review").as_ref()
+        );
+        assert_eq!(code.of(Subject::Documents), None);
+        assert_eq!(code.of(Subject::Design), None);
+        let each = Procedures::new(
+            skill("example:review"),
+            skill("example:critical-review"),
+            skill("example-docs:review"),
+            skill("example-designs:review"),
+        );
+        assert_eq!(
+            each.of(Subject::CriticalCode),
+            skill("example:critical-review").as_ref()
+        );
+        assert_eq!(
+            each.of(Subject::Documents),
+            skill("example-docs:review").as_ref()
+        );
+        assert_eq!(
+            each.of(Subject::Design),
+            skill("example-designs:review").as_ref()
+        );
+    }
+
+    #[test]
+    fn standards_lead_with_their_most_capable_subject() {
+        let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
+        let standards = Standards::new(
+            Vec::new(),
+            standards::Skills::new([]),
+            vec![part(Subject::Documents), part(Subject::CriticalCode)],
+        );
+        assert_eq!(standards.lead(), Some(Subject::CriticalCode));
+        let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
+        assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
+        assert_eq!(
+            Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_path_spelled_otherwise_is_its_path_and_unread_once() {
+        let findings = Findings::new(vec![outside("a＠b", "one")], Vec::new(), Vec::new())
+            .also_unread(&["a＠b".to_owned(), "a@b".to_owned(), "c".to_owned()])
+            .spelled_as(|entry| (entry == "a＠b").then(|| "a@b".to_owned()));
+        assert_eq!(findings.unread(), ["a@b", "c"]);
+        assert_eq!(findings.kept[0].location.file, "a@b");
     }
 }

@@ -1,0 +1,75 @@
+# Requirements: a pull request's review rounds settle
+
+| Fact | Value |
+| --- | --- |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended |
+| Level | Full, confirmed by Tommy on 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
+| Items | [#308](https://github.com/tjentic/tjentic/issues/308), the cap and handover, and [#368](https://github.com/tjentic/tjentic/issues/368), reviewing only what changed |
+| Design | [design.md](design.md) |
+
+### In 30 seconds
+
+- The first `tj review` reads the whole pull request. Each later one reads only what its author changed since, and says whether each earlier finding is fixed.
+- After three failing rounds TJ stops and hands you the open findings, each with a recommendation. You tick a box to waive one, file it or allow another round.
+
+---
+
+## 1. The problem
+
+- Each round reviews the whole pull request with a fresh reviewer, who reads different parts and finds new things, so rounds don't settle.
+- [#332](https://github.com/tjentic/tjentic/pull/332) took 12 rounds and [#367](https://github.com/tjentic/tjentic/pull/367) took 11, about 8.5 of the 10 hours that work took on 4 and 5 Dec 2026.
+- A round that can't pass has no way out but a `gh api` command the developer types by hand.
+
+**Who it's for:** agents whose pull requests wait on the `review` status, and the person who decides when a review doesn't settle.
+
+---
+
+## 2. Goals
+
+1. **Only the change.** A later round reads what the author changed since the last reviewed commit. After a rebase, a retarget or a conflicted merge of the base it reads the whole pull request again.
+2. **Findings are kept.** Each has an ID and stays open until it is fixed, waived or filed. Every round gives a verdict, with evidence, on each open one.
+3. **Rounds stop.** After three failing rounds, or one that fixed nothing and raised something new, TJ runs no reviewer until a person decides.
+4. **The decision is a click.** On a failing comment, someone with write access ticks to waive a finding or file it, and at the handover to allow another round. With nothing new pushed, the next run passes without a reviewer.
+5. **Every machine sees it.** The findings are kept with the pull request on GitHub.
+
+---
+
+## 3. Non-goals
+
+- What blocks: an important finding or one that could expose a secret does, as today.
+- Review skills that decide what blocks, the author disputing a finding, and reviewing someone else's pull request without posting as you. [#308](https://github.com/tjentic/tjentic/issues/308) holds them.
+- Accepting a pull request with `tj approve` ([#192](https://github.com/tjentic/tjentic/issues/192)).
+
+---
+
+## 4. Constraints
+
+- The steps are TJ's code; only finding, judging and recommending are the reviewer's.
+- A finding that could expose a secret is never filed, because a tracker may be public.
+- It works on Linux and Windows, with no change to TJ's store. A pull request under review keeps working when a machine runs an older `tj`.
+
+---
+
+## 5. Done when
+
+1. A second round whose only change fixes the first round's findings marks each fixed by ID and passes.
+2. A blocker a round doesn't report as fixed still blocks, and a round with no verdict on it doesn't finish.
+3. After a rebase the round reads the whole pull request and still gives a verdict on each open finding.
+4. At the cap, or after a round without progress, `tj review` runs no reviewer, and the comment holds each open finding with a recommendation.
+5. Ticking "waive" on every open finding makes the next run pass with no reviewer. Ticking "allow another round" starts exactly one.
+6. A tick or a record from someone without write access, or written into the pull request's text, changes nothing.
+
+---
+
+## 6. Blast radius and level
+
+**Full.** It changes the gate every agent's merge waits on (control) and who can clear it, in every repository that requires `review` (reach). Code and docs revert cleanly.
+
+---
+
+## 7. Open questions
+
+- [x] **Should the cap also count rounds that pass with small findings open?** (owner: Tommy) *Decided by Tommy on 19 Dec 2026:* no, the cap counts only failing rounds. *Earlier recommendation:* the same: a passing pull request can merge.
+- [x] **Should a rebase read only what changed?** (owner: Tommy) *Decided by Tommy on 19 Dec 2026:* not yet: after a rebase the round reads the whole pull request. *Earlier recommendation:* the same: the whole pull request is slower and never misses anything.
+
+Sources: the linked issues and pull requests, read 12 Dec 2026.

@@ -4,7 +4,8 @@
 use std::{
     cell::Cell,
     ffi::OsString,
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, mpsc},
     thread,
@@ -12,16 +13,32 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use chrono::Utc;
+use easy_ext::ext;
 use file_id::FileId;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
-    domain::message::ports::Messages,
+    domain::{
+        message::ports::Messages,
+        plugin::{
+            ports::HoldError,
+            replica::{Place, Replica},
+            service,
+        },
+        session::{self, Wrapper},
+    },
+    folders::PathExt as _,
     ipc::{
         PROTOCOL,
         endpoint::Endpoint,
         link::{Connector, Link},
-        listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
+        listener::{
+            AcceptError, GreetingError, Holding, ListenError, Listener, Lost, Peer, Request,
+            RequestError,
+        },
     },
+    processes::{Table, signals::Endings},
+    revisions::copies::Copies,
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -52,8 +69,11 @@ fn current_user() -> Option<sysinfo::Uid> {
 
 impl Service {
     /// The state folder as every process names it, so the same folder always keys the same
-    /// runtime.
+    /// runtime. A fresh one is created first, since only an existing folder resolves.
     fn canonical_state(&self) -> Result<PathBuf> {
+        self.state
+            .create_private()
+            .with_context(|| format!("cannot create the state folder {}", self.state.display()))?;
         std::fs::canonicalize(&self.state)
             .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))
     }
@@ -75,20 +95,46 @@ impl Service {
         Ok(endpoint)
     }
 
+    /// What connects a session to this state folder's runtime, starting one when none answers.
+    pub(super) fn connector(&self) -> Result<Connector> {
+        let program = Upgrade::installed()?;
+        // The runtime finds the same state folder from the environment it inherits, and runs
+        // in it, given absolute but not canonical.
+        let state = std::path::absolute(&self.state)
+            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
+        let arguments: Vec<OsString> = vec!["runtime".into()];
+        let endpoint = self.endpoint()?;
+        Ok(Connector::new(endpoint, program, arguments, state))
+    }
+
     /// Connect to this state folder's runtime, starting one when none answers, and check that it
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
-        let program = Upgrade::installed()?;
-        // The runtime gets the state folder absolute but not canonical.
-        let state = std::path::absolute(&self.state)
-            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
-        let arguments: Vec<OsString> =
-            vec!["--state".into(), state.clone().into(), "runtime".into()];
-        let endpoint = self.endpoint()?;
-        let connector = Connector::new(endpoint, program, arguments, state);
-        let link: Link = tokio()?.block_on(connector.connect(None))?;
+        let link: Link = tokio()?.block_on(self.connector()?.connect(None))?;
         drop(link);
         Ok(())
+    }
+
+    /// Reach this state folder's runtime, when one may be running, before the caller opens the
+    /// store. Reaching it is what makes an older build's runtime retire, and one that has the
+    /// store open keeps a newer build from resetting it, so a command that opened the store
+    /// first would fail with "another TJ process has it open" after an update. With no socket
+    /// none is running, and starting one would only cost a process for the next thirty seconds,
+    /// which the commands that need one start for themselves. A runtime that can't be reached
+    /// doesn't stop a command that needs none: the store then says what holds it.
+    pub(super) fn reach_running(&self) {
+        let reached = self.endpoint().and_then(|endpoint| {
+            if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
+                self.ensure()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = reached {
+            eprintln!(
+                "tj: cannot reach TJ's background runtime, which an older build may have left holding the store: {error:#}"
+            );
+        }
     }
 
     /// Run as the runtime until no session is connected and no wait remains for `grace`, or until
@@ -108,11 +154,32 @@ impl Service {
         };
         let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        let writer = Rc::new(Writer {
+            key: Endpoint::key(&state),
+            // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
+            state: dunce::simplified(&state).to_path_buf(),
+        });
+        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+        // without keeping sessions waiting: each hold clears first too.
+        writer.start_sweep();
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),
             endpoint.socket().as_path().display()
         );
+        // Without them, a signal ends the runtime at once, leaving its socket to the next one.
+        let endings = Endings::take()
+            .map_err(|error| eprintln!("{:#}", anyhow::Error::from(error)))
+            .ok();
+
+        // A session process killed outright leaves groups only the runtime can end. It sweeps
+        // first, for sessions that died with an earlier runtime, then whenever a session leaves.
+        let (sweep, sweeps) = mpsc::channel();
+        let reaper = thread::Builder::new().name("reaper".to_owned()).spawn({
+            let state = state.clone();
+            move || reap(&state, &sweeps)
+        })?;
+        let _ = sweep.send(());
 
         let (signals, inbox) = mpsc::channel();
         let (ended, mut poller_ended) = oneshot::channel();
@@ -142,6 +209,7 @@ impl Service {
                     Ok(peer) => {
                         let attendant = Attendant {
                             worker: Rc::clone(&worker),
+                            writer: Rc::clone(&writer),
                             upgrade: Rc::clone(&upgrade),
                             retire: Rc::clone(&retire),
                             presence: Rc::clone(&presence),
@@ -155,7 +223,20 @@ impl Service {
                 // A runtime that no longer polls leaves, so the next session starts one that does.
                 _ = &mut poller_ended => break,
                 _ = tick.tick() => {
-                    while sessions.try_join_next().is_some() {}
+                    let mut left = false;
+                    while sessions.try_join_next().is_some() {
+                        left = true;
+                    }
+                    if left {
+                        let _ = sweep.send(());
+                        // A session killed outright held plugin copies: its rows go now, and
+                        // then each folder only it used.
+                        writer.start_sweep();
+                    }
+                    if endings.as_ref().is_some_and(Endings::asked) {
+                        eprintln!("asked to end; leaving");
+                        break;
+                    }
                     match listener.lost() {
                         None => {}
                         // Its waits are still this runtime's to poll, so it listens again.
@@ -261,11 +342,94 @@ impl Service {
             Ok(Err(error)) => eprintln!("the poller stopped: {error:#}"),
             Err(_) => eprintln!("the poller panicked"),
         }
+        // It finishes the sweep it is in, ending any group it began to.
+        drop(sweep);
+        if reaper.join().is_err() {
+            eprintln!("the reaper panicked");
+        }
         // Every task that shared it has ended, so this is the last copy.
         drop(worker);
         eprintln!("runtime {} exited", std::process::id());
         Ok(())
     }
+}
+
+/// How often the reaper sweeps without being asked, for a session process killed while no
+/// connection of this runtime's closed.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// End the process groups of session processes that have died, each time `sweeps` asks, every
+/// [`SWEEP_EVERY`], and once more when the runtime closes `sweeps`, as it leaves.
+fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
+    let mut store = None;
+    loop {
+        let leaving = match sweeps.recv_timeout(SWEEP_EVERY) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => true,
+        };
+        // Asks queued behind this one are answered by this sweep.
+        while sweeps.try_recv().is_ok() {}
+        if store.is_none() {
+            match Store::open(state) {
+                Ok(opened) => store = Some(opened),
+                Err(error) => eprintln!(
+                    "the reaper can't open the store: {:#}",
+                    anyhow::Error::from(error)
+                ),
+            }
+        }
+        if let Some(store) = &mut store
+            && let Err(error) = sweep(store)
+        {
+            eprintln!("ending the process groups of a session that died: {error:#}");
+        }
+        if leaving {
+            return;
+        }
+    }
+}
+
+/// End every recorded group whose session process no longer runs, together, and forget each
+/// that ended. A row that fails is logged and kept for the next sweep, and the others go on. Every
+/// row is kept while the machine's boot time can't be read, since the ID of a group recorded
+/// before it may be another's.
+fn sweep(store: &mut Store) -> Result<()> {
+    let booted_at = Table.booted_at()?;
+    let found = session::service::orphans(&Table, Some(booted_at), store.groups()?);
+    for (owner, error) in found.unread {
+        eprintln!(
+            "whether session process {} still runs: {:#}",
+            owner.pid(),
+            anyhow::Error::from(error)
+        );
+    }
+    let orphans = found.groups;
+    let groups = orphans.iter().map(|(_, group)| *group).collect();
+    for ((owner, group), ended) in orphans.iter().zip(Table.end(groups, booted_at)) {
+        match ended {
+            Ok(ended) => {
+                eprintln!(
+                    "process group {} of session process {}, which died: {ended:?}",
+                    group.leader(),
+                    owner.pid()
+                );
+                if let Err(error) = store.forget_group(*group) {
+                    eprintln!(
+                        "forgetting process group {}: {:#}",
+                        group.leader(),
+                        anyhow::Error::from(error)
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "ending process group {} of session process {}: {:#}",
+                group.leader(),
+                owner.pid(),
+                anyhow::Error::from(error)
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// Accept sessions in a task of their own, handing each over `arrivals`, so the runtime's
@@ -301,10 +465,7 @@ impl Upgrade {
     /// which Linux then names with " (deleted)".
     pub(super) fn installed() -> Result<PathBuf> {
         let program = std::env::current_exe().context("cannot find tj's own program")?;
-        Ok(program
-            .to_str()
-            .and_then(|path| path.strip_suffix(" (deleted)"))
-            .map_or(program.clone(), PathBuf::from))
+        Ok(program.to_installed())
     }
 
     /// The program this runtime runs. On Linux its identity comes from `/proc/self/exe`, which
@@ -367,9 +528,117 @@ impl Presence {
     }
 }
 
+/// The only writer of a state folder's plugin copies. It writes on a blocking thread, with a
+/// store connection of its own, one request at a time across every runtime of the folder.
+struct Writer {
+    state: PathBuf,
+    key: String,
+}
+
+impl Writer {
+    /// Run `work` on a blocking thread with its own store and this writer's folder and key,
+    /// holding `revisions.lock` in the state folder.
+    async fn alone<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (state, key) = (self.state.clone(), self.key.clone());
+        tokio::task::spawn_blocking(move || exclusive(&state, &key, work)).await?
+    }
+
+    /// Clear what a crash or a reset left in TJ's own folder and the Codex profiles the store
+    /// names, in the background.
+    fn start_sweep(&self) {
+        let (state, key) = (self.state.clone(), self.key.clone());
+        // Detached: the runtime never waits for it, and a hold waits for its lock.
+        drop(tokio::task::spawn_blocking(move || {
+            let swept = exclusive(&state, &key, |store, state, key| {
+                let archives = tj::revisions::copies::Archives::new(
+                    url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
+                    None,
+                );
+                let holder = Wrapper::running(std::process::id(), &Table)?
+                    .context("cannot find the runtime's own process")?;
+                for problem in
+                    Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])
+                {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(())
+            });
+            if let Err(error) = swept {
+                eprintln!("clearing the plugin copies: {error:#}");
+            }
+        }));
+    }
+
+    /// Hold `holding`'s plugins at their pins, clearing first.
+    async fn hold(&self, holding: Holding) -> Result<Vec<Replica>, HoldError> {
+        let held = self
+            .alone(move |store, state, key| {
+                let holder = Wrapper::running(holding.process, &Table)?
+                    .with_context(|| format!("process {} isn't running", holding.process))?;
+                // One profile has one spelling in the store, whatever links lead to it, and
+                // not Windows' `\\?\` form, which clients can't take as a plugin root.
+                let place = match holding.place {
+                    Place::Own => Place::Own,
+                    Place::Codex(home) => {
+                        fs::create_dir_all(&home)
+                            .with_context(|| format!("cannot create {}", home.display()))?;
+                        Place::Codex(
+                            dunce::canonicalize(&home)
+                                .with_context(|| format!("cannot find {}", home.display()))?,
+                        )
+                    }
+                };
+                let mut copies =
+                    Copies::new(store, state, key, &holding.archives, holder, Utc::now);
+                let homes: Vec<PathBuf> = match &place {
+                    Place::Own => Vec::new(),
+                    Place::Codex(home) => vec![home.clone()],
+                };
+                // What can't be cleared now is left for the next hold.
+                for problem in copies.sweep(&homes) {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(service::hold(&mut copies, &place, &holding.plugins))
+            })
+            .await;
+        held.unwrap_or_else(|error| Err(HoldError::Unavailable(error.into())))
+    }
+}
+
+/// Run `work` with a store of its own, holding `revisions.lock` in `state`. A retiring
+/// runtime may still be writing a copy while its successor starts, so the lock is the file's,
+/// not one process's.
+fn exclusive<T>(
+    state: &std::path::Path,
+    key: &str,
+    work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T>,
+) -> Result<T> {
+    let path = state.join("revisions.lock");
+    let turn = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    turn.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    let mut store = Store::open(state)?;
+    work(&mut store, state, key)
+}
+
 /// What a task serving one session shares with the runtime.
 struct Attendant {
     worker: Rc<Worker>,
+    writer: Rc<Writer>,
     upgrade: Rc<Upgrade>,
     retire: Rc<watch::Sender<bool>>,
     presence: Rc<Presence>,
@@ -440,13 +709,17 @@ impl Attendant {
         }
         loop {
             tokio::select! {
-                receipt = peer.receipt() => match receipt {
-                    Ok(id) => {
+                request = peer.request() => match request {
+                    Ok(Request::Received(id)) => {
                         let session = session
                             .ok_or_else(|| anyhow!("a session that named no conversation sent a receipt"))?;
                         self.worker.record_receipt(session, id).await?;
                     }
-                    Err(ReceiptError::Closed) => return Ok(()),
+                    Ok(Request::Hold(holding)) => {
+                        let held = self.writer.hold(*holding).await;
+                        peer.answer_hold(&held).await?;
+                    }
+                    Err(RequestError::Closed) => return Ok(()),
                     Err(error) => return Err(error.into()),
                 },
                 _ = leaving.changed() => {
@@ -455,5 +728,34 @@ impl Attendant {
                 }
             }
         }
+    }
+}
+
+/// The program a process runs, as the system names it.
+#[ext(PathExt)]
+impl Path {
+    /// The program as installed: Linux names the program a process runs with ` (deleted)`
+    /// after it once an update replaced the file.
+    fn to_installed(&self) -> PathBuf {
+        self.to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+            .map_or_else(|| self.to_path_buf(), PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_an_update_replaced_is_named_to_installed() {
+        assert_eq!(
+            Path::new("/home/u/.cargo/bin/tj (deleted)").to_installed(),
+            PathBuf::from("/home/u/.cargo/bin/tj")
+        );
+        assert_eq!(
+            Path::new("/home/u/.cargo/bin/tj").to_installed(),
+            PathBuf::from("/home/u/.cargo/bin/tj")
+        );
     }
 }

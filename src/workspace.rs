@@ -70,8 +70,8 @@ impl Path {
 }
 
 impl Workspace {
-    /// The project containing `directory`: its repository's registered worktrees, or just
-    /// the directory itself outside Git.
+    /// The project containing `directory`: its repository's registered worktrees, or the
+    /// directory and every folder under it outside Git.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
         let directory = directory
             .resolve()
@@ -130,7 +130,7 @@ impl Workspace {
             return false;
         };
         if self.worktrees.is_empty() {
-            return resolved == self.directory;
+            return resolved.starts_with(&self.directory);
         }
         for path in resolved.ancestors() {
             if self.worktrees.contains(path) {
@@ -210,10 +210,13 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_directory_matches_only_its_own_sessions() {
+    fn a_plain_directory_matches_its_own_sessions_and_those_under_it() {
         let tmp = tempfile::tempdir().unwrap();
+        let under = tmp.path().join("one").join("project");
+        std::fs::create_dir_all(&under).unwrap();
         let workspace = Workspace::discover(tmp.path()).unwrap();
         assert!(workspace.contains(tmp.path()));
+        assert!(workspace.contains(&under));
         assert!(!workspace.contains(tmp.path().parent().unwrap()));
     }
 

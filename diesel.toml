@@ -3,7 +3,7 @@
 #
 #     diesel migration run --database-url "$scratch/store.sqlite3"
 #
-# with `diesel_cli` 2.4.0, the version of `diesel`, built with `sqlite-bundled`. CI fails when the
+# with `diesel_cli` 2.4.1, the version of `diesel`, built with `sqlite-bundled`. CI fails when the
 # file is stale.
 [print_schema]
 file = "src/sqlite/schema.rs"

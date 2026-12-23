@@ -10,10 +10,10 @@ use tempfile::TempDir;
 
 use super::Reaper;
 
-/// Run `tj` with `arguments` against `state`, with `environment` added.
+/// Run `tj` with `arguments` against the scratch state folder `state`, with `environment` added.
 fn tj(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
-    command.arg("--state").arg(state).args(arguments);
+    let mut command = super::tj_at(state);
+    command.args(arguments);
     for (name, value) in environment {
         command.env(name, value);
     }
@@ -40,7 +40,7 @@ fn starts(state: &Path) -> usize {
 fn two_sessions_starting_at_once_share_one_runtime() {
     let root = TempDir::new().unwrap();
     let _reaper = Reaper(root.path());
-    let state = root.path().join("state");
+    let state = super::state(root.path());
     let runtime = root.path().join("run");
     fs::create_dir(&runtime).unwrap();
 
@@ -57,6 +57,27 @@ fn two_sessions_starting_at_once_share_one_runtime() {
 
     // Each start that lost the lock exited before logging one.
     assert_eq!(starts(&state), 1);
+}
+
+#[test]
+fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started() {
+    let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
+    let state = root.path().join("state").join("tjentic");
+    let runtime = root.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+
+    let asked = std::time::Instant::now();
+    // Piped, and read to their end: a runtime that inherited them would hold them open for its
+    // 30-second grace (#391).
+    let ensured = tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
+        .output()
+        .unwrap();
+    assert!(succeeded(&ensured));
+    // The runtime stays for its 30-second grace.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(20));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert!(!log.contains(" exited"), "{log}");
 }
 
 #[cfg(unix)]
@@ -96,10 +117,10 @@ mod unix {
     impl Rig {
         fn new() -> Self {
             let root = TempDir::new().unwrap();
-            fs::create_dir(root.path().join("state")).unwrap();
+            fs::create_dir_all(super::super::state(root.path())).unwrap();
             fs::create_dir(root.path().join("run")).unwrap();
             let user = fs::metadata(root.path()).unwrap().uid();
-            let state = fs::canonicalize(root.path().join("state")).unwrap();
+            let state = fs::canonicalize(super::super::state(root.path())).unwrap();
             let endpoint = Endpoint::locate(
                 Some(&root.path().join("run")),
                 &std::env::temp_dir(),
@@ -110,16 +131,19 @@ mod unix {
             Self { root, endpoint }
         }
 
-        /// A script that runs `program` with this rig's runtime folder, since the connector
-        /// passes its own environment on. `exec` keeps the process and its program.
+        /// A script that runs `program` with this rig's runtime and state folders and no client's
+        /// markers, since the connector passes its own environment on. `exec` keeps the process
+        /// and its program.
         fn wrapped(&self, program: &Path) -> PathBuf {
             let name = Uuid::new_v5(&Uuid::NAMESPACE_URL, program.as_os_str().as_encoded_bytes());
             let script = self.root.path().join(format!("start-{}", name.simple()));
             fs::write(
                 &script,
                 format!(
-                    "#!/bin/sh\nXDG_RUNTIME_DIR='{}' exec '{}' \"$@\"\n",
+                    "#!/bin/sh\nunset {}\nXDG_RUNTIME_DIR='{}' XDG_STATE_HOME='{}' exec '{}' \"$@\"\n",
+                    super::super::Caller::MARKERS.join(" "),
                     self.root.path().join("run").display(),
+                    self.root.path().join("state").display(),
                     program.display()
                 ),
             )
@@ -129,19 +153,14 @@ mod unix {
         }
 
         fn state(&self) -> PathBuf {
-            fs::canonicalize(self.root.path().join("state")).unwrap()
+            fs::canonicalize(super::super::state(self.root.path())).unwrap()
         }
 
         /// Starts runtimes from `program` that exit after `grace` seconds without a session.
         fn connector_from(&self, program: &Path, grace: u64) -> Connector {
             let state = self.state();
-            let arguments: Vec<OsString> = vec![
-                "--state".into(),
-                state.clone().into(),
-                "runtime".into(),
-                "--grace".into(),
-                grace.to_string().into(),
-            ];
+            let arguments: Vec<OsString> =
+                vec!["runtime".into(), "--grace".into(), grace.to_string().into()];
             Connector::new(
                 self.endpoint.clone(),
                 self.wrapped(program),
@@ -264,7 +283,7 @@ mod unix {
         let _reaper = Reaper(root.path());
         let temp = root.path().join("tmp");
         fs::create_dir(&temp).unwrap();
-        let state = root.path().join("state");
+        let state = super::super::state(root.path());
         let user = fs::metadata(root.path()).unwrap().uid();
 
         let ensured = tj(&state, &["ensure"], &[("TMPDIR", &temp)])
@@ -296,7 +315,7 @@ mod unix {
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
         let refused = tj(
-            &root.path().join("state"),
+            &super::super::state(root.path()),
             &["ensure"],
             &[("TMPDIR", &temp)],
         )
@@ -377,7 +396,7 @@ mod unix {
         let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
         stream
             .write_all(
-                b"{\"hello\":{\"protocol\":1,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
+                b"{\"hello\":{\"protocol\":2,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
             )
             .unwrap();
         let mut answer = String::new();
@@ -415,7 +434,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 1,
+                ours: 2,
                 theirs: 99
             }
         ));
@@ -533,7 +552,7 @@ mod unix {
     fn sessions_whose_environments_name_different_runtime_folders_share_one_runtime() {
         let root = TempDir::new().unwrap();
         let _reaper = Reaper(root.path());
-        let state = root.path().join("state");
+        let state = super::super::state(root.path());
         let (first, second) = (root.path().join("run-1"), root.path().join("run-2"));
         fs::create_dir(&first).unwrap();
         fs::create_dir(&second).unwrap();
@@ -547,6 +566,30 @@ mod unix {
         assert!(ensured.iter().all(succeeded));
         assert_eq!(starts(&state), 1);
         assert!(!second.join("tjentic").read_dir().unwrap().any(|_| true));
+    }
+
+    // macOS refuses a file name that isn't Unicode.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_in_a_folder_that_is_not_unicode_is_found_from_another_runtime_folder() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let root = TempDir::new().unwrap();
+        let _reaper = Reaper(root.path());
+        let state = super::super::state(root.path());
+        let first = root.path().join(OsStr::from_bytes(b"run-\xff"));
+        let second = root.path().join("run-2");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+
+        let ensured = [&first, &second].map(|runtime| {
+            tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", runtime)])
+                .output()
+                .unwrap()
+        });
+
+        assert!(ensured.iter().all(succeeded));
+        assert_eq!(starts(&state), 1);
     }
 
     #[test]
@@ -632,5 +675,47 @@ mod unix {
 
         assert_ne!(again.process(), link.process());
         assert_eq!(tokio.block_on(delivered(&mut again)), ["third"]);
+    }
+
+    /// A process that started a runtime waits for it once it exits, so a caller that lives as
+    /// long as its session, such as `tj mcp`, leaves no zombie behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_that_exits_is_reaped_by_the_process_that_started_it() {
+        let rig = Rig::new();
+        // A "runtime" that exits at once, under a name no other test starts.
+        let program = rig.root.path().join("exits-at-once");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let outcome = tokio().block_on(rig.connector_from(&program, 30).connect(None));
+
+        assert!(
+            matches!(outcome, Err(ConnectError::Timeout)),
+            "{:?}",
+            outcome.err()
+        );
+        let ours = std::process::id().to_string();
+        let zombies = || {
+            fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+                .filter(|stat| {
+                    // `pid (comm) state ppid ...`
+                    let Some((name, rest)) = stat.split_once(") ") else {
+                        return false;
+                    };
+                    let mut fields = rest.split_whitespace();
+                    name.ends_with("(exits-at-once")
+                        && fields.next() == Some("Z")
+                        && fields.next() == Some(ours.as_str())
+                })
+                .count()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while zombies() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(zombies(), 0);
     }
 }

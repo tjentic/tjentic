@@ -8,7 +8,17 @@ use super::lane::{Lane, Setting};
 
 /// A client TJ drives. Its name is its key in settings and in TJ's output.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    VariantArray,
+    strum::VariantNames,
+    strum::IntoStaticStr,
+    Enum,
 )]
 #[strum(serialize_all = "lowercase")]
 pub enum Client {
@@ -42,10 +52,24 @@ impl Client {
             })
     }
 
+    /// The client's name, as settings, the store and TJ's output spell it.
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    /// The product's name, as people know it.
+    pub fn product(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
     /// What a lane gets on this client when no setting overrides it.
     pub(crate) fn default_setting(self, lane: Lane) -> Setting {
         let (family, effort) = match (self, lane) {
-            (Self::Claude, Lane::L1 | Lane::L2) => (Family::Opus, "xhigh"),
+            (Self::Claude, Lane::L1) => (Family::Fable, "xhigh"),
+            (Self::Claude, Lane::L2) => (Family::Opus, "xhigh"),
             (Self::Claude, Lane::L3) => (Family::Opus, "high"),
             (Self::Claude, Lane::L4) => (Family::Sonnet, "high"),
             (Self::Claude, Lane::L5) => (Family::Sonnet, "medium"),

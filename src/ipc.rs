@@ -13,7 +13,7 @@ pub mod listener;
 mod wire;
 
 /// The number both sides send first, raised on any change a build of the other side can't read.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// This build of `tj`, as each side names itself in its first frame.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");

@@ -1,61 +1,14 @@
-use std::{
-    path::{Path, PathBuf},
-    str::FromStr,
-};
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 use uuid::Uuid;
 
-/// A native CLI that can own an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Host {
-    /// Claude Code.
-    Claude,
-    /// The Codex CLI.
-    Codex,
-}
+use super::client::Client;
 
-/// The host is outside the clients TJ supports.
-#[derive(Debug, Error)]
-#[error("unsupported native host {0:?}")]
-pub struct HostError(String);
-
-impl Host {
-    /// Resolve the spelling used on the command line and in stored bindings.
-    pub fn parse(host: &str) -> Result<Self, HostError> {
-        match host {
-            "codex" => Ok(Self::Codex),
-            "claude" => Ok(Self::Claude),
-            _ => Err(HostError(host.to_owned())),
-        }
-    }
-    /// Borrow the stable provider key.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
-    /// The product name shown to people.
-    pub fn provider(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-        }
-    }
-}
-
-impl FromStr for Host {
-    type Err = HostError;
-    fn from_str(host: &str) -> Result<Self, Self::Err> {
-        Self::parse(host)
-    }
-}
-
-/// A native session is identified by its provider, profile, and immutable thread UUID.
+/// A native session is identified by its client, profile, and immutable thread UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {
-    host: Host,
+    client: Client,
     profile: String,
     thread: Uuid,
 }
@@ -73,7 +26,7 @@ pub enum ProfileError {
 
 impl Owner {
     /// Bind a native thread to its explicit provider profile.
-    pub fn new(host: Host, profile: PathBuf, thread: Uuid) -> Result<Self, ProfileError> {
+    pub fn new(client: Client, profile: PathBuf, thread: Uuid) -> Result<Self, ProfileError> {
         if !profile.is_absolute() {
             return Err(ProfileError::Relative);
         }
@@ -82,14 +35,14 @@ impl Owner {
             .into_string()
             .map_err(|_| ProfileError::Encoding)?;
         Ok(Self {
-            host,
+            client,
             profile,
             thread,
         })
     }
-    /// Select the adapter that delivers to this session.
-    pub fn host(&self) -> Host {
-        self.host
+    /// The client that runs this session, which selects the adapter that delivers to it.
+    pub fn client(&self) -> Client {
+        self.client
     }
     /// Identify the native account directory for operations on this thread.
     pub fn profile(&self) -> &Path {

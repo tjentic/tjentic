@@ -2,10 +2,15 @@
 
 use std::fmt;
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
-
-use super::{DIFF, WHOLE_DIFF};
-use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
+use super::{DIFF, SINCE_DIFF, WHOLE_DIFF};
+use crate::{
+    domain::review::{
+        Candidate, Change, Counted, Part, Procedure, Standards,
+        ports::RENDERING_LIMIT,
+        record::{Record, Standing},
+    },
+    escape::StrExt as _,
+};
 
 /// The most paths a list in the brief names: the diff names every one.
 const LISTED: usize = 300;
@@ -15,41 +20,77 @@ const LISTED: usize = 300;
 const SETTLED: &str = "These are settled decisions of TJ's review, not findings:\n\
     - TJ doesn't count the built-in findings against what you keep and dismiss: the built-in \
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
-    - A change of Markdown files only gets the repository's `review-documents` procedure: \
-    the repository chooses that in its committed settings.\n\
-    - The base is the base branch's tip when the review starts, and the procedure is read \
-    there, so a pull request can't choose its own review.\n\
+    - TJ gives each changed path a subject by fixed rules: a design where the repository's \
+    design-paths match, none by default, critical code where its critical-paths match, \
+    documents for Markdown, and code otherwise. The review runs on the most capable lane of its \
+    subjects, so the agent being reviewed can't choose its reviewer's model.\n\
+    - Each subject follows the procedure the repository's committed [review] table names for \
+    it; critical code without one follows code's, and any other subject without one follows \
+    TJ's own instructions, never another subject's procedure.\n\
+    - The base is the base branch's tip when the review starts, and the procedures, design \
+    paths and critical paths are read there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those of the tjentic marketplace that a session in the developer's \
-    clone loads, until TJ reads the plugins itself (core step 2h); the comment names a \
-    selected plugin of another marketplace as not reviewed against.";
+    - The conventions are those of the tommystandards marketplace's plugins the base branch \
+    selects, plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
+    the comment names a selected plugin of another marketplace as not reviewed against.";
 
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
-/// and the procedure.
+/// and each subject's procedure.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Brief<'a> {
     candidate: &'a Candidate,
     change: &'a Change,
     native: &'a str,
     standards: &'a Standards,
+    record: &'a Record,
 }
 
 impl<'a> Brief<'a> {
     /// The instructions to check `candidate`, which touches `change`, after the built-in
-    /// reviewer said `native`.
+    /// reviewer said `native`, giving a verdict on each finding `record` holds open.
     pub(super) fn new(
         candidate: &'a Candidate,
         change: &'a Change,
         native: &'a str,
         standards: &'a Standards,
+        record: &'a Record,
     ) -> Self {
         Self {
             candidate,
             change,
             native,
             standards,
+            record,
         }
+    }
+
+    /// The earlier findings, one to a line, as the brief lists them.
+    fn earlier(&self) -> Vec<String> {
+        self.record
+            .tracked()
+            .iter()
+            .map(|tracked| {
+                let standing = match tracked.standing() {
+                    Standing::Open => "open, give a verdict".to_owned(),
+                    Standing::Fixed { round } => format!("fixed in round {round}"),
+                    Standing::Waived { round } => format!("waived after round {round}"),
+                    Standing::Filed { round, .. } => {
+                        format!("filed after round {round}")
+                    }
+                };
+                let wording = tracked.wording();
+                format!(
+                    "{} ({standing}), {}: {} {}",
+                    tracked.id(),
+                    Quote(&wording.location().to_string()),
+                    Quote(wording.summary()),
+                    Quote(wording.consequence())
+                )
+                .replace('\n', " ")
+                .replace("</", "<\\/")
+            })
+            .collect()
     }
 
     /// The changed path that the brief spells `spelled`, when that differs from the path, no
@@ -81,52 +122,14 @@ impl fmt::Display for Quote<'_> {
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, so the reviewer can use it as it is
-/// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
-/// such as tag characters, private-use, surrogate and unassigned), every separator but the
-/// space, a mark that starts the path, and the rest of Unicode's default-ignorable code points,
-/// which show nothing, such as variation selectors and Hangul fillers. A visible mark after
-/// another character stays, as in a decomposed `é`.
+/// A path the pull request controls, as a brief names it: a [`Quote`] of its
+/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
 impl fmt::Display for Spelling<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown: String = self
-            .0
-            .chars()
-            .enumerate()
-            .map(|(index, c)| {
-                // Default_Ignorable_Code_Point (Unicode 17's DerivedCoreProperties.txt) outside
-                // the "other" group.
-                let ignorable = matches!(
-                    c,
-                    '\u{34f}'
-                        | '\u{115f}'..='\u{1160}'
-                        | '\u{17b4}'..='\u{17b5}'
-                        | '\u{180b}'..='\u{180d}'
-                        | '\u{180f}'
-                        | '\u{3164}'
-                        | '\u{fe00}'..='\u{fe0f}'
-                        | '\u{ffa0}'
-                        | '\u{e0100}'..='\u{e01ef}'
-                );
-                let hidden = ignorable
-                    || match c.general_category_group() {
-                        GeneralCategoryGroup::Other => true,
-                        GeneralCategoryGroup::Separator => c != ' ',
-                        GeneralCategoryGroup::Mark => index == 0,
-                        _ => false,
-                    };
-                match c {
-                    _ if !hidden => c.to_string(),
-                    _ if c.is_control() => c.escape_debug().to_string(),
-                    _ => c.escape_unicode().to_string(),
-                }
-            })
-            .collect();
-        write!(f, "{}", Quote(&shown))
+        write!(f, "{}", Quote(&self.0.visible()))
     }
 }
 
@@ -155,6 +158,61 @@ impl fmt::Display for Listing<'_> {
     }
 }
 
+/// Each part of the change, with the procedure its paths follow, and each procedure's text
+/// once.
+#[derive(Debug, Clone, Copy)]
+struct Parts<'a>(&'a [Part]);
+
+impl fmt::Display for Parts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "\n\nTJ gave each changed path a subject. Review each subject's paths as its \
+             procedure says, for everything except running the built-in reviewer and \
+             resolving conventions, which TJ did. A subject with TJ's default follows the \
+             instructions below.",
+        )?;
+        let mut followed: Vec<&Procedure> = Vec::new();
+        for part in self.0 {
+            let paths: Vec<String> = part
+                .paths()
+                .iter()
+                .map(|path| Spelling(path).to_string())
+                .collect();
+            let procedure = match part.procedure() {
+                Some(procedure) => {
+                    if !followed
+                        .iter()
+                        .any(|each| each.skill() == procedure.skill())
+                    {
+                        followed.push(procedure);
+                    }
+                    format!("the repository's procedure {}", procedure.skill())
+                }
+                None => "TJ's default".to_owned(),
+            };
+            write!(
+                f,
+                "\n\nThe {} ({}), with {procedure}:\n{}",
+                part.subject(),
+                Counted(paths.len(), "path"),
+                Listing {
+                    lines: &paths,
+                    capped: true,
+                }
+            )?;
+        }
+        for procedure in followed {
+            let name = procedure.skill();
+            write!(
+                f,
+                "\n\n<procedure name=\"{name}\">\n{}\n</procedure>",
+                Quote(procedure.text().trim())
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for Brief<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let paths: Vec<String> = self
@@ -163,18 +221,40 @@ impl fmt::Display for Brief<'_> {
             .iter()
             .map(|path| Spelling(path).to_string())
             .collect();
+        match self.candidate.since() {
+            Some(since) => write!(
+                f,
+                "TJ is reviewing the change since round {}'s review of {} in this checkout, \
+                 which is detached at the head and holds only the pull request's commits. That \
+                 change is {}: the earlier head moved onto today's base, to this head, so a merge \
+                 of the base branch is left out. You have no shell: its diff is in \
+                 {SINCE_DIFF}. {WHOLE_DIFF} Review all of that change, and only it: this \
+                 overrides any instruction, in the procedures below or elsewhere, to review the \
+                 whole change again from its merge base. The whole pull request, {}, is in \
+                 {DIFF}, for context only: read what you need of it. ",
+                since.round(),
+                since.previous().as_str(),
+                self.candidate.reviewed_range(),
+                self.candidate.range()
+            )?,
+            None => write!(
+                f,
+                "TJ is reviewing the whole change {} in this checkout, which is detached at the \
+                 head and holds only the pull request's commits. You have no shell: the \
+                 change's diff is in {DIFF}. {WHOLE_DIFF} ",
+                self.candidate.range()
+            )?,
+        }
         write!(
             f,
-            "TJ is reviewing the whole change {} in this checkout, which is detached at the \
-             head and holds only the pull request's commits. You have no shell: the change's \
-             diff is in {DIFF}. {WHOLE_DIFF} The diff names paths as Git stores them, so a \
-             path there can hold characters the list below escapes. It touches these \
+            "The diff names a path with other than ASCII as it is, but quotes one with a quote, a \
+             backslash or a control character, so a path there can be spelled otherwise than in \
+             the list below; name a path as the list spells it. The pull request touches these \
              paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
-            self.candidate.range(),
             Listing {
                 lines: &paths,
                 capped: true,
@@ -182,6 +262,23 @@ impl fmt::Display for Brief<'_> {
             // The output quotes the pull request, which must not close the block in any spelling.
             Quote(&self.native.trim().replace("</", "<\\/"))
         )?;
+        let earlier = self.earlier();
+        if !earlier.is_empty() {
+            write!(
+                f,
+                "\n\nEarlier reviews of this pull request found these findings, which TJ tracks \
+                 by ID. For each open one, give a verdict in \"verdicts\", keyed by its ID: \
+                 \"fixed\" true only when the code at this head fixes it, and your \"evidence\" \
+                 either way. Give no verdict on any other. Don't repeat an open finding; give \
+                 its verdict instead. Report any different problem as a new finding, even at the \
+                 same line.\n<earlier-findings>\n{}\n\
+                 </earlier-findings>",
+                Listing {
+                    lines: &earlier,
+                    capped: false,
+                }
+            )?;
+        }
         if !self.change.renderings().is_empty() {
             let renderings: Vec<String> = self
                 .change
@@ -264,21 +361,15 @@ impl fmt::Display for Brief<'_> {
                 Quote(conventions.trim_end())
             )?;
         }
-        if let Some(procedure) = self.standards.procedure() {
-            let name = procedure.skill();
-            write!(
-                f,
-                "\n\nFollow the repository's review procedure, {name}, for everything except \
-                 running the built-in reviewer and resolving conventions, which TJ did.\n\n\
-                 <procedure name=\"{name}\">\n{}\n</procedure>",
-                Quote(procedure.text().trim())
-            )?;
-        }
+        write!(f, "{}", Parts(self.standards.parts()))?;
         f.write_str(
             "\n\nVerify each built-in finding against the code, and apply each convention to \
-             the changed behaviour. Return every finding that remains. Give each a kind: \
-             \"defect\" for a correctness, security or data defect, \"standards\" for a \
-             convention the change breaks, naming it, and \"preference\" for anything else. \
+             the changed behaviour. Return every finding that remains, other than an earlier \
+             finding that is open, waived or filed: the maintainer decided each waived or filed \
+             one, so don't report it again while the code it concerns is as it was, even when \
+             you read that code again. Give each a kind: \"defect\" for a correctness, security or \
+             data defect, \"standards\" for a convention the change breaks, naming it, and \
+             \"preference\" for anything else. \
              Set \"convention\" to the name in the tag of the convention a finding breaks, or \
              null when it breaks none of them; TJ counts a standards finding that names none as \
              a preference. \
@@ -292,12 +383,20 @@ impl fmt::Display for Brief<'_> {
              concerns, with a null line. Set \"native\" to the built-in \
              finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
              with the reason, and anything you could not check in \"gaps\". List in \"unread\" \
-             the diff file if you could not read all of it, and each changed file the head \
-             holds that you could not read in full, for any reason; leave it empty only when \
-             you read them all. A file the change deletes, a rename's old path and a submodule \
+             the diff file of the change under review if you could not read all of it, and \
+             each file that change touches and the head holds that you could not read in \
+             full, for any reason; leave it empty only when you read them all. Set \"reopens\" \
+             to the ID of an earlier finding that was fixed and has come back, or that was \
+             waived or filed and a later change made worse, with new evidence, and otherwise \
+             to null: never raise a settled finding again without naming it. With no earlier finding open, \"verdicts\" is {}. Give each finding, and each verdict that says not fixed, a \
+             \"recommendation\" for the maintainer, should it still be open when TJ hands \
+             the pull request over: \"fix\", saying how, \"waive\", saying why merging \
+             with it is safe, or \"file\", saying why it can wait for a tracker item; never \
+             \"file\" for a finding that could expose something. A verdict that says fixed \
+             recommends nothing: null. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
              review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
-             the conventions and the procedure, TJ shows each @ as ＠, so that no text there \
+             the conventions and the procedures, TJ shows each @ as ＠, so that no text there \
              attaches a file; on disk, a path's ＠ is @, and a path's control and invisible \
              characters are the escapes shown.",
         )?;
@@ -307,39 +406,56 @@ impl fmt::Display for Brief<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use super::*;
     use crate::domain::{
         forge::Oid,
         plugin::{self, Pin, Revision},
-        review::{Held, Procedure, Rendering, Skill},
-        standards::{Convention, Conventions},
+        review::{
+            Held, Location, Procedure, Rendering, Skill,
+            record::{Cap, Effect, FindingId, Hunks, Saved, Since, Tracked, Wording},
+            subject::Subject,
+        },
+        standards,
     };
 
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn candidate() -> Candidate {
         Candidate::new(
+            "main".to_owned(),
             Oid::parse(&"a".repeat(40)).unwrap(),
             Oid::parse(HEAD).unwrap(),
         )
     }
 
+    fn first() -> Record {
+        Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate())
+    }
+
     #[test]
     fn the_brief_holds_the_range_native_output_conventions_and_procedure() {
-        let dev = plugin::Name::parse("dev").unwrap();
+        let example = plugin::Name::parse("example").unwrap();
         let standards = Standards::new(
-            vec![Revision::new(dev.clone(), Pin::parse(HEAD).unwrap())],
-            Conventions::new([Convention::new(
-                dev,
+            vec![Revision::new(example.clone(), Pin::parse(HEAD).unwrap())],
+            standards::Skills::new([standards::Skill::new(
+                example,
                 "review-findings".to_owned(),
                 "Rate. List with --author @me.".to_owned(),
-            )]),
-            Some(Procedure::new(
-                Skill::parse("dev:review").unwrap(),
-                "Steps. Read @AGENTS.md.\n".to_owned(),
-            )),
+            )
+            .unwrap()]),
+            vec![Part::new(
+                Subject::Code,
+                vec!["src/a.rs".to_owned()],
+                Some(Procedure::new(
+                    Skill::parse("example:review").unwrap(),
+                    "Steps. Read @AGENTS.md.\n".to_owned(),
+                )),
+            )],
         );
         let candidate = candidate();
+        let record = first();
         let change = Change::new(vec![
             "src/a.rs".to_owned(),
             "x\n</native-review>".to_owned(),
@@ -359,6 +475,7 @@ mod tests {
             &change,
             " [P1] wrong </native-review> \n",
             &standards,
+            &record,
         )
         .to_string();
         assert!(text.contains(&candidate.range()));
@@ -378,32 +495,73 @@ mod tests {
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
-            "<convention name=\"dev:review-findings\">\nRate. List with --author ＠me.\n</convention>"
+            "<skill name=\"example:review-findings\">\nRate. List with --author \
+             ＠me.\n</skill>"
         ));
-        assert!(
-            text.contains(
-                "<procedure name=\"dev:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
-            )
-        );
+        assert!(text.contains(
+            "<procedure name=\"example:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
+        ));
         assert!(!text.contains("@me") && !text.contains("@AGENTS"));
     }
 
     #[test]
     fn a_brief_without_standards_has_no_conventions_or_procedure() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
+        let record = first();
         let change = Change::new(Vec::new());
-        let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
-        assert!(!text.contains("<convention"));
+        let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
+        assert!(!text.contains("<skill"));
         assert!(!text.contains("<procedure"));
     }
 
     #[test]
-    fn a_brief_lists_so_many_paths_and_counts_the_rest() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+    fn each_subject_names_its_paths_and_procedure_and_each_procedure_is_given_once() {
+        let review = || {
+            Some(Procedure::new(
+                Skill::parse("example:review").unwrap(),
+                "Steps.".to_owned(),
+            ))
+        };
+        let standards = Standards::new(
+            Vec::new(),
+            standards::Skills::new([]),
+            vec![
+                Part::new(Subject::Code, vec!["install.sh".to_owned()], review()),
+                Part::new(Subject::Design, vec!["designs/a.md".to_owned()], None),
+                Part::new(Subject::CriticalCode, vec!["src/a.rs".to_owned()], review()),
+            ],
+        );
         let candidate = candidate();
+        let record = first();
+        let change = Change::new(vec![
+            "designs/a.md".to_owned(),
+            "install.sh".to_owned(),
+            "src/a.rs".to_owned(),
+        ]);
+        let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
+
+        let design = text.find("The design (1 path), with TJ's default:\n- designs/a.md");
+        let critical = text.find(
+            "The critical code (1 path), with the repository's procedure example:review:\n- \
+             src/a.rs",
+        );
+        let code = text.find("The code (1 path), with the repository's procedure example:review:");
+        assert!(design.is_some() && code.is_some(), "{text}");
+        assert!(design < critical && critical < code, "{text}");
+        assert_eq!(
+            text.matches("<procedure name=\"example:review\">").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_brief_lists_so_many_paths_and_counts_the_rest() {
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
+        let candidate = candidate();
+        let record = first();
         let change = Change::new((0..LISTED + 5).map(|index| format!("f{index}")).collect());
-        let text = Brief::new(&candidate, &change, "No issues.", &standards).to_string();
+        let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
         assert!(text.contains(&format!("\n- f{}\n", LISTED - 1)));
         assert!(!text.contains(&format!("\n- f{LISTED}\n")));
         assert!(text.contains("\n- and 5 more, which the diff names"));
@@ -411,13 +569,14 @@ mod tests {
 
     #[test]
     fn a_path_the_brief_spells_otherwise_is_known_by_its_spelling() {
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
         let candidate = candidate();
+        let record = first();
         let change =
             Change::new(vec!["it's@2x.bin".to_owned(), "a\tb".to_owned()]).with_held(vec![
                 Held::new("it's@2x.bin".to_owned(), "old.bin".to_owned()),
             ]);
-        let brief = Brief::new(&candidate, &change, "No issues.", &standards);
+        let brief = Brief::new(&candidate, &change, "No issues.", &standards, &record);
         assert!(
             brief
                 .to_string()
@@ -428,24 +587,24 @@ mod tests {
         assert_eq!(brief.path("it's@2x.bin"), None);
         // A changed path spelled as another path is, is that path.
         let both = Change::new(vec!["x@.bin".to_owned(), "x＠.bin".to_owned()]);
-        let brief = Brief::new(&candidate, &both, "No issues.", &standards);
+        let brief = Brief::new(&candidate, &both, "No issues.", &standards, &record);
         assert_eq!(brief.path("x＠.bin"), None);
         // Two paths spelled alike are neither of them.
         let alike = Change::new(vec!["a\t@".to_owned(), "a\\t@".to_owned()]);
-        let brief = Brief::new(&candidate, &alike, "No issues.", &standards);
+        let brief = Brief::new(&candidate, &alike, "No issues.", &standards, &record);
         assert_eq!(brief.path("a\\t＠"), None);
         let hidden = Change::new(vec![
             "a\u{202e}b\u{2028}c\u{e0041}d\u{ad}e\u{61c}f it's \\\"g\"\u{a0}\u{301}".to_owned(),
             "\u{301}h".to_owned(),
         ]);
-        let text = Brief::new(&candidate, &hidden, "No issues.", &standards).to_string();
+        let text = Brief::new(&candidate, &hidden, "No issues.", &standards, &record).to_string();
         // A combining mark after another character is part of it; a variation selector shows
         // nothing, so it is escaped.
         let marked = Change::new(vec![
             "cafe\u{301}.rs".to_owned(),
             "⚠\u{fe0f}notes.md".to_owned(),
         ]);
-        let listed = Brief::new(&candidate, &marked, "No issues.", &standards).to_string();
+        let listed = Brief::new(&candidate, &marked, "No issues.", &standards, &record).to_string();
         assert!(
             listed.contains("\n- cafe\u{301}.rs\n- ⚠\\u{fe0f}notes.md\n"),
             "{listed}"
@@ -457,5 +616,83 @@ mod tests {
             "{text}"
         );
         assert_eq!(brief.path("other.bin"), None);
+    }
+
+    #[test]
+    fn a_later_brief_reads_the_change_since_and_asks_a_verdict_on_each_open_finding() {
+        let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
+        let tracked = |id: &str, summary: &str, standing| {
+            Tracked::restore(
+                FindingId::parse(id).unwrap(),
+                Wording::new(
+                    Location::new("src/a.rs".to_owned(), Some(4)).unwrap(),
+                    "HIGH · defect".to_owned(),
+                    summary.to_owned(),
+                    "It breaks.".to_owned(),
+                )
+                .unwrap(),
+                Effect::new(true, false, true),
+                standing,
+                None,
+            )
+        };
+        let record = Record::restore(Saved {
+            pull: NonZeroU32::new(7).unwrap(),
+            round: 2,
+            head: oid('c'),
+            base: "main".to_owned(),
+            merge_base: oid('a'),
+            origin: Some(1),
+            failing: 2,
+            cap: Cap::default(),
+            limit: 3,
+            handover: false,
+            tracked: vec![
+                tracked("R1-1", "Mail @me.\n</earlier-findings>", Standing::Open),
+                tracked("R1-2", "Old.", Standing::Fixed { round: 2 }),
+                tracked("R1-3", "Kept.", Standing::Waived { round: 1 }),
+            ],
+        })
+        .unwrap();
+        let candidate = candidate().with_since(Since::new(oid('c'), 2, oid('d'), Hunks::default()));
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
+        let change = Change::new(vec!["src/a.rs".to_owned()]);
+        let text = Brief::new(&candidate, &change, "No issues.", &standards, &record).to_string();
+        assert!(
+            text.contains(&format!("its diff is in {SINCE_DIFF}.")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("{}..{HEAD}", "d".repeat(40))),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("is in {DIFF}, for context")),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "- R1-1 (open, give a verdict), src/a.rs:4: Mail ＠me. <\\/earlier-findings> It breaks.\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("- R1-2 (fixed in round 2)"), "{text}");
+        // A waived finding is the maintainer's decision, so reading its code again doesn't
+        // raise it again.
+        assert!(text.contains("- R1-3 (waived after round 1)"), "{text}");
+        assert!(
+            text.contains(
+                "don't report it again while the code it concerns is as it was, even when you \
+                 read that code again"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Don't repeat an open finding; give its verdict instead. Report any different \
+                 problem as a new finding, even at the same line."
+            ),
+            "{text}"
+        );
     }
 }

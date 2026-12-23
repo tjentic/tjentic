@@ -1,7 +1,9 @@
 /// The operating-system boundary the session area needs.
 pub mod ports;
+pub mod service;
 
 use std::{
+    ffi::OsString,
     fmt,
     path::{Component, Path, PathBuf},
 };
@@ -12,28 +14,31 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    owner::{Host, HostError},
+    client::{self, Client},
+    lane,
+    plugin::{Identity, replica::Replica},
     slug::{self, Slug},
+    standards::Skills,
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
 
-/// A native conversation: `host:uuid`, where the host assigned the UUID.
+/// A native conversation: `client:uuid`, where the client assigned the UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
-    host: Host,
+    client: Client,
     native_id: Uuid,
 }
 
-/// The text is not `host:uuid` for a supported native host.
+/// The text is not `client:uuid` for a client TJ drives.
 #[derive(Debug, Error)]
 pub enum HandleError {
-    /// The text has no `host:` prefix.
-    #[error("`{0}` is not `host:session-id`")]
+    /// The text has no `client:` prefix.
+    #[error("`{0}` is not `client:session-id`")]
     Shape(String),
-    /// The host is not Claude or Codex.
+    /// The client is not Claude or Codex.
     #[error(transparent)]
-    Host(#[from] HostError),
+    Client(#[from] client::ParseError),
     /// The native id is not a UUID.
     #[error("`{0}` is not a native session UUID")]
     Id(String),
@@ -41,26 +46,26 @@ pub enum HandleError {
 
 impl Handle {
     /// Identify one native conversation.
-    pub fn new(host: Host, native_id: Uuid) -> Self {
-        Self { host, native_id }
+    pub fn new(client: Client, native_id: Uuid) -> Self {
+        Self { client, native_id }
     }
 
-    /// Parse `host:uuid`.
+    /// Parse `client:uuid`.
     pub fn parse(text: &str) -> Result<Self, HandleError> {
-        let (host, id) = text
+        let (client, id) = text
             .split_once(':')
             .ok_or_else(|| HandleError::Shape(text.to_owned()))?;
-        let host = Host::parse(host)?;
+        let client = Client::parse(client)?;
         let native_id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
-        Ok(Self { host, native_id })
+        Ok(Self { client, native_id })
     }
 
-    /// The native host that owns the conversation.
-    pub fn host(self) -> Host {
-        self.host
+    /// The client that owns the conversation.
+    pub fn client(self) -> Client {
+        self.client
     }
 
-    /// The host's conversation UUID.
+    /// The client's conversation UUID.
     pub fn native_id(self) -> Uuid {
         self.native_id
     }
@@ -68,7 +73,7 @@ impl Handle {
 
 impl fmt::Display for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host.as_str(), self.native_id)
+        write!(f, "{}:{}", self.client.as_str(), self.native_id)
     }
 }
 
@@ -208,6 +213,97 @@ impl Wrapper {
     }
 }
 
+/// A process group a session started: its leader's process ID, which is the group's, when the
+/// leader started, and on Unix the session the group is in. On Windows, where the group is a
+/// job, the leader is the job's first process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Group {
+    leader: u32,
+    started_at: DateTime<Utc>,
+    session: Option<u32>,
+}
+
+/// What the process table says of a recorded group, by its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Standing {
+    /// The leader that started it still runs, so the group is this one.
+    Led,
+    /// The leader has gone since the machine last booted. Members may remain, and the ID still
+    /// names their group, since POSIX never reuses an ID that names a process group, while a
+    /// member is in the group's session; if none is, the group has emptied and the ID may name
+    /// another's.
+    Leaderless,
+    /// The group is gone and its ID may be someone else's: a process that started at another
+    /// time has the leader's ID, or the machine has booted since the leader started.
+    Reused,
+}
+
+impl Group {
+    /// The group led by the process `leader`, which started at `started_at`, in the Unix
+    /// session `session`.
+    pub fn new(leader: u32, started_at: DateTime<Utc>, session: Option<u32>) -> Self {
+        Self {
+            leader,
+            started_at,
+            session,
+        }
+    }
+
+    /// The leader's process ID, which is the group's.
+    pub fn leader(self) -> u32 {
+        self.leader
+    }
+
+    /// When the leader started.
+    pub fn started_at(self) -> DateTime<Utc> {
+        self.started_at
+    }
+
+    /// The Unix session the group is in, which each of its members shares; `None` on Windows.
+    pub fn session(self) -> Option<u32> {
+        self.session
+    }
+
+    /// Whether this group is still there to signal, given when the process now holding the
+    /// leader's ID started, or `None` when no process holds it, and when the machine last booted,
+    /// if known.
+    pub fn standing(
+        self,
+        leader_started_at: Option<DateTime<Utc>>,
+        booted_at: Option<DateTime<Utc>>,
+    ) -> Standing {
+        if booted_at.is_some_and(|booted| self.started_at + SAME_PROCESS < booted) {
+            return Standing::Reused;
+        }
+        match leader_started_at {
+            None => Standing::Leaderless,
+            Some(started) if (started - self.started_at).abs() <= SAME_PROCESS => Standing::Led,
+            Some(_) => Standing::Reused,
+        }
+    }
+
+    /// Whether this group's session process `owner` has died, so the group is to be ended. A
+    /// session process whose ID no process holds has died. One whose ID a process that started
+    /// at another time holds has died too, unless the clock was stepped, which shifts every start
+    /// time the process table gives: so the group counts only where its own leader shows it is
+    /// still the session's, and is otherwise kept until the ID is free.
+    pub fn is_orphaned(
+        self,
+        owner: Wrapper,
+        processes: &impl Processes,
+        booted_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, ProcessTableError> {
+        if owner.is_running(processes)? {
+            return Ok(false);
+        }
+        if processes.started_at(owner.pid())?.is_none() {
+            return Ok(true);
+        }
+        let leader = processes.started_at(self.leader)?;
+        Ok(self.standing(leader, booted_at) == Standing::Led)
+    }
+}
+
 /// A session's recorded lifecycle. Whether a process is alive is read from the OS, never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum State {
@@ -234,12 +330,15 @@ pub enum LaunchState {
     Open,
     /// Running, but its tab no longer holds the session: a later launch took the session over.
     Detached,
-    /// Asked to close.
+    /// Asked to close while its tab held the session.
     Closing {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
-        /// Whether its tab still held the session.
-        open: bool,
+    },
+    /// Asked to close, its tab no longer holding the session.
+    ClosingDetached {
+        /// When closing was requested.
+        requested_at: DateTime<Utc>,
     },
     /// The tab and its wrapper finished.
     Ended {
@@ -253,7 +352,7 @@ pub enum LaunchState {
 impl LaunchState {
     /// Whether the launch's tab holds its session.
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open | Self::Closing { open: true, .. })
+        matches!(self, Self::Open | Self::Closing { .. })
     }
 }
 
@@ -293,8 +392,8 @@ impl Link {
 /// Where a launch runs and what it carries into the session it binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
-    /// The native host started in the tab.
-    pub host: Host,
+    /// The client started in the tab.
+    pub client: Client,
     /// The directory the native host runs in.
     pub cwd: PathBuf,
     /// The Git worktree root containing `cwd`, if any.
@@ -331,13 +430,13 @@ pub struct LaunchEnded(pub TypedUuid<Launch>);
 pub enum BindError {
     /// The session belongs to another host than the one the launch started.
     #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The launch's host.
-        expected: Host,
+        expected: Client,
         /// The session's host.
-        actual: Host,
+        actual: Client,
     },
     /// The launch already started another session.
     #[error("launch {launch} is already bound to session {bound}")]
@@ -401,11 +500,11 @@ impl Launch {
     /// Record the native session this launch started. Recording the same session again is a
     /// retry and succeeds.
     pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
-        if session.host() != self.placement.host {
-            return Err(BindError::Host {
+        if session.client() != self.placement.client {
+            return Err(BindError::Client {
                 launch: self.id,
-                expected: self.placement.host,
-                actual: session.host(),
+                expected: self.placement.client,
+                actual: session.client(),
             });
         }
         match self.session {
@@ -430,18 +529,21 @@ impl Launch {
     }
 
     /// Record that a later launch took over this launch's session; its tab no longer holds it.
+    /// It can't fail: a launch whose tab already doesn't hold its session stays as it is.
     pub fn detach(&mut self) {
-        match self.state {
-            LaunchState::Open => self.state = LaunchState::Detached,
-            LaunchState::Closing { ref mut open, .. } => *open = false,
-            LaunchState::Detached | LaunchState::Ended { .. } => {}
-        }
+        self.state = match self.state {
+            LaunchState::Open => LaunchState::Detached,
+            LaunchState::Closing { requested_at } => LaunchState::ClosingDetached { requested_at },
+            ref unchanged @ (LaunchState::Detached
+            | LaunchState::ClosingDetached { .. }
+            | LaunchState::Ended { .. }) => unchanged.clone(),
+        };
     }
 
     /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
     pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
         self.wrapper == request.wrapper
-            && self.placement.host == request.placement.host
+            && self.placement.client == request.placement.client
             && self.session == session
     }
 
@@ -497,13 +599,13 @@ pub struct AlreadyEnded(pub Handle);
 pub enum TakeOverError {
     /// The launch runs another host.
     #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
-    Host {
+    Client {
         /// The launch.
         launch: TypedUuid<Launch>,
         /// The session's host.
-        expected: Host,
+        expected: Client,
         /// The launch's host.
-        actual: Host,
+        actual: Client,
     },
     /// A closing session must finish closing first.
     #[error("session {0} is closing")]
@@ -662,11 +764,11 @@ impl Session {
         processes: &impl Processes,
         now: DateTime<Utc>,
     ) -> Result<Option<Resume>, TakeOverError> {
-        if launch.placement.host != self.handle.host {
-            return Err(TakeOverError::Host {
+        if launch.placement.client != self.handle.client {
+            return Err(TakeOverError::Client {
                 launch: launch.id,
-                expected: self.handle.host,
-                actual: launch.placement.host,
+                expected: self.handle.client,
+                actual: launch.placement.client,
             });
         }
         if let State::Closing { .. } = self.state {
@@ -797,7 +899,7 @@ impl Session {
         self.state == State::Active
             && self.launch == launch.map(Launch::id)
             && launch.is_none_or(|launch| {
-                launch.placement.host == self.handle.host
+                launch.placement.client == self.handle.client
                     && launch.session == Some(self.handle)
                     && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
             })
@@ -928,6 +1030,174 @@ impl Claim {
     }
 }
 
+/// Which conversation a launch opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Conversation {
+    /// A new one, which the driver names if its client takes a name before it starts.
+    New,
+    /// This saved one, in its recorded folder.
+    Resume(Handle),
+}
+
+/// What a launch opens a client's own screen with: the conversation, the folder it starts in,
+/// and what TJ loads into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The launch it is, which a client that names its conversation itself is told, so the
+    /// conversation can be bound to it.
+    pub launch: TypedUuid<Launch>,
+    /// The conversation it opens.
+    pub conversation: Conversation,
+    /// The folder the client starts in: the one `tj` started in, or on resume the session's
+    /// recorded folder.
+    pub folder: PathBuf,
+    /// Each plugin it loads, held at its pin where this client loads it.
+    pub plugins: Vec<Replica>,
+    /// The text of the selected plugins' always-on skills, which goes into TJ's instructions.
+    /// Every other skill reaches the session, and its subagents, through the client's own
+    /// skill list.
+    pub always_on: Skills,
+    /// At most how many characters Claude's skill list spends on the selected plugins' skills,
+    /// each skill's name and the most of its description Claude may list.
+    pub listing: usize,
+    /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
+    /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
+    /// from its own install of them.
+    pub personal: Vec<Identity>,
+    /// The model family and effort a delegation's lane gives it; `None` keeps the client's
+    /// default.
+    pub setting: Option<lane::Setting>,
+    /// The title TJ gave the session's tab, if it gave one.
+    pub title: Option<Title>,
+    /// The first prompt, which the client submits as it opens, as a handoff's assignment.
+    pub prompt: Option<String>,
+    /// A folder of this launch's own, for files the screen reads, which TJ removes once the
+    /// launch ends.
+    pub scratch: PathBuf,
+}
+
+/// A client's own screen, ready to start in [`Start::folder`]: the program, its arguments and
+/// what it adds to the environment. TJ removes every client's session markers before it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    /// The client's program.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub arguments: Vec<OsString>,
+    /// Variables it sets for the client, over those TJ was started with.
+    pub environment: Vec<(OsString, OsString)>,
+    /// The conversation it opens, when the driver named it before the start: a resumed one, or
+    /// a new one whose ID the driver chose. `None` for a new one the client names itself, which
+    /// is bound to the launch once known.
+    pub conversation: Option<Handle>,
+}
+
+/// Who runs a command: the client and conversation whose session it runs in, if any, and the Git
+/// worktree of the folder it runs from. `main` builds one, once, from the markers each client
+/// sets in every process it starts, so no command reads them itself. Outside a session it has no
+/// client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    client: Option<Client>,
+    conversation: Option<Uuid>,
+    worktree: Option<PathBuf>,
+}
+
+/// The markers don't say which one client is calling.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CallerError {
+    /// Both clients' markers are set, so one client was started inside the other without TJ,
+    /// which would have removed the parent's.
+    #[error(
+        "both {claude} and {codex} are set, so a client was started inside the other without TJ; \
+         start it with tj claude or tj codex",
+        codex = Caller::CODEX_THREAD
+    )]
+    BothClients {
+        /// The Claude marker that is set.
+        claude: &'static str,
+    },
+    /// A marker that names the conversation doesn't hold a conversation ID.
+    #[error("{variable} is {value:?}, which isn't a conversation ID")]
+    Conversation {
+        /// The marker.
+        variable: &'static str,
+        /// What it holds.
+        value: String,
+    },
+}
+
+impl Caller {
+    /// The ID of the Claude Code conversation a process runs in.
+    pub const CLAUDE_SESSION: &str = "CLAUDE_CODE_SESSION_ID";
+    /// `1` in every process Claude Code starts.
+    pub const CLAUDE_CODE: &str = "CLAUDECODE";
+    /// The ID of the Codex thread a process runs in.
+    pub const CODEX_THREAD: &str = "CODEX_THREAD_ID";
+    /// Every client's markers, which TJ removes from each client it starts, so a TJ session
+    /// carries only its own.
+    pub const MARKERS: [&str; 3] = [Self::CLAUDE_SESSION, Self::CLAUDE_CODE, Self::CODEX_THREAD];
+
+    /// The caller the markers name, where `variable` gives each marker's value, and `worktree`
+    /// is the root of the current folder's Git worktree, if it is in one. An empty marker counts
+    /// as unset.
+    pub fn new(
+        variable: impl Fn(&str) -> Option<String>,
+        worktree: Option<PathBuf>,
+    ) -> Result<Self, CallerError> {
+        let set = |name| variable(name).filter(|value| !value.is_empty());
+        let claude_session = set(Self::CLAUDE_SESSION);
+        let claude_code = set(Self::CLAUDE_CODE).is_some_and(|value| value == "1");
+        let codex_thread = set(Self::CODEX_THREAD);
+        let (client, conversation) = match (claude_session, claude_code, codex_thread) {
+            (Some(_), _, Some(_)) => {
+                return Err(CallerError::BothClients {
+                    claude: Self::CLAUDE_SESSION,
+                });
+            }
+            (None, true, Some(_)) => {
+                return Err(CallerError::BothClients {
+                    claude: Self::CLAUDE_CODE,
+                });
+            }
+            (Some(id), _, None) => (
+                Some(Client::Claude),
+                Some(Self::conversation_id(Self::CLAUDE_SESSION, id)?),
+            ),
+            (None, true, None) => (Some(Client::Claude), None),
+            (None, false, Some(id)) => (
+                Some(Client::Codex),
+                Some(Self::conversation_id(Self::CODEX_THREAD, id)?),
+            ),
+            (None, false, None) => (None, None),
+        };
+        Ok(Self {
+            client,
+            conversation,
+            worktree,
+        })
+    }
+
+    fn conversation_id(variable: &'static str, value: String) -> Result<Uuid, CallerError> {
+        Uuid::parse_str(&value).map_err(|_| CallerError::Conversation { variable, value })
+    }
+
+    /// The client whose session runs the command, or `None` from a plain shell.
+    pub fn client(&self) -> Option<Client> {
+        self.client
+    }
+
+    /// The conversation that runs the command, when its client names it.
+    pub fn conversation(&self) -> Option<Handle> {
+        Some(Handle::new(self.client?, self.conversation?))
+    }
+
+    /// The root of the Git worktree the command runs in, if any.
+    pub fn worktree(&self) -> Option<&Path> {
+        self.worktree.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,6 +1217,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_recorded_group_is_signalled_only_while_its_leader_s_id_is_not_another_process_s() {
+        let group = Group::new(4242, at(10), Some(4000));
+        let booted = Some(at(5));
+        assert_eq!(group.standing(Some(at(10)), booted), Standing::Led);
+        // The process table's start times are whole seconds.
+        assert_eq!(group.standing(Some(at(11)), booted), Standing::Led);
+        assert_eq!(group.standing(None, booted), Standing::Leaderless);
+        assert_eq!(group.standing(None, None), Standing::Leaderless);
+        assert_eq!(group.standing(Some(at(40)), booted), Standing::Reused);
+        assert_eq!(group.standing(Some(at(1)), booted), Standing::Reused);
+        // A group recorded before the machine last booted is gone, whoever has its ID now.
+        assert_eq!(group.standing(None, Some(at(50))), Standing::Reused);
+        assert_eq!(group.standing(Some(at(10)), Some(at(50))), Standing::Reused);
+    }
+
     fn handle() -> Handle {
         Handle::parse("claude:019a0000-0000-7000-8000-000000000001").unwrap()
     }
@@ -964,7 +1250,7 @@ mod tests {
         Launch::start(
             launch_id(id),
             Placement {
-                host: Host::Claude,
+                client: Client::Claude,
                 cwd: format!("/work/{id}").into(),
                 worktree: None,
                 terminal: None,
@@ -980,7 +1266,7 @@ mod tests {
     #[test]
     fn handle_requires_a_supported_host_and_a_uuid() {
         let parsed = handle();
-        assert_eq!(parsed.host(), Host::Claude);
+        assert_eq!(parsed.client(), Client::Claude);
         assert_eq!(
             parsed.to_string(),
             "claude:019a0000-0000-7000-8000-000000000001"
@@ -1087,10 +1373,10 @@ mod tests {
         ));
         session.state = State::Active;
         let mut codex = launch("c", 9, None);
-        codex.placement.host = Host::Codex;
+        codex.placement.client = Client::Codex;
         assert!(matches!(
             session.take_over(&codex, &none, at(2)),
-            Err(TakeOverError::Host { .. })
+            Err(TakeOverError::Client { .. })
         ));
     }
 
@@ -1118,7 +1404,7 @@ mod tests {
     }
 
     #[test]
-    fn detaching_a_closing_launch_clears_only_its_open_marker() {
+    fn a_detached_closing_launch_is_still_closing() {
         let base = launch("a", 7, None);
         let mut closing = Launch::restore(
             base.id(),
@@ -1128,7 +1414,6 @@ mod tests {
             None,
             LaunchState::Closing {
                 requested_at: at(1),
-                open: true,
             },
         )
         .unwrap();
@@ -1136,9 +1421,8 @@ mod tests {
         closing.detach();
         assert_eq!(
             closing.state(),
-            &LaunchState::Closing {
+            &LaunchState::ClosingDetached {
                 requested_at: at(1),
-                open: false
             }
         );
         assert!(!closing.state().is_open());
@@ -1157,7 +1441,7 @@ mod tests {
         let codex = Handle::parse("codex:019a0000-0000-7000-8000-000000000003").unwrap();
         assert!(matches!(
             launch("b", 8, None).bind(codex),
-            Err(BindError::Host { .. })
+            Err(BindError::Client { .. })
         ));
     }
 
@@ -1239,5 +1523,105 @@ mod tests {
     fn claim_paths_are_absolute_without_parent_components() {
         assert!(ClaimPath::new(Path::new("relative")).is_err());
         assert!(ClaimPath::new(Path::new("/a/../b")).is_err());
+    }
+
+    /// `Caller`, from each set of markers.
+    mod caller {
+        use super::super::*;
+
+        const ID: &str = "019a0000-0000-7000-8000-000000000001";
+
+        fn caller(markers: &[(&str, &str)]) -> Result<Caller, CallerError> {
+            Caller::new(
+                |name| {
+                    markers
+                        .iter()
+                        .find(|(each, _)| *each == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                Some(PathBuf::from("/project")),
+            )
+        }
+
+        fn handle(client: Client) -> Handle {
+            Handle::new(client, Uuid::parse_str(ID).unwrap())
+        }
+
+        #[test]
+        fn no_marker_is_a_plain_shell() {
+            for markers in [&[][..], &[("CLAUDECODE", ""), ("CODEX_THREAD_ID", "")]] {
+                let shell = caller(markers).unwrap();
+
+                assert_eq!(shell.client(), None);
+                assert_eq!(shell.conversation(), None);
+                assert_eq!(shell.worktree(), Some(Path::new("/project")));
+            }
+        }
+
+        #[test]
+        fn claudes_markers_name_claude_and_its_session() {
+            for markers in [
+                &[("CLAUDE_CODE_SESSION_ID", ID), ("CLAUDECODE", "1")][..],
+                &[("CLAUDE_CODE_SESSION_ID", ID)],
+            ] {
+                let claude = caller(markers).unwrap();
+
+                assert_eq!(claude.client(), Some(Client::Claude));
+                assert_eq!(claude.conversation(), Some(handle(Client::Claude)));
+            }
+        }
+
+        #[test]
+        fn claudecode_alone_names_claude_without_a_conversation() {
+            let claude = caller(&[("CLAUDECODE", "1")]).unwrap();
+
+            assert_eq!(claude.client(), Some(Client::Claude));
+            assert_eq!(claude.conversation(), None);
+        }
+
+        #[test]
+        fn codexs_marker_names_codex_and_its_thread() {
+            let codex = caller(&[("CODEX_THREAD_ID", ID)]).unwrap();
+
+            assert_eq!(codex.client(), Some(Client::Codex));
+            assert_eq!(codex.conversation(), Some(handle(Client::Codex)));
+        }
+
+        #[test]
+        fn both_clients_markers_are_refused_naming_both() {
+            for (markers, claude) in [
+                (
+                    &[("CLAUDE_CODE_SESSION_ID", ID), ("CODEX_THREAD_ID", ID)][..],
+                    "CLAUDE_CODE_SESSION_ID",
+                ),
+                (
+                    &[("CLAUDECODE", "1"), ("CODEX_THREAD_ID", ID)],
+                    "CLAUDECODE",
+                ),
+            ] {
+                let error = caller(markers).unwrap_err();
+
+                assert_eq!(error, CallerError::BothClients { claude });
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "both {claude} and CODEX_THREAD_ID are set, so a client was started inside \
+                         the other without TJ; start it with tj claude or tj codex"
+                    )
+                );
+            }
+        }
+
+        #[test]
+        fn a_marker_that_isnt_a_conversation_id_is_refused_by_name() {
+            for variable in ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
+                let error = caller(&[(variable, "not-an-id")]).unwrap_err();
+
+                assert_eq!(
+                    error.to_string(),
+                    format!("{variable} is \"not-an-id\", which isn't a conversation ID")
+                );
+            }
+        }
     }
 }

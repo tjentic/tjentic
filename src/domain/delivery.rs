@@ -93,6 +93,8 @@ pub enum Receipt {
     Queued,
     /// The Claude background command wrote and flushed the notice.
     Emitted,
+    /// Codex started a resumed session with the notice in its first prompt.
+    Prompted,
 }
 
 impl Receipt {
@@ -101,6 +103,35 @@ impl Receipt {
         match self {
             Self::Queued => "queued",
             Self::Emitted => "emitted",
+            Self::Prompted => "prompted",
+        }
+    }
+}
+
+/// Where a decision's delivery to its owner stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum State {
+    /// Waiting to be submitted.
+    Pending,
+    /// Claimed for one submission, whose outcome isn't recorded yet.
+    Dispatching,
+    /// Submitted, with the adapter's evidence.
+    Submitted(Receipt),
+    /// It may have reached the session.
+    Uncertain,
+    /// Recorded only, with nothing to deliver.
+    Recorded,
+}
+
+impl State {
+    /// The name the store keeps it under.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Dispatching => "dispatching",
+            Self::Submitted(receipt) => receipt.as_str(),
+            Self::Uncertain => "uncertain",
+            Self::Recorded => "recorded",
         }
     }
 }
@@ -126,7 +157,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::domain::owner::Host;
+    use crate::domain::client::Client;
 
     #[test]
     fn a_notice_names_its_pull_request_by_full_url_never_a_bare_number() {
@@ -142,7 +173,7 @@ mod tests {
             PullRef::parse("https://github.com/paper/widget/pull/14").unwrap(),
             Oid::parse(&"a".repeat(40)).unwrap(),
             "Checks failed on".to_owned(),
-            Owner::new(Host::Codex, profile, Uuid::nil()).unwrap(),
+            Owner::new(Client::Codex, profile, Uuid::nil()).unwrap(),
         );
         let text = notice.to_string();
         assert_eq!(

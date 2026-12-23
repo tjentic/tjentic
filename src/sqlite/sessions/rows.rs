@@ -12,10 +12,10 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{PathEncodingError, PathExt};
+use crate::folders::{NotUnicodeError, PathExt as _};
 use crate::{
     domain::{
-        owner::Host,
+        client::Client,
         session::{
             self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
             State, Terminal, Title, Wrapper,
@@ -24,7 +24,7 @@ use crate::{
     },
     sqlite::{
         DateTimeExt, ReadError, StrExt,
-        rows::{MissingRow, ReferenceColumns},
+        rows::{MissingRow, ProcessId, ReferenceColumns},
         schema::{launches, session_links, sessions, worktree_claims},
     },
 };
@@ -59,7 +59,7 @@ impl HandleColumns {
     /// The handle stored as `host` and `native_id`.
     fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
-            Host::parse(host).map_err(|e| ReadError::invalid("host", e))?,
+            Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
             Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         ))
     }
@@ -164,10 +164,10 @@ impl TryFrom<LaunchStateColumns> for LaunchState {
         Ok(match State::try_from(columns.lifecycle)? {
             State::Active if columns.open => LaunchState::Open,
             State::Active => LaunchState::Detached,
-            State::Closing { requested_at } => LaunchState::Closing {
-                requested_at,
-                open: columns.open,
-            },
+            State::Closing { requested_at } if columns.open => {
+                LaunchState::Closing { requested_at }
+            }
+            State::Closing { requested_at } => LaunchState::ClosingDetached { requested_at },
             // An ended launch's tab cannot hold its session.
             State::Ended { at, reason } => LaunchState::Ended { at, reason },
         })
@@ -178,9 +178,12 @@ impl From<&LaunchState> for LaunchStateColumns {
     fn from(state: &LaunchState) -> Self {
         let lifecycle = match state {
             LaunchState::Open | LaunchState::Detached => StateColumns::running(),
-            LaunchState::Closing { requested_at, .. } => StateColumns::from(&State::Closing {
-                requested_at: *requested_at,
-            }),
+            LaunchState::Closing { requested_at }
+            | LaunchState::ClosingDetached { requested_at } => {
+                StateColumns::from(&State::Closing {
+                    requested_at: *requested_at,
+                })
+            }
             LaunchState::Ended { at, reason } => StateColumns::from(&State::Ended {
                 at: *at,
                 reason: reason.clone(),
@@ -257,7 +260,7 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
     fn try_from(columns: WrapperColumns) -> Result<Self, Self::Error> {
         match (columns.pid, columns.started_at) {
             (Some(pid), Some(started_at)) => Ok(Some(Wrapper::new(
-                u32::try_from(pid).map_err(|e| ReadError::invalid("wrapper_pid", e))?,
+                ProcessId(pid).get("wrapper_pid")?,
                 started_at,
             ))),
             (None, None) => Ok(None),
@@ -430,7 +433,7 @@ impl TryFrom<Launch> for session::Launch {
             (Some(_), true) => return Err(ReadError::invalid("session", MissingRow)),
         };
         let placement = Placement {
-            host: Host::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            client: Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             worktree: place.worktree(),
             terminal: place.terminal()?,
             title: place.title()?,
@@ -506,13 +509,13 @@ pub(in crate::sqlite) struct NewSession<'a> {
 }
 
 impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
-    type Error = PathEncodingError;
+    type Error = NotUnicodeError;
 
     fn try_from(session: &'a session::Session) -> Result<Self, Self::Error> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
         Ok(Self {
-            host: handle.host().as_str(),
+            host: handle.client().as_str(),
             native_id: handle.native_id().to_string(),
             cwd: session.cwd().text()?,
             worktree: session.worktree().map(Path::text).transpose()?,
@@ -559,12 +562,12 @@ impl<'a> NewLaunch<'a> {
     pub(in crate::sqlite) fn new(
         launch: &'a session::Launch,
         reference: Option<i64>,
-    ) -> Result<Self, PathEncodingError> {
+    ) -> Result<Self, NotUnicodeError> {
         let placement = launch.placement();
         let state = LaunchStateColumns::from(launch.state());
         Ok(Self {
             launch_id: launch.id().to_string(),
-            host: placement.host.as_str(),
+            host: placement.client.as_str(),
             title: placement.title.as_ref().map(Title::as_str),
             cwd: placement.cwd.text()?,
             worktree: placement.worktree.as_deref().map(Path::text).transpose()?,

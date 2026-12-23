@@ -12,13 +12,13 @@ pub struct Id<T> {
     entity: PhantomData<fn() -> T>,
 }
 
-/// A durable receipt key cannot be zero.
+/// An ID the store assigns is never zero.
 #[derive(Debug, Error)]
-#[error("invalid receipt id: expected a positive integer")]
+#[error("a stored ID is 0, which the store never assigns")]
 pub(crate) struct ZeroError;
 
 impl<T> Id<T> {
-    /// Construct a key from a persisted receipt number.
+    /// The ID the store assigned as `value`.
     pub(crate) fn new(value: u64) -> Result<Self, ZeroError> {
         if value == 0 {
             return Err(ZeroError);

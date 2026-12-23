@@ -1,16 +1,16 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf, process::ExitCode};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::DateTime;
 use clap::Args;
 use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj::{
-    domain::session::{Handle, Session},
+    domain::{
+        client::Client,
+        session::{Conversation as Opened, Handle, Session},
+    },
     history::{Conversation, Query},
     processes::Table,
     sqlite::Store,
@@ -18,25 +18,30 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::sessions::Profiles;
+use super::{Invocation, codex, launch::Opening, plugins::GitHubApi, sessions::Profiles};
 
+/// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
+/// text: the current folder's project's, or with `--all` every project's. Outside Git, the
+/// project is the current folder and every folder under it.
 #[derive(Args)]
 pub(crate) struct Recover {
-    /// Text from the conversation.
-    query: Option<String>,
-    /// Search every project instead of the current one.
+    /// The session to resume, by its ID, in its own client and the folder it was recorded in.
+    #[arg(value_name = "SESSION_ID", conflicts_with_all = ["search", "limit", "json", "all"])]
+    session: Option<String>,
+    /// List recoverable sessions from every project, whatever folder this runs from.
     #[arg(long)]
     all: bool,
+    /// List only the conversations whose text holds this.
+    #[arg(long, value_name = "TEXT")]
+    search: Option<String>,
+    /// How many conversations to list at most.
     #[arg(long, default_value_t = 20)]
     limit: usize,
     /// Print structured results.
     #[arg(long)]
     json: bool,
-    /// Print the saved conversation with this exact id as JSON.
-    #[arg(long, conflicts_with_all = ["query", "all", "json"])]
-    resolve: Option<Uuid>,
     #[command(flatten)]
-    profiles: Profiles,
+    api: GitHubApi,
 }
 
 /// Text shown on a terminal.
@@ -74,7 +79,7 @@ impl Candidate {
     fn new(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Self {
         let handle = conversation.handle();
         Self {
-            provider: handle.host().as_str(),
+            provider: handle.client().as_str(),
             id: handle.native_id(),
             cwd: conversation.directory().to_path_buf(),
             title: conversation.title().to_owned(),
@@ -95,8 +100,7 @@ impl Candidate {
 
     fn show(&self) {
         let when = DateTime::from_timestamp(self.updated_at, 0)
-            .map(|t| t.format("%Y-%m-%d %H:%MZ").to_string())
-            .unwrap_or_default();
+            .map_or_default(|t| t.format("%Y-%m-%d %H:%MZ").to_string());
         let title = self.title.printable();
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = title.chars().take(120).collect();
@@ -127,39 +131,118 @@ impl Candidate {
     }
 }
 
-pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> {
-    if let Some(id) = args.resolve {
-        let conversation = args.profiles.resolve(id)?;
-        println!("{}", json!(Candidate::new(&conversation, None, false)));
-        return Ok(());
+pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
+    if let Some(session) = &args.session {
+        return resume(session, invocation, &args.api);
     }
+    list(args, invocation)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Resume the session `text` names: its client is found from whichever history holds it, and
+/// it reopens in the folder that history recorded. A session whose folder is gone, or that a
+/// live process holds, is refused, saying why.
+fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
+    let id = Uuid::parse_str(text)
+        .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
+    let (handle, folder) = saved(id, None, invocation)?;
+    let opening = Opening {
+        conversation: Opened::Resume(handle),
+        folder,
+        title: None,
+        setting: None,
+        prompt: None,
+        transfer: None,
+    };
+    match handle.client() {
+        Client::Claude => super::claude(invocation, opening, api),
+        Client::Codex => codex::run(invocation, opening, api),
+    }
+}
+
+/// The saved conversation `id`, of `client` when one is given: its handle and the folder it was
+/// recorded in. Refused when the folder is gone, or while a Claude Code process or a plain Codex
+/// terminal has it open.
+pub(super) fn saved(
+    id: Uuid,
+    client: Option<Client>,
+    invocation: &Invocation,
+) -> Result<(Handle, PathBuf)> {
+    let profiles = Profiles::new(&invocation.folders);
+    let claude = profiles.claude()?;
+    let in_codex = || -> Result<_> {
+        Ok(match profiles.codex()? {
+            Some(mut server) => server.find(id)?,
+            None => None,
+        })
+    };
+    let found = match client {
+        Some(Client::Claude) => claude.find(id)?,
+        Some(Client::Codex) => in_codex()?,
+        None => match claude.find(id)? {
+            Some(conversation) => Some(conversation),
+            None => in_codex()?,
+        },
+    };
+    let Some(conversation) = found else {
+        match client {
+            Some(client) => bail!("no saved {} session has the ID {id}", client.product()),
+            None => bail!("no saved Claude or Codex session has the ID {id}"),
+        }
+    };
+    let handle = conversation.handle();
+    let folder = conversation.directory().to_path_buf();
+    if !folder.is_dir() {
+        bail!(
+            "cannot open session {id}: the folder it was recorded in, {}, is gone",
+            folder.display()
+        );
+    }
+    if handle.client() == Client::Claude
+        && let Some(pid) = claude.running(id, &Table)?
+    {
+        bail!("cannot open session {id}: Claude Code process {pid} has it open");
+    }
+    // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
+    // process table.
+    if handle.client() == Client::Codex
+        && let Some(pid) = Table.codex_holding(id)?
+    {
+        bail!("cannot open session {id}: Codex process {pid} has it open");
+    }
+    Ok((handle, folder))
+}
+
+/// List the scope's conversations, or those whose text holds the search.
+fn list(args: &Recover, invocation: &Invocation) -> Result<()> {
     if args.limit == 0 {
         bail!("--limit must be positive");
     }
     // A blank phrase searches for nothing in particular, so it lists every conversation.
     let query = args
-        .query
+        .search
         .as_deref()
         .and_then(|text| Query::parse(text).ok());
+    // Without --all, the scope is the project, or outside Git the current folder and below.
     let scope = if args.all {
         None
     } else {
-        Some(Workspace::discover(directory)?)
+        Some(Workspace::discover(invocation.directory()?)?)
     };
     let within = |conversation: &Conversation| {
         scope
             .as_ref()
-            .is_none_or(|w| w.contains(conversation.directory()))
+            .is_none_or(|scope| scope.contains(conversation.directory()))
     };
-    let mut conversations: Vec<Conversation> = args
-        .profiles
+    let profiles = Profiles::new(&invocation.folders);
+    let mut conversations: Vec<Conversation> = profiles
         .claude()?
         .conversations(query.as_ref())?
         .into_iter()
         .filter(|c| within(c))
         .collect();
     // Claude's results still help when Codex cannot answer.
-    let codex = args.profiles.codex().and_then(|server| match server {
+    let codex = profiles.codex().and_then(|server| match server {
         Some(mut server) => Ok(Some(server.conversations(
             query.as_ref(),
             args.limit,
@@ -176,7 +259,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(args.limit);
-    let mut store = Store::open(state)?;
+    let mut store = Store::open(invocation.folders.state()?)?;
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()
@@ -203,9 +286,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         for candidate in &candidates {
             candidate.show();
         }
-        println!(
-            "\nThis build of tj can't resume a session yet. `tj recover --resolve SESSION_ID` prints one exactly."
-        );
+        println!("\nResume one with tj recover SESSION_ID.");
     }
     Ok(())
 }

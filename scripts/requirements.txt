@@ -1,5 +1,0 @@
-# The versions of the tools that check these scripts, which the removed uv.lock held.
-ruff==0.17.6
-mypy==2.4.1
-pytest==9.2.0
-pytest-socket==0.8.1

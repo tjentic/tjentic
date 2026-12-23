@@ -1,5 +1,7 @@
 //! Creating tracker work items: what to create, where, and what is known about each attempt.
 
+/// Handing an item's work to another session.
+pub mod handoff;
 /// The tracker and storage boundaries item creation needs.
 pub mod ports;
 /// Create an item once, recovering an interrupted attempt; resolve an unresolved one.
@@ -359,13 +361,7 @@ impl Request {
             part(name.as_str());
             part(value);
         }
-        part(
-            &draft
-                .parent
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        );
+        part(&draft.parent.as_ref().map_or_default(ToString::to_string));
         TypedUuid::from_untyped_uuid(Uuid::new_v5(&REQUESTS, canonical.as_bytes()))
     }
 
@@ -397,11 +393,6 @@ impl Request {
     ) -> Result<Self, RestoreError> {
         let mut request = Self::new(id, destination, draft, requested_at);
         let refused = RestoreError::Transition;
-        // A request being rebuilt has no item before this one, so only the scope can be wrong.
-        let recorded = |error| match error {
-            Mismatch::Scope(error) => RestoreError::Scope(error),
-            Mismatch::Recorded { .. } => unreachable!("a request being restored has no item yet"),
-        };
         match progress {
             Progress::Requested { refusal: None } => {}
             Progress::Requested {
@@ -417,7 +408,7 @@ impl Request {
                 }
             }
             Progress::Created { item, pending } => {
-                request.created(item).map_err(recorded)?;
+                request.created_first(item).map_err(RestoreError::Scope)?;
                 if !matches!(request.progress, Progress::Created { .. }) {
                     return Err(refused(
                         request.refuse("wait for a later step without a parent"),
@@ -428,7 +419,7 @@ impl Request {
                 }
             }
             Progress::Complete { item } => {
-                request.created(item).map_err(recorded)?;
+                request.created_first(item).map_err(RestoreError::Scope)?;
                 request.complete().map_err(refused)?;
             }
         }
@@ -468,7 +459,7 @@ impl Request {
     }
 
     /// Start an attempt. Persist this before sending anything to the tracker.
-    pub fn attempt(&mut self, at: DateTime<Utc>) -> Result<(), TransitionError> {
+    fn attempt(&mut self, at: DateTime<Utc>) -> Result<(), TransitionError> {
         match self.progress {
             Progress::Requested { .. } => {
                 self.progress = Progress::Attempted { at, detail: None };
@@ -479,7 +470,7 @@ impl Request {
     }
 
     /// The tracker established that the attempt created nothing.
-    pub fn refused(&mut self, reason: &str) -> Result<(), TransitionError> {
+    fn refused(&mut self, reason: &str) -> Result<(), TransitionError> {
         match self.progress {
             Progress::Attempted { .. } => {
                 self.progress = Progress::Requested {
@@ -492,7 +483,7 @@ impl Request {
     }
 
     /// The attempt's outcome is unknown; keep it attempted with what interrupted it.
-    pub fn interrupted(&mut self, detail: &str) -> Result<(), TransitionError> {
+    fn interrupted(&mut self, detail: &str) -> Result<(), TransitionError> {
         match &mut self.progress {
             Progress::Attempted { detail: stored, .. } => {
                 *stored = Some(detail.to_owned());
@@ -545,8 +536,17 @@ impl Request {
         Ok(())
     }
 
+    /// [`Self::created`] for a request known to have no item yet, so only the item's scope can
+    /// be wrong.
+    fn created_first(&mut self, item: Created) -> Result<(), ScopeError> {
+        self.created(item).map_err(|error| match error {
+            Mismatch::Scope(error) => error,
+            Mismatch::Recorded { .. } => unreachable!("the request has no item yet"),
+        })
+    }
+
     /// A later step failed after the item was created; it is retried on the next attempt.
-    pub fn stalled(&mut self, reason: &str) -> Result<(), TransitionError> {
+    fn stalled(&mut self, reason: &str) -> Result<(), TransitionError> {
         match &mut self.progress {
             Progress::Created { pending, .. } => {
                 *pending = Some(reason.to_owned());
@@ -557,7 +557,7 @@ impl Request {
     }
 
     /// Every later step finished.
-    pub fn complete(&mut self) -> Result<(), TransitionError> {
+    fn complete(&mut self) -> Result<(), TransitionError> {
         match &self.progress {
             Progress::Created { item, .. } => {
                 self.progress = Progress::Complete { item: item.clone() };
@@ -565,6 +565,117 @@ impl Request {
             }
             Progress::Complete { .. } => Ok(()),
             _ => Err(self.refuse("complete")),
+        }
+    }
+}
+
+/// What a request needs next from its tracker, as [`Request::step`] gives it. Each step that
+/// changes the request holds it until its outcome is recorded, so only the changes its state
+/// allows can be made.
+#[derive(Debug)]
+pub enum Step<'a> {
+    /// An attempt has started: record it, then send the draft.
+    Send(Sending<'a>),
+    /// An attempt started at `at` may have reached the tracker, so its records must be searched.
+    Search {
+        /// When the attempt started.
+        at: DateTime<Utc>,
+        /// What interrupted it, when known.
+        detail: Option<String>,
+    },
+    /// The item exists; link it to its parent.
+    Link(Linking<'a>),
+    /// Every step finished.
+    Done,
+}
+
+const ATTEMPTED: &str = "a request being sent is attempted";
+const CREATED: &str = "a request being linked is created";
+
+/// A request whose attempt has started, for what the tracker replied to recording.
+#[derive(Debug)]
+pub struct Sending<'a>(&'a mut Request);
+
+impl Sending<'_> {
+    /// The request.
+    pub fn request(&self) -> &Request {
+        self.0
+    }
+
+    /// The tracker created `item`, which the request records. A request without a parent is
+    /// then complete.
+    pub fn created(self, item: Created) -> Result<(), ScopeError> {
+        self.0.created_first(item)
+    }
+
+    /// The reply was lost, so what the attempt did is unknown; it stays attempted with `detail`.
+    pub fn interrupted(self, detail: &str) {
+        self.0.interrupted(detail).expect(ATTEMPTED);
+    }
+
+    /// The tracker created nothing, for `reason`, so another attempt may be made.
+    pub fn refused(self, reason: &str) {
+        self.0.refused(reason).expect(ATTEMPTED);
+    }
+}
+
+/// A created request whose item is to be linked to its parent.
+#[derive(Debug)]
+pub struct Linking<'a> {
+    request: &'a mut Request,
+    item: Created,
+    parent: Reference,
+}
+
+impl Linking<'_> {
+    /// The created item.
+    pub fn item(&self) -> &Created {
+        &self.item
+    }
+
+    /// The item's parent.
+    pub fn parent(&self) -> &Reference {
+        &self.parent
+    }
+
+    /// The link failed, for `reason`; it is retried on the next attempt.
+    pub fn stalled(self, reason: &str) {
+        self.request.stalled(reason).expect(CREATED);
+    }
+
+    /// The link finished, so the request is complete.
+    pub fn linked(self) {
+        self.request.complete().expect(CREATED);
+    }
+}
+
+impl Request {
+    /// The next step, starting an attempt at `now` when one may be made.
+    pub fn step(&mut self, now: DateTime<Utc>) -> Step<'_> {
+        match &self.progress {
+            Progress::Requested { .. } => {
+                self.attempt(now)
+                    .expect("a request not yet sent can start an attempt");
+                Step::Send(Sending(self))
+            }
+            Progress::Attempted { at, detail } => Step::Search {
+                at: *at,
+                detail: detail.clone(),
+            },
+            Progress::Created { item, .. } => {
+                let item = item.clone();
+                let parent = self
+                    .draft
+                    .parent
+                    .clone()
+                    .expect("a request without a parent completes when its item is created");
+                Step::Link(Linking {
+                    request: self,
+                    item,
+                    parent,
+                })
+            }
+            Progress::Complete { .. } => Step::Done,
         }
     }
 }
@@ -689,26 +800,40 @@ mod tests {
         )
     }
 
+    fn sending(request: &mut Request) -> Sending<'_> {
+        match request.step(now()) {
+            Step::Send(sending) => sending,
+            step => panic!("expected to send, got {step:?}"),
+        }
+    }
+
+    fn linking(request: &mut Request) -> Linking<'_> {
+        match request.step(now()) {
+            Step::Link(linking) => linking,
+            step => panic!("expected to link, got {step:?}"),
+        }
+    }
+
     #[test]
     fn an_attempt_is_recorded_before_its_outcome_and_a_refusal_allows_another() {
         let mut request = request(None);
-        request.attempt(now()).unwrap();
-        assert!(request.attempt(now()).is_err());
-        request.refused("HTTP 403").unwrap();
+        sending(&mut request).refused("HTTP 403");
         assert_eq!(
             request.progress(),
             &Progress::Requested {
                 refusal: Some("HTTP 403".to_owned())
             }
         );
-        request.attempt(now()).unwrap();
-        request.interrupted("connection reset").unwrap();
+        let started = sending(&mut request);
         assert!(matches!(
-            request.progress(),
-            Progress::Attempted {
-                detail: Some(_),
-                ..
-            }
+            started.request().progress(),
+            Progress::Attempted { detail: None, .. }
+        ));
+        started.interrupted("connection reset");
+        // It may have reached the tracker, so it is searched for, not sent again.
+        assert!(matches!(
+            request.step(now()),
+            Step::Search { at, detail: Some(detail) } if at == now() && detail == "connection reset"
         ));
         request.created(item("7")).unwrap();
         assert_eq!(request.progress().item(), Some(&item("7")));
@@ -724,18 +849,18 @@ mod tests {
     #[test]
     fn a_parent_keeps_the_request_open_until_it_is_linked() {
         let mut request = request(Some("github:github.com/paper/widget:1"));
-        request.attempt(now()).unwrap();
-        request.created(item("9")).unwrap();
-        request.stalled("HTTP 502").unwrap();
-        assert!(matches!(
+        sending(&mut request).created(item("9")).unwrap();
+        linking(&mut request).stalled("HTTP 502");
+        assert_eq!(
             request.progress(),
-            Progress::Created {
-                pending: Some(_),
-                ..
+            &Progress::Created {
+                item: item("9"),
+                pending: Some("HTTP 502".to_owned()),
             }
-        ));
-        request.complete().unwrap();
-        assert!(matches!(request.progress(), Progress::Complete { .. }));
+        );
+        linking(&mut request).linked();
+        assert_eq!(request.progress(), &Progress::Complete { item: item("9") });
+        assert!(matches!(request.step(now()), Step::Done));
     }
 
     #[test]

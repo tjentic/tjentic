@@ -3,7 +3,7 @@
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
 //! `hang`, `linger`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
-//! `findings.json` the second pass's findings. Each call is appended to `log` there as one JSON
+//! `findings.json` the second pass's findings. Each call, with the diffs it was given, is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
 use std::{
@@ -14,6 +14,18 @@ use std::{
     thread,
     time::Duration,
 };
+
+/// The process that started this one.
+#[cfg(unix)]
+fn parent_id() -> u32 {
+    std::os::unix::process::parent_id()
+}
+
+/// Windows lists no sleep blockers this way.
+#[cfg(not(unix))]
+fn parent_id() -> u32 {
+    0
+}
 
 fn quote(text: &str) -> String {
     let mut out = String::from("\"");
@@ -87,12 +99,34 @@ fn main() {
         "--batch-all-objects",
         "--batch-check=%(objectname)",
     ]);
+    // The sleep blockers this pass's parent, `tj`, holds, where the computer lists them. Other
+    // reviews running beside this one hold their own.
+    let parent = parent_id().to_string();
+    let blockers: Vec<String> = Command::new("systemd-inhibit")
+        .arg("--list")
+        // The real bus, even where the test pointed `tj`'s at nothing.
+        .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains("tj review is running"))
+                .filter(|line| line.split_whitespace().any(|field| field == parent))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
-    let overrides: Vec<String> = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]
-        .into_iter()
-        .filter(|variable| env::var_os(variable).is_some())
-        .map(str::to_owned)
-        .collect();
+    let overrides: Vec<String> = [
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "CLAUDE_CODE_EFFORT_LEVEL",
+    ]
+    .into_iter()
+    .filter(|variable| env::var_os(variable).is_some())
+    .map(str::to_owned)
+    .collect();
     let mut renderings: Vec<String> = fs::read_dir(".git/tj-binary")
         .map(|entries| {
             entries
@@ -109,12 +143,13 @@ fn main() {
         .unwrap_or_default();
     renderings.sort();
     let diff = fs::read_to_string(".git/tj-review.diff").unwrap_or_default();
+    let since = fs::read_to_string(".git/tj-review-since.diff").ok();
     let mut found = Vec::new();
     files(&cwd, "", &mut found);
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"since\":{},\"identity\":{},\"renderings\":{},\"overrides\":{},\"blockers\":{},\"parent\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -129,9 +164,12 @@ fn main() {
         list(refs.lines().map(str::to_owned)),
         list(objects.lines().map(str::to_owned)),
         quote(&diff),
+        since.as_deref().map_or("null".to_owned(), quote),
         quote(&identity),
         list(renderings),
         list(overrides),
+        list(blockers),
+        parent,
     );
     let mut log = fs::OpenOptions::new()
         .create(true)
@@ -172,7 +210,9 @@ fn main() {
     // `{cwd}` in findings is the checkout, escaped for JSON.
     let findings = read("findings.json")
         .map(|text| text.replace("{cwd}", &cwd.display().to_string().replace('\\', "\\\\")))
-        .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
+        .unwrap_or_else(|| {
+            "{\"verdicts\":{},\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned()
+        });
     let text = if behaviour.trim() == "blank" {
         String::new()
     } else if step == "native" {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::TryFromIntError, path::PathBuf};
 
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, QueryDsl,
@@ -17,12 +17,17 @@ use super::{
     schema::{items, pr_decisions, pr_waits, receipts, tracker_references, transfers},
 };
 use crate::domain::{
-    delivery::Notice,
+    client::Client,
+    delivery::{self, Notice},
     forge::{IssueRef, Oid, PullRef},
     id::Id,
-    owner::{Host, Owner},
+    item::handoff,
+    message,
+    owner::Owner,
     tracker::Reference,
-    wait::{Candidate, ItemKey, ItemName, Progress, Wait},
+    wait::{
+        self, Candidate, Condition, DecisionKind, ItemKey, ItemName, ItemState, Progress, Wait,
+    },
 };
 
 // A wait's pending review notice, joined beside the decisions its own columns read.
@@ -34,6 +39,33 @@ diesel::alias! {
 #[derive(Debug, Error)]
 #[error("the referenced row does not exist")]
 pub(super) struct MissingRow;
+
+/// A stored process ID outside the range process IDs take.
+#[derive(Debug, Error)]
+#[error("process ID {stored} is out of range")]
+struct ProcessIdError {
+    stored: i64,
+    source: TryFromIntError,
+}
+
+/// A process ID as a column holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ProcessId(pub(super) i64);
+
+impl ProcessId {
+    /// The process ID, read from `column`.
+    pub(super) fn get(self, column: &'static str) -> Result<u32, ReadError> {
+        u32::try_from(self.0).map_err(|source| {
+            ReadError::invalid(
+                column,
+                ProcessIdError {
+                    stored: self.0,
+                    source,
+                },
+            )
+        })
+    }
+}
 
 /// A tracker reference stored as provider, scope and native id columns, which are NULL together
 /// when an outer join finds no reference. Selected from a joined `tracker_references`.
@@ -74,13 +106,14 @@ impl TryFrom<ReferenceColumns> for Option<Reference> {
 /// pull request, revision and generation, addressed to its owner.
 #[dsl::auto_type]
 pub(super) fn review_requested() -> _ {
+    let review: &'static str = DecisionKind::Review.as_str();
     exists(
         pr_decisions::table
             .filter(pr_decisions::item.eq(pr_waits::item))
             .filter(pr_decisions::pr.eq(pr_waits::pr))
             .filter(pr_decisions::revision.eq(pr_waits::revision))
             .filter(pr_decisions::generation.eq(pr_waits::generation))
-            .filter(pr_decisions::kind.eq("review"))
+            .filter(pr_decisions::kind.eq(review))
             .filter(pr_decisions::host.eq(pr_waits::host))
             .filter(pr_decisions::profile.eq(pr_waits::profile))
             .filter(pr_decisions::thread.eq(pr_waits::thread)),
@@ -91,11 +124,12 @@ pub(super) fn review_requested() -> _ {
 /// item has at most one closeout for each pull request and revision.
 #[dsl::auto_type]
 pub(super) fn merge_oid() -> _ {
+    let closeout: &'static str = DecisionKind::Closeout.as_str();
     pr_decisions::table
         .filter(pr_decisions::item.eq(pr_waits::item))
         .filter(pr_decisions::pr.eq(pr_waits::pr))
         .filter(pr_decisions::revision.eq(pr_waits::revision))
-        .filter(pr_decisions::kind.eq("closeout"))
+        .filter(pr_decisions::kind.eq(closeout))
         .select(pr_decisions::merge_oid)
         .single_value()
 }
@@ -103,12 +137,13 @@ pub(super) fn merge_oid() -> _ {
 /// Whether the wait's item is open and still owned by the wait's owner.
 #[dsl::auto_type]
 fn owned() -> _ {
+    let open: &'static str = ItemState::Open.as_str();
     exists(
         items::table
             .filter(items::id.eq(pr_waits::item))
             .filter(items::host.eq(pr_waits::host))
             .filter(items::thread.eq(pr_waits::thread))
-            .filter(items::state.eq("open")),
+            .filter(items::state.eq(open)),
     )
 }
 
@@ -116,17 +151,20 @@ fn owned() -> _ {
 /// not yet delivered to the recipient.
 #[dsl::auto_type]
 fn handing_off() -> _ {
+    let offered: String = handoff::State::Offered.to_string();
+    let accepted: String = handoff::State::Accepted.to_string();
+    let delivered: &'static str = message::Receipt::Delivered.as_str();
     exists(
         transfers::table
             .filter(transfers::item.eq(pr_waits::item))
             .filter(
-                transfers::state.eq("offered").or(transfers::state
-                    .eq("accepted")
+                transfers::state.eq(offered).or(transfers::state
+                    .eq(accepted)
                     .and(transfers::action_message.is_not_null())
                     .and(not(exists(
                         receipts::table
                             .filter(receipts::message.nullable().eq(transfers::action_message))
-                            .filter(receipts::state.eq("delivered")),
+                            .filter(receipts::state.eq(delivered)),
                     )))),
             ),
     )
@@ -136,9 +174,11 @@ fn handing_off() -> _ {
 /// handoff of the item under way.
 #[dsl::auto_type]
 pub(super) fn eligible() -> _ {
+    let pending: &'static str = wait::State::Pending.as_str();
+    let merged: &'static str = Condition::Merged.as_str();
     pr_waits::state
-        .eq("pending")
-        .and(pr_waits::condition.eq("merged"))
+        .eq(pending)
+        .and(pr_waits::condition.eq(merged))
         .and(owned())
         .and(not(handing_off()))
 }
@@ -187,15 +227,17 @@ impl TryFrom<WaitRow> for Wait {
             review_requested,
             merge_oid,
         } = row;
-        if condition != "merged" {
+        if condition != Condition::Merged.as_str() {
             return Err(ReadError::Condition(condition));
         }
-        let progress = match (state.as_str(), merge_oid) {
-            ("decided", Some(merge)) => Progress::Closed(
+        let progress = match merge_oid {
+            Some(merge) if state == wait::State::Decided.as_str() => Progress::Closed(
                 Oid::parse(&merge).map_err(|e| ReadError::invalid("merge_oid", e))?,
             ),
-            ("pending", None) if review_requested => Progress::ReviewRequested,
-            ("pending", None) => Progress::Pending,
+            None if state == wait::State::Pending.as_str() && review_requested => {
+                Progress::ReviewRequested
+            }
+            None if state == wait::State::Pending.as_str() => Progress::Pending,
             _ => return Err(ReadError::Lifecycle),
         };
         Wait::restore(
@@ -249,7 +291,7 @@ impl TryFrom<PendingRow> for Pending {
     fn try_from(row: PendingRow) -> Result<Self, Self::Error> {
         let wait = Wait::try_from(row.wait)?;
         let owner = Owner::new(
-            Host::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             PathBuf::from(row.profile),
             Uuid::parse_str(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
         )
@@ -307,7 +349,7 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn read(
         db: &mut SqliteConnection,
-        host: Option<Host>,
+        host: Option<Client>,
         owner: Option<&Owner>,
     ) -> Result<Self, ReadError> {
         // A wait's pending review notice, when the wait is eligible: its decision for the wait's
@@ -327,11 +369,19 @@ impl Scan {
                     .and(NOTICES.field(pr_decisions::host).eq(pr_waits::host))
                     .and(NOTICES.field(pr_decisions::profile).eq(pr_waits::profile))
                     .and(NOTICES.field(pr_decisions::thread).eq(pr_waits::thread))
-                    .and(NOTICES.field(pr_decisions::kind).eq("review"))
-                    .and(NOTICES.field(pr_decisions::delivery).eq("pending"))
+                    .and(
+                        NOTICES
+                            .field(pr_decisions::kind)
+                            .eq(DecisionKind::Review.as_str()),
+                    )
+                    .and(
+                        NOTICES
+                            .field(pr_decisions::delivery)
+                            .eq(delivery::State::Pending.as_str()),
+                    )
                     .and(eligible())),
             )
-            .filter(pr_waits::state.eq("pending"))
+            .filter(pr_waits::state.eq(wait::State::Pending.as_str()))
             .select(ScanRow::as_select())
             .into_boxed();
         if let Some(host) = host {

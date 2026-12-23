@@ -12,7 +12,6 @@ use diesel::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Barrier,
     thread,
     time::{Duration, Instant},
@@ -20,16 +19,21 @@ use std::{
 use tj::sqlite::{OpenError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 25] = [
     "__diesel_schema_migrations",
+    "copies",
+    "copy_files",
     "item_requests",
     "items",
     "lane_decisions",
     "launches",
+    "loaded",
+    "marketplace",
     "messages",
     "offers",
     "pr_decisions",
     "pr_waits",
+    "process_groups",
     "receipts",
     "recipient_launches",
     "reports",
@@ -47,12 +51,7 @@ const TABLES: [&str; 20] = [
 const OLDER: &str = "20200101000000";
 
 fn init(root: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--state")
-        .arg(root)
-        .arg("init")
-        .output()
-        .unwrap()
+    super::tj_at(root).arg("init").output().unwrap()
 }
 
 fn tables(db: &mut SqliteConnection) -> Vec<String> {
@@ -106,7 +105,8 @@ fn older(root: &Path) -> SqliteConnection {
 #[test]
 fn a_fresh_state_folder_gets_exactly_the_baseline_and_never_touches_workflows_sqlite3() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     // The database an earlier TJ left in the same folder.
     let earlier = root.join("workflows.sqlite3");
     let mut legacy = open(&earlier);
@@ -141,7 +141,8 @@ fn a_fresh_state_folder_gets_exactly_the_baseline_and_never_touches_workflows_sq
 #[test]
 fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     assert!(init(root).status.success());
     let mut db = sql(root);
     db.batch_execute(
@@ -165,7 +166,8 @@ fn a_store_from_a_newer_build_is_refused_by_its_version_and_left_as_it_was() {
 #[test]
 fn an_older_store_is_reset_with_a_consistent_copy_and_a_report() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let mut db = older(root);
     // A row the old database holds only in its journal: it stays in the write-ahead log while
     // this connection is open, which never checkpoints.
@@ -201,7 +203,8 @@ fn an_older_store_is_reset_with_a_consistent_copy_and_a_report() {
 #[test]
 fn a_store_whose_tables_no_migration_recorded_is_reset_as_unversioned() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let mut db = sql(root);
     db.batch_execute("CREATE TABLE stray(value TEXT); INSERT INTO stray VALUES('kept');")
         .unwrap();
@@ -226,7 +229,8 @@ fn a_store_whose_tables_no_migration_recorded_is_reset_as_unversioned() {
 #[test]
 fn a_store_whose_copy_cannot_be_written_is_left_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     drop(older(root));
     // A folder where the copy is written first, which a file can't replace.
     let staging = root.join("store.sqlite3.bak.partial");
@@ -249,7 +253,8 @@ fn a_store_whose_copy_cannot_be_written_is_left_as_it_was() {
 #[test]
 fn a_partial_copy_an_interrupted_reset_left_is_replaced() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     drop(older(root));
     fs::write(root.join("store.sqlite3.bak.partial"), "not a database").unwrap();
 
@@ -265,7 +270,8 @@ fn a_partial_copy_an_interrupted_reset_left_is_replaced() {
 #[test]
 fn a_reset_waits_for_every_other_opener_to_close_the_store() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let holder = Store::open(root).unwrap();
     // Another build's baseline, recorded while the holder has the store open.
     let mut db = sql(root);
@@ -291,7 +297,8 @@ fn a_reset_waits_for_every_other_opener_to_close_the_store() {
 fn openers_of_a_new_or_older_store_take_turns_and_reset_it_once() {
     for start_older in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &super::state(tmp.path());
+        std::fs::create_dir_all(root).unwrap();
         if start_older {
             drop(older(root));
         }
@@ -348,16 +355,17 @@ fn with_wait(root: &Path) -> SqliteConnection {
 
 #[test]
 fn an_unknown_wait_condition_is_never_dispatched_or_closed() {
-    use tj::{domain::owner::Host, sqlite::Store};
+    use tj::{domain::client::Client, sqlite::Store};
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let mut db = with_wait(root);
     db.batch_execute("UPDATE pr_waits SET condition='unrecognised'")
         .unwrap();
     db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
         .unwrap();
     let mut store = Store::open(root).unwrap();
-    assert!(store.notices(Host::Codex, None).unwrap().is_empty());
+    assert!(store.notices(Client::Codex, None).unwrap().is_empty());
     assert!(store.waits().unwrap().is_empty());
     db.batch_execute("UPDATE pr_waits SET condition='unknown later',last_error=NULL")
         .unwrap();
@@ -390,13 +398,14 @@ fn add_preview_wait(db: &mut SqliteConnection, item: &str, issue: &str) {
 fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item() {
     use tj::{
         domain::{
+            client::Client,
             forge::{Links, Oid, Pull, State},
-            owner::Host,
         },
         sqlite::Store,
     };
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
     let mut db = with_wait(root);
     let preview = "https://github.com/paper/widget/issues/+10";
     add_preview_wait(&mut db, "signed", preview);
@@ -412,7 +421,7 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
     ).unwrap();
 
     let mut store = Store::open(root).unwrap();
-    let notices = store.notices(Host::Codex, None).unwrap();
+    let notices = store.notices(Client::Codex, None).unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].item_key().as_str(), "signed");
     let waits = store.waits().unwrap();
@@ -443,18 +452,13 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
 
     // Only invalid records remain, and a repeated scan is read-only.
     db.batch_execute("CREATE TRIGGER unchanged_diagnostic BEFORE UPDATE OF last_error ON pr_waits BEGIN SELECT RAISE(ABORT,'wrote an unchanged diagnostic'); END;").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--state")
-        .arg(root)
-        .arg("reconcile")
-        .output()
-        .unwrap();
+    let result = super::tj_at(root).arg("reconcile").output().unwrap();
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(store.notices(Host::Codex, None).unwrap().is_empty());
+    assert!(store.notices(Client::Codex, None).unwrap().is_empty());
     assert!(store.waits().unwrap().is_empty());
 
     // Repairing the source field makes that one item eligible again.
@@ -467,4 +471,165 @@ fn signed_issue_numbers_reconcile_and_an_invalid_record_only_blocks_its_own_item
             .get_result(&mut db)
             .unwrap();
     assert!(cleared);
+}
+
+#[test]
+fn an_update_keeps_the_newest_copy_of_three_builds_and_never_a_resets_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let build = |digit: char| tj::domain::forge::Oid::parse(&digit.to_string().repeat(40)).unwrap();
+    let at = |minute| {
+        chrono::DateTime::parse_from_rfc3339(&format!("2026-12-05T01:{minute:02}:00Z"))
+            .unwrap()
+            .to_utc()
+    };
+    assert_eq!(
+        Store::keep_before_update(root.path(), &build('a'), at(0)).unwrap(),
+        None
+    );
+    drop(Store::open(root.path()).unwrap());
+    sql(root.path())
+        .batch_execute("INSERT INTO reports(recorded_at, command, output, tj_version) VALUES('2026-12-05T01:00:00Z', 'tj', 'kept', '0')")
+        .unwrap();
+    let reset = root
+        .path()
+        .join("store.sqlite3.unversioned.20261205T000000.000000Z.bak");
+    fs::write(&reset, "a reset's copy").unwrap();
+
+    // Four builds, then the last one's update tried again, which replaces its own copy.
+    let mut kept = Vec::new();
+    for (minute, digit) in [(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'd')] {
+        kept.push(
+            Store::keep_before_update(root.path(), &build(digit), at(minute))
+                .unwrap()
+                .unwrap(),
+        );
+    }
+
+    let newest = kept[4].clone();
+    let mut expected = vec![reset, kept[1].clone(), kept[2].clone(), newest.clone()];
+    expected.sort();
+    assert_eq!(copies(root.path()), expected);
+    assert!(
+        newest
+            .to_str()
+            .unwrap()
+            .ends_with("store.sqlite3.20261205T010500.000000Z.dddddddddddd.bak"),
+        "{}",
+        newest.display()
+    );
+    let mut copy = read_only(&newest);
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT COUNT(*) FROM reports WHERE output = 'kept'"
+        ),
+        1
+    );
+    assert_eq!(versions(&mut copy), versions(&mut sql(root.path())));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_fails_when_it_cannot_tell_whether_there_is_a_store_to_copy() {
+    let root = tempfile::tempdir().unwrap();
+    // A file where the state folder should be, so looking for the store in it fails.
+    let state = root.path().join("state");
+    fs::write(&state, "").unwrap();
+    let build = tj::domain::forge::Oid::parse(SHA).unwrap();
+
+    let copied = Store::keep_before_update(&state, &build, chrono::Utc::now());
+
+    assert!(
+        matches!(copied, Err(tj::sqlite::CopyError::Find(_))),
+        "{copied:?}"
+    );
+}
+
+#[test]
+fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_started() {
+    use tj::domain::{
+        client::Client,
+        delivery::{Failure, Receipt},
+        owner::Owner,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = with_wait(root);
+    db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
+        .unwrap();
+    let delivery = |db: &mut SqliteConnection| -> String {
+        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+            .get_result(db)
+            .unwrap()
+    };
+    let mut store = Store::open(root).unwrap();
+    let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    let notice = store
+        .notices(Client::Codex, Some(&owner))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let claim = store.begin_submission(&notice).unwrap().unwrap();
+    assert!(store.begin_submission(&notice).unwrap().is_none());
+    store
+        .finish(
+            claim,
+            &Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other(
+                "the client never started",
+            ))),
+        )
+        .unwrap();
+    assert_eq!(delivery(&mut db), "pending");
+    let claim = store.begin_submission(&notice).unwrap().unwrap();
+    store
+        .finish(claim, &Ok::<_, Failure<std::io::Error>>(Receipt::Prompted))
+        .unwrap();
+    assert_eq!(delivery(&mut db), "prompted");
+    assert!(
+        store
+            .notices(Client::Codex, Some(&owner))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_session_s_notices_are_claimed_together_or_left_pending() {
+    use tj::domain::{client::Client, owner::Owner};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &super::state(tmp.path());
+    std::fs::create_dir_all(root).unwrap();
+    let mut db = with_wait(root);
+    add_preview_wait(&mut db, "two", ISSUE);
+    db.batch_execute(
+        "INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
+         SELECT 'two',pr,revision,host,profile,thread,generation,kind,reason,delivery
+         FROM pr_decisions;
+         UPDATE pr_decisions SET delivery='pending'",
+    )
+    .unwrap();
+    let deliveries = |db: &mut SqliteConnection| -> Vec<String> {
+        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+            .load(db)
+            .unwrap()
+    };
+    let mut store = Store::open(root).unwrap();
+    let owner = Owner::new(Client::Codex, root.clone(), THREAD.parse().unwrap()).unwrap();
+    // Only the second claim is refused, and it takes the first back with it.
+    db.batch_execute(
+        "CREATE TRIGGER refuse_claim BEFORE UPDATE OF delivery ON pr_decisions \
+         WHEN EXISTS(SELECT 1 FROM pr_decisions WHERE delivery='dispatching') \
+         BEGIN SELECT RAISE(ABORT, 'the store is busy'); END",
+    )
+    .unwrap();
+    store.claim_all(&owner).unwrap_err();
+    assert_eq!(deliveries(&mut db), ["pending", "pending"]);
+    db.batch_execute("DROP TRIGGER refuse_claim").unwrap();
+
+    let claimed = store.claim_all(&owner).unwrap();
+
+    assert_eq!(claimed.len(), 2);
+    assert_eq!(deliveries(&mut db), ["dispatching", "dispatching"]);
+    assert!(store.claim_all(&owner).unwrap().is_empty());
 }

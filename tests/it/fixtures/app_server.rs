@@ -31,7 +31,36 @@ fn main() {
         thread::sleep(Duration::from_secs(120));
         return;
     }
-    let directory = PathBuf::from(env::var_os("TJ_FIXTURE_DIR").expect("fixture directory"));
+    // The folder above the one this program sits in, as the scratch user lays it out, unless a
+    // test names another.
+    let directory = env::var_os("TJ_FIXTURE_DIR").map_or_else(
+        || {
+            let program = env::current_exe().expect("this program's own path");
+            program
+                .parent()
+                .and_then(|bin| bin.parent())
+                .expect("a folder above this program's")
+                .to_path_buf()
+        },
+        PathBuf::from,
+    );
+    // A launch's own screen is no app-server, and answers nothing; its arguments are kept for the
+    // tests, one a line.
+    if !args.iter().any(|arg| arg == "app-server") {
+        fs::write(directory.join("codex-args"), args.join("\n")).expect("keep the arguments");
+        return;
+    }
+    // The names of what each app-server was started with, for the tests that say what it must
+    // not inherit. The values stay out of the log, since the developer's own may be secrets.
+    let mut environment = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("app-server.env"))
+        .expect("open the environment log");
+    writeln!(environment, "--").expect("log the environment");
+    for (name, _) in env::vars_os() {
+        writeln!(environment, "{}", name.to_string_lossy()).expect("log the environment");
+    }
     let mut log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -47,6 +76,11 @@ fn main() {
         let method = text(&line, "method").unwrap_or_default();
         let result = match method {
             "initialize" => "{}".to_owned(),
+            "config/read" => r#"{"config":{}}"#.to_owned(),
+            "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // The skills a test says Codex loads, or none.
+            "skills/list" => fs::read_to_string(directory.join("skills.json"))
+                .unwrap_or_else(|_| r#"{"data":[{"cwd":"","errors":[],"skills":[]}]}"#.to_owned()),
             "thread/search" => fs::read_to_string(directory.join("search.json"))
                 .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned()),
             "thread/list" => match line.find("\"includedThreadIds\":[\"") {

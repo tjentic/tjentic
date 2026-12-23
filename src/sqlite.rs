@@ -2,10 +2,16 @@
 
 /// The embedded baseline and how a database's schema compares with it.
 pub mod baseline;
+/// The process groups session processes started and haven't yet ended.
+mod groups;
+/// Items, their transfers and what `tj item status` shows.
+pub mod handoffs;
 /// Requests to create tracker items.
 pub mod items;
 /// Messages to a session and their receipts.
 mod messages;
+/// The marketplace TJ last read, the plugin copies the runtime wrote and who holds each.
+pub mod plugins;
 /// Reports and their numbers.
 mod reports;
 mod rows;
@@ -14,6 +20,10 @@ mod rows;
 mod schema;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod sessions;
+/// The answers to whether Codex may trust a folder that TJ asked for.
+mod trust;
+/// Waits on linked pull requests and the review notices they record.
+pub mod waits;
 pub mod worker;
 
 use std::{
@@ -24,15 +34,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use diesel::{
-    BoolExpressionMethods, Connection, ExpressionMethods, IntoSql, NullableExpressionMethods,
-    OptionalExtension, QueryDsl, RunQueryDsl, SelectableHelper,
+    Connection, ExpressionMethods, NullableExpressionMethods, RunQueryDsl,
     connection::SimpleConnection,
     declare_sql_function,
-    dsl::{case_when, exists, select, sql},
+    dsl::sql,
     result::{ConnectionError, DatabaseErrorKind, Error as DieselError},
-    sql_types::{BigInt, Binary, Nullable, Text},
+    sql_types::{BigInt, Binary, Text},
     sqlite::SqliteConnection,
     upsert::excluded,
 };
@@ -42,21 +51,10 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_encode};
 use thiserror::Error;
 
 use crate::{
-    domain::{
-        delivery::{Failure, Notice, Submission},
-        forge::IssueRef,
-        id::Id,
-        owner::{Host, Owner},
-        report::Failure as ReportFailure,
-        tracker::Reference,
-        wait::{Candidate, Event, ItemName, ReplaceError, Wait},
-    },
+    domain::{forge::Oid, report::Failure as ReportFailure, tracker::Reference},
     folders::PathExt as _,
-    worktree::Worktree,
 };
 use baseline::{Fit, Version};
-use rows::{Pending, Scan, WaitRow};
-use schema::{pr_decisions, pr_waits};
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);
@@ -70,6 +68,16 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// The store's file in TJ's state folder.
 const FILE_NAME: &str = "store.sqlite3";
+
+/// The UTC time in the name of a copy of the store, to the microsecond, so names sort by time.
+const COPY_TIME: &str = "%Y%m%dT%H%M%S%.6fZ";
+
+/// How many digits of the commit name a copy taken before an update.
+const COPY_COMMIT: usize = 12;
+
+/// How many builds' copies taken before an update are kept, the newest of each: enough for a bad
+/// build found a couple of merges later.
+const UPDATE_COPIES: usize = 3;
 
 #[declare_sql_function]
 extern "SQL" {
@@ -150,14 +158,48 @@ pub enum OpenError {
     InUse,
     /// The store could not be copied before its reset.
     #[error("cannot copy store.sqlite3 before resetting it")]
-    Backup(#[source] StorageError),
-    /// The copy's file could not be written or moved into place.
+    Backup(#[source] SnapshotError),
+    /// An earlier attempt's copy could not be removed, or the copy moved into place.
     #[error("cannot write the copy of store.sqlite3 before resetting it")]
     BackupFile(#[source] std::io::Error),
+}
+
+/// The store could not be copied before an update.
+#[derive(Debug, Error)]
+pub enum CopyError {
+    /// Whether there is a store to copy couldn't be told.
+    #[error("cannot look for store.sqlite3")]
+    Find(#[source] std::io::Error),
+    /// The store's lock file could not be opened or taken.
+    #[error("cannot lock store.sqlite3")]
+    Lock(#[source] std::io::Error),
+    /// The store's schema could not be read.
+    #[error("cannot read store.sqlite3")]
+    Read(#[source] StorageError),
+    /// The copy could not be taken.
+    #[error("cannot copy store.sqlite3")]
+    Snapshot(#[source] SnapshotError),
+    /// The copy's file could not be made or moved into place, or an older copy removed.
+    #[error("cannot write the copy of store.sqlite3 beside it")]
+    File(#[source] std::io::Error),
+}
+
+/// A snapshot of the store could not be written and checked.
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    /// The store, or the copy as it is checked, could not be read.
+    #[error("cannot read store.sqlite3 or its copy")]
+    Read(#[source] StorageError),
+    /// `SQLite` could not write the copy.
+    #[error("cannot write the copy of store.sqlite3")]
+    Write(#[source] StorageError),
+    /// The copy could not be synced.
+    #[error("cannot sync the copy of store.sqlite3")]
+    Sync(#[source] std::io::Error),
     /// The copy does not hold the schema it was taken from.
     #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
-    BackupMismatch {
-        /// The schema being reset.
+    Mismatch {
+        /// The schema of the store.
         found: Recorded,
         /// The schema the copy holds.
         saved: Recorded,
@@ -165,7 +207,7 @@ pub enum OpenError {
 }
 
 /// A schema version, or none for a database whose tables no migration recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Recorded(Option<Version>);
 
 impl std::fmt::Display for Recorded {
@@ -241,65 +283,6 @@ impl str {
     }
 }
 
-/// Registration failed before binding the accepted revision.
-#[derive(Debug, Error)]
-pub enum BindError {
-    /// The existing wait cannot accept the owner's new candidate.
-    #[error(transparent)]
-    Replacement(#[from] ReplaceError),
-
-    /// One of the records could not be written.
-    #[error(transparent)]
-    Storage(#[from] StorageError),
-    /// A stored identity or generation cannot be used.
-    #[error(transparent)]
-    Read(#[from] ReadError),
-    /// This name already belongs to another owner in the checkout.
-    #[error("this item belongs to a different owner or worktree")]
-    Owner,
-    /// The directory identity no longer matches the binding.
-    #[error("the registered Git worktree has been replaced")]
-    Worktree,
-    /// The store keeps paths as text, so they must be valid UTF-8.
-    #[error("registered workflow paths must be valid UTF-8")]
-    Path,
-    /// The existing issue, owner, condition or closed item prevents this registration.
-    #[error("registration conflicts with the existing issue, owner, wait condition or closed item")]
-    Candidate,
-}
-
-/// Finishing a native submission requires the same claim that authorised it.
-#[derive(Debug, Error)]
-pub enum FinishError {
-    /// No receipt was recorded.
-    #[error(transparent)]
-    Storage(#[from] StorageError),
-    /// The decision no longer has the supplied active claim.
-    #[error("the delivery claim no longer owns the decision")]
-    LostClaim,
-}
-
-/// Registration inputs verified by the command, native host and Git.
-pub struct Binding<'a> {
-    /// Worktree-scoped display name.
-    pub item: &'a ItemName,
-    /// Tracker issue authorising the wait.
-    pub issue: &'a IssueRef,
-    /// The candidate accepted against the local checkout.
-    pub candidate: &'a Candidate,
-    /// The exact native conversation and profile.
-    pub owner: &'a Owner,
-    /// The Git directory and filesystem identity verified at registration.
-    pub worktree: &'a Worktree,
-}
-
-/// Exclusive right to finish a single submission attempt.
-#[derive(Debug)]
-pub struct Claim {
-    id: Id<Notice>,
-    token: String,
-}
-
 /// Why a transaction ended without committing: its operation's own error, or the database's.
 enum Abort<E> {
     Operation(E),
@@ -328,6 +311,10 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     let mut connection = SqliteConnection::establish(uri)?;
     connection.set_busy_timeout(BUSY);
     connection.set_foreign_keys_enabled(true)?;
+    // The journal mode is the file's own, which `build` sets when it creates the store: changing it
+    // needs every other connection closed, which a session can't ensure while the runtime and
+    // other sessions hold theirs, and a reset copies the store with `VACUUM INTO`, which is
+    // consistent in either mode.
     Ok(connection)
 }
 
@@ -440,17 +427,55 @@ impl Path {
     }
 }
 
-/// Whether the current binding still authorised this observation at commit time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SaveOutcome {
-    /// The observed transitions are durable.
-    Saved,
-    /// Eligibility changed; none of the aggregate's outstanding transitions were saved.
-    Ineligible,
-}
-
 /// The store's file in a TJ state folder.
 struct StoreFile(PathBuf);
+
+/// The store's lock, held shared without a connection. While it lives no build resets the
+/// store, so the rows that vouch for a session's plugin copies and its holds stay.
+#[derive(Debug)]
+pub struct Lease {
+    _lock: fs::File,
+}
+
+impl Lease {
+    /// Hold the lock of the store in the state folder `state` shared, once the store is
+    /// current: it is opened as [`Store::open`] opens it, building or resetting it first, so the
+    /// lease never keeps the runtime from building a new store.
+    pub fn take(state: &Path) -> Result<Self, OpenError> {
+        let Store { _lock: lock, .. } = Store::open(state)?;
+        Ok(Self { _lock: lock })
+    }
+}
+
+/// A copy of the store [`StoreFile::keep_before_update`] took.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct UpdateCopy {
+    path: PathBuf,
+    /// The first [`COPY_COMMIT`] digits of the commit that wrote the store.
+    build: String,
+}
+
+impl UpdateCopy {
+    /// The copy `path` names: the store's name, the time, the build's digits, then `.bak`. A
+    /// reset's copy names the schema before its time, so it never matches.
+    fn parse(path: PathBuf) -> Option<Self> {
+        let rest = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(FILE_NAME)?
+            .strip_prefix('.')?
+            .strip_suffix(".bak")?;
+        let (time, commit) = rest.rsplit_once('.')?;
+        if NaiveDateTime::parse_from_str(time, COPY_TIME).is_err()
+            || commit.len() != COPY_COMMIT
+            || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let build = commit.to_owned();
+        Some(Self { path, build })
+    }
+}
 
 impl StoreFile {
     fn new(state: &Path) -> Self {
@@ -479,7 +504,7 @@ impl StoreFile {
     /// `SQLite`, so it holds what the journal held too. The copy is checked against the schema it
     /// was taken from before it is moved into place under a name no other copy has.
     fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
-        let name = format!(".{found}.{}.bak", at.format("%Y%m%dT%H%M%S%.6fZ"));
+        let name = format!(".{found}.{}.bak", at.format(COPY_TIME));
         let copy = self.beside(&name);
         // One name for every attempt, so a copy an interrupted reset left is replaced.
         let staging = self.beside(".bak.partial");
@@ -488,29 +513,102 @@ impl StoreFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(OpenError::BackupFile(error)),
         }
+        self.snapshot(&staging, found).map_err(OpenError::Backup)?;
+        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
+        Ok(copy)
+    }
+
+    /// Write one committed snapshot of the store to the empty or missing file `staging`, synced,
+    /// and check that it holds the schema `found`.
+    fn snapshot(&self, staging: &Path, found: &Recorded) -> Result<(), SnapshotError> {
         self.0
             .read_only()
-            .and_then(|mut source| {
-                source
-                    .vacuum_into(None, &staging.uri("")?)
-                    .map_err(StorageError::from)
-            })
-            .map_err(OpenError::Backup)?;
+            .map_err(SnapshotError::Read)?
+            .vacuum_into(None, &staging.uri("").map_err(SnapshotError::Write)?)
+            .map_err(|error| SnapshotError::Write(error.into()))?;
         // `VACUUM INTO` leaves its output unsynced.
-        staging.sync().map_err(OpenError::BackupFile)?;
+        staging.sync().map_err(SnapshotError::Sync)?;
         let saved = staging
             .read_only()
             .and_then(|mut copy| baseline::applied(&mut copy))
-            .map_err(OpenError::Backup)?;
+            .map_err(SnapshotError::Read)?;
         let saved = Recorded(saved.into_iter().next());
         if saved != *found {
-            return Err(OpenError::BackupMismatch {
+            return Err(SnapshotError::Mismatch {
                 found: found.clone(),
                 saved,
             });
         }
-        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
-        Ok(copy)
+        Ok(())
+    }
+
+    /// Copy the store beside itself before an update replaces `build`, the build that wrote it,
+    /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last, under the shared lock, so no reset
+    /// runs meanwhile. A store that doesn't exist yet has nothing to copy.
+    fn keep_before_update(
+        &self,
+        build: &Oid,
+        at: DateTime<Utc>,
+    ) -> Result<Option<PathBuf>, CopyError> {
+        if !self.0.try_exists().map_err(CopyError::Find)? {
+            return Ok(None);
+        }
+        let lock = self.lock().map_err(CopyError::Lock)?;
+        lock.lock_shared().map_err(CopyError::Lock)?;
+        // Read and write, so SQLite rolls back a write a stopped `tj` left in its journal, which
+        // a read-only connection can't do.
+        let found = self
+            .0
+            .connect()
+            .and_then(|mut source| baseline::applied(&mut source))
+            .map_err(CopyError::Read)?;
+        let found = Recorded(found.into_iter().next());
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        // A name of its own, so two installs updating over one state folder don't share it.
+        let staging = tempfile::Builder::new()
+            .prefix(&format!("{FILE_NAME}."))
+            .suffix(".partial")
+            .tempfile_in(folder)
+            .map_err(CopyError::File)?
+            .into_temp_path();
+        self.snapshot(&staging, &found)
+            .map_err(CopyError::Snapshot)?;
+        let commit = build.as_str().get(..COPY_COMMIT).unwrap_or(build.as_str());
+        let copy = self.beside(&format!(".{}.{commit}.bak", at.format(COPY_TIME)));
+        staging
+            .persist(&copy)
+            .map_err(|error| CopyError::File(error.error))?;
+        self.prune().map_err(CopyError::File)?;
+        Ok(Some(copy))
+    }
+
+    /// Keep, of the copies taken before an update, the newest for each of the [`UPDATE_COPIES`]
+    /// builds copied last, and remove the rest, leaving every other file, a reset's copies
+    /// included. An update tried again from one build so replaces its own copy instead of
+    /// pushing out the copies of the builds before it.
+    fn prune(&self) -> std::io::Result<()> {
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        let mut copies = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            copies.extend(UpdateCopy::parse(entry?.path()));
+        }
+        // The names sort by their time; newest first.
+        copies.sort_by(|a, b| b.path.cmp(&a.path));
+        let mut builds: Vec<String> = Vec::new();
+        for UpdateCopy { path, build } in copies {
+            if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
+                builds.push(build);
+            } else {
+                // Two installs over one state folder may both prune it.
+                match fs::remove_file(path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Build the store when it is behind this build, or copy and reset it when it holds a
@@ -528,6 +626,16 @@ impl StoreFile {
         at: DateTime<Utc>,
     ) -> Result<(), OpenError> {
         let mut connection = self.0.connect()?;
+        // A brand-new store file gets its journal mode here, deliberately SQLite's rollback journal:
+        // while it holds nothing, no other connection can, so changing the mode can't meet a lock.
+        let objects: i64 = sql::<BigInt>("SELECT count(*) FROM sqlite_schema")
+            .get_result(&mut connection)
+            .map_err(|error| OpenError::Storage(error.into()))?;
+        if objects == 0 {
+            connection
+                .batch_execute("PRAGMA journal_mode = DELETE")
+                .map_err(|error| OpenError::Storage(error.into()))?;
+        }
         let found = match Fit::read(&mut connection)? {
             Fit::Current => return Ok(()),
             Fit::Newer(version) => return Err(OpenError::Newer(version)),
@@ -595,6 +703,19 @@ pub struct Store {
 }
 
 impl Store {
+    /// Copy the store in the state folder `state` before an update replaces `build`, the build
+    /// whose data it holds, as `store.sqlite3.<UTC time>.<commit>.bak` beside it, and keep the
+    /// newest copy of each of the three builds copied last. The copy is one committed snapshot, checked against the schema it
+    /// was taken from, and is taken under the store's shared lock, so no reset runs meanwhile.
+    /// Returns the copy, or `None` when there is no store yet. A reset's own copies are left.
+    pub fn keep_before_update(
+        state: &Path,
+        build: &Oid,
+        at: DateTime<Utc>,
+    ) -> Result<Option<PathBuf>, CopyError> {
+        StoreFile::new(state).keep_before_update(build, at)
+    }
+
     /// Open the store in the state folder `state`, building it first when it is new or behind
     /// this build, or resetting it when it holds a baseline this build replaced. A store from a
     /// newer build is refused.
@@ -640,364 +761,6 @@ impl Store {
                 Err(TryLockError::Error(error)) => return Err(OpenError::Lock(error)),
             }
         }
-    }
-
-    /// Register this exact item, owner, checkout, and accepted Git revision.
-    pub fn bind(&mut self, b: &Binding<'_>) -> Result<Wait, BindError> {
-        use schema::worktree_ids;
-        let root = b.worktree.root().to_str().ok_or(BindError::Path)?;
-        let git_dir = b.worktree.git_dir().to_str().ok_or(BindError::Path)?;
-        let profile = b.owner.profile_str();
-        let host = b.owner.host().as_str();
-        let thread = b.owner.thread().to_string();
-        self.connection.write(
-            |e| BindError::Storage(e.into()),
-            |tx| {
-                diesel::insert_into(schema::items::table)
-                    .values((
-                        schema::items::id.eq(lower(hex(randomblob(16_i64)))),
-                        schema::items::name.eq(b.item.as_str()),
-                        schema::items::thread.eq(&thread),
-                        schema::items::worktree.eq(root),
-                        schema::items::git_dir.eq(git_dir),
-                        schema::items::host.eq(host),
-                    ))
-                    .on_conflict((schema::items::worktree, schema::items::name))
-                    .do_nothing()
-                    .execute(tx)
-                    .map_err(StorageError::from)?;
-                let (key, bound_git_dir): (String, String) = schema::items::table
-                    .filter(schema::items::name.eq(b.item.as_str()))
-                    .filter(schema::items::thread.eq(&thread))
-                    .filter(schema::items::worktree.eq(root))
-                    .filter(schema::items::host.eq(host))
-                    .select((schema::items::id, schema::items::git_dir))
-                    .first(tx)
-                    .optional()
-                    .map_err(StorageError::from)?
-                    .ok_or(BindError::Owner)?;
-                if Path::new(&bound_git_dir) != b.worktree.git_dir() {
-                    return Err(BindError::Worktree);
-                }
-                let device = b.worktree.device().to_string();
-                let inode = b.worktree.inode().to_string();
-                diesel::insert_into(worktree_ids::table)
-                    .values((
-                        worktree_ids::item.eq(&key),
-                        worktree_ids::device.eq(&device),
-                        worktree_ids::inode.eq(&inode),
-                    ))
-                    .on_conflict(worktree_ids::item)
-                    .do_nothing()
-                    .execute(tx)
-                    .map_err(StorageError::from)?;
-                let matches: bool = worktree_ids::table
-                    .filter(worktree_ids::item.eq(&key))
-                    .select(
-                        worktree_ids::device
-                            .eq(&device)
-                            .and(worktree_ids::inode.eq(&inode)),
-                    )
-                    .first(tx)
-                    .map_err(StorageError::from)?;
-                if !matches {
-                    return Err(BindError::Worktree);
-                }
-                // Rebinding keeps the wait's condition and issue, and moves a wait awaiting a new owner
-                // back to pending.
-                let upsert = diesel::insert_into(pr_waits::table)
-                    .values((
-                        pr_waits::item.eq(&key),
-                        pr_waits::issue.eq(b.issue.as_str()),
-                        pr_waits::pr.eq(b.candidate.pr().as_str()),
-                        pr_waits::revision.eq(b.candidate.revision().as_str()),
-                        pr_waits::host.eq(host),
-                        pr_waits::profile.eq(profile),
-                        pr_waits::thread.eq(&thread),
-                    ))
-                    .on_conflict(pr_waits::item)
-                    .do_update()
-                    .set((
-                        pr_waits::host.eq(excluded(pr_waits::host)),
-                        pr_waits::profile.eq(excluded(pr_waits::profile)),
-                        pr_waits::thread.eq(excluded(pr_waits::thread)),
-                        pr_waits::state.eq(case_when(
-                            pr_waits::state.eq("rebind"),
-                            "pending".into_sql::<Text>(),
-                        )
-                        .otherwise(pr_waits::state)),
-                        pr_waits::last_error.eq(None::<String>),
-                    ));
-                // `DO UPDATE ... WHERE`: the conflicting wait changes only for the same issue and
-                // condition, and only when it awaits a new owner or already has this one.
-                let changed = diesel::query_dsl::methods::FilterDsl::filter(
-                    upsert,
-                    pr_waits::condition
-                        .eq("merged")
-                        .and(pr_waits::issue.eq(excluded(pr_waits::issue)))
-                        .and(
-                            pr_waits::state.eq("rebind").or(pr_waits::host
-                                .eq(excluded(pr_waits::host))
-                                .and(pr_waits::profile.eq(excluded(pr_waits::profile)))
-                                .and(pr_waits::thread.eq(excluded(pr_waits::thread)))),
-                        ),
-                )
-                .execute(tx)
-                .map_err(StorageError::from)?;
-                if changed != 1 {
-                    return Err(BindError::Candidate);
-                }
-                let row: WaitRow = pr_waits::table
-                    .filter(pr_waits::item.eq(&key))
-                    .select(WaitRow::as_select())
-                    .first(tx)
-                    .map_err(StorageError::from)?;
-                let mut wait = Wait::try_from(row)?;
-                let previous = wait.generation();
-                wait.replace_candidate(b.candidate)?;
-                if wait.generation() != previous {
-                    let updated = diesel::update(pr_waits::table)
-                        .filter(pr_waits::item.eq(&key))
-                        .filter(
-                            pr_waits::generation
-                                .eq(i64::try_from(previous).map_err(StorageError::from)?),
-                        )
-                        .filter(exists(
-                            schema::items::table
-                                .filter(schema::items::id.eq(&key))
-                                .filter(schema::items::state.eq("open")),
-                        ))
-                        .set((
-                            pr_waits::pr.eq(wait.pr().as_str()),
-                            pr_waits::revision.eq(wait.revision().as_str()),
-                            pr_waits::generation
-                                .eq(i64::try_from(wait.generation()).map_err(StorageError::from)?),
-                        ))
-                        .execute(tx)
-                        .map_err(StorageError::from)?;
-                    if updated != 1 {
-                        return Err(BindError::Candidate);
-                    }
-                }
-                Ok(wait)
-            },
-        )
-    }
-
-    /// Check the durable closeout for precisely this PR and revision.
-    pub fn has_closeout(&mut self, wait: &Wait) -> Result<bool, StorageError> {
-        select(exists(
-            pr_decisions::table
-                .filter(pr_decisions::item.eq(wait.item().as_str()))
-                .filter(pr_decisions::pr.eq(wait.pr().as_str()))
-                .filter(pr_decisions::revision.eq(wait.revision().as_str()))
-                .filter(pr_decisions::kind.eq("closeout")),
-        ))
-        .get_result(&mut self.connection)
-        .map_err(StorageError::from)
-    }
-
-    /// Read pending waits, including held work that may become eligible again.
-    pub fn waits(&mut self) -> Result<Vec<Wait>, ReadError> {
-        Ok(self
-            .pending(None, None)?
-            .into_iter()
-            .map(|r| r.wait)
-            .collect())
-    }
-
-    fn pending(
-        &mut self,
-        host: Option<Host>,
-        owner: Option<&Owner>,
-    ) -> Result<Vec<Pending>, ReadError> {
-        let first = Scan::read(&mut self.connection, host, owner)?;
-        if first.errors.is_empty() {
-            return Ok(first.pending);
-        }
-        // Recheck after acquiring the writer; another process may have repaired or rebound the item.
-        self.connection.write(ReadError::from, |tx| {
-            let current = Scan::read(tx, host, owner)?;
-            for (id, error) in current.errors {
-                diesel::update(pr_waits::table)
-                    .filter(rows::ScanRow::wait_id().eq(id))
-                    .set(pr_waits::last_error.eq(error))
-                    .execute(tx)?;
-            }
-            Ok(current.pending)
-        })
-    }
-
-    /// Record a transient observation error only if the binding is still current.
-    pub fn record_error(&mut self, wait: &Wait, error: &str) -> Result<(), StorageError> {
-        diesel::update(pr_waits::table)
-            .filter(pr_waits::item.eq(wait.item().as_str()))
-            .filter(pr_waits::issue.eq(wait.issue().as_str()))
-            .filter(pr_waits::pr.eq(wait.pr().as_str()))
-            .filter(pr_waits::revision.eq(wait.revision().as_str()))
-            .filter(pr_waits::generation.eq(i64::try_from(wait.generation())?))
-            .filter(pr_waits::state.eq("pending"))
-            .filter(pr_waits::condition.eq("merged"))
-            .set(pr_waits::last_error.eq(error))
-            .execute(&mut self.connection)?;
-        Ok(())
-    }
-
-    /// Commit the observed transitions and their outbox records together.
-    pub fn save(&mut self, wait: &mut Wait) -> Result<SaveOutcome, StorageError> {
-        let outcome = self.connection.immediate_transaction(|tx| {
-            let item = wait.item().as_str();
-            let eligible: bool = select(exists(
-                pr_waits::table
-                    .filter(pr_waits::item.eq(item))
-                    .filter(pr_waits::issue.eq(wait.issue().as_str()))
-                    .filter(pr_waits::pr.eq(wait.pr().as_str()))
-                    .filter(pr_waits::revision.eq(wait.revision().as_str()))
-                    .filter(pr_waits::generation.eq(i64::try_from(wait.generation())?))
-                    .filter(rows::eligible()),
-            ))
-            .get_result(tx)?;
-            if !eligible {
-                return Ok::<_, StorageError>(SaveOutcome::Ineligible);
-            }
-            diesel::update(pr_waits::table)
-                .filter(pr_waits::item.eq(item))
-                .set(pr_waits::last_error.eq(None::<String>))
-                .execute(tx)?;
-            for event in wait.events() {
-                let (kind, reason, merge, delivery) = match event {
-                    Event::Review(reason) => ("review", reason.as_str(), None, "pending"),
-                    Event::Closeout(oid) => (
-                        "closeout",
-                        "The accepted revision merged.",
-                        Some(oid.as_str()),
-                        "recorded",
-                    ),
-                };
-                diesel::insert_into(pr_decisions::table)
-                    .values(pr_waits::table.filter(pr_waits::item.eq(item)).select((
-                        pr_waits::item.assume_not_null(),
-                        pr_waits::pr,
-                        pr_waits::revision,
-                        merge.into_sql::<Nullable<Text>>(),
-                        pr_waits::host,
-                        pr_waits::profile,
-                        pr_waits::thread,
-                        pr_waits::generation,
-                        kind.into_sql::<Text>(),
-                        reason.into_sql::<Text>(),
-                        delivery.into_sql::<Text>(),
-                    )))
-                    .into_columns((
-                        pr_decisions::item,
-                        pr_decisions::pr,
-                        pr_decisions::revision,
-                        pr_decisions::merge_oid,
-                        pr_decisions::host,
-                        pr_decisions::profile,
-                        pr_decisions::thread,
-                        pr_decisions::generation,
-                        pr_decisions::kind,
-                        pr_decisions::reason,
-                        pr_decisions::delivery,
-                    ))
-                    .on_conflict_do_nothing()
-                    .execute(tx)?;
-                if merge.is_some() {
-                    diesel::update(pr_waits::table)
-                        .filter(pr_waits::item.eq(item))
-                        .set(pr_waits::state.eq("decided"))
-                        .execute(tx)?;
-                    diesel::update(schema::items::table)
-                        .filter(schema::items::id.eq(item))
-                        .set(schema::items::state.eq("closed"))
-                        .execute(tx)?;
-                }
-            }
-            Ok(SaveOutcome::Saved)
-        })?;
-        if outcome == SaveOutcome::Saved {
-            drop(wait.drain_events());
-        }
-        Ok(outcome)
-    }
-
-    /// Snapshot eligible pending notices so one rejected preflight cannot starve other items.
-    pub fn notices(&mut self, host: Host, owner: Option<&Owner>) -> Result<Vec<Notice>, ReadError> {
-        if owner.is_some_and(|o| o.host() != host) {
-            return Ok(Vec::new());
-        }
-        Ok(self
-            .pending(Some(host), owner)?
-            .into_iter()
-            .filter_map(|r| r.notice)
-            .collect())
-    }
-
-    /// Commit exclusive authorisation immediately before submitting outside `SQLite`.
-    pub fn begin_submission(&mut self, notice: &Notice) -> Result<Option<Claim>, StorageError> {
-        let id = i64::try_from(notice.id().get())?;
-        let owner = notice.owner();
-        let token: Option<Option<String>> = self.connection.immediate_transaction(|tx| {
-            diesel::update(pr_decisions::table)
-                .filter(pr_decisions::id.eq(id))
-                .filter(pr_decisions::item.eq(notice.item_key().as_str()))
-                .filter(pr_decisions::pr.eq(notice.pr().as_str()))
-                .filter(pr_decisions::revision.eq(notice.revision().as_str()))
-                .filter(pr_decisions::host.eq(owner.host().as_str()))
-                .filter(pr_decisions::profile.eq(owner.profile_str()))
-                .filter(pr_decisions::thread.eq(owner.thread().to_string()))
-                .filter(pr_decisions::kind.eq("review"))
-                .filter(pr_decisions::delivery.eq("pending"))
-                // Still deliverable: its wait is eligible, at its generation, for its owner.
-                .filter(exists(
-                    pr_waits::table
-                        .filter(pr_waits::item.eq(pr_decisions::item))
-                        .filter(pr_waits::generation.eq(pr_decisions::generation))
-                        .filter(pr_waits::pr.eq(pr_decisions::pr))
-                        .filter(pr_waits::revision.eq(pr_decisions::revision))
-                        .filter(pr_waits::host.eq(pr_decisions::host))
-                        .filter(pr_waits::profile.eq(pr_decisions::profile))
-                        .filter(pr_waits::thread.eq(pr_decisions::thread))
-                        .filter(rows::eligible()),
-                ))
-                .set((
-                    pr_decisions::delivery.eq("dispatching"),
-                    pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
-                ))
-                .returning(pr_decisions::dispatch_token)
-                .get_result(tx)
-                .optional()
-                .map_err(StorageError::from)
-        })?;
-        Ok(token.flatten().map(|token| Claim {
-            id: notice.id(),
-            token,
-        }))
-    }
-
-    /// Record only what the native adapter knows, fenced to its exclusive claim.
-    pub fn finish<E>(&mut self, claim: Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
-        let Claim { id, token } = claim;
-        let delivery = match outcome {
-            Ok(receipt) => receipt.as_str(),
-            Err(Failure::Unsubmitted(_)) => "pending",
-            Err(Failure::Uncertain(_)) => "uncertain",
-        };
-        let changed = diesel::update(pr_decisions::table)
-            .filter(pr_decisions::id.eq(i64::try_from(id.get()).map_err(StorageError::from)?))
-            .filter(pr_decisions::dispatch_token.eq(token))
-            .filter(pr_decisions::delivery.eq("dispatching"))
-            .set((
-                pr_decisions::delivery.eq(delivery),
-                pr_decisions::dispatch_token.eq(None::<String>),
-            ))
-            .execute(&mut self.connection)
-            .map_err(StorageError::from)?;
-        if changed != 1 {
-            return Err(FinishError::LostClaim);
-        }
-        Ok(())
     }
 }
 

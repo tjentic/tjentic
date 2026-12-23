@@ -103,7 +103,13 @@ impl Script {
     /// The command that runs it: a program and its arguments.
     pub fn words(&self) -> Vec<OsString> {
         if cfg!(windows) {
-            vec!["cmd".into(), "/c".into(), self.0.clone().into()]
+            // `cmd` drops the quotes of a command that starts with one and holds `&` or `(`.
+            vec![
+                "cmd".into(),
+                "/c".into(),
+                "call".into(),
+                self.0.clone().into(),
+            ]
         } else {
             vec!["sh".into(), self.0.clone().into()]
         }
@@ -210,22 +216,22 @@ mod tests {
         let say = root.path().join("say it.cmd");
         fs::write(&say, "@echo off\r\necho %PROBE%\r\necho %~1\r\n").unwrap();
         let script = Script::write(
-            &root.path().join("100% a & b"),
+            &root.path().join("100% a & (b)"),
             "a & b",
             &[say.into(), "x y".into()],
             &[("PROBE".into(), r"C:\50%\z".into())],
         )
         .unwrap();
 
-        let output = std::process::Command::new("cmd")
-            .arg("/c")
-            .arg(script.path())
+        let words = script.words();
+        let output = std::process::Command::new(&words[0])
+            .args(&words[1..])
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
 
         let said = String::from_utf8_lossy(&output.stdout);
-        assert!(said.contains(r"C:\50%\z"), "{said}");
-        assert!(said.contains("x y"), "{said}");
+        assert!(said.contains(r"C:\50%\z"), "{output:?}");
+        assert!(said.contains("x y"), "{output:?}");
     }
 }

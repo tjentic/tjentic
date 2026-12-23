@@ -108,20 +108,21 @@ A handoff with a task, `--retry` or `--to` first updates a build that is behind.
 
 ### Where the recipient opens
 
-A handoff works from any terminal, on Linux, macOS and Windows, with nothing to set up. TJ asks the system to open the recipient in your default terminal, and the window outlives your session.
+A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. The window outlives your session, and waits at the end so you can read the last words.
 
-Three terminals take a command that opens a tab beside yours, so TJ uses that when you are in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). Without it, Ghostty would ask you to confirm each handoff.
+Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session runs in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
 
-On Linux, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. Over SSH, or with no screen, the recipient runs in a tmux session, and TJ prints the command that attaches to it. TJ refuses the handoff, before it records anything, only when there is no screen and no tmux.
+- **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
+- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ prints the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
 
-To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above:
+To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above, and may be a terminal itself or a command that asks a running one:
 
 ```toml
 [terminal]
-command = ["wezterm", "cli", "spawn", "--cwd", "{folder}", "--", "{command}"]
+command = ["wezterm", "cli", "spawn", "--", "{command}"]
 ```
 
-`{folder}` and `{title}` stand for the recipient's. An argument that is only `{command}` becomes the recipient's command, one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold `{command}`.
+`{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 

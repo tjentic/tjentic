@@ -1,5 +1,4 @@
 use std::{
-    ffi::{OsStr, OsString},
     io::{self, Read, Write},
     process::{Child, ChildStdin, Command, Output},
     sync::{
@@ -64,34 +63,6 @@ pub(crate) impl Child {
             stdout,
             stderr,
         }))
-    }
-}
-
-/// An environment variable's name.
-pub(crate) struct Variable<'a>(pub(crate) &'a OsStr);
-
-impl Variable<'_> {
-    /// The names of this process's variables that belong to one client session, for a command
-    /// that outlives it to leave out.
-    pub(crate) fn of_this_session() -> impl Iterator<Item = OsString> {
-        std::env::vars_os()
-            .map(|(name, _)| name)
-            .filter(|name| Variable(name).belongs_to_one_session())
-    }
-
-    /// Whether the variable belongs to one client session, so what outlives that session, such
-    /// as the runtime or a handoff's recipient, doesn't take it: a client's markers, such as
-    /// `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session
-    /// variables, and TJ's own. `CODEX_HOME` names the user's Codex profile, which both use.
-    pub(crate) fn belongs_to_one_session(&self) -> bool {
-        let Some(name) = self.0.to_str() else {
-            return false;
-        };
-        let name = name.to_ascii_uppercase();
-        name == "CLAUDECODE"
-            || name.starts_with("CLAUDE_CODE_")
-            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
-            || name.starts_with("TJ_")
     }
 }
 

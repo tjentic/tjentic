@@ -1,30 +1,54 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
-use super::{Tab, Terminal, template::SliceExt as _};
+use super::{Tab, Terminal, script::SliceExt as _};
+use crate::processes::Ancestor;
 
-/// The script that opens a tab on macOS, where Ghostty takes one only from `AppleScript`.
-const SCRIPT: &str = include_str!("ghostty.applescript");
+/// Opens a tab on macOS, where Ghostty takes one only from `AppleScript`. Its arguments are the
+/// process IDs TJ runs under, one a line, the command as a shell reads it, and the title. The
+/// tab goes in the window whose terminal runs one of those processes.
+const SCRIPT: &str = r#"on run argv
+	set ancestors to paragraphs of item 1 of argv
+	tell application id "com.mitchellh.ghostty"
+		set ours to missing value
+		repeat with candidate in windows
+			repeat with surface in terminals of candidate
+				if ancestors contains ((pid of surface) as text) then set ours to contents of candidate
+			end repeat
+		end repeat
+		set settings to new surface configuration
+		set command of settings to item 2 of argv
+		if ours is missing value then
+			set opened to new tab with configuration settings
+		else
+			set opened to new tab in ours with configuration settings
+		end if
+		set name override of opened to item 3 of argv
+	end tell
+end run
+"#;
 
 /// The Ghostty terminal a command runs in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ghostty {
-    /// On macOS, from version 1.3: the processes this one runs under, itself first, one of which
-    /// is the foreground process of its terminal.
+    /// On macOS, from version 1.3: the processes this one runs under.
     MacOs(Vec<u32>),
     /// Elsewhere, through `ghostty +new-tab`: the surface this process runs in.
     Gtk(OsString),
 }
 
 impl Ghostty {
-    /// The terminal this process runs in, from `TERM_PROGRAM` and `GHOSTTY_SURFACE_ID` as
-    /// `variable` reads them, and `ancestors`, the processes it runs under.
-    pub fn from_environment(
+    /// The terminal this process runs in, when Ghostty is among `ancestors`, with the
+    /// `GHOSTTY_SURFACE_ID` that `variable` reads.
+    pub fn detect(
         variable: impl Fn(&str) -> Option<OsString>,
-        ancestors: impl FnOnce() -> Vec<u32>,
+        ancestors: &[Ancestor],
     ) -> Option<Self> {
-        variable("TERM_PROGRAM").filter(|program| program == "ghostty")?;
+        ancestors
+            .iter()
+            .find(|ancestor| ancestor.name == "ghostty")?;
         if cfg!(target_os = "macos") {
-            return Some(Self::MacOs(ancestors()));
+            let ancestors = ancestors.iter().map(|ancestor| ancestor.pid).collect();
+            return Some(Self::MacOs(ancestors));
         }
         variable("GHOSTTY_SURFACE_ID").map(Self::Gtk)
     }
@@ -35,35 +59,29 @@ impl Terminal for Ghostty {
         "Ghostty"
     }
 
-    fn command(&self, tab: &Tab<'_>) -> (OsString, Vec<OsString>) {
+    fn command(&self, tab: Tab<'_>) -> (OsString, Vec<OsString>) {
         match self {
             Self::MacOs(ancestors) => {
                 let ancestors: Vec<String> = ancestors.iter().map(u32::to_string).collect();
-                let mut arguments: Vec<OsString> = vec![
+                let arguments = vec![
                     "-e".into(),
                     SCRIPT.into(),
                     ancestors.join("\n").into(),
-                    tab.folder.into(),
-                    tab.command.quoted().into(),
+                    tab.script.words().quoted().into(),
                     tab.title.into(),
                 ];
-                arguments.extend(tab.pairs());
                 ("osascript".into(), arguments)
             }
             Self::Gtk(surface) => {
-                let option = |name: &str, value: &OsStr| {
-                    let mut option = OsString::from(name);
-                    option.push(value);
-                    option
-                };
+                let mut id = OsString::from("--surface-id=");
+                id.push(surface);
                 let mut arguments = vec![
                     "+new-tab".into(),
-                    option("--surface-id=", surface),
-                    option("--working-directory=", tab.folder.as_ref()),
-                    option("--title=", tab.title.as_ref()),
+                    id,
+                    format!("--title={}", tab.title).into(),
                     "-e".into(),
                 ];
-                arguments.extend(tab.command_with_environment());
+                arguments.extend(tab.script.words());
                 ("ghostty".into(), arguments)
             }
         }
@@ -72,49 +90,35 @@ impl Terminal for Ghostty {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::opened, *};
+    use super::*;
 
     #[test]
-    fn another_terminal_program_is_not_ghostty() {
-        assert_eq!(
-            Ghostty::from_environment(|_| Some("tmux".into()), Vec::new),
-            None
-        );
-    }
+    fn a_program_started_from_ghostty_that_is_no_longer_under_it_is_not_in_it() {
+        let ancestors = [Ancestor {
+            pid: 9,
+            name: "alacritty".into(),
+        }];
 
-    #[test]
-    fn on_macos_the_script_gets_the_processes_folder_command_title_and_variables() {
-        let arguments = opened(&Ghostty::MacOs(vec![12, 7]));
-
-        assert_eq!(arguments[..2], ["osascript", "-e"]);
-        assert_eq!(
-            arguments[3..],
-            [
-                "12\n7",
-                "/w x",
-                "tj claude",
-                "Parser review",
-                "PATH=/bin:/a b"
-            ]
-        );
+        assert_eq!(Ghostty::detect(|_| Some("x".into()), &ancestors), None);
     }
 
     #[cfg(unix)]
     #[test]
-    fn elsewhere_the_tab_opens_beside_the_surface_and_env_sets_the_variables() {
+    fn each_platform_s_command_runs_the_script_under_the_title() {
+        let mac = super::super::tests::opened(&Ghostty::MacOs(vec![12, 7]));
+        let gtk = super::super::tests::opened(&Ghostty::Gtk("0x7".into()));
+
+        assert_eq!(mac[3..], ["12\n7", "sh '/s x/id.command'", "Fix C#"]);
         assert_eq!(
-            opened(&Ghostty::Gtk("0x7".into())),
+            gtk,
             [
                 "ghostty",
                 "+new-tab",
                 "--surface-id=0x7",
-                "--working-directory=/w x",
-                "--title=Parser review",
+                "--title=Fix C#",
                 "-e",
-                "env",
-                "PATH=/bin:/a b",
-                "tj",
-                "claude",
+                "sh",
+                "/s x/id.command"
             ]
         );
     }

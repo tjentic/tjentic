@@ -132,23 +132,42 @@ impl TryFrom<Group> for nix::unistd::Pid {
     }
 }
 
-/// The processes this one runs under, itself first, or none when they can't be read.
-pub fn ancestors() -> Vec<u32> {
-    let Ok(mut system) = System::new() else {
-        return Vec::new();
-    };
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut found = Vec::new();
-    let mut next = Some(Pid::from_u32(std::process::id()));
-    while let Some(pid) = next {
-        // A reused ID could name a process under itself.
-        if found.contains(&pid.as_u32()) {
-            break;
+/// A process this one runs under, or itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestor {
+    /// Its ID.
+    pub pid: u32,
+    /// Its program's name.
+    pub name: OsString,
+}
+
+impl Ancestor {
+    /// This process and the ones it runs under, nearest first, or none when they can't be read.
+    pub fn all() -> Vec<Self> {
+        let Ok(mut system) = System::new() else {
+            return Vec::new();
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let mut found: Vec<Self> = Vec::new();
+        let mut next = Some(Pid::from_u32(std::process::id()));
+        while let Some(process) = next.and_then(|pid| system.process(pid)) {
+            let pid = process.pid().as_u32();
+            // A reused ID could name a process under itself.
+            if found.iter().any(|earlier| earlier.pid == pid) {
+                break;
+            }
+            found.push(Self {
+                pid,
+                name: process.name().to_owned(),
+            });
+            next = process.parent();
         }
-        found.push(pid.as_u32());
-        next = system.process(pid).and_then(sysinfo::Process::parent);
+        found
     }
-    found
 }
 
 /// The operating system's process table.

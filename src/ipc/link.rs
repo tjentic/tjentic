@@ -3,7 +3,7 @@
 
 use std::{
     error::Error as StdError,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::OpenOptions,
     io,
     path::PathBuf,
@@ -29,7 +29,6 @@ use super::{
     wire::{Down, Frames, Pinned, Sink, Up},
 };
 use crate::{
-    command::Variable,
     domain::{
         message::{Body, EmptyBody, Message},
         plugin::{
@@ -282,8 +281,10 @@ impl Connector {
             .append(true)
             .open(self.folder.join("store-runtime.log"))?;
         let mut command = Command::new(&self.program);
-        for name in Variable::of_this_session() {
-            command.env_remove(name);
+        for (name, _) in std::env::vars_os() {
+            if Variable(&name).belongs_to_one_session() {
+                command.env_remove(name);
+            }
         }
         command
             .args(&self.arguments)
@@ -292,6 +293,26 @@ impl Connector {
             .stdout(Stdio::null())
             .stderr(log);
         Ok(command)
+    }
+}
+
+/// An environment variable's name.
+struct Variable<'a>(&'a OsStr);
+
+impl Variable<'_> {
+    /// Whether the variable belongs to one client session, so the runtime, which every session
+    /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,
+    /// `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and TJ's
+    /// own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
+    fn belongs_to_one_session(&self) -> bool {
+        let Some(name) = self.0.to_str() else {
+            return false;
+        };
+        let name = name.to_ascii_uppercase();
+        name == "CLAUDECODE"
+            || name.starts_with("CLAUDE_CODE_")
+            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
+            || name.starts_with("TJ_")
     }
 }
 
@@ -485,9 +506,7 @@ impl Revisions for Copies {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
-
-    use super::Variable;
+    use super::*;
 
     #[test]
     fn the_runtime_takes_the_user_s_variables_but_not_one_session_s() {

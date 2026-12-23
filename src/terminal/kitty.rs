@@ -1,6 +1,7 @@
 use std::{ffi::OsString, process::Output};
 
 use super::{Tab, Terminal};
+use crate::processes::Ancestor;
 
 /// The Kitty window a command runs in, reachable through its remote control socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,11 +12,21 @@ pub struct Kitty {
 
 impl Kitty {
     /// The window this process runs in, from `KITTY_LISTEN_ON` and `KITTY_WINDOW_ID` as
-    /// `variable` reads them; `None` outside Kitty or without its remote control.
-    pub fn from_environment(variable: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        let socket = variable("KITTY_LISTEN_ON").filter(|socket| !socket.is_empty())?;
-        let window = variable("KITTY_WINDOW_ID")?.to_str()?.parse().ok()?;
-        Some(Self { socket, window })
+    /// `variable` reads them, when the Kitty of `KITTY_PID` is among `ancestors`; `None` outside
+    /// Kitty or without its remote control.
+    pub fn detect(
+        variable: impl Fn(&str) -> Option<OsString>,
+        ancestors: &[Ancestor],
+    ) -> Option<Self> {
+        let number = |name| variable(name)?.to_str()?.parse::<u64>().ok();
+        let kitty = number("KITTY_PID")?;
+        ancestors
+            .iter()
+            .find(|ancestor| u64::from(ancestor.pid) == kitty)?;
+        Some(Self {
+            socket: variable("KITTY_LISTEN_ON").filter(|socket| !socket.is_empty())?,
+            window: number("KITTY_WINDOW_ID")?,
+        })
     }
 }
 
@@ -24,7 +35,7 @@ impl Terminal for Kitty {
         "Kitty"
     }
 
-    fn command(&self, tab: &Tab<'_>) -> (OsString, Vec<OsString>) {
+    fn command(&self, tab: Tab<'_>) -> (OsString, Vec<OsString>) {
         let mut arguments: Vec<OsString> = vec![
             "@".into(),
             "--to".into(),
@@ -36,15 +47,8 @@ impl Terminal for Kitty {
             format!("window_id:{}", self.window).into(),
             "--tab-title".into(),
             tab.title.into(),
-            "--cwd".into(),
-            tab.folder.into(),
         ];
-        for pair in tab.pairs() {
-            arguments.extend(["--env".into(), pair]);
-        }
-        // The tab stays open after the client exits, so its last words can be read.
-        arguments.push("--hold".into());
-        arguments.extend(tab.command.iter().cloned());
+        arguments.extend(tab.script.words());
         ("kitten".into(), arguments)
     }
 
@@ -60,45 +64,61 @@ impl Terminal for Kitty {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::opened, *};
+    use super::*;
 
-    #[test]
-    fn outside_kitty_or_without_a_window_there_is_no_terminal() {
-        assert_eq!(Kitty::from_environment(|_| None), None);
-        assert_eq!(
-            Kitty::from_environment(|name| (name == "KITTY_LISTEN_ON").then(|| "unix:/k".into())),
-            None
-        );
+    /// Kitty as found with these variables under the process 9.
+    fn found(set: &[(&str, &str)]) -> Option<Kitty> {
+        let ancestors = [Ancestor {
+            pid: 9,
+            name: "kitty".into(),
+        }];
+        Kitty::detect(
+            |name| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.into())
+            },
+            &ancestors,
+        )
     }
 
     #[test]
-    fn the_tab_opens_beside_the_window_with_its_title_folder_and_variables() {
+    fn a_window_is_found_only_under_its_own_kitty_with_remote_control() {
+        let window = ("KITTY_WINDOW_ID", "7");
+        let socket = ("KITTY_LISTEN_ON", "unix:/k");
+
+        assert_eq!(
+            found(&[window, socket, ("KITTY_PID", "9")]),
+            Some(Kitty {
+                socket: "unix:/k".into(),
+                window: 7
+            })
+        );
+        assert_eq!(found(&[window, ("KITTY_PID", "9")]), None);
+        // Another terminal started from a Kitty window keeps its variables.
+        assert_eq!(found(&[window, socket, ("KITTY_PID", "8")]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_tab_opens_beside_the_window_with_its_title() {
         let kitty = Kitty {
             socket: "unix:/k".into(),
             window: 7,
         };
 
         assert_eq!(
-            opened(&kitty),
+            super::super::tests::opened(&kitty)[4..],
             [
-                "kitten",
-                "@",
-                "--to",
-                "unix:/k",
                 "launch",
                 "--type",
                 "tab",
                 "--match",
                 "window_id:7",
                 "--tab-title",
-                "Parser review",
-                "--cwd",
-                "/w x",
-                "--env",
-                "PATH=/bin:/a b",
-                "--hold",
-                "tj",
-                "claude",
+                "Fix C#",
+                "sh",
+                "/s x/id.command",
             ]
         );
     }

@@ -519,6 +519,7 @@ impl Rig {
             .env_remove("TMUX")
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
+            .env("KITTY_PID", std::process::id().to_string())
             .stdin(Stdio::null());
         command.output().unwrap()
     }
@@ -574,13 +575,10 @@ fn a_handoff_opens_claude_as_the_recipient_which_takes_the_item_on_its_lane() {
         .collect();
     assert_eq!(after(&tab, "--tab-title"), "Parser review");
     assert_eq!(after(&tab, "--match"), "window_id:3");
-    let opened = tab
-        .iter()
-        .position(|argument| argument == "--hold")
-        .unwrap();
-    assert_eq!(
-        &tab[opened + 2..],
-        ["claude", "--handoff", transfer.as_str()]
+    let script = fs::read_to_string(tab.last().unwrap()).unwrap();
+    assert!(
+        script.contains(&format!(" claude --handoff {transfer}\n")),
+        "{script}"
     );
     let status = rig.status("Review the parser change");
     assert_eq!(
@@ -748,7 +746,7 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
-        "[terminal]\ncommand = [\"my-terminal\", \"{title}\", \"{command}\"]\n",
+        "[terminal]\ncommand = [\"my-terminal\", \"--\", \"{command}\"]\n",
     )
     .unwrap();
 
@@ -760,11 +758,12 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         String::from_utf8_lossy(&offered.stderr)
     );
     let given = fs::read_to_string(rig.path("given")).unwrap();
-    assert!(given.starts_with("A task\nenv\n"), "{given}");
-    assert!(given.contains("\nclaude\n--handoff\n"), "{given}");
+    let script = given.trim().strip_prefix("--\nsh\n").unwrap();
+    let script = fs::read_to_string(script).unwrap();
+    assert!(script.contains(" claude --handoff "), "{script}");
 }
 
-/// tmux itself runs the tab, in a server of this test's own.
+/// tmux itself runs the sender and the tab, in a server of this test's own.
 #[test]
 fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
     let rig = Rig::new();
@@ -784,39 +783,55 @@ fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    tmux(&["new-session", "-d", "-s", "sender", "sleep 60"]);
-    let server = tmux(&[
-        "display-message",
-        "-p",
-        "-t",
-        "sender",
-        "#{socket_path},#{pid},0",
-    ]);
-    let pane = tmux(&["display-message", "-p", "-t", "sender", "#{pane_id}"]);
+    // The recipient's Claude ends at once, which leaves only the script's own wait.
+    let path = rig.path_with(&["claude"], "#!/bin/sh\nexit 3\n");
+    let mut handoff = rig.plain_handoff();
+    handoff.env("PATH", path);
+    let quoted =
+        |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
+    let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
+    for (name, value) in handoff.get_envs() {
+        let name = name.to_str().unwrap();
+        // tmux sets its own in the pane.
+        if name == "TMUX" {
+            continue;
+        }
+        sender.push(match value {
+            Some(value) => format!("export {name}={}", quoted(value)),
+            None => format!("unset {name}"),
+        });
+    }
+    let words: Vec<String> = std::iter::once(handoff.get_program())
+        .chain(handoff.get_args())
+        .map(quoted)
+        .collect();
+    let said = rig.path("said");
+    sender.push(format!(
+        "{} > {} 2>&1\necho \"gave $?\" >> {1}\nsleep 60\n",
+        words.join(" "),
+        quoted(said.as_os_str())
+    ));
+    let script = rig.path("sender.sh");
+    fs::write(&script, sender.join("\n")).unwrap();
 
-    let offered = rig
-        .plain_handoff()
-        .env("TMUX", server)
-        .env("TMUX_PANE", pane)
-        .output()
-        .unwrap();
-
-    let windows = tmux(&[
-        "list-windows",
-        "-t",
+    tmux(&[
+        "new-session",
+        "-d",
+        "-s",
         "sender",
-        "-F",
-        "#{window_name}|#{pane_start_command}|#{remain-on-exit}",
+        "sh",
+        script.to_str().unwrap(),
     ]);
+
+    let output = || fs::read_to_string(&said).unwrap_or_default();
+    eventually("the handoff never ended", || output().contains("gave "));
+    let windows = tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
+    assert!(output().contains("gave 0"), "{}", output());
+    assert!(windows.lines().any(|name| name == "A task"), "{windows}");
+    eventually("the window did not wait at its end", || {
+        tmux(&["capture-pane", "-p", "-t", "sender:A task"]).contains("[Press Enter to close]")
+    });
     tmux(&["kill-server"]);
-    assert!(
-        offered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&offered.stderr)
-    );
-    let opened = windows.lines().nth(1).unwrap();
-    assert!(opened.starts_with("A task|"), "{windows}");
-    assert!(opened.contains("--handoff"), "{windows}");
 }
 
 #[test]

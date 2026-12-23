@@ -27,12 +27,12 @@ use tj::{
         session::{Handle, Launch},
     },
     folders::PathExt as _,
-    processes,
+    processes::Ancestor,
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
     },
-    terminal::{self, Tab, Terminal},
+    terminal::{self, Tab, TabError, Terminal, script::Script},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -270,7 +270,7 @@ impl Drop for RecipientClaim {
 /// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
 /// the `tj` that launched Codex.
 fn runs_under(pid: u32) -> bool {
-    processes::ancestors().contains(&pid)
+    Ancestor::all().iter().any(|ancestor| ancestor.pid == pid)
 }
 
 impl Handoff {
@@ -313,23 +313,21 @@ impl Handoff {
             return Ok(ExitCode::SUCCESS);
         }
         let settings = config::File::new(invocation.folders.config()?);
-        let terminal: Box<dyn Terminal> = match settings.terminal()? {
-            Some(template) => Box::new(template),
-            None => terminal::detect(
-                |name| std::env::var_os(name),
-                &invocation
-                    .folders
-                    .state()?
-                    .join("transfers")
-                    .join(Uuid::new_v4().to_string()),
-            )
-            .with_context(|| {
-                format!(
-                    "there is no screen to open the recipient's window on, and no tmux to run it \
-                     in instead: install tmux, or set command in the [terminal] table of {}",
-                    settings.path().display()
-                )
-            })?,
+        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
+            vec![Box::new(template)]
+        } else {
+            let (found, default) =
+                terminal::detect(|name| std::env::var_os(name), &Ancestor::all());
+            if found.is_empty() {
+                default.with_context(|| {
+                    format!(
+                        "TJ can't open the recipient's window; the [terminal] table of {} can \
+                         give a command that does",
+                        settings.path().display()
+                    )
+                })?;
+            }
+            found
         };
         if let ControlFlow::Break(code) =
             update::require_current(invocation, "handoff", ExitCode::FAILURE)
@@ -377,17 +375,33 @@ impl Handoff {
             .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
             .collect();
         eprintln!("TJ transfer {id}");
-        terminal.open(
-            &Tab {
-                folder: item.worktree(),
-                title: &title,
-                command: &command,
-                environment: &environment,
-            },
-            &AtomicBool::new(false),
+        let script = Script::write(
+            &invocation.folders.state()?.join("transfers"),
+            &title,
+            &command,
+            &environment,
         )?;
-        if let Some(whereabouts) = terminal.whereabouts() {
-            eprintln!("{whereabouts}");
+        let tab = Tab {
+            title: &title,
+            script: &script,
+        };
+        let mut left = terminals.iter();
+        while let Some(terminal) = left.next() {
+            match terminal::open(terminal.as_ref(), tab, &AtomicBool::new(false)) {
+                Ok(()) => {
+                    if let Some(whereabouts) = terminal.whereabouts(tab) {
+                        eprintln!("{whereabouts}");
+                    }
+                    break;
+                }
+                // One that may have opened the tab isn't followed by another.
+                Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
+                    if left.len() > 0 =>
+                {
+                    eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({

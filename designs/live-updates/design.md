@@ -94,8 +94,8 @@ moves = [
 | 1 | TJ types `/reload-plugins --force` into Claude's screen | Reverses [D4](../core.md#decisions-before-building) and a principle | Decided by you, 20 Dec 2026; this pull request rewrites D4, `AGENTS.md` and `VISION.md` to match |
 | 2 | `tj claude` runs Claude in a pseudo-terminal TJ owns, whenever it has a terminal | What you see and press | Yes: it looks and behaves the same |
 | 3 | Claude's model requests, with your sign-in, pass through TJ on your machine to the address Claude would have used | Your credentials | Yes, after your sign-in check. Remote Control is off; Bedrock and Vertex sessions take changed always-on skills at their next launch |
-| 4 | Two GitHub Apps move pins: one starts the pin job, one opens pin pull requests and posts their status | Credentials | Yes. The first can also stop the marketplace's workflows, since GitHub has nothing narrower |
-| 5 | Pin pull requests merge on CI alone, one per publisher; Renovate stops moving these pins | Merge authority | Yes. A required check proves each pin is a commit on its publisher's default branch |
+| 4 | Two GitHub Apps move pins: one starts the pin job, one opens pin pull requests | Credentials | Yes. The first can also stop the marketplace's workflows, since GitHub has nothing narrower; the second posts no status and can't change workflows |
+| 5 | Pin pull requests merge on CI alone, one per publisher, where the marketplace grants it and requires a check; Renovate stops moving these pins | Merge authority | Yes. A required check proves each pin moves forward on its publisher's default branch |
 | 6 | TJ runs a notifier on Cloudflare, with a third App that only receives pushes, installed on the marketplace and its publishers | A service and its secrets | Yes. The no-service choice is a workaround on GitHub's Event Streams preview ([§4](#4-being-told-of-a-move)) |
 | 7 | Running Codex sessions update at their next launch until core step 3 builds the relay | A gap in the principle | Yes |
 
@@ -114,8 +114,8 @@ moves = [
 1. **10:00:00, a pull request merges in publisher `agent`**, changing its `lanes` skill.
    - Its caller workflow starts the marketplace's pin job, and sends no data.
 2. **10:00:40, `tj pins move` runs** and pushes branch `tj/pins/agent` with `agent`'s pin moved to the new head.
-   - It opens "Pin agent at 68581e6", posts `review`, and arms auto-merge.
-3. **10:01:40, the pull request merges**: CI passed, including the `pins` check that `68581e6` is on `agent`'s default branch.
+   - It opens "Pin agent at 68581e6" and arms auto-merge.
+3. **10:01:40, the pull request merges**: CI passed, including the `pins` check, which found `68581e6` on `agent`'s default branch and ahead of the old pin, and posted `review`.
 4. **10:01:42, GitHub's `push` webhook reaches the notifier**, which sends `{marketplace, commit}` to every connected runtime that follows the marketplace.
    - Each runtime reads the marketplace once, fetches `agent` at `68581e6` once, and sends `Moved` to its sessions.
 5. **Each session acts.**
@@ -133,9 +133,9 @@ moves = [
 | --- | --- | --- |
 | Trigger | Each publisher's default branch runs a caller of a reusable workflow, which starts the marketplace's `pins` workflow with the dispatch App's token. The key sits in a `dispatch` environment that only the default branch can use, and the caller uses only GitHub's own actions, pinned by commit | GitHub has no permission narrower than `actions: write` for starting a workflow, so the key is kept where few workflows can read it |
 | Pin job | `concurrency: pins`, never cancelled; it installs `tj` at a pinned commit from the Actions cache, runs `tj pins move`, and runs again every 5 minutes to catch a missed start | One run at a time |
-| `tj pins move` | For each publisher the marketplace lists, it reads the default-branch head through GitHub's API. Where that differs from the pin, it writes both manifests on branch `tj/pins/<plugin>`, from the default branch, and opens or reuses that publisher's pull request. When the default branch moves, it writes each open one again on top. It arms auto-merge, or, where auto-merge isn't available, waits for CI and merges the exact head itself, and does either only when the marketplace's `.tjentic/config.toml` says `merge = "agents"`; otherwise it leaves the pull request open. It closes a pull request whose change is already merged | One pull request per publisher, so one that fails CI holds back only its own publisher |
-| The `pins` check | A required CI check, run with `pull_request_target` from the default branch's workflow, reads the pull request's manifests through the API and fails unless every changed pin is a commit on its publisher's default branch and no source or other field changed. The marketplace's ruleset binds its required checks to GitHub Actions | A leaked pins key can open a pull request, but not pass this check, change the workflow (the App has no `workflows` permission) or post a check GitHub Actions owns |
-| No review | The pin job posts the required `review` status on its own pull request, as Renovate does on its own updates since [renovate-config#25](https://github.com/tommystandards/renovate-config/pull/25) and [#26](https://github.com/tommystandards/renovate-config/pull/26); on 22 Dec pin pull requests merged by themselves that way | A pin needs CI, not review: it points only at commits reviewed and merged in their publisher |
+| `tj pins move` | For each publisher the marketplace lists, it reads the default-branch head through GitHub's API. Where that differs from the pin, it writes both manifests on branch `tj/pins/<plugin>`, from the default branch, and opens or reuses that publisher's pull request. When the default branch moves, it writes each open one again on top. Only when the marketplace's `.tjentic/config.toml` says `merge = "agents"` and its ruleset requires at least one check does it arm auto-merge, or, where auto-merge isn't available, wait for CI and merge the exact head itself; otherwise it leaves the pull request open and says why. It closes a pull request whose change is already merged | One pull request per publisher, so one that fails CI holds back only its own publisher; TJ never merges without a grant and a passed required check, as the vision says |
+| The `pins` check | `tj pins check`, a required CI job on `pull_request`, runs a `tj` installed at a pinned commit and reads the pull request through the API, never checking it out. For a pull request the pins App opened, it fails unless the pull request changes only the two manifests and only existing plugins' `sha` fields, and each new pin is on its publisher's default branch and descends from the current pin. A pull request by anyone else passes it untouched, and still needs its review. The ruleset binds the required CI checks, `pins` included, to GitHub Actions; `review` stays unbound. The pins App has only `contents: write` and `pull_requests: write`: no `statuses`, `checks` or `workflows` | The pins App can't change workflows (it has no `workflows` permission), the job runs no code from the pull request, and the App posts no status, so a leaked key can open a pull request but never merge one. `pull_request` runs in public repositories without the Actions event policy `pull_request_target` needs |
+| No review | When the `pins` job passes a pin pull request, it posts the required `review` status with the workflow's own token, as Renovate posts it on its own updates since [renovate-config#25](https://github.com/tommystandards/renovate-config/pull/25) and [#26](https://github.com/tommystandards/renovate-config/pull/26). `tj review` and Renovate post `review` as they do now, so `review` stays unbound | A pin needs CI, not review: it points only at commits reviewed and merged in their publisher |
 | Held back | The notifier also receives each publisher's pushes. When a publisher's head stays unpinned for 15 minutes, it tells the runtimes, and `tj sessions` shows "`agent` is behind its publisher since 10:00" | A red pin pull request is never silent |
 | Renovate | It stops moving the marketplace's pins | Two movers would race. It rewrote [marketplace#55](https://github.com/tommystandards/marketplace/pull/55) 12 times from 20 to 22 Dec as publishers moved |
 
@@ -188,7 +188,7 @@ moves = [
 
 | Part | Design | Why |
 | --- | --- | --- |
-| Where | `tj claude` serves `http://127.0.0.1:<port>/s/<random>` on a thread of its own, and passes it as `env.ANTHROPIC_BASE_URL` in `--settings`, which outranks project and user settings. It forwards every request and streamed answer unchanged to the address Claude would have used: `ANTHROPIC_BASE_URL` from your environment or settings, else `https://api.anthropic.com` | Your provider and your employer's gateway keep working; the native rig's stand-in model stays the target |
+| Where | `tj claude` serves `http://127.0.0.1:<port>/s/<random>` on a thread of its own, and passes it as `env.ANTHROPIC_BASE_URL` in `--settings`, which outranks project and user settings. It forwards every request and streamed answer unchanged to the address Claude would have used: `ANTHROPIC_BASE_URL` from your environment, your user settings or managed settings, else `https://api.anthropic.com`. A project's own `.claude/settings.json` or `settings.local.json` counts only once Claude's own record says you trusted that folder; otherwise TJ ignores its address and `tj sessions` says so | Your provider and your employer's gateway keep working, the native rig's stand-in model stays the target, and an untrusted repository can't choose where your sign-in goes |
 | Not used | With `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX`, `tj claude` starts no gateway, and `tj sessions` says always-on changes wait for the next launch | Those requests are signed, so TJ can't change them |
 | Only its own conversation | Only requests whose `x-claude-code-session-id` is this session's, its subagents' included, get changes; any other program that reaches the address, such as a nested `claude`, is forwarded unchanged. `tj`'s own reviews drop a TJ gateway address from their environment. A program that outlives the session loses the address, which the risks record | Programs started from the session stay apart from it |
 | Adding | When a session's always-on skills change, its next main request gets one `system` message after the newest message, opening "TJ's always-on skills changed. These replace the always-on skills above and any earlier change", then the current text and the names of skills no longer in force. Later requests carry it at the same place | Swapping `system` makes Anthropic's current models refuse earlier thinking; adding kept the cache (tested) |
@@ -217,7 +217,7 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 
 | Risk | What is done |
 | --- | --- |
-| The pins App's key leaks | Its holder can open pull requests, never merge one: the `pins` check fails any pin that isn't on its publisher's default branch, and the App can't change workflows or post GitHub Actions' checks |
+| The pins App's key leaks | Its holder can open pull requests, never merge one: the App posts no status and can't change workflows, and the `pins` check, which runs no code from the pull request, fails anything but existing pins moving forward on their publishers' default branches |
 | The dispatch App's key leaks | Its holder can start, stop or disable the marketplace's workflows, and so freeze pins. The key is readable only by default-branch workflows in a `dispatch` environment, and a freeze shows in `tj sessions` as plugins behind their publishers |
 | The notifier's secrets leak | The webhook secret can forge hints, which cause reads; the Worker holds no App key |
 | Strangers connect to the notifier | They learn only public commits; connection limits keep the plan's allowance for real machines |
@@ -227,6 +227,7 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A broken revision | TJ's check refuses it before the reload; Claude's errors point the slots back; the session shows the update waiting |
 | Claude's screen layout changes in a new version | When the screen model can't find the box, TJ types nothing and shows the update waiting; a native case runs on each pinned Claude version |
 | A dialog opens while TJ types | Enter is pressed only after a second read of the screen and record |
+| An untrusted repository names a model address in its settings | TJ ignores it until you trust the folder in Claude, so your sign-in goes only where you chose |
 | A program started in a session outlives it | Its model requests fail once the gateway's address is gone |
 | The gateway fails | It is in `tj claude`, so it fails only with its own session; Claude's own retries apply |
 | `tj claude` and `tj pty` are killed at once | Nothing of TJ is left to restore your terminal; `reset` does |
@@ -243,7 +244,8 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | --- | --- | --- |
 | A merge to a disposable publisher is pinned in a disposable marketplace within about 2 minutes | 1 | Live GitHub, in the marketplace's CI |
 | `tj pins move` with nothing changed opens nothing, reuses an open pull request, and writes one again when the default branch moves | 1 | Integration, fake GitHub |
-| The `pins` check fails a pin to a commit not on the publisher's default branch, and a changed source | 1 | Integration, fake GitHub |
+| The `pins` check fails a pins App pull request that moves a pin to a commit not on the publisher's default branch, moves a pin back to an older commit, changes a source, or edits any other file; it passes a person's pull request untouched | 1 | Integration, fake GitHub |
+| `tj pins move` leaves a pull request open where the ruleset requires no check | 1 | Integration, fake GitHub |
 | Without `merge = "agents"` in the marketplace's `.tjentic/config.toml`, a pin pull request stays open | 1 | Integration, fake GitHub |
 | An idle `tj claude` reloads within 10 seconds of a move, and its next request lists the new skill | 1 | Native, terminal |
 | A draft, a dialog, a waiting permission prompt or `!` shell mode gets no typing, and the box is unchanged | 2 | Native, terminal |
@@ -254,6 +256,7 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A resume keeps `system` as it started; one with no stored text is recorded | 4 | Native, stand-in model |
 | `tj claude` without a terminal still adds a changed always-on skill | 4 | Native, stand-in model |
 | A nested `claude` started from the session reaches its model unchanged | 4 | Native, stand-in model |
+| An untrusted folder's `.claude/settings.json` address is ignored, and the gateway forwards to your own | 4 | Native, stand-in model |
 | Two projects: each reloads only what it selects; an unchanged marketplace causes no request | 5 | Native, fake notifier |
 | A push to a branch other than the default wakes nobody | 5 | Notifier tests |
 | A webhook with the wrong signature is refused; a false message causes one read and no reload | 5 | Notifier tests |
@@ -273,8 +276,9 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 
 1. **You** run the real sign-in check in [PR #614](https://github.com/tjentic/tjentic/pull/614)'s description. If it fails, this design comes back to you.
 2. **You** create the dispatch and pins Apps and install them on the marketplace; you put the dispatch key in each publisher's `dispatch` environment and the pins key in the marketplace's `pins` environment.
-3. **You** create the notifier App and the Cloudflare Worker in your account, install the App on the marketplace and its publishers, and bind the marketplace's required checks to GitHub Actions.
-4. An agent merges the marketplace's workflow and `pins` check, each publisher's caller, and the notifier, then ships `tj`.
+3. **You** create the notifier App and the Cloudflare Worker in your account, and install the App on the marketplace and its publishers.
+4. **You** bind the marketplace's required CI checks to GitHub Actions, leaving `review` unbound, and limit its `pins` environment to the default branch; once a pull request that ran the `pins` check has merged, you add `pins` to the required checks.
+5. An agent merges the marketplace's workflow and `pins` check, each publisher's caller, and the notifier, then ships `tj`.
 
 **Rollback:** disable the marketplace's `pins` workflow and turn Renovate back on; a `tj` release from before this change runs Claude as today.
 
@@ -284,7 +288,7 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 
 | Step | Repository | Holds | Needs |
 | --- | --- | --- | --- |
-| A | tjentic, one pull request | `tj pins move`, being told, the pseudo-terminal, the gateway and their cases; `core.md` already rewritten here | [#535](https://github.com/tjentic/tjentic/pull/535) merged; your steps 1 to 3 for the live cases |
+| A | tjentic, one pull request | `tj pins move`, `tj pins check`, being told, the pseudo-terminal, the gateway and their cases; `core.md` already rewritten here | [#535](https://github.com/tjentic/tjentic/pull/535) merged; your steps 1 to 4 for the live cases |
 | B | marketplace | The `pins` workflow and check, `.tjentic/config.toml`, Renovate no longer moving its pins | A released |
 | C | each publisher | The caller workflow | B |
 | D | notifier, a new repository | The Worker and its redelivery workflow; its language, Rust through `workers-rs` or TypeScript, compared at build | Your step 3 |

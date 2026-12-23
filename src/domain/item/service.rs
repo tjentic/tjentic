@@ -6,8 +6,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, Restore,
-    ScopeError, Step, TransitionError,
+    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, ScopeError,
+    Step, TransitionError,
     ports::{
         CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
         StoreError, Tracker,
@@ -47,8 +47,6 @@ pub struct Outcome {
     /// What the item lacks, when TJ finished it without adding the fields it sent, as a repeat
     /// does since a person may have removed them: `tj item edit` adds them. Empty otherwise.
     pub lacks: Vec<Gap>,
-    /// The `tj item edit` options that add back the marks among `lacks`.
-    pub restore: Restore,
 }
 
 impl Outcome {
@@ -212,7 +210,7 @@ fn finish<T: Tracker + ?Sized>(
     sent: &Item,
     parent: Option<&Reference>,
     just_created: bool,
-) -> Result<(Vec<Gap>, Restore), FinishError> {
+) -> Result<Vec<Gap>, FinishError> {
     let reference = created.reference();
     let saved = tracker.read(reference).map_err(FinishError::Read)?;
     let edit =
@@ -228,7 +226,7 @@ fn finish<T: Tracker + ?Sized>(
             .map_err(FinishError::Link)?;
     }
     if edit {
-        return Ok((Vec::new(), Restore::default()));
+        return Ok(Vec::new());
     }
     // Each mark sent and since gone is named, since a check alone reads no `needs:` mark as
     // needing none and no `broken` as not broken. Another work item's marks are its own.
@@ -237,7 +235,6 @@ fn finish<T: Tracker + ?Sized>(
     } else {
         saved.lost(sent, parts)
     };
-    let restore = saved.restore(&lost, parts);
     let mut gaps = match saved.check(parts) {
         Found::Complete(_) => Vec::new(),
         Found::Incomplete(incomplete) => incomplete.gaps().to_vec(),
@@ -247,7 +244,7 @@ fn finish<T: Tracker + ?Sized>(
         gaps.retain(|gap| *gap != Gap::Missing(Field::Affects));
     }
     gaps.extend(lost.into_iter().map(Gap::Lost));
-    Ok((gaps, restore))
+    Ok(gaps)
 }
 
 impl Item {
@@ -309,7 +306,6 @@ impl Item {
         // Whether this run created the item, so a field it lacks was dropped by the tracker.
         let mut just_created = false;
         let mut lacks = Vec::new();
-        let mut restore = Restore::default();
         loop {
             match request.step(clock()) {
                 Step::Send(sending) => {
@@ -377,10 +373,7 @@ impl Item {
                         finishing.parent(),
                         just_created,
                     );
-                    let outcome = outcome.map(|(gaps, marks)| {
-                        lacks = gaps;
-                        restore = marks;
-                    });
+                    let outcome = outcome.map(|gaps| lacks = gaps);
                     if let Err(error) = outcome {
                         let item = finishing.item().reference().clone();
                         finishing.stalled(&error.to_string_full());
@@ -399,7 +392,6 @@ impl Item {
                         request,
                         source,
                         lacks,
-                        restore,
                     });
                 }
             }

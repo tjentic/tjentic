@@ -460,6 +460,14 @@ pub enum Gap {
 }
 
 impl Gap {
+    /// What to do about the gaps a repeat found in a work item it created, for every tracker,
+    /// shell and project: TJ names what is gone but can't tell a dropped write from a person's
+    /// removal, so it adds nothing itself.
+    pub const ADVICE: &str = "TJ doesn't add these on a repeat, since someone may have removed \
+        them. To add them, run `tj item show` on the item, then `tj item edit` with each missing \
+        field. `--affects` and `--needs` replace the whole list, so give every part the item \
+        should keep.";
+
     /// The field it is in.
     fn field(&self) -> Field {
         match self {
@@ -476,49 +484,6 @@ impl fmt::Display for Gap {
             Self::Invalid { field, value } => write!(f, "{field} (`{value}`)"),
             Self::Lost(mark) => write!(f, "{mark}"),
         }
-    }
-}
-
-/// The options of `tj item edit` that add lost marks back to a work item and remove no other,
-/// since `--affects` and `--needs` replace the whole list: for each field that lost a mark,
-/// every listed part the work item still carries there, and those it lost.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Restore(Vec<Mark>);
-
-impl Restore {
-    /// Whether no mark was lost.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// How to add back what a repeat found `item` lacks: the `tj item edit` command that adds
-    /// each lost mark and keeps the item's other parts, or the command alone when no mark was
-    /// lost or the item is unknown.
-    pub fn advice(&self, item: Option<&Reference>) -> String {
-        match item {
-            Some(item) if !self.is_empty() => format!(
-                "add them with `tj item edit '{item}' {self}`, which keeps its other parts, \
-                 since `--affects` and `--needs` replace the whole list"
-            ),
-            _ => "add them with `tj item edit`".to_owned(),
-        }
-    }
-}
-
-impl fmt::Display for Restore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, mark) in self.0.iter().enumerate() {
-            if index > 0 {
-                f.write_str(" ")?;
-            }
-            match mark {
-                Mark::Affects(part) => write!(f, "--affects {part}")?,
-                Mark::Needs(part) => write!(f, "--needs {part}")?,
-                Mark::Broken => f.write_str("--broken")?,
-                Mark::Priority(priority) => write!(f, "--priority {}", priority.as_str())?,
-            }
-        }
-        Ok(())
     }
 }
 
@@ -630,18 +595,6 @@ impl Saved {
                 Mark::Broken | Mark::Priority(_) => true,
             })
             .collect()
-    }
-
-    /// The `tj item edit` options that add `lost` back and remove no other mark.
-    pub fn restore(&self, lost: &[Mark], parts: &Parts) -> Restore {
-        let field = |mark: &Mark| std::mem::discriminant(mark);
-        let mut marks: BTreeSet<Mark> = lost.iter().cloned().collect();
-        marks.extend(
-            self.part_marks(parts)
-                .into_iter()
-                .filter(|mark| lost.iter().any(|lost| field(lost) == field(mark))),
-        );
-        Restore(marks.into_iter().collect())
     }
 
     /// The marks of listed parts it carries, as TJ writes them.
@@ -1504,23 +1457,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn restoring_a_lost_need_keeps_the_needs_still_there() {
+    fn a_lost_need_is_named_beside_the_needs_still_there() {
         let sent = needing_two();
         let saved = saved(&["affects:review", "needs:items"], Some("P2"));
-        let lost = saved.lost(&sent, &parts());
-        assert_eq!(lost, [Mark::Needs(parts().part("ci").unwrap())]);
-        let restore = saved.restore(&lost, &parts());
-        assert_eq!(restore.to_string(), "--needs ci --needs items");
-        let reference = item("7").reference().clone();
-        assert!(
-            restore.advice(Some(&reference)).contains(
-                "`tj item edit 'github:github.com/paper/widget:7' --needs ci --needs items`"
-            ),
-            "{}",
-            restore.advice(Some(&reference))
+        assert_eq!(
+            saved.lost(&sent, &parts()),
+            [Mark::Needs(parts().part("ci").unwrap())]
         );
-        let broken = saved.restore(&[Mark::Broken], &parts());
-        assert_eq!(broken.to_string(), "--broken");
     }
 
     #[test]

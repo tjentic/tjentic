@@ -780,7 +780,6 @@ impl Creation {
             request,
             source,
             lacks,
-            restore,
         } = item
             .submit(
                 &mut Store::open(invocation.folders.state()?)?,
@@ -798,14 +797,7 @@ impl Creation {
         Ok(Printed {
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
-            next: (!lacks.is_empty()).then(|| {
-                let item = request.progress().item().map(Created::reference);
-                format!(
-                    "The item lacks fields TJ sent, which a repeat doesn't add since someone may \
-                     have removed them: {}.",
-                    restore.advice(item)
-                )
-            }),
+            next: (!lacks.is_empty()).then(|| Gap::ADVICE.to_owned()),
             missing: lacks.iter().map(ToString::to_string).collect(),
             ..Printed::new(&request)
         }

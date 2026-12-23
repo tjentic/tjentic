@@ -119,7 +119,7 @@ tj item edit '#42' --priority P2 --design designs/login/design.md
 
 - **What it refuses before changing anything.** An owner's Priority field without `P1` to `P3`, a GitHub title over 256 characters, a description over 65,536, or a priority value GitHub refuses.
 - **When it stops halfway.** GitHub sets the priority first. If GitHub then fails to save the other fields, run the same edit again. When the refusal comes from the edit itself, fix its cause first, since the same edit fails the same way.
-- **A work item without all the fields.** It keeps the fields it has and each section of its description that reads, and the edit must give the rest. Text outside TJ's sections, and the text of a section that doesn't read, is kept under Details.
+- **A work item without all the fields.** It keeps the fields it has and each section of its description that reads, and the edit must give the rest. Text outside TJ's sections, and the text of a section that doesn't read, is kept under Details. Text above the first section is part of the details, so `--details` replaces it.
 - **Its design section.** A design section that doesn't read needs `--design PATH` or `--design none`, so an edit never drops the design unasked. The section's text is kept under Details. An edit checks that a design is on the main branch only when it gives one.
 - **On Azure Boards.** An edit is refused when someone changed the work item since TJ read it, or when the ID is of a work item in another project. A work item whose type `types` doesn't map has none of TJ's types until you give `--type`, so an edit never converts it unasked.
 
@@ -132,7 +132,10 @@ By default the destination and draft identify the request. Repeating it in the s
 Use the outcome TJ reports to decide whether to retry.
 
 - **Nothing was created**, for example when the tracker denied the write, `gh` is not signed in, or the parent does not exist. Fix the cause and run the same command again. A different parent is a new request.
-- **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back and the link. A repeat leaves the item's fields as they are, still links the parent and finishes, since a field it lacks may be one someone removed in the meantime; its output lists under `missing` what the item lacks, naming each label or tag it sent that is gone, such as `needs:ci` or `broken`. A part someone put in place of the one TJ sent isn't missing. The output's `next` gives the `tj item edit` command that adds the lost ones back and keeps the item's other parts, since `--affects` and `--needs` replace the whole list.
+- **Reading it back or linking the parent failed.** The item exists. Run the same command again to retry only reading it back and the link.
+  - A repeat leaves the item's fields as they are, since a field it lacks may be one someone removed in the meantime.
+  - Its output lists under `missing` what the item lacks, naming each label or tag it sent that is gone, such as `needs:ci` or `broken`. A part someone put in place of the one TJ sent isn't missing.
+  - To add them, run `tj item show` on the item, then `tj item edit` with each missing field, giving every part it should keep.
 - **Unresolved.** The tracker may have created the item before the reply was lost. Repeating the request can list candidates for inspection. It stays pending until you check the tracker and resolve it, even if there is one match or time has passed.
 
 If you found the item, record its scoped reference or a bare ID in the original tracker scope. Run it in the project that sent the request, adding `--tracker NAME` when the project selects several: TJ reads the item there first and refuses one it can't find, since a recorded item can't be changed. These commands are equivalent for a request in `OWNER/REPO`.

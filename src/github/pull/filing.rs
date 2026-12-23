@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
-        Gap, Item, Kind as ItemKind, Placement, Progress, Request, Restore, Title,
+        Gap, Item, Kind as ItemKind, Placement, Progress, Request, Title,
         description::{Description, Details, DoneWhen, Problem},
         ports::{Requests, StoreError, Tracker},
         service::{CreateError, Outcome, Source},
@@ -548,23 +548,20 @@ impl<'a, R: Requests> Filing<'a, R> {
             Some(id),
             self.clock,
         ) {
-            Ok(outcome) => self.lacking(item, &outcome.lacks, &outcome.restore),
+            Ok(outcome) => self.lacking(item, &outcome.lacks),
             Err(error) => keep(error.to_string_full()),
         }
     }
 
-    /// Keep for your terminal what `item` lacks, its `gaps`, and how to add it: `restore` gives
-    /// the options that add back each lost mark.
-    fn lacking(&self, item: &Reference, gaps: &[Gap], restore: &Restore) {
+    /// Keep for your terminal what `item` lacks, its `gaps`, and how to add it.
+    fn lacking(&self, item: &Reference, gaps: &[Gap]) {
         if gaps.is_empty() {
             return;
         }
         let gaps: Vec<String> = gaps.iter().map(ToString::to_string).collect();
-        self.notes.borrow_mut().push(format!(
-            "{item} lacks {}, which TJ doesn't add on a repeat since someone may have removed it: {}",
-            gaps.join(", "),
-            restore.advice(Some(item))
-        ));
+        self.notes
+            .borrow_mut()
+            .push(format!("{item} lacks {}. {}", gaps.join(", "), Gap::ADVICE));
     }
 
     /// The open item marked `marker`, or a new one `draft` writes, while this review holds the
@@ -612,7 +609,6 @@ impl<'a, R: Requests> Filing<'a, R> {
                 request,
                 source,
                 lacks,
-                restore,
             } = match submitted {
                 Ok(outcome) => outcome,
                 // The item exists, so the review names it; reading it back failed or was
@@ -637,7 +633,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                 .progress()
                 .item()
                 .expect("a request that finished holds its item");
-            self.lacking(item.reference(), &lacks, &restore);
+            self.lacking(item.reference(), &lacks);
             // An item TJ recorded for this same draft that the search didn't find open is
             // closed, so TJ files another, naming it.
             if source == Source::Recorded {

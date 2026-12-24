@@ -109,7 +109,7 @@ Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude 
 
 ## Link a session to a tracker item
 
-A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions.
+A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions but only one `owner`, the default role: linking a session as its owner makes the one before a `former-owner`.
 
 ```sh
 tj sessions link --session claude:SESSION_UUID --item https://github.com/OWNER/REPO/issues/42 --role reviewer
@@ -118,7 +118,7 @@ tj sessions linked --item https://github.com/OWNER/REPO/issues/42
 tj sessions items
 ```
 
-An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
+An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. In a project that [selects a tracker](../items/README.md), a bare `42` or `#42` is an item there. Elsewhere it is refused, because a repository's Git remote does not decide its tracker.
 
 ## When the store is reset
 

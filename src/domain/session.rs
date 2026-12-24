@@ -116,6 +116,11 @@ impl Role {
         Self(Slug::parse(Self::OWNER).expect("owner is a valid role"))
     }
 
+    /// The role of a session whose item another session now owns.
+    pub fn former_owner() -> Self {
+        Self(Slug::parse("former-owner").expect("former-owner is a valid role"))
+    }
+
     /// Accept any lowercase role name.
     pub fn parse(text: &str) -> Result<Self, slug::ParseError> {
         Slug::parse(text).map(Self)

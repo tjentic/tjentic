@@ -42,12 +42,13 @@ use tj::{
         client::Client,
         forge::IssueRef,
         owner::Owner,
-        session::{Caller, Handle},
+        session::{Caller, Handle, Role},
+        tracker::Reference,
         wait::{Candidate, ItemName},
     },
     folders::Folders,
     github,
-    sqlite::{Store, waits::Binding},
+    sqlite::{StorageError, Store, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -249,12 +250,12 @@ enum Workflow {
         #[arg(long)]
         issue: String,
     },
-    /// Print a session's review notices as lines of JSON as they arrive: the calling session's,
-    /// or the one a shell names.
+    /// Print a session's review notices, and the items filed for it, as lines of JSON as they
+    /// arrive: the calling session's, or the one a shell names.
     Watch {
         #[command(flatten)]
         owner: Address,
-        /// Return after the first notice.
+        /// Return after the first notice or message.
         #[arg(long)]
         once: bool,
     },
@@ -277,7 +278,7 @@ fn deliver<T: Transport>(
                 continue;
             };
             let submission = adapter.send(&notice);
-            db.finish(claim, &submission)?;
+            outlast_lock(|| Ok(db.finish(&claim, &submission)?))?;
             match submission {
                 Ok(_) => {
                     delivered = true;
@@ -306,6 +307,44 @@ fn deliver<T: Transport>(
         }
     }
     Ok(delivered)
+}
+
+/// Give `session` each message waiting for it, and say whether it was given any; only the first
+/// when `once`. Nothing is claimed where `adapter` can't reach a running session.
+fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) -> Result<bool> {
+    let mut told = false;
+    for message in db.pending_messages(session)? {
+        adapter.can_tell()?;
+        if !db.claim_message(&message)? {
+            continue;
+        }
+        let submission = adapter.tell(&message);
+        outlast_lock(|| Ok(db.finish_message(&message, &submission)?))?;
+        submission.with_context(|| format!("message {} for {session}", message.id()))?;
+        told = true;
+        if once {
+            break;
+        }
+    }
+    Ok(told)
+}
+
+/// Run `attempt` until no other process keeps the store locked for longer than a statement waits,
+/// saying once that it waits. Anything else it fails with is its failure.
+fn outlast_lock<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut reported = false;
+    loop {
+        match attempt() {
+            Err(error) if error.chain().any(StorageError::is_lock) => {
+                if !reported {
+                    eprintln!("tj waits for the store, which another process holds: {error:#}");
+                    reported = true;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+            settled => return settled,
+        }
+    }
 }
 
 /// What the runtime tells its poller thread.
@@ -540,12 +579,20 @@ impl Service {
     ) -> Result<()> {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
-        loop {
-            if deliver(db, adapter, Some(owner), once)? && once {
-                return Ok(());
+        let session = Handle::new(owner.client(), owner.thread());
+        let mut round = || -> Result<bool> {
+            let given = deliver(db, adapter, Some(owner), once)?;
+            if once && given {
+                return Ok(true);
             }
+            Ok(tell(db, adapter, session, once)? && once)
+        };
+        // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
+        // other failure, such as an output nobody reads any more, does.
+        while !outlast_lock(&mut round)? {
             thread::sleep(Duration::from_secs(1));
         }
+        Ok(())
     }
 
     /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
@@ -595,6 +642,16 @@ impl Service {
         })
     }
 
+    /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
+    fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
+        let session = Handle::new(owner.client(), owner.thread());
+        let item = Reference::parse(&issue.to_string(), None)?;
+        let now = chrono::Utc::now();
+        db.register_discovered(session, directory, now)?;
+        db.link(session, item, Role::owner(), now)?;
+        Ok(())
+    }
+
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
     /// `from_shell` says no session's client called, so the session can't see where the wait is.
@@ -628,8 +685,10 @@ impl Service {
                 candidate.revision().as_str()
             ));
         }
-        // The wait is saved either way; the runtime is only what polls it.
+        // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
+        // what `tj item list` shows.
         let unreached = self.ensure().err();
+        let unowned = Self::own(db, owner, &issue, directory).err();
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
             // The running program, which may not be the `tj` on PATH.
@@ -648,7 +707,7 @@ impl Service {
             ]
             .join(" ");
             lines.push(format!(
-                "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
+                "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention or an item is filed for this session. It ends after one event: start it again after one that isn't about this PR."
             ));
             // The watch finds its profile and store from the session's environment, which a
             // shell can't see, so a shell says which ones the wait is in.
@@ -671,6 +730,11 @@ impl Service {
                 owner.thread()
             ));
         }
+        if let Some(error) = unowned {
+            lines.push(format!(
+                "TJ couldn't record that this session owns {issue}, so tj item list won't show it: {error:#}"
+            ));
+        }
         if let Some(error) = unreached {
             lines.push(format!(
                 "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
@@ -691,7 +755,10 @@ impl Service {
             }
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
-        let mut db = Store::open(&self.state)?;
+        let mut db = match command {
+            Workflow::Watch { .. } => outlast_lock(|| Ok(Store::open(&self.state)?))?,
+            _ => Store::open(&self.state)?,
+        };
         match command {
             Workflow::Init => Ok(()),
             Workflow::Ensure => reached,
@@ -720,7 +787,9 @@ impl Service {
             Workflow::Watch { owner, once } => {
                 let owner = owner.owner(invocation)?;
                 // Only the runtime polls the waits whose notices this prints.
+                // The runtime can't start while the store is locked, which it no longer is.
                 reached
+                    .or_else(|_| self.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
                     Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
@@ -830,6 +899,78 @@ mod tests {
         signals.send(Signal::Poll).unwrap();
 
         assert!(matches!(Signal::Poll.settle(&queued), Signal::Stop));
+    }
+
+    /// A client that locks the store as it is given a message, for longer than a statement waits.
+    struct Locking(PathBuf);
+
+    impl Transport for Locking {
+        const HOST: Client = Client::Claude;
+        type PreflightError = std::convert::Infallible;
+        type SendError = std::convert::Infallible;
+
+        fn prepare(&self, _: &tj::domain::delivery::Notice) -> Result<(), Self::PreflightError> {
+            Ok(())
+        }
+
+        fn send(
+            &self,
+            _: &tj::domain::delivery::Notice,
+        ) -> tj::domain::delivery::Submission<Self::SendError> {
+            unreachable!("nothing but a message waits")
+        }
+
+        fn can_tell(&self) -> Result<(), Self::PreflightError> {
+            Ok(())
+        }
+
+        fn tell(
+            &self,
+            _: &tj::domain::message::Message,
+        ) -> tj::domain::delivery::Submission<Self::SendError> {
+            use diesel::{Connection as _, connection::SimpleConnection as _};
+            let file = self.0.join("store.sqlite3");
+            let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+            other.batch_execute("BEGIN EXCLUSIVE").unwrap();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(12));
+                other.batch_execute("COMMIT").unwrap();
+            });
+            Ok(tj::domain::delivery::Receipt::Emitted)
+        }
+    }
+
+    #[test]
+    fn a_message_given_as_the_store_locks_is_recorded_and_still_ends_a_watch_for_one_event() {
+        let state = tempfile::tempdir().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+        let session = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
+        let now = chrono::Utc::now();
+        store
+            .register_discovered(session, state.path(), now)
+            .unwrap();
+        let item = "https://github.com/paper/widget/issues/8";
+        let assignment = tj::domain::item::assignment::Assignment::filed(
+            newtype_uuid::TypedUuid::new_v4(),
+            &tj::domain::item::Created::new(Reference::parse(item, None).unwrap(), None),
+            &tj::domain::item::Title::parse("Review never settles").unwrap(),
+            session,
+            None,
+        );
+        assert!(store.assign(&assignment, now).unwrap());
+
+        let told = tell(
+            &mut store,
+            &Locking(state.path().to_path_buf()),
+            session,
+            true,
+        );
+
+        assert!(told.unwrap());
+        assert!(store.pending_messages(session).unwrap().is_empty());
+        // Delivered, so its receipt isn't the claim any more.
+        let message = assignment.message().unwrap();
+        assert!(!store.claim_message(message).unwrap());
     }
 
     #[test]

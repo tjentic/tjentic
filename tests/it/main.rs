@@ -32,6 +32,8 @@ mod native;
 #[cfg(all(test, unix))]
 mod notes;
 #[cfg(test)]
+mod owners;
+#[cfg(test)]
 mod plugins;
 #[cfg(test)]
 mod processes;

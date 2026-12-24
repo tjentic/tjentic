@@ -400,7 +400,7 @@ impl Worktree {
     }
 
     /// The Git folder that every worktree of this clone shares.
-    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+    pub fn common_dir(&self) -> Result<PathBuf, GitError> {
         let folder = self
             .git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
             .line()?;

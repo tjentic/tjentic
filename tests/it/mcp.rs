@@ -134,6 +134,7 @@ fn item() -> Value {
         "needs": ["none"],
         "problem": "Steps: sign in",
         "done_when": ["It signs in"],
+        "owner": "none",
     })
 }
 
@@ -253,9 +254,9 @@ fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
 
         assert!(failed, "{text}");
         assert!(text.contains("this project selects no tracker"), "{text}");
-        let (failed, text) = server.call("create_item", &item_with("owner", json!("me")), None);
+        let (failed, text) = server.call("create_item", &item_with("session", json!("me")), None);
         assert!(failed, "{text}");
-        assert!(text.contains("unknown field `owner`"), "{text}");
+        assert!(text.contains("unknown field `session`"), "{text}");
     }
 }
 
@@ -361,6 +362,20 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
         std::fs::read_to_string(fixtures.join("subs-7")).unwrap(),
         "1008\n"
     );
+    // `self` is the thread Codex says calls, and there is none without it.
+    let own = item_with("owner", json!("self"));
+    let (failed, text) = server.call("create_item", &own, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("`owner` can't be `self`"), "{text}");
+    let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
+    assert!(!failed, "{text}");
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let mut unnamed = item();
+    unnamed.as_object_mut().unwrap().remove("owner");
+    let (failed, text) = server.call("create_item", &unnamed, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("nothing was created"), "{text}");
 }
 
 /// A note's file and line are written only when what replaces it is open, whichever client asks,

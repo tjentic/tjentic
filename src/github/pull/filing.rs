@@ -702,7 +702,8 @@ impl<R: Requests> Filing<'_, R> {
     /// whichever comment it was ticked in. A rerun after a failure, or a tick on a newer
     /// comment, links the item instead of filing another. IDs that restart after a lost record
     /// never match it, and neither does an ID a round after a fallback to an earlier record of
-    /// the same chain gives another finding.
+    /// the same chain gives another finding. Local folders are hidden first, as the comment
+    /// hides them, so the finding a comment gives back has the marker it was filed with.
     fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
         let wording = tracked.wording();
         let subject = format!(
@@ -710,8 +711,8 @@ impl<R: Requests> Filing<'_, R> {
             self.pull.repository(),
             self.pull.reference().number(),
             tracked.id(),
-            wording.location(),
-            wording.summary(),
+            self.pull.hidden.apply(&wording.location().to_string()),
+            self.pull.hidden.apply(wording.summary()),
         );
         format!(
             "{MARK}{}",
@@ -719,8 +720,8 @@ impl<R: Requests> Filing<'_, R> {
         )
     }
 
-    /// The item for `tracked`, which the maintainer ticked to file in `comment`, or which TJ
-    /// found outside the change and files again, naming the `earlier` item TJ filed for it,
+    /// The item for `tracked`, which the maintainer ticked to file in `comment`, which TJ
+    /// found outside the change and files again, or which can wait, naming the `earlier` item TJ filed for it,
     /// which its search no longer finds open.
     fn ticked_item(
         &self,
@@ -762,7 +763,15 @@ impl<R: Requests> Filing<'_, R> {
             });
         let earlier = earlier
             .map_or_else(String::new, |earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
-        let why = if tracked.effect().in_change() {
+        let why = if tracked.can_wait() {
+            format!(
+                "TJ's review of {} ({}) found {}, which doesn't block the merge, and recommends \
+                 filing it, so it is fixed here rather than in the pull request.",
+                self.pull.reference(),
+                comment.url(),
+                tracked.id()
+            )
+        } else if tracked.effect().in_change() {
             format!(
                 "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
                  fixed here rather than in the pull request.",
@@ -995,7 +1004,8 @@ mod tests {
         item::{
             Created, Destination, Revision, Saved,
             ports::{
-                CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                ReadError, SendError,
             },
             tests::{holding, parts},
         },
@@ -1111,6 +1121,10 @@ mod tests {
                 .collect())
         }
 
+        fn open(&self) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists open items")
+        }
+
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
             Ok(())
         }
@@ -1177,6 +1191,10 @@ mod tests {
 
         fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
             Ok(Vec::new())
+        }
+
+        fn open(&self) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists open items")
         }
 
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {

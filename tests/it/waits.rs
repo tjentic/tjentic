@@ -366,7 +366,7 @@ fn a_recipient_owns_the_items_no_other_session_has_and_it_has_not_finished() {
         .accept_transfer(TypedUuid::from_untyped_uuid(id), recipient, &items, now)
         .unwrap();
 
-    assert_eq!(kept, [taken.clone()]);
+    assert_eq!(kept, std::slice::from_ref(&taken));
     assert_eq!(store.item_owner(&finished).unwrap(), None);
     assert_eq!(store.item_owner(&taken).unwrap(), Some(other));
     assert_eq!(store.item_owner(&free).unwrap(), Some(recipient));

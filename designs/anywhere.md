@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026 |
+| Status | Accepted 24 Dec 2026 |
 | Owner | Tommy |
 | Items | [#545](https://github.com/tjentic/tjentic/issues/545), the live view across machines that [#642](https://github.com/tjentic/tjentic/issues/642) asks for, and handoffs outside Kitty, which [#505](https://github.com/tjentic/tjentic/issues/505) takes to more terminals |
 | Also closes | [#592](https://github.com/tjentic/tjentic/issues/592) and [#606](https://github.com/tjentic/tjentic/issues/606): one shared path, with each agent's differences in a part of its own |
@@ -122,7 +122,7 @@ moves = [
 
 TJ reads only the messages it has to add to or answer, and passes the rest on unread. Where the app already does something TJ needs, such as opening a thread, TJ asks the app to do it.
 
-**One rule:** the shared path takes an agent, a folder and a conversation, and decides everything the session gets. It never asks which agent or app it has. `tj claude` and `tj codex` use it too.
+**One rule:** the shared path takes an agent, a folder and a conversation, and decides everything the session gets. It never asks which agent or app it has. `tj claude` and `tj codex` use it too. Each TJ tool, such as creating a work item, has one implementation that every agent calls and that behaves the same in each.
 
 1. **Starting.** TJ installs one small program under a name for each agent, and the name says which agent it stands for. It takes exactly the agent's own arguments and runs the `tj` beside it. A leading path to the real agent, which VS Code's Claude extension adds, is accepted. On a terminal, Claude Code and Codex open their own screen, as today.
 2. **Deciding what is a conversation.** Anything else, such as `--version` or a sign-in check, runs the agent untouched.

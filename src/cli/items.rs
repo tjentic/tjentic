@@ -1000,13 +1000,12 @@ fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) 
         "{} open, {without} with no owner on this machine",
         open.len()
     );
-    Ok(if table.is_empty() {
+    let text = if table.is_empty() {
         count
     } else {
         format!("{}\n\n{count}", table.aligned())
-    }
-    .for_terminal()
-    .to_string())
+    };
+    Ok(text.for_terminal())
 }
 
 impl fmt::Debug for Place {

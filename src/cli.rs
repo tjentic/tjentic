@@ -622,7 +622,7 @@ impl Service {
 
     /// Record that `owner`, which waits to finish `issue`, owns it, unless another session does
     /// already.
-    fn own(&self, db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
+    fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
         let item = Reference::parse(&issue.to_string(), None)?;
         db.register_discovered(session, directory, chrono::Utc::now())?;
@@ -659,7 +659,7 @@ impl Service {
         })?;
         wait.observe(&links)?;
         db.save(&mut wait)?;
-        self.own(db, owner, &issue, directory)?;
+        Self::own(db, owner, &issue, directory)?;
         if db.has_closeout(&wait)? {
             return Ok(format!(
                 "Local closeout recorded for {item} at {}.",

@@ -135,7 +135,7 @@ flowchart TB
 
 - **One program, one process per session.** `tj codex` and `tj claude` each run one session and its driver. A background `tj runtime` serves every session: it watches the marketplace, reloads sessions when a pin moves, waits on pull requests and routes messages.
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
-- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
+- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔, so `tj claude` runs it in a terminal TJ owns and types `/reload-plugins --force` when Claude is idle and its box is empty, and a merge reaches a running main Claude conversation within seconds ([live updates](live-updates/design.md#5-claude-reloading-plugins), [decision D4](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
 - **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
 
@@ -148,10 +148,10 @@ Tommy decided all seven on 30 Nov 2026, each as recommended. Open a decision's d
 | D1 | How pull requests merge until TJ's merge tool exists | **Decided:** keep the `AGENTS.md` grant until the tool ships; build the tool and `tj approve` in step 3 | Done |
 | D2 | Who assesses a delegation's lane | **Decided:** the delegating agent states the lane and its reason; TJ refuses a delegation with no lane, and chooses the model and effort | Done |
 | D3 | Where a repository names its plugins | **Decided:** the clients' own settings, with personal additions in `.git/tjentic/config.toml` | Done |
-| D4 | Whether the `tj watch` monitor is an allowed exception | **Decided:** allowed, for notices only, until TJ's driver delivers them | Done |
+| D4 | What TJ may do inside Claude's own screen | **Decided:** the `tj watch` monitor, for notices only, until TJ's driver delivers them; and, from 20 Dec 2026, typing `/reload-plugins --force` when Claude is idle and its box is empty | Done |
 | D5 | Whether TJ's own view for Claude (option C) is a numbered step | **Decided:** yes, step 9, inside the core | Done |
 | D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5 | Done |
-| D7 | What moves the marketplace's pins until TJ opens pin pull requests itself | **Decided:** Renovate, installed 30 Nov 2026 | Done |
+| D7 | What moves the marketplace's pins | **Decided:** Renovate, installed 30 Nov 2026, until TJ's pin job of the [live updates design](live-updates/design.md#3-publishing-pins) ships | Done |
 
 <details>
 <summary>D1. How do pull requests merge until TJ's merge tool exists?</summary>
@@ -198,9 +198,11 @@ The design follows the decision ([lanes and delegation](#35-lanes-and-delegation
 </details>
 
 <details>
-<summary>D4. Is the <code>tj watch</code> monitor an allowed exception?</summary>
+<summary>D4. What may TJ do inside Claude's own screen?</summary>
 
-**Decided (Tommy, 30 November 2026): allowed, for notices only, until TJ's driver delivers them.** TJ's pull-request watcher may notify a Claude session through the client's own monitor feature. It never carries standards or instructions. It goes in step 9, when TJ's view replaces Claude's screen. The principle against reaching into a client has this one exception, and the vision names it. The options as they were weighed:
+**Decided (Tommy, 30 November 2026): allowed, for notices only, until TJ's driver delivers them.** TJ's pull-request watcher may notify a Claude session through the client's own monitor feature. It never carries standards or instructions. It goes in step 9, when TJ's view replaces Claude's screen.
+
+**Added (Tommy, 20 December 2026): TJ types `/reload-plugins --force` into Claude's screen**, through the pseudo-terminal `tj claude` owns, only when Claude is idle and its input box is empty, so a publisher's merge reaches a running session ([live updates](live-updates/design.md#5-claude-reloading-plugins)). It types nothing else. The principle against reaching into a client has these two exceptions, and the vision names them. The options as they were weighed:
 
 The monitor runs inside Claude's screen as a plugin, which is a client's extension point, not an interface TJ owns. The principles rule out reaching into a client.
 
@@ -251,7 +253,7 @@ The vision says TJ decides when work is delegated, and the plan requires the des
 | A scheduled workflow in the marketplace | A GitHub Actions job runs `marketplace generate` and opens the pull request. A pull request opened with the workflow's own token starts no checks, so it would need an app or personal token: a second bot identity. |
 | Nothing until step 4 | Pins move only when a person runs `marketplace generate`. Every publisher merge until then reaches no session until someone remembers, which is the failure of 29 Nov 2026. |
 
-Renovate checks the marketplace about every four hours, and GitHub's auto-merge merges a pin pull request as soon as the required checks pass ([marketplace#9](https://github.com/tommystandards/marketplace/pull/9)). It stays the fallback after step 4, which reuses its pull requests rather than opening duplicates.
+Renovate checks the marketplace about every four hours, and GitHub's auto-merge merges a pin pull request as soon as the required checks pass ([marketplace#9](https://github.com/tommystandards/marketplace/pull/9)). Once the [live updates design](live-updates/design.md#3-publishing-pins) ships, TJ's pin job moves the pins in about 2 minutes and Renovate stops moving them, since two movers would race.
 
 </details>
 
@@ -370,7 +372,7 @@ Every session needs the one runtime, and any session may be the first to start, 
 | Only one runs | Before it touches the socket, the runtime takes an exclusive lock on `runtime.lock` in the state folder (`$XDG_STATE_HOME/tjentic/runtime.lock`, or `%LOCALAPPDATA%\tjentic\runtime.lock`), so one runs for a state folder whichever runtime folder each session's environment names. It takes it with the standard library's `File::try_lock` (stable since Rust 1.89; TJ's toolchain is 1.95), so no crate is needed. Once bound, it writes its socket's path into that file, and clears it when it exits; a session that finds no runtime at its own socket tries the recorded one, if that socket's folder passes the same owner and mode check as its own. The operating system drops the lock when the process ends, even when it is killed outright, so a lock is never stale. A runtime that finds the lock taken exits at once, successfully. |
 | Starting | A session connects to the socket. If nothing answers, it starts `tj runtime` and retries for up to 5 seconds, waiting 50 ms and doubling up to 400 ms, so a runtime ready late in the 5 seconds is still found; the try at the deadline gets half a second to answer. Two sessions starting at once both start a runtime; one wins the lock, the other exits, and both sessions connect to the winner. When no runtime can be reached, a session launch and `register` go on with a warning, since the session and the saved wait don't need one yet; `tj watch` fails, since it waits for notices only a runtime sends. |
 | A stale socket | A runtime that crashed leaves its socket file behind on Linux, and connecting to it is refused. Only the runtime holding the lock removes and re-creates the file, so no session ever deletes a live runtime's socket. A Windows pipe disappears with its process. |
-| Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (its version; the Rust build doesn't know its commit). On each session's first message, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses, or is gone, as when the install it ran from was removed. If either, a working `tj` is the one greeting it: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If neither, the runtime stays; with no session greeting it, as after an uninstall, it carries on. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. This replaces the hand-over request that [self-update](self-update.md) wrote: the updated `tj`'s first connection is what retires the old runtime. |
+| Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (its version; the Rust build doesn't know its commit). On each session's first message, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses, or is gone, as when the install it ran from was removed. If either, a working `tj` is the one greeting it: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If neither, the runtime stays; with no session greeting it, as after an uninstall, it carries on. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. This replaces the hand-over request that [self-update](self-update.md) wrote: the updated `tj`'s first connection is what retires the old runtime. What the store and each open session then do is the live updates design's [following an update of `tj`](live-updates/design.md#8-following-an-update-of-tj). |
 | Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `runtime.log` in the state folder, `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. Windows: it starts with `CREATE_NO_WINDOW`, a console of its own with no window, so the console programs it runs open none either, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB` (`process-wrap`'s `CreationFlags`), and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2f; if it doesn't, the plan records the gap. |
 | Ending | It exits 30 seconds after the last session leaves when no pull-request wait remains, so a quick restart reuses it. It also exits when its poller stops, so the next session starts one that polls, and when its state folder is replaced, whose database went with it, leaving the socket's path to the new folder's runtime, or removed, when it removes its socket too, since no runtime serves a folder that isn't there. When its socket file is gone, as when a login session's end removes the runtime folder, it still holds the lock and its waits, so it finds its folder again, as a session would, binds there and keeps polling; it leaves only if it can't. Before it exits it tells each open session it is leaving, removes the socket file and only then releases the lock, so no other runtime binds before the file is gone, and a session arriving then starts the next runtime at once. Its poller then finishes the round holding `pr-listener.lock`, which the next runtime's poller waits for, releases it, and finishes any delivery in progress, whose claim keeps the next poller from sending it again; its store finishes the last write. |
 
@@ -819,9 +821,9 @@ Both drivers implement `Driver`. The session loop never asks which client it has
 | --- | --- | --- | --- |
 | Start | `codex app-server --listen unix://…`, then `codex --remote` through the relay ✔ | `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`, then `initialize` ✔ | `claude` with launch flags |
 | Standards | `developerInstructions` on `thread/start`, `thread/resume` and `thread/fork`, which Codex rebuilds after every compaction ✔ ([standards in a thread](#32-codex-driver)) | `initialize.appendSystemPrompt`, launched with `--system-prompt-snapshot off` so a resume gets the current text ✔ | `--append-system-prompt`, launched with `--system-prompt-snapshot off` ✔ |
-| Later standards | Between turns, every connection unsubscribes and TJ resumes the thread with the new text ✔; the next turn also carries it once as `additionalContext` ✔ | Between turns, the driver resumes the session in a new process with the new text, because a compaction drops a context block but keeps the system prompt ✔ | No control point |
+| Later standards | Between turns, every connection unsubscribes and TJ resumes the thread with the new text ✔; the next turn also carries it once as `additionalContext` ✔ | Its gateway adds changed always-on skills to the next request ([live updates](live-updates/design.md#6-claude-always-on-skills-through-the-gateway)) | The same gateway ([live updates](live-updates/design.md#6-claude-always-on-skills-through-the-gateway)) |
 | Plugins | TJ's runtime writes each pinned tree into Codex's plugin cache under TJ's own marketplace name, `tj`, and each thread's `config` enables `<plugin>@tj` and disables every other copy ✔ ([Codex plugins](#32-codex-driver)) *The [Rust-only switch](rust-only/design.md) leaves other marketplaces' plugins loading as today (R16).* | `--plugin-dir` on each pinned revision's own folder ✔ | `--plugin-dir` |
-| Reload | The runtime writes a new folder beside the old one; a running thread lists it at its next turn ✔ | The same resume in a new process, with the new revisions' folders. `reload_plugins` works ✔ but can't change the system prompt. | No control point ✔ |
+| Reload | The runtime writes a new folder beside the old one; a running thread lists it at its next turn ✔ | `reload_plugins` over stream-json, with each plugin's folder re-pointed so no second revision loads ([live updates](live-updates/design.md#5-claude-reloading-plugins)) | TJ types `/reload-plugins --force` when Claude is idle and its box is empty ([live updates](live-updates/design.md#5-claude-reloading-plugins)) |
 | TJ's tools | `dynamicTools`, kept across a resume ✔; calls arrive as `item/tool/call` ✔ | An SDK MCP server: `sdkMcpServers`, calls as `mcp_message` ✔ | `--mcp-config` naming `tj mcp` |
 | Lane of a subagent | `thread/start` with the lane's model, and `turn/start` or `thread/settings/update` with its effort ✔ | `--model` and `--effort` on the subagent's own process, or `set_model` and `apply_flag_settings` ✔ | Through TJ's delegate tools only |
 | Interrupt | `turn/interrupt` | `interrupt` ✔ | — |
@@ -958,7 +960,7 @@ A skill can also run in a subagent of its own. The [headless Claude step](#66-st
 
 So a reload stops Claude's background shells, and the resumed conversation is told they stopped (third review). Work that must outlive a reload runs through TJ's process tool, whose processes belong to the `tj` session process rather than to Claude. With `--system-prompt-snapshot off`, the next request carried the new text and none of the old, also after a later `/compact` ✔. Each revision has its own folder, which is never changed, so nothing races a busy session. Old folders go once no session's `loaded` row names them, as for Codex.
 
-`reload_plugins` would reload skills without a restart: its reply lists the loaded plugins with an `error_count`, and the next request carried the changed skill description and the new skill ✔. But it can't change the system prompt, and Claude can't unload a plugin directory, so a second revision would load beside the first ✔. TJ doesn't use it.
+`reload_plugins` would reload skills without a restart: its reply lists the loaded plugins with an `error_count`, and the next request carried the changed skill description and the new skill ✔. But it can't change the system prompt, and Claude can't unload a plugin directory, so a second revision would load beside the first ✔. The [live updates design](live-updates/design.md#5-claude-reloading-plugins) re-points each plugin's folder instead, so no second revision loads, and carries always-on changes through its gateway.
 
 **Lanes.** Native subagents could be put on a lane: with an `ask` rule for `Agent`, Claude sends `can_use_tool` and accepts an `updatedInput` that changes the subagent's `model` and `effort` ✔.
 
@@ -993,57 +995,27 @@ A publisher's merge reaches every open session that has a control point, without
 
 **Agreed 29 Nov 2026 by Tommy:** there is one marketplace, and no project holds a pin. One publisher merge means one pin pull request, in the marketplace, and TJ watches that one repository. It never needs to know which projects exist, so every project and every worktree gets the update.
 
-```mermaid
-sequenceDiagram
-    participant P as Publisher on GitHub
-    participant M as tommystandards/marketplace on GitHub
-    participant R as tj runtime
-    participant S as Session process
-    participant C as Claude or Codex
-    R->>M: GET commits/main, If-None-Match (every 5 s)
-    M-->>R: 304 unchanged, free
-    Note over P: a pull request merges
-    P->>M: one pin pull request (TJ, from step 4; today by hand)
-    M->>M: required checks pass, then it merges
-    R->>M: GET commits/main, If-None-Match
-    M-->>R: 200 with the new pins
-    R->>R: download and unpack each changed revision
-    R->>S: plugin p is now at B
-    S->>C: Codex: between turns, resume each thread with the new instructions
-    S->>C: Claude: between turns, resume in a new process with the new folders and text
-    C-->>S: the next turn sees B
-```
+How pins move and how a running session learns of a move is the [live updates design](live-updates/design.md): a publisher's merge starts TJ's pin job, which opens a pin pull request that merges on CI; GitHub tells TJ's notifier, and the notifier tells each machine's runtime, which asks nothing while nothing changes.
 
 | Part | Design |
 | --- | --- |
 | The marketplace | `tommystandards/marketplace` is named `tommystandards` in both the Claude and Codex manifests, so every plugin is `<plugin>@tommystandards`, such as `rust@tommystandards`. It holds the one list of every plugin: its source, its dependencies, the file-match selection rules that move from plugin-template's `catalog.toml`, and the pinned commit of each. It provides both manifests from that list. A separate build creates it; this page states what TJ does with it. |
 | Projects name plugins | A project names plugins and nothing else: committed in the clients' own settings files, as [decision D3](#decisions-before-building) decided, or personally in `.git/tjentic/config.toml`. No layer holds a pin, so every project uses the versions the marketplace pins. |
 | Names are checked | At launch and at each reload, TJ checks that every plugin a project names, and each plugin's dependencies, exists in the marketplace. If one doesn't, the launch or reload fails with an error naming the plugin and the file that named it, and nothing is skipped silently. |
-| Port | `plugin::ports::Feed`, one trait for "the followed branch moved". The runtime builds one for the marketplace's default branch, so it polls one repository whatever the number of sessions or projects. |
-| First adapter | `github::Feed` sends `GET /repos/tommystandards/marketplace/commits/{branch}` with the last `ETag` in `If-None-Match`. Three 304 answers left `x-ratelimit-remaining` unchanged (checked 29 Nov 2026). The token comes from `gh auth token`, so it is yours. |
-| Back-off | A 401 reads the token again. A 403 or 429 waits for `retry-after` or `x-ratelimit-reset`. A network failure keeps the last known state, retries with back-off and records one `Report`, not one per poll. |
-| Later adapter | A hosted webhook relay implements the same `Feed`. Nothing else changes. |
-| One pin pull request | Each publisher merge gets one pull request in the marketplace that moves that plugin's pin. TJ commits the new `sha` through GitHub's API, opens the pull request with your `gh` so the checks run, and never touches a local checkout. It learns of a publisher's merge through one more `Feed`, built for each publisher's default branch that the marketplace lists. An open pin pull request for the same merge, from a person or from Renovate, is reused, not duplicated. |
-| Merging | Once TJ merges, it merges the exact head only when both hold: the marketplace's committed `.tjentic/config.toml` sets `merge = "agents"`, and its ruleset requires at least one check that has passed. Otherwise it leaves the pull request open and `tj status` shows it. A repository with no required checks is never merged automatically. The marketplace's file is added in [step 4](#64-step-4-live-updates-and-pins), not before. |
-| Today: Renovate | **Renovate moves the pins until TJ does** ([decision D7](#decisions-before-building), installed 30 Nov 2026). The organisation preset in [tjentic/renovate-config](https://github.com/tjentic/renovate-config) moves every tjentic publisher's pin in both manifests in one pull request on Renovate's next run, about every four hours, and GitHub's auto-merge merges it once the required checks pass ([marketplace#9](https://github.com/tommystandards/marketplace/pull/9)). Before that, pins moved only when someone deleted both manifests and ran `marketplace generate` by hand ([marketplace#6](https://github.com/tommystandards/marketplace/pull/6)). What remains is speed: hours, not TJ's 10 seconds. |
-| Fallback | Renovate, once TJ opens pin pull requests: it makes the same pull request when no TJ is running. |
-| Reload | When the marketplace's default branch moves, the runtime reads its pins, downloads each changed plugin's revision and tells every running session, in every project, whose plugins changed. |
 | What a session loads | Each plugin its project selects, at the commit the marketplace pins on its default branch, whatever branch or worktree the session is in ([loading ahead of the pin](#7-open-questions)). The project's selection is read from its own default branch, plus what the checked-out branch adds ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)). |
 | Where selections live | **Agreed 29 Nov 2026 by Tommy.** A plugin loads only in a repository that selects it, never across every repository from a user-level setting: "a rust project should only load rust standards… since its part of the repo". A selection is plugin names in the clients' own settings files in the repository, or in its own Git-excluded personal layer `.git/tjentic/`, which every worktree of that clone shares. `~/.config/tjentic` never selects plugins; it holds only settings such as lanes. The cost: a personal selection doesn't survive a fresh clone, so you select it again on a new machine. |
 | Stated cost | A project can't hold an older version by itself, and an old commit loads today's plugins. If a project ever needs to hold back, it gets an override then. |
 | At launch | A session reads the marketplace's default-branch commit, through the runtime, then loads that commit's pinned revisions from TJ's own copies and fetches a missing one. When GitHub is unreachable it uses the marketplace commit TJ last read, which the store keeps. Nothing waits for `tj plugins update`, which goes. |
 | Copies | The `revisions` adapter downloads GitHub's tarball of each pinned plugin commit once and unpacks it under `$XDG_STATE_HOME/tjentic/revisions/`, which Claude's `--plugin-dir` reads. For Codex the runtime also writes the tree into Codex's plugin cache, under TJ's own marketplace name and a new folder per revision ([Codex plugins](#32-codex-driver)). Only the runtime writes either, and it deletes an old copy once no open session uses it. Writing the pinned tree directly took seconds where the clients' own installers took minutes ([agent#197 at `9c01819`](https://github.com/tj-agents/agent/commit/9c018197c0a6eb421bdac7319d69252da6ed11e4)). |
-| When | A driver applies a reload between turns, never while you type: the relay never touches the composer, so an unsent draft survives. This keeps the rule of TJ Agents' [update gate](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/update/gate.rs) without its guesswork, because the driver sees turns directly. |
 
-The targets, which the [live-update step](#64-step-4-live-updates-and-pins) measures:
+The targets, which the [live updates design](live-updates/design.md#10-tests) measures:
 
 | From | To | Target |
 | --- | --- | --- |
-| A publisher's merge | The pin pull request is open in the marketplace | 10 seconds once TJ opens it. Until then, Renovate opens it on its next run, about every four hours, which step 4 records |
-| The pin pull request opening | Its required checks finish | 5 minutes for a pin-only change: the marketplace's one always-required `gate` job runs the full suite only when more than pins changed |
+| A publisher's merge | Its pin pull request merged in the marketplace | About 2 minutes, on CI alone |
 | The pin pull request merging | An idle running session has reloaded | 10 seconds; a busy session reloads when its turn ends |
 
-A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in tommystandards/agent reached no session, because nothing moved the tommystandards/agent pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)). That failure is an acceptance case for Codex and for headless Claude. Claude's own screen passes it only once TJ's view replaces the screen.
+A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in tommystandards/agent reached no session, because nothing moved the tommystandards/agent pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)). That failure is an acceptance case for Codex, for headless Claude and for Claude's own screen, which passes it through TJ's typed reload.
 
 ### 3.5 Lanes and delegation
 
@@ -1208,7 +1180,7 @@ The default policy, in order:
 | --- | --- | --- | --- | --- |
 | A. Claude's screen with native subagents | Claude's screen | Claude's screen ✔ | Not enforced: the agent picks the model | No control point ✔ |
 | **B. Claude's screen with TJ's delegate (until step 9)** | Claude's screen | `tj open` in an ACP client | TJ's delegate | No control point ✔; subagents reload |
-| C. TJ's ACP view (from step 9) | ACP client | ACP client | TJ's delegate | Yes, by a resume in a new process between turns ✔ |
+| C. TJ's ACP view (from step 9) | ACP client | ACP client | TJ's delegate | Yes, by `reload_plugins` between turns with each plugin's folder re-pointed ([live updates](live-updates/design.md#5-claude-reloading-plugins)) |
 
 Why B over A:
 
@@ -1533,44 +1505,22 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 
 ### 6.4 Step 4: live updates and pins
 
-Renovate opens the marketplace's pin pull requests until this step ([decision D7](#decisions-before-building)), and TJ reuses them rather than opening duplicates.
+The [live updates design](live-updates/design.md) decides this step: how pins move, how each machine is told, and how Claude and Codex sessions take a move. Its [tests](live-updates/design.md#10-tests) are this step's acceptance cases, and its [delivery](live-updates/design.md#12-delivery) orders the work.
 
 #### Step 4a: live updates
 
-*Also swaps `ureq` for `reqwest` and moves the pull-request poll onto tokio, with step 2h's "HTTP swap" case, moved here by the [Rust-only design](rust-only/design.md).*
+Being told of a move, the pseudo-terminal and typed reload for Claude's screen, and the gateway for always-on skills, as the [live updates design](live-updates/design.md) says. *It also swaps `ureq` for `reqwest` and moves the pull-request poll onto tokio, with step 2h's "HTTP swap" case, moved here by the [Rust-only design](rust-only/design.md).*
 
-The `Feed` port with its GitHub adapter following the marketplace, reading each new commit's pins, and reloading every open session: on Codex, the new folder, which a thread lists at its next turn, and the in-place switch of each thread's instructions; on Claude, a resume in a new process. Revisions are downloaded by step 2f's adapter. Here a pin is moved by Renovate or by hand, so the cases can run before TJ opens pin pull requests.
+These two cases stay with this step, beside the design's:
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Identity change | When a plugin's identity changes, as when `agent@tjentic-project`, `rust@tjentic-rust`, `python@tjentic-python` or `learning@tjentic-learning` became `<plugin>@tjentic`, TJ removes the replaced installs and marketplace registrations at every scope, including local-scope records other worktrees left. Claude loads the first record per plugin in `installed_plugins.json`, so a stale record shadows the new one; on 29 Nov 2026 sessions ran an old `agent` plugin that way. | Native, both clients |
 | One copy of each standard | A managed session loads exactly one copy of each selected standards plugin, the one the marketplace pins, and an installed `tj` that is behind either updates itself or refuses to launch, saying why. On 30 Nov 2026 a session launched by an installed `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` (`9b78177`) beside `rust@tjentic` (`263f041`) for one worktree. The old copy's SessionStart hook loaded stale conventions without the naming file, so the writing and reviewing agents checked step 2a against old rules. | Native, both clients |
-| Codex `--remote` ([cli#172](https://github.com/tj-agents/cli/pull/172)) | Same terminal, the draft kept, and the next turn sees a newly installed skill | Native, `tmux` |
-| Live pins A to B | A plugin the marketplace pins moves from A to B in an open session beside an unchanged control plugin | Native |
-| No change | An unchanged marketplace causes no reload and no request beyond the 304s | Integration, fake `Feed` |
-| Failed reload | A broken revision B keeps A loaded, records a `Report` and retries at the next revision | Native |
-| Open draft | An unsent draft in the terminal survives the reload | Native, `tmux` |
-| Second project | One marketplace move reloads open sessions in two projects, and each reloads only the plugins its project names | Native |
-| Reconnect | After the runtime restarts, or the network drops and returns, the next move still arrives once | Integration, fake `Feed`, real runtime |
-| Unknown plugin | A project that names a plugin the marketplace doesn't list fails to launch, and a reload fails to apply, with an error naming the plugin and the file; no other plugin is skipped silently | Integration, real files |
-| A pin move reaches a running Codex session | Once the marketplace's pin for tommystandards/agent moves, an idle open Codex session uses the new `lanes` rules within 10 seconds, with no restart | Native |
-| Launch after a pin moves | A new session in any project starts on the marketplace's new pins with no `tj plugins update` | Native |
-| Free polling | 304 answers leave `x-ratelimit-remaining` unchanged | Live GitHub, in CI |
-| Busy session | A Codex thread is mid-turn, reading a skill's file, when the pin moves. Its turn finishes with the old folder still on disk, its next request lists the new skill, and the old folder is deleted only once no session's `loaded` row names it | Native |
-| Instructions switched in place | After a pin move, a thread with the terminal attached is unsubscribed and resumed with B's text between turns; the terminal's next turn runs normally, and the first request after the next compaction carries B's conventions and none of A's | Native, `tmux` |
-| Compaction after a pin move | A Codex thread moves from A to B, then compacts, by `/compact` and automatically. The first request after the compaction carries B's conventions and none of A's. Step 6 runs this case for headless Claude. | Native |
 
 #### Step 4b: opening and merging pin pull requests
 
-TJ's pin pull request and its merge under the marketplace's own `.tjentic/config.toml`, which this step adds.
-
-| Case | Passes when | Tier |
-| --- | --- | --- |
-| A merge reaches a running Codex session | The 29 Nov 2026 failure, end to end: a merge to tommystandards/agent gets one pin pull request in the marketplace and none in any project. TJ opens it within 10 seconds, it merges once the marketplace's required check passes, and an idle open Codex session uses the new `lanes` rules within 10 seconds of that merge, with no restart ([PR #28](https://github.com/tjentic/tjentic/pull/28)). | Native, against a disposable marketplace repository |
-| A quick gate for pins | A pin-only pull request in the marketplace finishes its required `gate` check within 5 minutes; any other change runs the full suite | CI on the marketplace, timed |
-| No merge without policy | The marketplace's committed `.tjentic/config.toml` has `merge = "agents"` before TJ merges its pins. Without it, TJ leaves the pin pull request open and shows it in `tj status`. The file is added in this step, not before. | Integration, fake `gh` |
-| No duplicate pin pull requests | With a pin pull request already open for the same merge, a person's or Renovate's, TJ reuses it | Integration, fake `gh` |
-| Catch-up | A publisher merge made while no TJ was running gets its pin pull request when the next runtime starts, because the runtime compares each publisher's head with its pin at start | Integration, fake `Feed` and fake `gh` |
+`tj pins move`, the marketplace's `pins` workflow and check, and each publisher's caller, as the live updates design's [publishing pins](live-updates/design.md#3-publishing-pins) says.
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
@@ -1597,7 +1547,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control | Native |
 | Newest release | Each Claude family reaches Claude Code as its family alias, which Claude Code resolves to the newest release, so a newly released model is used with no change to TJ or the settings file. Source: Tommy, 2026-11-30. | Native |
 | Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
-| A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through a resume in a new process | Native |
+| A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through `reload_plugins` between turns with each plugin's folder re-pointed | Native |
 | Reload with a background shell | A headless session runs `sleep 600` with Claude's Bash in the background. On a pin move, the reload waits for the turn's `result`, the old process and the shell are gone within 3 seconds of standard input closing, the resumed conversation's first request carries the new conventions, and a dummy started with TJ's process tool is still running | Native |
 | Resume after a pin moved | A subagent runs a turn on pin A and is closed. The pin moves to B. After `resume_agent`, its first request's system prompt carries B's conventions and none of A's. Every Claude process TJ starts has `--system-prompt-snapshot off` on its command line. | Native |
 | Compaction | After `/compact` and after an automatic compaction, the first request's system prompt still carries the conventions once, and a reload never puts them in a user message | Native |
@@ -1621,7 +1571,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor | Native, `tmux` |
 | Own shell and pattern kills on the screen | The step 6 process-tool and pattern-kill cases pass on Claude's own screen | Native, `tmux` |
 | Clickable references | A bare `#14` is a link in the ACP subagent view. On Claude's own screen, which TJ doesn't draw, it is a link only if Claude makes it one; otherwise the plan records the gap until step 9's view replaces the screen. | Native, `tmux` |
-| Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only in step 9. | Native, `tmux` |
+| Update shown | After a merge, `tj sessions` shows a running Claude screen that hasn't reloaded yet as "update waiting since …, because …", as the [live updates design](live-updates/design.md#5-claude-reloading-plugins) says | Native, `tmux` |
 | Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` (*`tj recover <session id>` after the [Rust-only switch](rust-only/design.md)*) shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. | Native, `tmux` |
 
 ### 6.8 Step 8: cutover to one `tj`

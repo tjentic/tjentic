@@ -50,7 +50,7 @@ You can still look inside. Open any subagent with `tj open`, watch it work and t
 
 Not all of this works yet. The core rebuild builds it in the core design's [build order](designs/core.md#6-build-order).
 
-One known gap: Claude's own screen accepts no outside control. Until step 9 of the core builds TJ's own view, a merge reaches your main Claude conversation only when it next starts ([how Claude's conversation is shown](designs/core.md#42-how-claudes-conversation-is-shown)).
+Claude's own screen accepts no outside control, so `tj claude` runs it in a terminal TJ owns and types `/reload-plugins --force` when Claude is idle and its box is empty, so a merge reaches your main Claude conversation while it runs ([live updates](designs/live-updates/design.md#5-claude-reloading-plugins)).
 
 ---
 
@@ -116,7 +116,7 @@ From 2 to 12 Dec 2026 this section set a design floor: each change had a level, 
 
 | TJ never | Why |
 | --- | --- |
-| Hooks into a client, injects `TJ_*` variables or types into a client's composer | That is how TJ Agents worked, and it broke whenever a client changed |
+| Hooks into a client, injects `TJ_*` variables or types into a client's composer, except the one reload below | That is how TJ Agents worked, and it broke whenever a client changed |
 | Selects a plugin from a user-level or global setting, or adds a standards plugin of its own | A repository chooses its plugins, so a Rust project loads only Rust standards, and a repository that selects none loads none (Tommy, 12 Dec 2026) |
 | Names or relies on a particular standards plugin or skill, in its code, messages or docs | TJ and the standards are separate: TJ loads standards generically, and other people load their own (Tommy, 26 Nov, 5 Dec and 12 Dec 2026). |
 | Holds a pin in a project, or lets anyone move a pin by hand | The marketplace a repository declares holds the pin of every plugin it lists; a pin moved by hand is a defect |
@@ -127,7 +127,7 @@ From 2 to 12 Dec 2026 this section set a design floor: each change had a level, 
 | Merges without a committed grant and a passed required check | Merging changes history every contributor shares |
 | Lets an agent pick a subagent's model | A lane must not depend on an agent remembering the rule |
 
-One temporary exception: notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes in step 9 of the core, when TJ's own view replaces that screen ([Claude driver](designs/core.md#33-claude-driver)). Tommy allowed it, for notices only, on 30 Nov 2026 ([decision D4](designs/core.md#decisions-before-building)).
+Two exceptions. Notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes in step 9 of the core, when TJ's own view replaces that screen ([Claude driver](designs/core.md#33-claude-driver)). Tommy allowed it, for notices only, on 30 Nov 2026. And TJ types `/reload-plugins --force` into Claude's screen, only when Claude is idle and its box is empty, so a merge reaches a running session ([live updates](designs/live-updates/design.md#5-claude-reloading-plugins)). Tommy decided it on 20 Dec 2026 ([decision D4](designs/core.md#decisions-before-building)).
 
 ---
 

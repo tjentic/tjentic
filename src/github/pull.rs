@@ -634,7 +634,7 @@ impl Forge for Pull {
         self.set(
             settlement.head(),
             settlement.status(),
-            &settlement.to_string(),
+            &settlement.description(|file| self.hidden.path(file)),
             &url,
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;

@@ -44,7 +44,8 @@ impl ReviewError {
 pub struct Concluded {
     /// Its exit code is the command's.
     pub status: Status,
-    /// As the status's description says it, before GitHub's length limit cuts it.
+    /// As the status's description says it, before GitHub's length limit cuts it, for the
+    /// terminal only: a file it names is escaped, but not made inert for GitHub.
     pub verdict: String,
     /// Where the comment is on GitHub.
     pub comment: String,
@@ -278,7 +279,8 @@ fn settle(forge: &impl Forge, settlement: Settlement<'_>) -> Result<Concluded, R
     })?;
     Ok(Concluded {
         status: settlement.status(),
-        verdict: settlement.to_string(),
+        // The domain names no adapter, so the standard library escapes each file.
+        verdict: settlement.description(|file| file.escape_debug().to_string()),
         comment,
         cause: None,
         stale: None,
@@ -1038,7 +1040,7 @@ mod tests {
         );
         let mut ledger = decide(&backlog, ticked);
         assert_eq!(
-            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c'))),
+            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c')), None),
             Next::Recount
         );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);

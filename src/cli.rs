@@ -3,9 +3,7 @@ mod codex;
 mod handoff;
 mod items;
 mod lanes;
-mod launch;
 mod mcp;
-mod presence;
 mod recover;
 mod report;
 mod review;
@@ -17,7 +15,6 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
-use handoff::RecipientClaim;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -35,6 +32,7 @@ use tj::{
         claude::watch::Monitor,
         codex::watch::{PrepareError, Queue},
         notices::Transport,
+        prepare::{self, Opening, RecipientClaim},
     },
     domain::{
         client::Client,
@@ -168,7 +166,7 @@ enum Action {
     /// tommystandards marketplace's at the commits it pins; TJ adds no standards plugin of its own. A plugin
     /// that can't be had at its pin stops the start, naming it. Exits with Claude Code's own
     /// exit code. Resume a session with `tj recover`.
-    Claude(launch::Arguments),
+    Claude(arguments::Launch),
     /// Open Codex in the current folder, with the project's plugins at their pins and TJ's
     /// tools.
     ///
@@ -177,7 +175,7 @@ enum Action {
     /// Codex doesn't trust, TJ asks first, and loads the project's and the personal layer's
     /// plugins only once you trust it. A plugin that can't be had at its pin stops the start,
     /// naming it. Exits with Codex's own exit code. Resume a session with `tj recover`.
-    Codex(launch::Arguments),
+    Codex(arguments::Launch),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
@@ -862,10 +860,10 @@ impl Cli {
 /// Open `opening` in Claude Code, and pass on how it exited.
 fn claude(
     invocation: &Invocation,
-    opening: launch::Opening,
+    opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_, _| {
+    let make = |_, _| -> Result<_> {
         let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
         Ok(tj::agents::claude::Driver::locate(
             &program::installed()?,
@@ -874,7 +872,14 @@ fn claude(
         )?
         .with_permission_mode(settings.permission_mode))
     };
-    launch::open(make, opening, "claude", invocation, api)
+    Ok(prepare::open(
+        make,
+        opening,
+        "claude",
+        &invocation.caller,
+        &invocation.folders,
+        api.url(),
+    )?)
 }
 
 #[cfg(test)]

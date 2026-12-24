@@ -5,6 +5,7 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -13,34 +14,35 @@ use std::{
 
 use anyhow::Result;
 use tj::{
-    agents::codex::{Program, driver::Driver},
+    agents::{
+        codex::{Program, driver::Driver},
+        prepare::{self, Opening},
+    },
     escape::StrExt,
     update::program,
 };
 
-use super::{
-    Invocation,
-    arguments::GitHubApi,
-    launch::{self, Opening},
-};
+use super::{Invocation, arguments::GitHubApi};
 
 /// Open `opening` in Codex, and pass on how it exited.
 pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) -> Result<ExitCode> {
-    launch::open(
-        |worker, stop| {
-            Ok(Driver::new(
-                Program::find()?,
-                invocation.folders.codex()?.to_path_buf(),
-                program::installed()?,
-                worker,
-                Box::new(move |folder| ask(folder, &stop)),
-            ))
-        },
+    let make = |worker, stop: Arc<AtomicBool>| -> Result<_> {
+        Ok(Driver::new(
+            Program::find()?,
+            invocation.folders.codex()?.to_path_buf(),
+            program::installed()?,
+            worker,
+            Box::new(move |folder| ask(folder, &stop)),
+        ))
+    };
+    Ok(prepare::open(
+        make,
         opening,
         "codex",
-        invocation,
-        api,
-    )
+        &invocation.caller,
+        &invocation.folders,
+        api.url(),
+    )?)
 }
 
 /// How often a question waiting for an answer checks whether this process was asked to end.

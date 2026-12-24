@@ -15,7 +15,7 @@ use super::StorageError;
 
 /// Whether `error` is that another connection still held the store locked when the wait for it
 /// ran out.
-pub fn is_held(error: &(dyn Error + 'static)) -> bool {
+pub(crate) fn is_held(error: &(dyn Error + 'static)) -> bool {
     iter::successors(Some(error), |&cause| cause.source()).any(StorageError::is_lock)
 }
 

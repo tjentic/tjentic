@@ -7,9 +7,10 @@ use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj::{
+    agents::prepare::Opening,
     domain::{
         client::Client,
-        session::{Conversation as Opened, Handle, Session},
+        session::{Handle, Session},
     },
     history::{Conversation, Profiles, Query},
     processes::Table,
@@ -18,7 +19,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, arguments::GitHubApi, codex, launch::Opening};
+use super::{Invocation, arguments::GitHubApi, codex};
 
 /// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
 /// text: the current folder's project's, or with `--all` every project's. Outside Git, the
@@ -147,17 +148,7 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
         .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
     let conversation = saved(id, None, invocation)?;
     let handle = conversation.handle();
-    let opening = Opening {
-        conversation: Opened::Resume(handle),
-        folder: conversation.directory().to_path_buf(),
-        saved: Some(conversation),
-        title: None,
-        items: Vec::new(),
-        had: Vec::new(),
-        setting: None,
-        prompt: None,
-        transfer: None,
-    };
+    let opening = Opening::resume(conversation);
     match handle.client() {
         Client::Claude => super::claude(invocation, opening, api),
         Client::Codex => codex::run(invocation, opening, api),

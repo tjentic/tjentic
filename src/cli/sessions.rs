@@ -8,6 +8,7 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
+    agents::prepare::{Presence, Snapshot},
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
@@ -23,10 +24,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{
-    Invocation, TableExt,
-    presence::{Presence, Snapshot},
-};
+use super::{Invocation, TableExt};
 
 /// A worktree to claim for a session and its exact launch.
 #[derive(Args)]

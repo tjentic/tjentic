@@ -14,6 +14,7 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
+    agents::prepare::{Presence, Snapshot},
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -42,11 +43,7 @@ use tj::{
     worktree::Worktree,
 };
 
-use super::{
-    Invocation, Service, TableExt as _,
-    presence::{Presence, Snapshot},
-    sessions,
-};
+use super::{Invocation, Service, TableExt as _, sessions};
 
 /// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
 /// folder.

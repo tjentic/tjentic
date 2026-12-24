@@ -72,7 +72,7 @@ impl Endings {
 
 /// Waiting for a flag.
 #[ext(AtomicBoolExt)]
-pub impl AtomicBool {
+pub(crate) impl AtomicBool {
     /// Waits until this flag is set, for a `select!` that gives up on slow work then.
     async fn until_set(&self) {
         while !self.load(Ordering::SeqCst) {

@@ -1182,8 +1182,7 @@ impl Record {
             }
         }
         if self.handover && decisions.another_round {
-            self.limit = self.failing.saturating_add(1);
-            self.handover = false;
+            self.allow_another_round(self.failing);
             decided.another_round = true;
         }
         if self.handover && self.blockers().next().is_none() {
@@ -1191,6 +1190,12 @@ impl Record {
             self.handover = false;
         }
         decided
+    }
+
+    /// Allow one round after `failing` failing reviews, whatever is pushed.
+    fn allow_another_round(&mut self, failing: u32) {
+        self.limit = failing.saturating_add(1);
+        self.handover = false;
     }
 
     /// Merge one finished review of `candidate`, which returned `findings`, into the record as
@@ -1556,8 +1561,9 @@ impl Ledger {
     /// review isn't lost when its comment stops counting.
     ///
     /// When `round` is the progress of a round merged since, they count as if ticked before
-    /// it: the round is counted again, and "Allow another round" is ignored, since it answered
-    /// a handover that had already been lifted for the round to run.
+    /// it, and the round is counted again. An earned round ran with the handover still
+    /// standing, so "Allow another round" makes it the round allowed. Any other round ran once
+    /// the handover that box answered had been lifted, so the box is ignored.
     pub(crate) fn tick_late(
         &mut self,
         newest: &Posted,
@@ -1572,21 +1578,28 @@ impl Ledger {
             return;
         }
         let mut late = newest.decisions().since(&self.ticked);
+        let allows = late.another_round && round.as_ref().is_some_and(|round| round.earned);
         if round.is_some() {
+            // Applied below, to the count before the round rather than after it.
             late.another_round = false;
         }
-        if late.is_empty() {
+        if late.is_empty() && !allows {
             return;
         }
         let comment = newest.comment();
         let origin = self.record.origin.unwrap_or(comment.id());
         let limit = self.record.limit;
-        let decided = self
+        let mut decided = self
             .record
             .apply(&late, |tracked| follow_up(tracked, comment, origin));
         if let Some(progress) = round {
             // Counted as ticked before the round, so the round itself raises no limit.
             self.record.limit = limit;
+            if allows {
+                self.record.allow_another_round(progress.failing_before);
+                progress.earned = false;
+                decided.another_round = true;
+            }
             self.record.count(progress);
         }
         self.decided.add(decided);
@@ -2514,6 +2527,34 @@ mod tests {
                 .unwrap()
                 .0
                 .earned()
+        );
+    }
+
+    #[test]
+    fn another_round_ticked_while_an_earned_round_runs_counts_as_ticked_before_it() {
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let mut fifth = handed_over();
+        fail_until(&mut fifth, 5);
+        let posted = |decisions| Posted::new(fifth.clone(), decisions, comment.clone());
+        let mut ledger = Ledger::kept(posted(Decisions::default()));
+        let (mut progress, _) =
+            merge(ledger.record_mut(), 'e', Vec::new(), &[("R5-1", false)]).unwrap();
+        assert!(progress.earned());
+        assert_eq!(ledger.record().awaited(), Some(Awaited::Decision));
+
+        ledger.tick_late(
+            &posted(Decisions::new(true, Vec::new(), Vec::new())),
+            Some(&mut progress),
+            |_, _, _| unreachable!("nothing is followed up"),
+        );
+
+        // As if ticked before the round: it was the round allowed, and three more can be earned.
+        assert!(!progress.earned());
+        assert!(ledger.decisions_applied().another_round());
+        let record = ledger.record();
+        assert_eq!(
+            (record.failing(), record.limit(), record.awaited()),
+            (6, 6, Some(Awaited::Fixes))
         );
     }
 

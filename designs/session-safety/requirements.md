@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026 |
-| Level | Full, proposed: it changes what an agent may do (B5) |
+| Status | Accepted by Tommy, 24 Dec 2026, with the [three gaps](#6-what-still-gets-through) |
+| Level | Full: it changes what an agent may do (B5) |
 | Item | [#643](https://github.com/tjentic/tjentic/issues/643) |
-| Design | Follows once this page is accepted |
+| Design | [design.md](design.md) |
 
 ### In 30 seconds
 
@@ -71,4 +71,4 @@ A skill rule asks agents not to, until TJ stops it.
 | Finds Kitty's or tmux's address and gives it by hand | The address is a file in `/tmp` that all your programs can open |
 | Ends a process on Windows | Windows doesn't ask a process before ending it |
 
-The [item](https://github.com/tjentic/tjentic/issues/643) asks that an agent "cannot" end another session. Accepting this page accepts these three gaps, which the [plan](../../plans/migration/PLAN.md) then records. The skill rule keeps the part TJ doesn't refuse.
+The [item](https://github.com/tjentic/tjentic/issues/643) asks that an agent "cannot" end another session. Tommy accepted these three gaps with this page, and the [plan](../../plans/migration/PLAN.md) records them once this is built. The skill rule keeps the part TJ doesn't refuse.

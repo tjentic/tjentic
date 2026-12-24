@@ -19,12 +19,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
+    awake::{self, Sleeps},
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
-        message::Message,
+        message::{Body, Message, ports::Messages as _},
         owner::Owner,
         plugin::{
             Selection,
@@ -499,12 +500,21 @@ struct Opened {
     held: RefCell<Held>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
-    /// The Claude profile a Claude recipient's conversation must be recorded in before it takes
-    /// the item; `None` for a client TJ reads no history for.
+    /// The Claude profile that says when a Claude session is working, and that a Claude
+    /// recipient's conversation must be recorded in before it takes the item; `None` for a client
+    /// TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
 }
 
+/// What a session is told when the computer slept through its turn.
+const SLEPT: &str = "The computer went to sleep while you were working, and your last turn ended in an error before it finished. Go on from where it stopped.";
+
 impl Opened {
+    /// The hold on sleep while a turn or a subagent runs.
+    const AWAKE: awake::System = awake::System {
+        reason: "a TJ session is working",
+    };
+
     /// Start the screen `driver` gives for `start`, record the launch, run the client until it
     /// exits or this process is asked to end, then end what it started and record the end.
     fn run<D: Driver>(
@@ -708,6 +718,54 @@ impl Opened {
         }
     }
 
+    /// Tell the Claude session of process `pid`, started at or after `since`, to go on when the
+    /// computer slept during its turn and the turn then ended in an error, as Claude ends one it
+    /// can't reach its model for. `tj watch` gives it the message. `stopped` is set once Claude has
+    /// exited.
+    fn go_on_after_sleep(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        profile: &ClaudeProfile,
+        pid: u32,
+        since: DateTime<Utc>,
+        stopped: &AtomicBool,
+    ) {
+        let sleeps = Sleeps::watch();
+        let mut worked = false;
+        let mut slept = false;
+        while !stopped.load(Ordering::Acquire) {
+            std::thread::sleep(awake::LOOK);
+            // Whether it worked as the computer slept is what the look before the sleep saw.
+            slept |= sleeps.slept() && worked;
+            let Some(working) = profile.is_working(pid, since) else {
+                continue;
+            };
+            worked = working;
+            if working || !slept {
+                continue;
+            }
+            slept = false;
+            sleeps.wait_awake(awake::SETTLE, stopped);
+            let sent = profile
+                .failed(pid, since)
+                .map_err(anyhow::Error::new)
+                .and_then(|failed| {
+                    let Some(session) = failed else {
+                        return Ok(());
+                    };
+                    let message = Message::new(
+                        TypedUuid::new_v4(),
+                        Handle::new(Client::Claude, session),
+                        Body::new(SLEPT.to_owned())?,
+                    );
+                    Ok(runtime.block_on(worker.send(&message))?)
+                });
+            if let Err(error) = sent {
+                report(&error.context("telling the session that the computer slept"));
+            }
+        }
+    }
+
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
     /// `wrapper` so the runtime ends it if this process dies, until it exits or this process is
     /// asked to end; then end everything it started. Once the client has started, a handoff's
@@ -739,6 +797,7 @@ impl Opened {
         let taking = recipient.zip(self.recorded_in.as_ref());
         let taking = taking
             .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
+        let since = Utc::now();
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
         if let (Some((id, handle)), None) = (recipient, &taking) {
@@ -758,6 +817,18 @@ impl Opened {
                 let (worker, stopped) = (&self.worker, &stopped);
                 scope.spawn(move || {
                     Self::take_once_recorded(runtime, worker, id, handle, profile, before, stopped);
+                });
+            }
+            if let Some(profile) = &self.recorded_in {
+                let (system, stopped) = (Self::AWAKE, &stopped);
+                scope.spawn(move || {
+                    let working = || profile.is_working(group.leader(), since);
+                    awake::while_working(&system, working, stopped);
+                });
+                let worker = &self.worker;
+                scope.spawn(move || {
+                    let pid = group.leader();
+                    Self::go_on_after_sleep(runtime, worker, profile, pid, since, stopped);
                 });
             }
             let waited = child.wait_unless(endings);

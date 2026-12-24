@@ -230,7 +230,8 @@ impl Connector {
                     Down::Retiring
                     | Down::Deliver { .. }
                     | Down::Held { .. }
-                    | Down::Refused { .. },
+                    | Down::Refused { .. }
+                    | Down::Lingering,
                 )
                 | Err(_),
             )
@@ -355,6 +356,11 @@ pub enum MessageError {
     Body(#[source] EmptyBody),
 }
 
+/// The runtime left, or couldn't be understood, before it kept the computer awake.
+#[derive(Debug, Error)]
+#[error("the runtime didn't say that it keeps the computer awake")]
+pub struct LingerError;
+
 impl Link {
     /// The runtime's process ID.
     pub fn process(&self) -> u32 {
@@ -380,7 +386,8 @@ impl Link {
                 Down::Deliver { .. }
                 | Down::Hello { .. }
                 | Down::Held { .. }
-                | Down::Refused { .. },
+                | Down::Refused { .. }
+                | Down::Lingering,
                 _,
             ) => Err(MessageError::OutOfOrder),
         })
@@ -392,6 +399,19 @@ impl Link {
             .send(&Up::Received { id: id.to_string() })
             .await
             .map_err(AcknowledgeError::Write)
+    }
+
+    /// Have the runtime keep the computer awake a little longer, and wait until it does, so that
+    /// this process can let go of its own hold.
+    pub async fn linger(&mut self) -> Result<(), LingerError> {
+        self.writer
+            .send(&Up::Linger)
+            .await
+            .map_err(|_| LingerError)?;
+        match self.frames.next::<Down>().await {
+            Some(Ok(Down::Lingering)) => Ok(()),
+            _ => Err(LingerError),
+        }
     }
 
     /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for this
@@ -429,9 +449,9 @@ impl Link {
                 .map_err(AskError::unavailable),
             Some(Ok(Down::Refused { refusal })) => Err(AskError::Hold(refusal.into())),
             Some(Ok(Down::Retiring)) | None => Err(AskError::Left),
-            Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(AskError::unavailable(
-                "the runtime sent a frame out of order",
-            )),
+            Some(Ok(Down::Hello { .. } | Down::Deliver { .. } | Down::Lingering)) => Err(
+                AskError::unavailable("the runtime sent a frame out of order"),
+            ),
             Some(Err(error)) => Err(AskError::unavailable(error)),
         }
     }

@@ -35,6 +35,35 @@ permission_mode = "bypassPermissions"
 
 The first time Claude Code opens in `bypassPermissions` it asks you to accept that mode, and remembers your answer in its profile. TJ doesn't answer for you: accept it once in the first session.
 
+## Keep the computer awake
+
+While TJ has work running, the computer doesn't go to sleep for being idle. There is nothing to install or start, and the screen still turns off as usual. TJ holds sleep off for:
+
+| Work | From | Until |
+| --- | --- | --- |
+| A Claude session's turn, its subagents included | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A Codex session's turn | The turn starts | It ends. Codex holds it itself, since TJ turns on its `prevent_idle_sleep` feature, which Codex still calls experimental |
+| `tj review` | The review starts, an update before it included | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
+
+An open session that waits for you holds nothing. On a server, in a container or in CI, where nothing can sleep or be asked, sessions and reviews run as they always do.
+
+TJ asks for a power assertion on macOS, an execution state on Windows, and on Linux a systemd-logind `idle` lock and GNOME's own suspend inhibitor. To see it, run `pmset -g assertions` on macOS, `powercfg /requests` as an administrator on Windows, or `systemd-inhibit --list` on Linux.
+
+### What TJ can't prevent
+
+- **You put it to sleep:** closing the lid, the power button or the menu.
+- **It loses power:** it is off, or its battery is empty or low enough that the system sleeps to save it.
+- **A Mac that has gone to sleep** wakes by itself for seconds or minutes at a time, and on battery nothing can keep it awake then.
+- **Windows laptops with Modern Standby**, on battery, end every program's hold 5 minutes after the sleep timer runs out.
+- **A command Claude leaves running in the background** after its turn, such as a long test run: Claude reports it the same way as TJ's own monitor, so TJ can't tell that it is work.
+- **Codex on GNOME:** Codex doesn't ask GNOME, so the computer can suspend during its turn.
+
+### After a sleep
+
+- **A review** that a sleep broke starts again from the start once the computer has been awake for 30 seconds, and says so. Each further sleep doubles that wait, up to 4 minutes.
+- **A Claude session** whose turn ended in an error because of a sleep is told to go on, once the computer has been awake for 30 seconds. If you have gone on yourself by then, it is told nothing.
+- **A Codex session** relies on Codex, which tries a lost connection again a few times. TJ can't wake a Codex session, so a turn that failed waits for you.
+
 ## Memory notes
 
 A memory note is a correction or fact the agent saves for later sessions. In a TJ session it is temporary: it names the GitHub issue or pull request that will make it needless, such as a change to a skill, and goes once that ships. TJ does this in every repository, for both clients.

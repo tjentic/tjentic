@@ -85,7 +85,7 @@ fn compile(source: &str, output: &Path) {
 
 /// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
 /// and its publishers on a local GitHub API.
-struct Forge {
+pub(super) struct Forge {
     root: TempDir,
     base: String,
     head: String,
@@ -99,7 +99,7 @@ struct Forge {
 }
 
 impl Forge {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let bare = path.join("github.git");
@@ -173,7 +173,7 @@ impl Forge {
         forge
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.root.path()
     }
 
@@ -313,7 +313,15 @@ impl Forge {
         fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
     }
 
+    /// `tj review` with `args`, starting no runtime once it ends.
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.handing_over(args);
+        command.arg("--no-handover");
+        command
+    }
+
+    /// `tj review` with `args`, as an agent runs it.
+    pub(super) fn handing_over(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
@@ -571,6 +579,96 @@ fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review(
     for call in forge.calls() {
         assert_eq!(strings(&call, "blockers"), Vec::<String>::new());
     }
+}
+
+/// Runs a copy of `tj` under a name of its own, since Windows lists a hold by its program and
+/// other tests review at the same time.
+#[cfg(windows)]
+#[test]
+fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // `None` where Windows shows its list only to an administrator, as CI's user is.
+    let held = |name: &str| {
+        let listed = Command::new("powercfg").arg("/requests").output().unwrap();
+        assert!(
+            listed.status.success() || env::var_os("CI").is_none(),
+            "{listed:?}"
+        );
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        listed.status.success().then(|| text.contains(name))
+    };
+    let forge = Forge::new();
+    forge.answer("native", "hang");
+    let name = "tj-held-probe.exe";
+    let program = forge.path().join(name);
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
+    let mut command = Command::new(&program);
+    command
+        .args(plain.get_args())
+        .current_dir(plain.get_current_dir().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (variable, value) in plain.get_envs() {
+        match value {
+            Some(value) => command.env(variable, value),
+            None => command.env_remove(variable),
+        };
+    }
+    let mut review = command.spawn().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut listed = held(name);
+    while listed == Some(false) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+        listed = held(name);
+    }
+    assert_eq!(review.wait().unwrap().code(), Some(2));
+
+    if let Some(listed) = listed {
+        assert!(listed, "Windows never listed the hold");
+        assert_eq!(held(name), Some(false), "still held after the review");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_the_computer_slept_through_starts_again_and_finishes() {
+    for pass in ["native", "judge"] {
+        let forge = Forge::new();
+        forge.answer(pass, "nap");
+
+        let output = forge.review(&["--settle-seconds", "1"]);
+
+        assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
+        assert_eq!(
+            forge.states(),
+            ["pending", "error", "pending", "success"],
+            "{pass}"
+        );
+        let said = stderr(&output);
+        assert_eq!(
+            said.matches("the computer slept while the review ran")
+                .count(),
+            1,
+            "{pass}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_review_that_fails_while_the_computer_is_awake_does_not_start_again() {
+    let forge = Forge::new();
+    forge.answer("native", "crash");
+
+    let output = forge.review(&["--settle-seconds", "1"]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
 }
 
 /// A system bus that accepts every connection and never answers, and how many it has accepted.

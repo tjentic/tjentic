@@ -90,6 +90,8 @@ struct Entry {
     #[serde_as(as = "DefaultOnError")]
     is_meta: bool,
     #[serde_as(as = "DefaultOnError")]
+    is_api_error_message: bool,
+    #[serde_as(as = "DefaultOnError")]
     message: Option<Message>,
 }
 
@@ -136,13 +138,21 @@ impl Content {
 }
 
 /// Claude's announcement in `sessions/<pid>.json` that a process has a conversation open.
+#[serde_as]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LiveProcess {
     pid: u32,
     session_id: String,
     started_at: i64,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    status: Option<String>,
 }
+
+/// The status Claude records while a turn or a subagent runs. A session at rest reads `shell`
+/// rather than `idle` while `tj watch` runs beside it, so only this one means work.
+const BUSY: &str = "busy";
 
 impl LiveProcess {
     /// Whether the process still runs. One that started after the record was written reuses the
@@ -165,6 +175,8 @@ struct Transcript {
     ai_title: Option<String>,
     first_prompt: Option<String>,
     matched: bool,
+    /// Whether its latest message is the error that ended a turn.
+    failed: bool,
 }
 
 impl Transcript {
@@ -208,6 +220,7 @@ impl Transcript {
         if entry.is_sidechain || entry.is_meta || !matches!(role, Some("user" | "assistant")) {
             return;
         }
+        self.failed = entry.is_api_error_message;
         let Some(content) = entry.message.and_then(|m| m.content) else {
             return;
         };
@@ -343,6 +356,39 @@ impl Profile {
             recorded.extend(serde_json::from_slice::<LiveProcess>(&bytes));
         }
         Ok(recorded)
+    }
+
+    /// Whether the Claude process `pid`, started at or after `since`, runs a turn or a subagent.
+    /// `None` when its record doesn't say: Claude hasn't written it yet, is writing it now, or
+    /// it is an earlier process's of the same ID.
+    pub fn is_working(&self, pid: u32, since: DateTime<Utc>) -> Option<bool> {
+        let status = self.record(pid, since)?.status?;
+        Some(status == BUSY)
+    }
+
+    /// The conversation that the Claude process `pid`, started at or after `since`, has open, when
+    /// it is at rest because an API error ended its last turn.
+    pub fn failed(&self, pid: u32, since: DateTime<Utc>) -> Result<Option<Uuid>, ReadError> {
+        let Some(record) = self.record(pid, since).filter(|record| {
+            record
+                .status
+                .as_deref()
+                .is_some_and(|status| status != BUSY)
+        }) else {
+            return Ok(None);
+        };
+        for (id, path) in self.transcripts()? {
+            if id.to_string() == record.session_id {
+                return Ok(Transcript::read(&path, id, None)?.failed.then_some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn record(&self, pid: u32, since: DateTime<Utc>) -> Option<LiveProcess> {
+        let path = self.root.join("sessions").join(format!("{pid}.json"));
+        let record: LiveProcess = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        (record.started_at >= since.timestamp_millis()).then_some(record)
     }
 
     /// The conversations running Claude processes have open, each with whether its process could
@@ -528,5 +574,61 @@ mod tests {
             profile.open(&Unreadable).unwrap(),
             HashMap::from([(id, false)])
         );
+    }
+
+    #[test]
+    fn only_a_turn_or_subagent_of_this_process_is_work() {
+        let (root, profile) = profile();
+        let since = DateTime::from_timestamp_millis(1_000_000).unwrap();
+        let record = |started: i64, status: serde_json::Value| {
+            json!({"pid": 42, "sessionId": ID, "startedAt": started, "status": status}).to_string()
+        };
+        for (record, working) in [
+            (record(1_000_000, json!("busy")), Some(true)),
+            (record(1_000_000, json!("idle")), Some(false)),
+            (record(1_000_000, json!("shell")), Some(false)),
+            (record(1_000_000, json!("waiting")), Some(false)),
+            (record(999_999, json!("busy")), None),
+            (record(1_000_000, json!(null)), None),
+            (record(1_000_000, json!("busy"))[..30].to_owned(), None),
+        ] {
+            write(&root.path().join("sessions/42.json"), &record);
+            assert_eq!(profile.is_working(42, since), working, "{record}");
+        }
+        assert_eq!(profile.is_working(43, since), None);
+    }
+
+    #[test]
+    fn a_turn_failed_only_while_its_error_is_the_last_message_of_a_session_at_rest() {
+        let (root, profile) = profile();
+        let since = DateTime::from_timestamp_millis(1_000_000).unwrap();
+        let at = |status: &str| {
+            let record =
+                json!({"pid": 42, "sessionId": ID, "startedAt": 1_000_000, "status": status});
+            write(&root.path().join("sessions/42.json"), &record.to_string());
+        };
+        let line = |kind: &str, failed: bool| {
+            json!({"type": kind, "sessionId": ID, "isApiErrorMessage": failed,
+                "message": {"content": [{"type": "text", "text": "text"}]}})
+            .to_string()
+        };
+        let failed = format!("{}\n{}\n", line("user", false), line("assistant", true));
+        let transcript = root.path().join(format!("projects/a/{ID}.jsonl"));
+        // Claude goes on writing lines that aren't messages.
+        write(
+            &transcript,
+            &format!("{failed}{{\"type\":\"system\",\"sessionId\":\"{ID}\"}}\n"),
+        );
+
+        at("shell");
+        assert_eq!(
+            profile.failed(42, since).unwrap(),
+            Some(Uuid::parse_str(ID).unwrap())
+        );
+        at("busy");
+        assert_eq!(profile.failed(42, since).unwrap(), None);
+        at("shell");
+        write(&transcript, &format!("{failed}{}\n", line("user", false)));
+        assert_eq!(profile.failed(42, since).unwrap(), None);
     }
 }

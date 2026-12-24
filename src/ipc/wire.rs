@@ -42,6 +42,8 @@ pub(super) enum Up {
         token: Option<String>,
         plugins: Vec<Pinned>,
     },
+    /// Keep the computer awake a little longer, since this session's own hold is about to go.
+    Linger,
 }
 
 /// A plugin at its pin, and where it is published.
@@ -104,6 +106,8 @@ pub(super) enum Down {
     Held { copies: Vec<Held> },
     /// The plugins asked for can't be held.
     Refused { refusal: Refusal },
+    /// The runtime's hold on sleep is in place, where the computer has one.
+    Lingering,
 }
 
 /// One side's reading half: whole lines, decoded.

@@ -5,12 +5,17 @@ use std::{
     ops::ControlFlow,
     path::Path,
     process::{Command, ExitCode},
+    sync::atomic::AtomicBool,
 };
 
 use anyhow::{Context, Result};
-use tj::update::{Audience, Check, Next};
+use tj::{
+    awake::{self, Awake},
+    github,
+    update::{Audience, Check, Next},
+};
 
-use super::{Invocation, runtime::Upgrade};
+use super::{Invocation, Service, runtime::Upgrade};
 
 /// Make sure this build is current before `command` (`tj <command>`) starts, updating it first
 /// when its branch moved, and then run the command again from the new build. Breaks with the
@@ -44,14 +49,29 @@ pub(super) fn require_current(
         command,
         at: chrono::Utc::now(),
     };
+    // Building an update takes minutes.
+    let system = awake::System {
+        reason: "tj is updating",
+    };
+    let _awake = Awake::quietly(system, &AtomicBool::new(false));
     let next = check.require_current(&mut messages);
     drop(messages);
     match next {
         Ok(Next::Start) => ControlFlow::Continue(()),
-        Ok(Next::Restart(program)) => match restart(&program) {
-            Ok(code) => ControlFlow::Break(code),
-            Err(error) => refuse(&error, audience.advice()),
-        },
+        Ok(Next::Restart(program)) => {
+            // On Unix the hold goes with this process, before the new build takes its own.
+            if let Ok(state) = invocation.folders.state() {
+                let service = Service {
+                    state: state.to_path_buf(),
+                    github: github::Client,
+                };
+                service.linger();
+            }
+            match restart(&program) {
+                Ok(code) => ControlFlow::Break(code),
+                Err(error) => refuse(&error, audience.advice()),
+            }
+        }
         Err(error) => {
             let advice = error.advice(audience);
             refuse(&anyhow::Error::new(error), &advice)

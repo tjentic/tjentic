@@ -854,7 +854,7 @@ impl Cli {
                 {
                     return Ok(code);
                 }
-                Ok(review.run(invocation, credential()))
+                Ok(review.run(invocation, &credential()))
             }
             Action::Claude(arguments) => {
                 claude(invocation, arguments.opening(invocation)?, &arguments.api)

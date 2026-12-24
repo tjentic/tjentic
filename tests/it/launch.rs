@@ -7,6 +7,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -14,13 +15,14 @@ use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
+    sqlite::Store,
     worktree::LOCATION_VARIABLES,
 };
 use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -446,7 +448,7 @@ fn output_of_a_copy(command: &mut Command) -> Output {
     for _ in 0..50 {
         match command.output() {
             Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(100));
             }
             output => return output.unwrap(),
         }
@@ -859,4 +861,66 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
         stderr(&refused)
     );
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+}
+
+#[test]
+fn a_session_whose_turn_a_sleep_broke_is_told_to_go_on() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let mut session = rig
+        .command(&rig.project, None)
+        .env("STAND_IN_WAIT", "1")
+        .spawn()
+        .unwrap();
+    eventually("Claude never started", || rig.path("pid").exists());
+    let pid = fs::read_to_string(rig.path("pid")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let id: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
+    fs::create_dir_all(rig.path("claude/sessions")).unwrap();
+    let started = chrono::Utc::now().timestamp_millis();
+    let record = |status: &str| {
+        let record = json!({
+            "pid": pid, "sessionId": id, "startedAt": started, "status": status,
+        });
+        fs::write(
+            rig.path(&format!("claude/sessions/{pid}.json")),
+            record.to_string(),
+        )
+        .unwrap();
+    };
+    let signal = |name: &str| {
+        let sent = Command::new("kill")
+            .args([name, &session.id().to_string()])
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    let told = || {
+        Store::open(&state(rig.root.path()))
+            .unwrap()
+            .pending_messages(Handle::new(Client::Claude, id))
+            .unwrap()
+    };
+
+    // Stopping `tj` for longer than any pause is what it sees of a sleep.
+    record("busy");
+    thread::sleep(Duration::from_secs(2));
+    signal("-STOP");
+    let transcript = rig.path(&format!("claude/projects/stand-in/{id}.jsonl"));
+    let error = json!({
+        "type": "assistant", "sessionId": id, "isApiErrorMessage": true,
+        "message": {"content": [{"type": "text", "text": "API Error"}]},
+    });
+    let lines = fs::read_to_string(&transcript).unwrap();
+    fs::write(&transcript, format!("{lines}{error}\n")).unwrap();
+    record("shell");
+    thread::sleep(Duration::from_secs(12));
+    signal("-CONT");
+
+    eventually("the session was told nothing", || !told().is_empty());
+    let messages = told();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].body().as_str().contains("went to sleep"));
+
+    signal("-TERM");
+    session.wait().unwrap();
 }

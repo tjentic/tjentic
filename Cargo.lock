@@ -2682,6 +2682,7 @@ dependencies = [
  "wait-timeout",
  "which",
  "widestring",
+ "zbus",
 ]
 
 [[package]]

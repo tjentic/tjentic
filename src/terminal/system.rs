@@ -179,4 +179,15 @@ mod tests {
             ]
         );
     }
+    /// A `[terminal]` command on Windows is refused by the same check.
+    #[cfg(windows)]
+    #[test]
+    fn over_ssh_windows_has_no_screen_to_open_a_window_on() {
+        let over = |connection: &'static str| {
+            System::detect(|name| (name == "SSH_CONNECTION").then(|| connection.into()))
+        };
+
+        assert_eq!(over("a 1 b 22"), Err(MissingError::Remote));
+        assert_eq!(over(""), Ok(System::Explorer));
+    }
 }

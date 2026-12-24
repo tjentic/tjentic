@@ -391,7 +391,13 @@ impl Handoff {
         };
         // As the sender's `tj` started, without what its client added for the commands it runs.
         // The client's process group names that `tj` before the client's session is known.
+        // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
+        // the recorded session names it.
         let clients = store.groups()?;
+        let recorded = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        };
         let sender = Ancestor::all()
             .iter()
             .find_map(|ancestor| {
@@ -400,6 +406,7 @@ impl Handoff {
                     .map(|(wrapper, _)| *wrapper)
                     .find(|wrapper| wrapper.pid() == ancestor.pid)
             })
+            .or_else(|| recorded?.wrapper())
             .and_then(|wrapper| Table.environment(wrapper))
             .unwrap_or_else(|| std::env::vars_os().collect());
         let mut left = terminals.iter();

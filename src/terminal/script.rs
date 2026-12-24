@@ -215,9 +215,14 @@ fn line(words: &[OsString]) -> String {
 fn batch(title: &str, command: &[OsString], environment: &[(OsString, OsString)]) -> String {
     let mut script = String::from(OPENING);
     for (name, value) in environment {
-        // Each is a path or a list of them. No path holds a quote, and `PATH` needs none around
-        // its folders.
-        let value = value.to_string_lossy().replace('"', "").replace('%', "%%");
+        // Each is a path or a list of them. No path holds a quote or a control character, `PATH`
+        // needs no quotes around its folders, and a line break would start a command.
+        let value: String = value
+            .to_string_lossy()
+            .chars()
+            .filter(|character| *character != '"' && !character.is_control())
+            .collect();
+        let value = value.replace('%', "%%");
         // Writing to a `String` can't fail.
         let _ = write!(script, "set \"{}={value}\"\r\n", name.to_string_lossy());
     }
@@ -261,6 +266,20 @@ mod tests {
             ),
             "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\100%%;C:\\b\"\r\n\
              title 50%% a  b\r\ntj claude & pause & exit\r\n"
+        );
+    }
+
+    #[test]
+    fn a_batch_file_keeps_each_variable_on_its_own_line_without_quotes() {
+        let environment = [
+            ("PATH".into(), "\"C:\\a b\";C:\\c".into()),
+            ("HOME".into(), "C:\\h\r\ncalc\n".into()),
+        ];
+
+        assert_eq!(
+            batch("T", &["tj".into()], &environment),
+            "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\a b;C:\\c\"\r\n\
+             set \"HOME=C:\\hcalc\"\r\ntitle T\r\ntj & pause & exit\r\n"
         );
     }
 

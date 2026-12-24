@@ -756,8 +756,8 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX\" \
          >> \"$(dirname \"$0\")/../given\"\n",
     );
-    // Claude, which adds a variable to the commands it runs and hands a task off, once as itself
-    // and once as a thread TJ hasn't recorded yet, as a new Codex one is.
+    // Claude, which adds a variable to the commands it runs and hands a task off: as itself, as a
+    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
@@ -765,7 +765,15 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
          CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
-         --lane L4 --reason r >> \"$out/said\" 2>&1\n",
+         --lane L4 --reason r >> \"$out/said\" 2>&1\n\
+         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" sh -c '(\n\
+         while kill -0 $$ 2> /dev/null; do sleep 0.1; done\n\
+         \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
+         : > \"$1/finished\") &' '{tj}' \"$out\"\n\
+         tries=0\n\
+         while [ ! -e \"$out/finished\" ] && [ $tries -lt 300 ]; do\n\
+         sleep 0.1; tries=$((tries + 1))\n\
+         done\n",
         tj = env!("CARGO_BIN_EXE_tj"),
         thread = Uuid::new_v4()
     );
@@ -789,7 +797,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
     let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\na b|||\n", "{said}");
+    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
 }
 
 #[test]

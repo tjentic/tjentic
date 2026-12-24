@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use tj::{
-    claude::memory,
+    claude::memory::{self, Own},
     domain::note::{Briefing, Checked, service},
     escape::StrExt as _,
     folders::Folders,
@@ -53,9 +53,13 @@ fn ready(
         None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
     let profile = folders.claude()?;
-    let cannot = "cannot look for the memory notes Claude keeps for this repository";
-    let own = memory::own(profile, &root).context(cannot)?;
-    let named = memory::named(profile).context(cannot)?;
+    let named = memory::named(profile)
+        .context("cannot look for the memory notes Claude keeps for this repository")?;
+    let (own, unknown) = match memory::own(profile, &root) {
+        Own::Folder(folder) => (Some(folder), false),
+        Own::Missing => (None, false),
+        Own::Unknown => (None, true),
+    };
     // Without the copy, Claude would start on an empty folder and the notes would be missed.
     let Some(copied) = notes.prepare(own.as_deref())? else {
         return Ok(());
@@ -69,6 +73,15 @@ fn ready(
         for path in copied.left_out {
             say(&format!("did not copy {}", path.display()))?;
         }
+    }
+    if unknown {
+        say(&format!(
+            "copied none of Claude's memory notes: this repository's path is too long to tell \
+             its folder in {} from another repository's, so copy any notes you want into {} \
+             yourself",
+            profile.join("projects").display(),
+            notes.notes().display()
+        ))?;
     }
     if let Some(named) = named {
         say(&format!(

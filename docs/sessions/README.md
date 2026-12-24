@@ -57,6 +57,7 @@ Current limits:
 - A script can write to the folder; the next start lists what it left.
 - The replacement can't yet be an Azure Boards item.
 - Where managed settings set `autoMemoryDirectory`, Claude keeps its notes in that folder, not TJ's.
+- For a repository whose path is over 200 characters, TJ copies none of Claude's notes and says so: Claude shortens such a path, so TJ can't tell its folder from another repository's.
 - TJ reads only your own Claude settings for a folder they name, so it says nothing of one that managed settings or a repository's name.
 
 Why it works this way:

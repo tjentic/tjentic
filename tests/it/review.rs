@@ -4464,6 +4464,70 @@ fn a_continued_comment_is_edited_in_place_to_name_what_tj_filed() {
 }
 
 #[test]
+fn a_continued_comment_whose_edit_is_refused_part_way_is_put_back_as_posted() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/refuse-edit"), "2").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let held: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(held.len() > 1, "{}", held.len());
+    assert_eq!(held, forge.comments(), "every part reads as first posted");
+    assert!(
+        stderr(&output).contains("update the review comment"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_when_the_list_cannot_be_read_deletes_nothing() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/lose-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/unlisted-after-post"), "0").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let held = forge.held();
+    assert_eq!(held.len(), 1, "the first part stays");
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("so it deleted nothing")
+            && stderr.contains(held[0]["html_url"].as_str().unwrap()),
+        "{stderr}"
+    );
+    assert!(
+        !forge
+            .lines("gh/log")
+            .iter()
+            .any(|line| line.get("deleted").is_some())
+    );
+}
+
+#[test]
 fn a_run_that_posts_nothing_links_the_status_to_the_first_part() {
     let forge = long_findings();
     assert_eq!(code(&forge.review(&[])), 1);

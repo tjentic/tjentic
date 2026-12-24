@@ -689,12 +689,8 @@ impl Forge for Pull {
                 .into(),
             ));
         }
-        for (&index, text) in parts.iter().zip(texts) {
-            let listed = &comments[index];
-            if listed.body.as_deref().map(str::trim_end) == Some(text.trim_end()) {
-                continue;
-            }
-            let path = format!("repos/{}/issues/comments/{}", self.repository(), listed.id);
+        let edit = |id: u64, text: &str| {
+            let path = format!("repos/{}/issues/comments/{id}", self.repository());
             api(
                 &["--method", "PATCH", &path, "-F", "body=@-"],
                 Some(text),
@@ -702,7 +698,28 @@ impl Forge for Pull {
             )
             .map_err(RequestError::Exchange)
             .and_then(Response::success::<serde::de::IgnoredAny>)
-            .map_err(|source| failed(source.into()))?;
+            .map(drop)
+        };
+        let mut edited: Vec<&Listed> = Vec::new();
+        for (&index, text) in parts.iter().zip(texts) {
+            let listed = &comments[index];
+            let old = listed.body.as_deref().unwrap_or_default();
+            if old.trim_end() == text.trim_end() {
+                continue;
+            }
+            if let Err(source) = edit(listed.id, text) {
+                // A row can move between parts, so a comment half edited could show it in
+                // neither: put back the parts already edited, so it reads as first posted.
+                let restored = edited
+                    .iter()
+                    .all(|part| edit(part.id, part.body.as_deref().unwrap_or_default()).is_ok());
+                return Err(failed(if restored {
+                    source.into()
+                } else {
+                    AmendError::Mixed(source).into()
+                }));
+            }
+            edited.push(listed);
         }
         Ok(())
     }
@@ -926,6 +943,9 @@ enum AmendError {
     /// The update needs another number of parts than TJ posted, so it can't edit them in place.
     #[error("the update needs {needed} comments, but TJ posted {posted}")]
     Parts { posted: usize, needed: usize },
+    /// GitHub refused an edit, and TJ couldn't put back the parts it had already edited.
+    #[error("the review comment mixes edited and unedited parts, so a finding may show in none")]
+    Mixed(#[source] RequestError),
 }
 
 /// A comment as GitHub lists it.

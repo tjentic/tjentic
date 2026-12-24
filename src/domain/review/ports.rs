@@ -268,7 +268,8 @@ impl ForgeError {
         self
     }
 
-    /// The report GitHub didn't confirm posting, as it would have been posted.
+    /// The report GitHub didn't confirm posting, for the terminal: as it would have been posted,
+    /// every part of it, after any line naming the parts left on the pull request.
     pub fn report(&self) -> Option<&str> {
         self.unposted.as_deref()
     }
@@ -289,13 +290,15 @@ pub trait Forge {
     /// without its findings: if a call fails, `pending` stays until [`Forge::abandon`] replaces
     /// it. Returns the comment: the last part's ID, which holds the record, and the first
     /// part's address. An error for a comment that wasn't posted, or that GitHub may have
-    /// posted without saying so, keeps its text and that of each comment after it, as
-    /// [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
+    /// posted without saying so, keeps the whole comment, every part, as
+    /// [`ForgeError::report`], after a line naming any part TJ posted and left on the pull
+    /// request; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
 
     /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
     /// findings from the record it holds, editing each part in place. It refuses when `report`
-    /// needs another number of parts than were posted. The status stays as set, since another
+    /// needs another number of parts than were posted, and when GitHub refuses an edit it puts
+    /// back the parts it edited before. The status stays as set, since another
     /// review may have set the head's since.
     fn amend(&self, comment: &Comment, report: &Report<'_>) -> Result<(), ForgeError>;
 

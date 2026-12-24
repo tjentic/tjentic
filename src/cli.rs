@@ -1,4 +1,5 @@
 mod codex;
+mod drift;
 mod handoff;
 mod items;
 mod lanes;
@@ -225,6 +226,10 @@ enum Action {
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
+    /// Tell the calling Claude session when its own conversation starts separate work, as lines
+    /// of JSON as it happens.
+    #[command(hide = true)]
+    Drift(drift::Drift),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -874,6 +879,7 @@ impl Cli {
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Drift(drift) => drift.run(invocation).map(done),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }

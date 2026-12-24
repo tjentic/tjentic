@@ -1,3 +1,6 @@
+/// The clones a session's commands touch.
+pub mod clones;
+
 use crate::{
     command::Group,
     domain::{

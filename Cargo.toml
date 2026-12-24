@@ -32,6 +32,7 @@ keepawake = "0.6.1"
 # (>=0.17.2, <0.41), so `tj` has one SQLite library.
 libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 newtype-uuid = { version = "1", features = ["v4"] }
+normalize-path = "0.2"
 percent-encoding = "2"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 process-wrap = { version = "11", default-features = false, features = ["std", "process-group", "process-session", "job-object", "creation-flags", "kill-on-drop", "propagate-thread-death"] }

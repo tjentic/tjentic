@@ -10,9 +10,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::StartError;
 
-/// The monitor plugin for one `tj` program: Claude runs its monitor, `<tj> watch`, beside the
-/// session, and shows each notice it prints. It names the program that wrote it, so an update
-/// never leaves a session watching through a stale one.
+/// The monitor plugin for one `tj` program: Claude runs its monitors, `<tj> watch` and `<tj>
+/// drift`, beside the session, and shows each notice they print. It names the program that wrote
+/// it, so an update never leaves a session watching through a stale one.
 pub(super) struct Monitor {
     /// `plugin.json`.
     manifest: String,
@@ -21,7 +21,7 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    /// The plugin whose monitor runs `tj watch` with the program at `tj`.
+    /// The plugin whose monitors run the program at `tj`.
     pub(super) fn new(tj: &Path) -> Self {
         let program = tj.to_string_lossy();
         // Claude runs a monitor's command in a shell, so the path is one quoted word. Only a NUL
@@ -32,11 +32,18 @@ impl Monitor {
             "version": env!("CARGO_PKG_VERSION"),
             "description": "Deliver actionable TJ events to their owning session.",
         });
-        let monitors = json!([{
-            "name": "item-watch",
-            "command": format!("{program} watch"),
-            "description": "TJ item events for this conversation",
-        }]);
+        let monitors = json!([
+            {
+                "name": "item-watch",
+                "command": format!("{program} watch"),
+                "description": "TJ item events for this conversation",
+            },
+            {
+                "name": "separate-work",
+                "command": format!("{program} drift"),
+                "description": "Separate work this conversation started",
+            },
+        ]);
         Self {
             manifest: manifest.to_string(),
             monitors: monitors.to_string(),
@@ -104,11 +111,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_monitor_runs_the_program_that_wrote_it_as_one_shell_word() {
+    fn the_monitors_run_the_program_that_wrote_them_as_one_shell_word() {
         let monitor = Monitor::new(Path::new("/opt/my tools/tj"));
 
         let monitors: serde_json::Value = serde_json::from_str(&monitor.monitors).unwrap();
-        assert_eq!(monitors[0]["command"], "'/opt/my tools/tj' watch");
+        let commands: Vec<&serde_json::Value> = monitors
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|monitor| &monitor["command"])
+            .collect();
+        assert_eq!(
+            commands,
+            ["'/opt/my tools/tj' watch", "'/opt/my tools/tj' drift"]
+        );
     }
 
     #[test]

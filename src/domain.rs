@@ -3,6 +3,7 @@
 pub mod client;
 /// Notifications recorded for an exact native session.
 pub mod delivery;
+pub mod drift;
 /// GitHub issue, pull request and commit identities.
 pub mod forge;
 /// Durable local entity identifiers.

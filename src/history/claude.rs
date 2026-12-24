@@ -1,3 +1,6 @@
+/// What a conversation did, read as Claude records it.
+pub mod recording;
+
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -320,6 +323,30 @@ impl Profile {
             return Err(ReadError::Ambiguous(id));
         }
         Self::conversation(id, &path, None)
+    }
+
+    /// The file Claude records the conversation `id` in, or `None` until it writes one. Claude
+    /// names the folder for the project, so each is looked in; where several hold one, it is the
+    /// file written last.
+    pub fn transcript(&self, id: Uuid) -> Result<Option<PathBuf>, ReadError> {
+        let projects = self.root.join("projects");
+        let folders = match fs::read_dir(&projects) {
+            Ok(folders) => folders,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ReadError::io(&projects, error)),
+        };
+        let name = format!("{id}.jsonl");
+        let mut last = None;
+        for folder in folders {
+            let path = folder
+                .map_err(|error| ReadError::io(&projects, error))?
+                .path()
+                .join(&name);
+            if path.is_file() {
+                last = last.max(Some((path.modified_at()?, path)));
+            }
+        }
+        Ok(last.map(|(_, path)| path))
     }
 
     /// Claude's record of each interactive process, in `sessions/<pid>.json`.

@@ -8,6 +8,9 @@ use serde_json::Value;
 /// The Claude launcher's cases, through `tj claude`.
 #[cfg(unix)]
 mod launch;
+/// The monitor plugin's notices, on Claude's own screen.
+#[cfg(unix)]
+mod notices;
 
 use super::{client::Client, model::Model, profile::Profile};
 

@@ -204,7 +204,9 @@ impl Driver {
             }
         }
         let mut settings = json!({ "enabledPlugins": off });
-        memory::add(&mut settings, &start.notes).map_err(StartError::Notes)?;
+        if let Some(notes) = &start.notes {
+            memory::add(&mut settings, notes).map_err(StartError::Notes)?;
+        }
         // With no skill to make room for, Claude's own share stands.
         if listing > 0 {
             let share =
@@ -328,7 +330,10 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let hint = format!("{}\n\n{}\n", handoff::hint(), start.notes.rule());
+        let mut hint = format!("{}\n", handoff::hint());
+        if let Some(notes) = &start.notes {
+            hint = format!("{hint}\n{}\n", notes.rule());
+        }
         let instructions = if always_on.is_empty() {
             hint
         } else {
@@ -480,11 +485,11 @@ mod tests {
                 always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),
-                notes: Briefing {
+                notes: Some(Briefing {
                     root: self.path("memory"),
                     notes: self.path("memory/notes"),
                     ..Briefing::default()
-                },
+                }),
                 setting: None,
                 title: None,
                 prompt: None,

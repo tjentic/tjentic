@@ -29,53 +29,92 @@ const ROOT: &str = "memory";
 /// What names the notes of a folder outside Git, by its path.
 const FOLDERS: Uuid = Uuid::from_u128(0x7c1d_52a6_3b0e_4f7a_9d18_60e4_c2b5_7f93);
 
-/// The notes couldn't be read or changed.
+/// A file or folder of the notes couldn't be read.
 #[derive(Debug, Error)]
-pub enum FileError {
-    /// Another session's change couldn't be waited for.
-    #[error("cannot lock the memory notes with {}", .path.display())]
-    Lock {
-        /// The lock's file.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// A file or folder couldn't be read.
-    #[error("cannot read {}", .path.display())]
-    Read {
-        /// The file or folder.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// A file or folder couldn't be written or moved.
-    #[error("cannot write {}", .path.display())]
-    Write {
-        /// The file or folder.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
+#[error("cannot read {}", .path.display())]
+pub struct ReadError {
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+/// A file or folder of the notes couldn't be written or moved.
+#[derive(Debug, Error)]
+#[error("cannot write {}", .path.display())]
+pub struct ChangeError {
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+/// Another session's change to the notes couldn't be waited for.
+#[derive(Debug, Error)]
+#[error("cannot lock the memory notes with {}", .path.display())]
+pub struct LockError {
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+impl ReadError {
+    /// What makes the error of reading `path`.
+    fn of(path: &Path) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_path_buf();
+        |source| Self { path, source }
+    }
+}
+
+impl ChangeError {
+    /// What makes the error of writing `path`.
+    fn of(path: &Path) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_path_buf();
+        |source| Self { path, source }
+    }
+}
+
+/// The notes' folder couldn't be made.
+#[derive(Debug, Error)]
+pub enum PrepareError {
+    /// What is there, or what is to be copied, couldn't be read.
+    #[error(transparent)]
+    Read(ReadError),
+    /// The folder or a copy couldn't be written.
+    #[error(transparent)]
+    Change(ChangeError),
+    /// The notes couldn't be held.
+    #[error(transparent)]
+    Lock(LockError),
     /// A copy doesn't hold what its original does.
     #[error("the copy of {} differs from it", .0.display())]
     Differs(PathBuf),
 }
 
-impl FileError {
-    /// What makes a [`FileError::Read`] of `path`.
-    fn read(path: &Path) -> impl FnOnce(io::Error) -> Self {
-        let path = path.to_path_buf();
-        |source| Self::Read { path, source }
-    }
+/// A note wasn't saved on disk.
+#[derive(Debug, Error)]
+pub enum SaveError {
+    /// The notes there couldn't be read.
+    #[error(transparent)]
+    Read(ReadError),
+    /// The note, its earlier version or the index couldn't be written.
+    #[error(transparent)]
+    Change(ChangeError),
+    /// The notes couldn't be held.
+    #[error(transparent)]
+    Lock(LockError),
+}
 
-    /// What makes a [`FileError::Write`] of `path`.
-    fn write(path: &Path) -> impl FnOnce(io::Error) -> Self {
-        let path = path.to_path_buf();
-        |source| Self::Write { path, source }
-    }
+/// A note wasn't moved to the archive.
+#[derive(Debug, Error)]
+pub enum ArchiveError {
+    /// The notes there couldn't be read.
+    #[error(transparent)]
+    Read(ReadError),
+    /// The note or the index couldn't be written.
+    #[error(transparent)]
+    Change(ChangeError),
+    /// The notes couldn't be held.
+    #[error(transparent)]
+    Lock(LockError),
 }
 
 /// What the first start in a clone copied from a client's own notes.
@@ -117,55 +156,84 @@ impl Folder {
         self.root.join("notes")
     }
 
-    /// Make the notes' folder where there is none yet, with a copy of `own`, the notes a client
-    /// kept for this repository, whose originals stay as they are. The folder appears only once
-    /// every copy matches its original, so a start that is cut short copies again. `None` when
-    /// the folder was there already.
-    pub fn prepare(&self, own: Option<&Path>) -> Result<Option<Copied>, FileError> {
-        self.root
-            .create_private()
-            .map_err(FileError::write(&self.root))?;
-        let _held = self.lock()?;
+    /// Whether the notes' folder was made. An empty one wasn't: a client given it while TJ
+    /// couldn't make it may leave one, which is filled then.
+    pub fn made(&self) -> Result<bool, ReadError> {
         let notes = self.notes();
-        if notes.is_dir() {
+        match fs::read_dir(&notes) {
+            Ok(mut entries) => Ok(entries.next().is_some()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(ReadError::of(&notes)(error)),
+        }
+    }
+
+    /// Make the notes' folder where there is none yet, with a copy of `own`, the notes a client
+    /// kept for this repository, whose originals stay as they are, and an index, empty when
+    /// nothing gives one. The folder appears only once every copy matches its original, so a
+    /// start that is cut short copies again. `None` when the folder was made already.
+    pub fn prepare(&self, own: Option<&Path>) -> Result<Option<Copied>, PrepareError> {
+        // Looked at first, so a folder that is there is used where nothing can be written.
+        if self.made().map_err(PrepareError::Read)? {
             return Ok(None);
         }
+        self.root
+            .create_private()
+            .map_err(ChangeError::of(&self.root))
+            .map_err(PrepareError::Change)?;
+        let _held = self.lock().map_err(PrepareError::Lock)?;
+        if self.made().map_err(PrepareError::Read)? {
+            return Ok(None);
+        }
+        let notes = self.notes();
         let staging = tempfile::Builder::new()
             .prefix(".copying-")
             .tempdir_in(&self.root)
-            .map_err(FileError::write(&self.root))?;
+            .map_err(ChangeError::of(&self.root))
+            .map_err(PrepareError::Change)?;
         let mut copied = Copied::default();
         if let Some(own) = own {
             copy(own, staging.path(), &mut copied)?;
         }
-        fs::rename(staging.path(), &notes).map_err(FileError::write(&notes))?;
+        let index = staging.path().join(INDEX);
+        if !index.exists() {
+            fs::write(&index, "")
+                .map_err(ChangeError::of(&index))
+                .map_err(PrepareError::Change)?;
+        }
+        // An empty folder goes first, as Windows renames over none.
+        match fs::remove_dir(&notes) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => fs::rename(staging.path(), &notes),
+        }
+        .map_err(ChangeError::of(&notes))
+        .map_err(PrepareError::Change)?;
         // Moved into place: nothing is left for the guard to remove.
         let _ = staging.keep();
         Ok(Some(copied))
     }
 
-    /// What a session is told of these notes, after `checked` was found.
-    pub fn briefing(&self, checked: Checked) -> Result<Briefing, FileError> {
-        Ok(Briefing {
+    /// What a session is told of these notes, after `checked` was found, without their index.
+    pub fn briefing(&self, checked: Checked) -> Briefing {
+        Briefing {
             root: self.root.clone(),
             notes: self.notes(),
-            index: self.index()?,
+            index: String::new(),
             checked,
-        })
+        }
     }
 
     /// The index, empty when there is none.
-    fn index(&self) -> Result<String, FileError> {
+    pub fn index(&self) -> Result<String, ReadError> {
         let path = self.notes().join(INDEX);
         match fs::read(&path) {
             Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(FileError::read(&path)(error)),
+            Err(error) => Err(ReadError::of(&path)(error)),
         }
     }
 
     /// Replace the index with `lines`.
-    fn write_index(&self, lines: &[String]) -> Result<(), FileError> {
+    fn write_index(&self, lines: &[String]) -> Result<(), ChangeError> {
         let mut text = lines.join("\n");
         if !text.is_empty() {
             text.push('\n');
@@ -174,7 +242,7 @@ impl Folder {
     }
 
     /// Hold the notes, waiting for another session's change to them.
-    fn lock(&self) -> Result<File, FileError> {
+    fn lock(&self) -> Result<File, LockError> {
         let path = self.root.join(".lock");
         File::options()
             .create(true)
@@ -182,7 +250,15 @@ impl Folder {
             .write(true)
             .open(&path)
             .and_then(|file| file.lock().map(|()| file))
-            .map_err(|source| FileError::Lock { path, source })
+            .map_err(|source| LockError { path, source })
+    }
+
+    /// Each note's file, relative to the notes, in order.
+    fn files(&self) -> Result<Vec<PathBuf>, ReadError> {
+        let mut files = Vec::new();
+        list(&self.notes(), Path::new(""), &mut files)?;
+        files.sort();
+        Ok(files)
     }
 
     /// The note in `file`, relative to the notes.
@@ -199,10 +275,10 @@ impl Folder {
 
     /// Where the archive keeps `file` when it leaves on the day of `at`: under its own name, or
     /// a numbered one when that day already has one.
-    fn place(&self, file: &Path, at: DateTime<Utc>) -> Result<PathBuf, FileError> {
+    fn place(&self, file: &Path, at: DateTime<Utc>) -> Result<PathBuf, ChangeError> {
         let day = self.root.join("archive").join(at.date_naive().to_string());
         let folder = file.parent().map_or(day.clone(), |parent| day.join(parent));
-        folder.create_private().map_err(FileError::write(&folder))?;
+        folder.create_private().map_err(ChangeError::of(&folder))?;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
         let mut place = folder.join(format!("{stem}.md"));
         let mut number = 2;
@@ -216,59 +292,73 @@ impl Folder {
 }
 
 impl ports::Notes for Folder {
-    type Error = FileError;
+    type ListError = ReadError;
+    type SaveError = SaveError;
+    type ArchiveError = ArchiveError;
 
-    fn list(&self) -> Result<Vec<Held>, FileError> {
-        let notes = self.notes();
-        let mut files = Vec::new();
-        list(&notes, Path::new(""), &mut files)?;
-        files.sort();
-        Ok(files.into_iter().map(|file| self.held(file)).collect())
+    fn list(&self) -> Result<Vec<Held>, ReadError> {
+        Ok(self
+            .files()?
+            .into_iter()
+            .map(|file| self.held(file))
+            .collect())
     }
 
-    fn save(&self, note: &Note, at: DateTime<Utc>) -> Result<PathBuf, FileError> {
-        let _held = self.lock()?;
-        let file = PathBuf::from(format!("{}.md", note.name().as_str()));
+    fn save(&self, note: &Note, at: DateTime<Utc>) -> Result<PathBuf, SaveError> {
+        let _held = self.lock().map_err(SaveError::Lock)?;
+        let files = self.files().map_err(SaveError::Read)?;
+        let named = PathBuf::from(format!("{}.md", note.name().as_str()));
+        // A name ignores case, as file names do on Windows and macOS.
+        let file = match files
+            .iter()
+            .find(|file| file.as_os_str().eq_ignore_ascii_case(&named))
+        {
+            Some(other) if !files.contains(&named) => other.clone(),
+            _ => named,
+        };
         let path = self.notes().join(&file);
         if path.is_file() {
             // A copy, so the note is never missing from both places.
-            let earlier = self.place(&file, at)?;
-            fs::copy(&path, &earlier).map_err(FileError::write(&earlier))?;
+            let earlier = self.place(&file, at).map_err(SaveError::Change)?;
+            fs::copy(&path, &earlier)
+                .map_err(ChangeError::of(&earlier))
+                .map_err(SaveError::Change)?;
         }
-        replace(&path, &render(note, at))?;
-        let line = format!(
-            "- [{name}]({name}.md) — {}",
-            note.description(),
-            name = note.name().as_str()
-        );
-        let mut lines: Vec<String> = self.index()?.lines().map(str::to_owned).collect();
-        match lines.iter().position(|line| line.lists(&file)) {
+        replace(&path, &render(note, at)).map_err(SaveError::Change)?;
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        let line = format!("- [{name}]({name}.md) — {}", note.description());
+        let index = self.index().map_err(SaveError::Read)?;
+        let mut lines: Vec<String> = index.lines().map(str::to_owned).collect();
+        match lines.iter().position(|line| line.lists(&file, &files)) {
             Some(at) => lines[at] = line,
             None => lines.push(line),
         }
-        self.write_index(&lines)?;
+        self.write_index(&lines).map_err(SaveError::Change)?;
         Ok(path)
     }
 
-    fn archive(&self, note: &Held, at: DateTime<Utc>) -> Result<Option<PathBuf>, FileError> {
-        let _held = self.lock()?;
+    fn archive(&self, note: &Held, at: DateTime<Utc>) -> Result<Option<PathBuf>, ArchiveError> {
+        let _held = self.lock().map_err(ArchiveError::Lock)?;
         // Another session may have moved it, or given it another replacement, since.
         if self.held(note.file.clone()) != *note {
             return Ok(None);
         }
         // The line goes first: a move cut short leaves a note the next check moves again.
-        let index = self.index()?;
+        let files = self.files().map_err(ArchiveError::Read)?;
+        let index = self.index().map_err(ArchiveError::Read)?;
         let kept: Vec<String> = index
             .lines()
-            .filter(|line| !line.lists(&note.file))
+            .filter(|line| !line.lists(&note.file, &files))
             .map(str::to_owned)
             .collect();
         if kept.len() < index.lines().count() {
-            self.write_index(&kept)?;
+            self.write_index(&kept).map_err(ArchiveError::Change)?;
         }
         let from = self.notes().join(&note.file);
-        let to = self.place(&note.file, at)?;
-        fs::rename(&from, &to).map_err(FileError::write(&to))?;
+        let to = self.place(&note.file, at).map_err(ArchiveError::Change)?;
+        fs::rename(&from, &to)
+            .map_err(ChangeError::of(&to))
+            .map_err(ArchiveError::Change)?;
         Ok(Some(to))
     }
 }
@@ -297,17 +387,24 @@ impl str {
         Replacement::parse(named).map_err(UnnamedError::Invalid)
     }
 
-    /// Whether this line of the index links to the note in `file`.
-    fn lists(&self, file: &Path) -> bool {
-        let link = file
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        // Without case, as file names are on Windows and macOS.
-        let line = self.to_lowercase();
-        let link = link.to_lowercase();
-        line.contains(&format!("]({link})")) || line.contains(&format!("](./{link})"))
+    /// Whether this line of the index is the entry of the note in `file`, one of `notes`: its
+    /// own link, the first in it, names that file. Case is ignored, as file names are on
+    /// Windows and macOS, unless the link is exactly another note's.
+    fn lists(&self, file: &Path, notes: &[PathBuf]) -> bool {
+        let Some((_, link)) = self.split_once("](") else {
+            return false;
+        };
+        let link = link.strip_prefix("./").unwrap_or(link);
+        let names = |note: &Path, link: &str, fold: fn(&str) -> String| {
+            let parts: Vec<_> = note
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect();
+            link.starts_with(&fold(&format!("{})", parts.join("/"))))
+        };
+        names(file, link, str::to_owned)
+            || (names(file, &link.to_lowercase(), str::to_lowercase)
+                && !notes.iter().any(|note| names(note, link, str::to_owned)))
     }
 }
 
@@ -327,20 +424,20 @@ fn render(note: &Note, at: DateTime<Utc>) -> String {
 }
 
 /// Put `text` in the file `path` whole, or leave it as it was.
-fn replace(path: &Path, text: &str) -> Result<(), FileError> {
-    let mut file = AtomicWriteFile::open(path).map_err(FileError::write(path))?;
+fn replace(path: &Path, text: &str) -> Result<(), ChangeError> {
+    let mut file = AtomicWriteFile::open(path).map_err(ChangeError::of(path))?;
     file.write_all(text.as_bytes())
-        .map_err(FileError::write(path))?;
-    file.commit().map_err(FileError::write(path))
+        .map_err(ChangeError::of(path))?;
+    file.commit().map_err(ChangeError::of(path))
 }
 
 /// Add to `found` each note in `folder` of `notes`, and in the folders in it, but no index.
-fn list(notes: &Path, folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), FileError> {
+fn list(notes: &Path, folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), ReadError> {
     let path = notes.join(folder);
-    for entry in fs::read_dir(&path).map_err(FileError::read(&path))? {
-        let entry = entry.map_err(FileError::read(&path))?;
+    for entry in fs::read_dir(&path).map_err(ReadError::of(&path))? {
+        let entry = entry.map_err(ReadError::of(&path))?;
         let file = folder.join(entry.file_name());
-        let kind = entry.file_type().map_err(FileError::read(&entry.path()))?;
+        let kind = entry.file_type().map_err(ReadError::of(&entry.path()))?;
         if kind.is_dir() {
             list(notes, &file, found)?;
         } else if file
@@ -356,22 +453,31 @@ fn list(notes: &Path, folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), Fil
 
 /// Copy what `from` holds into the folder `to`, checking each copy against its original, and
 /// count it in `copied`. A link to a file is copied as the file.
-fn copy(from: &Path, to: &Path, copied: &mut Copied) -> Result<(), FileError> {
-    for entry in fs::read_dir(from).map_err(FileError::read(from))? {
-        let entry = entry.map_err(FileError::read(from))?;
+fn copy(from: &Path, to: &Path, copied: &mut Copied) -> Result<(), PrepareError> {
+    let read = |path: &Path| {
+        fs::read(path)
+            .map_err(ReadError::of(path))
+            .map_err(PrepareError::Read)
+    };
+    let listed = |error| PrepareError::Read(ReadError::of(from)(error));
+    for entry in fs::read_dir(from).map_err(listed)? {
+        let entry = entry.map_err(listed)?;
         let original = entry.path();
         let copy_of_it = to.join(entry.file_name());
-        let kind = entry.file_type().map_err(FileError::read(&original))?;
+        let written_to = |error| PrepareError::Change(ChangeError::of(&copy_of_it)(error));
+        let kind = entry
+            .file_type()
+            .map_err(ReadError::of(&original))
+            .map_err(PrepareError::Read)?;
         if kind.is_dir() {
-            fs::create_dir(&copy_of_it).map_err(FileError::write(&copy_of_it))?;
+            fs::create_dir(&copy_of_it).map_err(written_to)?;
             copy(&original, &copy_of_it, copied)?;
         } else if original.is_file() {
-            let bytes = fs::read(&original).map_err(FileError::read(&original))?;
-            fs::write(&copy_of_it, &bytes).map_err(FileError::write(&copy_of_it))?;
-            let written = fs::read(&copy_of_it).map_err(FileError::read(&copy_of_it))?;
+            let bytes = read(&original)?;
+            fs::write(&copy_of_it, &bytes).map_err(written_to)?;
             // The original is read again, in case a client was writing it.
-            if written != fs::read(&original).map_err(FileError::read(&original))? {
-                return Err(FileError::Differs(original));
+            if read(&copy_of_it)? != read(&original)? {
+                return Err(PrepareError::Differs(original));
             }
             copied.files += 1;
         } else {
@@ -462,6 +568,74 @@ mod tests {
         );
     }
 
+    /// The index's lines, and the notes' files.
+    fn held(folder: &Folder) -> (Vec<String>, Vec<PathBuf>) {
+        let index = fs::read_to_string(folder.notes().join(INDEX)).unwrap();
+        let files = folder.list().unwrap();
+        (
+            index.lines().map(str::to_owned).collect(),
+            files.into_iter().map(|note| note.file).collect(),
+        )
+    }
+
+    /// Write the note `file` as a script would.
+    fn written(folder: &Folder, file: &str) {
+        let text = format!("---\nreplaced_by: {ISSUE}\n---\n");
+        fs::write(folder.notes().join(file), text).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_links_another_note_is_only_its_own_note_s() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = folder(&root);
+        folder.prepare(None).unwrap();
+        written(&folder, "style.md");
+        let style = "- [style](style.md) — Prefer tabs; see [format](tabs.md)";
+        fs::write(folder.notes().join(INDEX), format!("{style}\n")).unwrap();
+
+        folder.save(&note("first"), at()).unwrap();
+
+        let tabs = "- [tabs](tabs.md) — Use tabs: \"always\"";
+        assert_eq!(held(&folder).0, [style, tabs]);
+        let listed = folder.list().unwrap().pop().unwrap();
+        folder.archive(&listed, at()).unwrap();
+        assert_eq!(held(&folder).0, [style]);
+    }
+
+    #[test]
+    fn saving_a_name_that_differs_only_in_case_replaces_that_note() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = folder(&root);
+        folder.prepare(None).unwrap();
+        written(&folder, "Tabs.md");
+        let line = "- [Tabs](Tabs.md) — as it was";
+        fs::write(folder.notes().join(INDEX), format!("{line}\n")).unwrap();
+
+        folder.save(&note("second"), at()).unwrap();
+
+        let (lines, files) = held(&folder);
+        assert_eq!(lines, ["- [Tabs](Tabs.md) — Use tabs: \"always\""]);
+        assert_eq!(files, [Path::new("Tabs.md")]);
+    }
+
+    /// Only a file system that keeps case can hold both, as a script or a copy may leave them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn archiving_a_note_keeps_the_line_of_one_whose_name_differs_only_in_case() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = folder(&root);
+        folder.prepare(None).unwrap();
+        written(&folder, "Tabs.md");
+        written(&folder, "tabs.md");
+        let line = "- [tabs](tabs.md) — the current one";
+        fs::write(folder.notes().join(INDEX), format!("{line}\n")).unwrap();
+        let listed = folder.list().unwrap().remove(0);
+
+        folder.archive(&listed, at()).unwrap();
+
+        assert_eq!(held(&folder).0, [line]);
+    }
+
     #[test]
     fn a_note_changed_since_it_was_listed_is_not_archived() {
         let root = tempfile::tempdir().unwrap();
@@ -476,6 +650,23 @@ mod tests {
 
         assert_eq!(folder.list().unwrap().len(), 1);
         assert!(folder.index().unwrap().contains("tabs.md"));
+    }
+
+    #[test]
+    fn a_folder_a_client_left_empty_is_still_given_the_client_s_own_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("own");
+        fs::create_dir(&own).unwrap();
+        fs::write(own.join("old.md"), "old").unwrap();
+        let folder = folder(&root);
+        fs::create_dir_all(folder.notes()).unwrap();
+        assert!(!folder.made().unwrap());
+
+        let copied = folder.prepare(Some(&own)).unwrap().unwrap();
+
+        assert_eq!(copied.files, 1);
+        assert_eq!(folder.files().unwrap(), [Path::new("old.md")]);
+        assert!(folder.made().unwrap());
     }
 
     #[test]

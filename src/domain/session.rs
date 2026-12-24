@@ -1070,8 +1070,9 @@ pub struct Start {
     /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
     /// from its own install of them.
     pub personal: Vec<Identity>,
-    /// The memory notes it starts with, and what the check of them found.
-    pub notes: Briefing,
+    /// The memory notes it starts with, and what the check of them found; `None` when TJ can't
+    /// tell where they are.
+    pub notes: Option<Briefing>,
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,

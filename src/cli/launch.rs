@@ -345,7 +345,10 @@ pub(super) fn open<D: Driver>(
     let listing = skills.iter().map(|skills| skills.listing).sum();
     let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
     let notes = notes::brief(
-        &notes::folder(worktree.as_ref(), &opening.folder, &invocation.folders)?,
+        worktree.as_ref(),
+        &opening.folder,
+        &invocation.folders,
+        admitted,
         &runtime,
         &endings,
     )?;

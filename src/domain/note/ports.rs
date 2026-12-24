@@ -27,19 +27,27 @@ pub enum ReadError {
 
 /// Where a clone's notes are kept.
 pub trait Notes {
-    /// Why the notes couldn't be read or changed.
-    type Error: Error + Send + Sync + 'static;
+    /// Why the notes couldn't be listed.
+    type ListError: Error + Send + Sync + 'static;
+    /// Why a note couldn't be saved.
+    type SaveError: Error + Send + Sync + 'static;
+    /// Why a note couldn't be archived.
+    type ArchiveError: Error + Send + Sync + 'static;
 
     /// Every note, whoever wrote it.
-    fn list(&self) -> Result<Vec<Held>, Self::Error>;
+    fn list(&self) -> Result<Vec<Held>, Self::ListError>;
 
     /// Write `note` as of `at`, with its line in the index, keeping an earlier note of its name
     /// in the archive. Returns the note's file.
-    fn save(&self, note: &Note, at: DateTime<Utc>) -> Result<PathBuf, Self::Error>;
+    fn save(&self, note: &Note, at: DateTime<Utc>) -> Result<PathBuf, Self::SaveError>;
 
     /// Move `note` to the archive's folder for the day of `at` and drop its line from the index.
     /// Returns where it is now, or `None` when it has changed or gone since it was listed.
-    fn archive(&self, note: &Held, at: DateTime<Utc>) -> Result<Option<PathBuf>, Self::Error>;
+    fn archive(
+        &self,
+        note: &Held,
+        at: DateTime<Utc>,
+    ) -> Result<Option<PathBuf>, Self::ArchiveError>;
 }
 
 /// The issues and pull requests that replace notes, in any repository.

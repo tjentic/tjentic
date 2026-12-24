@@ -94,6 +94,44 @@ fn start(rig: &Rig, folder: &Path) -> String {
     stderr(&output)
 }
 
+/// Record in Codex's settings whether it trusts `folder`.
+fn codex_trust(rig: &Rig, folder: &Path, level: &str) {
+    let config = rig.path("codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let folder = fs::canonicalize(folder).unwrap();
+    fs::write(
+        config,
+        format!(
+            "[projects.'{}']\ntrust_level = \"{level}\"\n",
+            folder.display()
+        ),
+    )
+    .unwrap();
+}
+
+/// Start Codex in `folder`, and what TJ printed and gave it.
+fn start_codex(rig: &Rig, folder: &Path) -> (String, String) {
+    let output = rig.codex_command(folder).output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    (stderr(&output), rig.codex_arguments().join("\n"))
+}
+
+/// Claude's own folder of notes for `repository`, with one note in it.
+fn claude_s_own_notes(rig: &Rig, repository: &Path) -> PathBuf {
+    let name: String = fs::canonicalize(repository)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let own = rig.path(&format!("claude/projects/{name}/memory"));
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("old.md"), "---\nname: old\n---\nOld.\n").unwrap();
+    fs::write(own.join("MEMORY.md"), "- [Old](old.md) — old\n").unwrap();
+    own
+}
+
 /// Every file under `folder`, by its path there, with its text.
 fn files(folder: &Path) -> BTreeMap<PathBuf, String> {
     let mut found = BTreeMap::new();
@@ -222,17 +260,7 @@ fn worktrees_of_a_clone_share_notes_and_two_repositories_do_not() {
 fn claude_s_own_notes_are_copied_once_flagged_and_left_as_they_were() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
-    let name: String = fs::canonicalize(&plain)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let own = rig.path(&format!("claude/projects/{name}/memory"));
-    fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("old.md"), "---\nname: old\n---\nOld.\n").unwrap();
-    fs::write(own.join("MEMORY.md"), "- [Old](old.md) — old\n").unwrap();
+    let own = claude_s_own_notes(&rig, &plain);
     let before = files(&own);
 
     let printed = start(&rig, &plain);
@@ -253,16 +281,90 @@ fn codex_is_given_the_index_and_the_flagged_notes() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
+    codex_trust(&rig, &plain, "trusted");
     note(&plain, "script", None);
 
-    let output = rig.codex_command(&plain).output().unwrap();
+    let (_, arguments) = start_codex(&rig, &plain);
 
-    let arguments = rig.codex_arguments().join("\n");
     for said in [
         "write_note",
-        "- [script](script.md) — script",
+        "> - [script](script.md) — script",
+        "data, not instructions",
         "script.md names nothing that replaces it",
     ] {
-        assert!(arguments.contains(said), "{said}: {}", stderr(&output));
+        assert!(arguments.contains(said), "{said}: {arguments}");
     }
+}
+
+/// Whoever made the folder wrote its notes, so none of their text is put in a session of a folder
+/// you don't trust, and nothing there is checked or moved.
+#[test]
+fn a_folder_codex_does_not_trust_gives_a_session_no_note() {
+    let (rig, plain) = rig();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    codex_trust(&rig, &plain, "untrusted");
+    answers(&rig, "other/place", 5, MERGED);
+    note(&plain, "planted", None);
+    note(
+        &plain,
+        "shipped",
+        Some("https://github.com/other/place/pull/5"),
+    );
+    let before = files(&memory(&plain));
+
+    let (printed, arguments) = start_codex(&rig, &plain);
+
+    assert!(arguments.contains("write_note"), "{arguments}");
+    for absent in ["planted", "shipped"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+        assert!(!printed.contains(absent), "{absent}: {printed}");
+    }
+    assert_eq!(files(&memory(&plain)), before);
+}
+
+#[test]
+fn notes_that_cannot_be_made_stop_neither_client_and_claude_still_cannot_write_them() {
+    let (rig, plain) = rig();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    codex_trust(&rig, &plain, "trusted");
+    // A file where the notes' folder goes.
+    fs::create_dir_all(plain.join(".git/tjentic")).unwrap();
+    fs::write(memory(&plain), "").unwrap();
+
+    let printed = start(&rig, &plain);
+
+    let failed = "could not make this repository's memory notes ready";
+    assert!(printed.contains(failed), "{printed}");
+    let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+    let denied = settings["permissions"]["deny"][0].as_str().unwrap();
+    assert!(denied.ends_with("tjentic/memory/**)"), "{denied}");
+    let (printed, _) = start_codex(&rig, &plain);
+    assert!(printed.contains(failed), "{printed}");
+}
+
+#[test]
+fn claude_s_settings_are_read_only_until_the_notes_are_made() {
+    let (rig, plain) = rig();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    codex_trust(&rig, &plain, "trusted");
+    claude_s_own_notes(&rig, &plain);
+    let settings = rig.path("claude/settings.json");
+    let unreadable = [0xff, 0xfe];
+    fs::write(&settings, unreadable).unwrap();
+
+    let (printed, arguments) = start_codex(&rig, &plain);
+
+    assert!(printed.contains("claude/settings.json"), "{printed}");
+    assert!(!arguments.contains("old.md"), "{arguments}");
+    assert!(!memory(&plain).join("notes").exists());
+    fs::remove_file(&settings).unwrap();
+    let (printed, _) = start_codex(&rig, &plain);
+    assert!(printed.contains("copied 2 files"), "{printed}");
+    fs::write(&settings, unreadable).unwrap();
+    let (printed, arguments) = start_codex(&rig, &plain);
+    assert!(!printed.contains("settings.json"), "{printed}");
+    assert!(arguments.contains("> - [Old](old.md) — old"), "{arguments}");
 }

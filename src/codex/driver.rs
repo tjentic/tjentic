@@ -25,6 +25,7 @@ use super::{
 use crate::{
     domain::{
         client::{Client, Family},
+        note::Briefing,
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
@@ -408,7 +409,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
-            &start.notes,
+            start.notes.as_ref(),
             &Self::always_on(start, &listed)?,
         );
         let screen = Settings {
@@ -449,7 +450,11 @@ impl Driver {
         if let Some(prompt) = &start.prompt {
             arguments.push(prompt.into());
         }
-        instructions::fits(&self.program.path().as_os_str().to_owned(), &arguments)?;
+        instructions::fits(
+            &self.program.path().as_os_str().to_owned(),
+            &arguments,
+            start.notes.as_ref().map_or(0, Briefing::note_bytes),
+        )?;
         Ok(Screen {
             program: self.program.path().to_path_buf(),
             arguments,

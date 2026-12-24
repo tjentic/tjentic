@@ -275,6 +275,7 @@ impl Name {
                         "description": {
                             "type": "string",
                             "minLength": 1,
+                            "maxLength": Note::DESCRIPTION_LIMIT,
                             "description": "One line for the index, which says when the note \
                                             matters",
                         },

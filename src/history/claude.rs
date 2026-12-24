@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
@@ -141,6 +142,19 @@ struct LiveProcess {
     pid: u32,
     session_id: String,
     started_at: i64,
+}
+
+impl LiveProcess {
+    /// Whether the process still runs. One that started after the record was written reuses the
+    /// PID of one that has exited.
+    fn runs(&self, processes: &impl Processes) -> Result<bool, ProcessTableError> {
+        let Some(recorded) = DateTime::from_timestamp_millis(self.started_at) else {
+            return Ok(false);
+        };
+        Ok(processes
+            .started_at(self.pid)?
+            .is_some_and(|started| started <= recorded + TimeDelta::seconds(2)))
+    }
 }
 
 /// What one transcript says about its conversation.
@@ -308,38 +322,55 @@ impl Profile {
         Self::conversation(id, &path, None)
     }
 
-    /// The PID of a running Claude process that has this conversation open, if any.
-    ///
-    /// Claude records each interactive process in `sessions/<pid>.json`. A process that started
-    /// after the record was written reuses the PID of one that has exited.
-    pub fn running(&self, id: Uuid, processes: &impl Processes) -> Result<Option<u32>, ReadError> {
+    /// Claude's record of each interactive process, in `sessions/<pid>.json`.
+    fn recorded(&self) -> Result<Vec<LiveProcess>, ReadError> {
         let records = self.root.join("sessions");
         let entries = match fs::read_dir(&records) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(ReadError::io(&records, error)),
         };
-        let id = id.to_string();
+        let mut recorded = Vec::new();
         for entry in entries {
             let path = entry.map_err(|e| ReadError::io(&records, e))?.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
+            // Claude removes its record when it exits; a vanished record is not live.
             let Ok(bytes) = fs::read(&path) else {
-                // Claude removes its record when it exits; a vanished record is not live.
                 continue;
             };
-            let Ok(live) = serde_json::from_slice::<LiveProcess>(&bytes) else {
+            recorded.extend(serde_json::from_slice::<LiveProcess>(&bytes));
+        }
+        Ok(recorded)
+    }
+
+    /// The conversations running Claude processes have open, each with whether its process could
+    /// be read: one that couldn't may have ended.
+    pub fn open(&self, processes: &impl Processes) -> Result<HashMap<Uuid, bool>, ReadError> {
+        let mut open = HashMap::new();
+        for live in self.recorded()? {
+            let Ok(id) = Uuid::parse_str(&live.session_id) else {
                 continue;
             };
-            let Some(recorded) = DateTime::from_timestamp_millis(live.started_at) else {
-                continue;
-            };
-            if live.session_id == id
-                && processes
-                    .started_at(live.pid)?
-                    .is_some_and(|started| started <= recorded + TimeDelta::seconds(2))
-            {
+            match live.runs(processes) {
+                Ok(true) => {
+                    open.insert(id, true);
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    open.entry(id).or_insert(false);
+                }
+            }
+        }
+        Ok(open)
+    }
+
+    /// The PID of a running Claude process that has this conversation open, if any.
+    pub fn running(&self, id: Uuid, processes: &impl Processes) -> Result<Option<u32>, ReadError> {
+        let id = id.to_string();
+        for live in self.recorded()? {
+            if live.session_id == id && live.runs(processes)? {
                 return Ok(Some(live.pid));
             }
         }
@@ -360,6 +391,15 @@ mod tests {
     impl Processes for Table {
         fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
             Ok(self.0.get(&pid).copied())
+        }
+    }
+
+    /// A process table that can't read any process.
+    struct Unreadable;
+
+    impl Processes for Unreadable {
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            Err(ProcessTableError("access is denied".into()))
         }
     }
 
@@ -477,5 +517,16 @@ mod tests {
         let reused = Table(HashMap::from([(42, recorded + TimeDelta::minutes(5))]));
         assert_eq!(profile.running(id, &reused).unwrap(), None);
         assert_eq!(profile.running(id, &Table(HashMap::new())).unwrap(), None);
+
+        assert_eq!(
+            profile.open(&original).unwrap(),
+            HashMap::from([(id, true)])
+        );
+        assert!(profile.open(&reused).unwrap().is_empty());
+        // One whose process can't be read may have ended.
+        assert_eq!(
+            profile.open(&Unreadable).unwrap(),
+            HashMap::from([(id, false)])
+        );
     }
 }

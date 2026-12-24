@@ -105,7 +105,7 @@ tj sessions linked --item https://github.com/OWNER/REPO/issues/42
 tj sessions items
 ```
 
-An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. In a project that [selects a tracker](../items/README.md), a bare `42` or `#42` is an item there. Elsewhere it is refused, because a repository's Git remote does not decide its tracker.
+An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. In a project that [selects a tracker](../items/README.md), a bare `42` or `#42` is an item of the one it uses by default, and an address is read as any tracker it lists spells it. Elsewhere it is refused, because a repository's Git remote does not decide its tracker.
 
 ## When the store is reset
 

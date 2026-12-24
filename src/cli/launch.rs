@@ -50,7 +50,7 @@ use tj::{
     project::selection::Checkout,
     revisions::Tree,
     sqlite::{
-        Store,
+        StorageError, Store,
         waits::{Claim, Claimed},
         worker::Worker,
     },
@@ -399,6 +399,54 @@ struct Held {
     messages: Vec<Message>,
 }
 
+impl Held {
+    /// How long TJ waits for another process to unlock the store, for what a client that never
+    /// started was to get.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// Record what became of each: given to the session when the client `started`, or pending
+    /// again. Each is recorded on its own, so one that can't be keeps none of the others claimed,
+    /// but once the store stays locked for longer than `patience`, no more are tried. Returns the
+    /// failures.
+    fn settle(&self, store: &mut Store, started: bool, patience: Duration) -> Vec<anyhow::Error> {
+        let outcome = || -> Submission<NotStarted> {
+            if started {
+                Ok(Receipt::Prompted)
+            } else {
+                Err(Undelivered::Unsubmitted(NotStarted))
+            }
+        };
+        // Once the client has started, its screen is up and it has what was held.
+        let limit = if started { Duration::ZERO } else { patience };
+        let notices = self.notices.iter().map(Kept::Notice);
+        let mut failed = Vec::new();
+        for kept in notices.chain(self.messages.iter().map(Kept::Message)) {
+            let recorded = super::outlast_lock(Some(limit), || {
+                match kept {
+                    Kept::Notice(claim) => store.finish(claim, &outcome())?,
+                    Kept::Message(message) => store.finish_message(message, &outcome())?,
+                }
+                Ok(())
+            });
+            if let Err(error) = recorded {
+                let locked = error.chain().any(StorageError::is_lock);
+                failed.push(error);
+                if locked {
+                    break;
+                }
+            }
+        }
+        failed
+    }
+}
+
+/// One thing a first prompt held.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Notice(&'a Claim),
+    Message(&'a Message),
+}
+
 /// How often a handoff's recipient looks for its conversation's record in the client's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
 
@@ -549,30 +597,14 @@ impl Opened {
     /// Record what became of the held review notices and messages: given to the session once the
     /// client has started with them, or pending again when it never started.
     fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
-        let Held { notices, messages } = self.held.take();
-        if notices.is_empty() && messages.is_empty() {
+        let held = self.held.take();
+        if held.notices.is_empty() && held.messages.is_empty() {
             return;
         }
-        let outcome = move || -> Submission<NotStarted> {
-            if started {
-                Ok(Receipt::Prompted)
-            } else {
-                Err(Undelivered::Unsubmitted(NotStarted))
-            }
-        };
-        // Each on its own, so one that can't be recorded keeps none of the others claimed.
-        let failed = runtime.block_on(self.worker.run(move |store| {
-            let notices: Vec<_> = notices
-                .iter()
-                .filter_map(|claim| store.finish(claim, &outcome()).err())
-                .map(anyhow::Error::from)
-                .collect();
-            let messages = messages
-                .iter()
-                .filter_map(|message| store.finish_message(message, &outcome()).err())
-                .map(anyhow::Error::from);
-            notices.into_iter().chain(messages).collect::<Vec<_>>()
-        }));
+        let failed = runtime.block_on(
+            self.worker
+                .run(move |store| held.settle(store, started, Held::PATIENCE)),
+        );
         let what = "recording what became of the held review notices and messages";
         match failed {
             Ok(failed) => {
@@ -785,4 +817,78 @@ fn exit_code(status: ExitStatus) -> ExitCode {
         .code()
         .and_then(|code| u8::try_from(code).ok())
         .map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::{Connection as _, connection::SimpleConnection as _};
+    use tj::domain::{
+        item::{Created, Title, assignment::Assignment},
+        tracker::Reference,
+    };
+
+    use super::*;
+
+    /// A message claimed for a session, in the store of `state`.
+    fn claimed(state: &Path) -> (Store, Handle, Held) {
+        let mut store = Store::open(state).unwrap();
+        let session = Handle::parse("codex:019a0000-0000-7000-8000-0000000000c1").unwrap();
+        store
+            .register_discovered(session, state, Utc::now())
+            .unwrap();
+        let item = "https://github.com/paper/widget/issues/8";
+        let assignment = Assignment::filed(
+            TypedUuid::new_v4(),
+            &Created::new(Reference::parse(item, None).unwrap(), None),
+            &Title::parse("Review never settles").unwrap(),
+            session,
+            None,
+        );
+        store.assign(&assignment, Utc::now()).unwrap();
+        let message = assignment.message().unwrap().clone();
+        assert!(store.claim_message(&message).unwrap());
+        let held = Held {
+            notices: Vec::new(),
+            messages: vec![message],
+        };
+        (store, session, held)
+    }
+
+    /// Another process's lock on the store of `state`, until it is dropped.
+    fn lock(state: &Path) -> diesel::SqliteConnection {
+        let file = state.join("store.sqlite3");
+        let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+        other.batch_execute("BEGIN EXCLUSIVE").unwrap();
+        other
+    }
+
+    #[test]
+    fn what_a_client_that_never_started_was_to_get_waits_again_after_a_long_lock() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut store, session, held) = claimed(state.path());
+        let other = lock(state.path());
+        // Longer than a statement waits.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(12));
+            drop(other);
+        });
+
+        let failed = held.settle(&mut store, false, Held::PATIENCE);
+
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(store.pending_messages(session).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_lock_that_never_ends_doesn_t_keep_a_launch_that_failed_from_ending() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut store, _, mut held) = claimed(state.path());
+        // More to record, which isn't tried once the first has met the lock.
+        held.messages.push(held.messages[0].clone());
+        let _other = lock(state.path());
+
+        let failed = held.settle(&mut store, false, Duration::from_secs(1));
+
+        assert_eq!(failed.len(), 1);
+    }
 }

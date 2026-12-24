@@ -98,6 +98,42 @@ impl Tables<'_> {
         }
     }
 
+    /// Forget the message with `id` unless it was given to its session, or is being given.
+    pub(super) fn withdraw(&mut self, id: TypedUuid<Message>) -> Result<(), DieselError> {
+        delete(
+            messages::table
+                .filter(messages::id.eq(id.to_string()))
+                .filter(not(exists(
+                    receipts::table.filter(receipts::message.eq(messages::id)),
+                ))),
+        )
+        .execute(self.0)
+        .map(|_| ())
+    }
+
+    /// Forget the message with `id`, and that its session got it, unless it is being given now.
+    pub(super) fn forget(&mut self, id: TypedUuid<Message>) -> Result<(), DieselError> {
+        delete(
+            receipts::table
+                .filter(receipts::message.eq(id.to_string()))
+                .filter(receipts::state.ne(Receipt::Claimed.as_str())),
+        )
+        .execute(self.0)?;
+        self.withdraw(id)
+    }
+
+    /// Store `message` unless one with its ID is stored, whatever that says: another session may
+    /// have filed the same item for the same owner. Returns whether it was stored now.
+    pub(super) fn tell_once(&mut self, message: &Message) -> Result<bool, SendError> {
+        insert_into(messages::table)
+            .values(NewMessage::from(message))
+            .on_conflict(messages::id)
+            .do_nothing()
+            .execute(self.0)
+            .map(|rows| rows == 1)
+            .map_err(|e| SendError::Unavailable(Box::new(e)))
+    }
+
     /// Claim `message` for one delivery, before anything contacts its session. Returns whether
     /// this caller has it: a message with any receipt is never given to its session again.
     pub(super) fn claim_message(&mut self, message: &Message) -> Result<bool, DieselError> {

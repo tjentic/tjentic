@@ -8,7 +8,10 @@ pub mod foreground;
 /// The signals that ask a session process to end.
 pub mod signals;
 
-use std::{collections::HashSet, ffi::OsString};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+};
 
 use chrono::{DateTime, Datelike as _, Utc};
 use easy_ext::ext;
@@ -19,7 +22,10 @@ use uuid::Uuid;
 
 #[cfg(unix)]
 use crate::domain::session::Group;
-use crate::domain::session::ports::{ProcessTableError, Processes};
+use crate::domain::session::{
+    Wrapper,
+    ports::{ProcessTableError, Processes},
+};
 
 /// The first year a time from sysinfo can be in. On Linux it counts every process's start from the
 /// boot time, and takes the machine's uptime for that when it can't read `/proc/stat`, as when
@@ -132,6 +138,92 @@ impl TryFrom<Group> for nix::unistd::Pid {
     }
 }
 
+/// A variable as a process's environment holds it, `NAME=value`.
+#[ext(OsStrExt)]
+impl std::ffi::OsStr {
+    /// Its name and value.
+    #[cfg(unix)]
+    fn assignment(&self) -> Option<(OsString, OsString)> {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        let bytes = self.as_bytes();
+        let at = bytes.iter().position(|byte| *byte == b'=')?;
+        let part = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        (at > 0).then(|| (part(&bytes[..at]), part(&bytes[at + 1..])))
+    }
+
+    /// Its name and value. A name that starts with `=` is one of Windows' own.
+    #[cfg(windows)]
+    fn assignment(&self) -> Option<(OsString, OsString)> {
+        let (name, value) = self.to_str()?.split_once('=')?;
+        (!name.is_empty()).then(|| (name.into(), value.into()))
+    }
+}
+
+/// A process this one runs under, or itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestor {
+    /// Its ID.
+    pub pid: u32,
+    /// Its program's name.
+    pub name: OsString,
+}
+
+impl Ancestor {
+    /// This process and the ones it runs under, nearest first, or none when they can't be read.
+    pub fn all() -> Vec<Self> {
+        let mut table = Self::table();
+        let mut found = Vec::new();
+        let mut next = std::process::id();
+        // Taken out as it is found, since a reused ID could name a process under itself.
+        while let Some((parent, name)) = table.remove(&next) {
+            found.push(Self { pid: next, name });
+            next = parent;
+        }
+        found
+    }
+
+    /// Every process's parent and name, by its ID, or none when they can't be read.
+    fn table() -> HashMap<u32, (u32, OsString)> {
+        let Ok(mut system) = System::new() else {
+            return HashMap::new();
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let table = system.processes().iter().map(|(pid, process)| {
+            let parent = process.parent().map_or(0, Pid::as_u32);
+            (pid.as_u32(), (parent, process.name().to_owned()))
+        });
+        // sysinfo gives no parent for another user's process on macOS, such as the `login` that
+        // terminals there start a shell under, and `ps` does.
+        #[cfg(target_os = "macos")]
+        let table = table.chain(Self::listed());
+        table.collect()
+    }
+
+    /// Every process's ID, parent and name as macOS's `ps` lists them, or none when it can't
+    /// run, as in a sandbox.
+    #[cfg(target_os = "macos")]
+    fn listed() -> Vec<(u32, (u32, OsString))> {
+        let listing = std::process::Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=", "-o", "ppid=", "-o", "ucomm="])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_or_default(|output| output.stdout);
+        String::from_utf8_lossy(&listing)
+            .lines()
+            .filter_map(|line| {
+                let (pid, rest) = line.trim().split_once(' ')?;
+                let (parent, name) = rest.trim().split_once(' ')?;
+                let name = name.trim().into();
+                Some((pid.parse().ok()?, (parent.parse().ok()?, name)))
+            })
+            .collect()
+    }
+}
+
 /// The operating system's process table.
 #[derive(Debug, Default)]
 pub struct Table;
@@ -221,6 +313,27 @@ fn started_at_from(
 }
 
 impl Table {
+    /// The variables `process` started with, or `None` when it has ended or they can't be read.
+    pub fn environment(&self, process: Wrapper) -> Option<Vec<(OsString, OsString)>> {
+        if !process.is_running(self).ok()? {
+            return None;
+        }
+        let pid = Pid::from_u32(process.pid());
+        let mut system = System::new().ok()?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+        );
+        let variables: Vec<_> = system
+            .process(pid)?
+            .environ()
+            .iter()
+            .filter_map(|variable| variable.assignment())
+            .collect();
+        (!variables.is_empty()).then_some(variables)
+    }
+
     /// When the machine last booted, as the process table gives it.
     pub fn booted_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         let seconds = System::boot_time().map_err(|e| ProcessTableError(Box::new(e)))?;
@@ -501,5 +614,18 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(entry.read().unwrap().is_none());
+    }
+
+    /// Up to the first process, past those of other users.
+    #[cfg(unix)]
+    #[test]
+    fn the_ancestors_reach_from_this_process_to_the_first() {
+        let ancestors = Ancestor::all();
+
+        assert_eq!(ancestors[0].pid, std::process::id());
+        assert_eq!(ancestors[1].pid, std::os::unix::process::parent_id());
+        // A container may start a process under none of its own.
+        #[cfg(target_os = "macos")]
+        assert_eq!(ancestors.last().unwrap().pid, 1, "{ancestors:?}");
     }
 }

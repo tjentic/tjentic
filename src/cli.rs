@@ -181,11 +181,15 @@ enum Action {
     Codex(launch::Arguments),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
-    /// Give a task, or an item no session owns, to a new session in a Kitty tab of its own.
+    /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
     ///
     /// The recipient runs on the sender's client, in the item's worktree, on the model and
     /// effort TJ sets from --lane, with the assignment as its first prompt. It takes the item
     /// once its client records the session. An item a session owns stays in that session's tab.
+    ///
+    /// It works in any terminal, on Linux, macOS and Windows: the tab opens beside yours where the
+    /// terminal lets TJ open one, and otherwise in a window of your default terminal. To open it
+    /// another way, set `command` in the [terminal] table of your config.toml.
     Handoff(handoff::Handoff),
     /// Query recorded sessions, their tracker links and worktree claims.
     #[command(subcommand)]
@@ -198,7 +202,8 @@ enum Action {
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read here. Its
     /// [claude] table, which sets the permission mode TJ opens Claude Code in, is read by
-    /// `tj claude`, `tj recover` and a handoff's recipient.
+    /// `tj claude`, `tj recover` and a handoff's recipient, and its [terminal] table, which sets
+    /// how a tab opens, by `tj handoff`.
     Lanes,
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.

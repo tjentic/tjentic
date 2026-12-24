@@ -6,7 +6,7 @@ use tj::{
     domain::{
         client::Client,
         session::{
-            self, Launch, Wrapper,
+            self, Handle, Launch, Wrapper,
             ports::{ProcessTableError, Processes},
         },
     },
@@ -19,14 +19,14 @@ use uuid::Uuid;
 /// Whether something has a recorded session open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presence {
-    /// Its `tj` runs.
+    /// Its `tj` runs, or it runs this command.
     Running,
     /// Its client has it open with no `tj`.
     Outside,
     /// Nothing has it open.
     Closed,
     /// TJ can't tell: its process can't be read, or it is a Codex session no `tj` is recorded for
-    /// and a Codex screen that doesn't name its session runs in its folder.
+    /// and a Codex that ran when TJ recorded it still does.
     Unknown,
 }
 
@@ -43,6 +43,8 @@ impl Presence {
 
 /// What the clients have open at one moment, read once for all the sessions a command shows.
 pub(super) struct Snapshot {
+    /// The session that runs this command.
+    caller: Option<Handle>,
     /// The conversations Claude has open, by its own record, each with whether its process could
     /// be read. `None` when the record couldn't be.
     claude: Option<HashMap<Uuid, bool>>,
@@ -52,8 +54,9 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     /// Read what runs now. What can't be read leaves the sessions it would tell of unknown.
-    pub(super) fn read(folders: &Folders) -> Self {
+    pub(super) fn read(folders: &Folders, caller: Option<Handle>) -> Self {
         Self {
+            caller,
             claude: folders.claude().ok().and_then(|profile| {
                 claude::Profile::new(profile.to_path_buf())
                     .open(&Table)
@@ -69,6 +72,9 @@ impl Snapshot {
     }
 
     fn with(&self, session: &session::Session, processes: &impl Processes) -> Presence {
+        if self.caller == Some(session.id()) {
+            return Presence::Running;
+        }
         let active = *session.state() == session::State::Active;
         let wrapper = session.wrapper().filter(|_| active);
         let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
@@ -90,7 +96,9 @@ impl Snapshot {
             Client::Codex => match &self.codex {
                 Some(screens) if screens.name(id) => Some(Presence::Outside),
                 // A new Codex session is bound to its `tj` only once its screen exits.
-                Some(screens) if active && wrapper.is_none() && screens.may_show(session.cwd()) => {
+                Some(screens)
+                    if active && wrapper.is_none() && screens.may_show(session.started_at()) =>
+                {
                     Some(Presence::Unknown)
                 }
                 Some(_) => None,
@@ -123,10 +131,7 @@ mod tests {
 
     use chrono::{DateTime, Utc};
     use newtype_uuid::TypedUuid;
-    use tj::{
-        domain::session::{Handle, Placement},
-        sqlite::Store,
-    };
+    use tj::{domain::session::Placement, sqlite::Store};
 
     use super::*;
 
@@ -150,6 +155,7 @@ mod tests {
 
     fn nothing_open() -> Snapshot {
         Snapshot {
+            caller: None,
             claude: Some(HashMap::new()),
             codex: Some(CodexScreens::default()),
         }
@@ -211,5 +217,10 @@ mod tests {
             ..nothing_open()
         };
         assert_eq!(unread.with(&session, &Empty), Presence::Unknown);
+        let its_own = Snapshot {
+            caller: Some(session.id()),
+            ..nothing_open()
+        };
+        assert_eq!(its_own.with(&session, &Empty), Presence::Running);
     }
 }

@@ -269,17 +269,16 @@ pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
         .map_or_default(|conversation| conversation.title().to_owned())
 }
 
-/// The sessions something has open, or may have, in `worktree`'s repository, in any of its
-/// worktrees, a session to a row. `caller`'s own row says `self`. Another new Codex session has no
-/// name to give an item to until its screen exits, which its row says.
+/// `caller`, as `self`, then the other sessions something has open, or may have, in `worktree`'s
+/// repository, in any of its worktrees, a session to a row. A new Codex session has no name to
+/// give an item to until its screen exits, which its row says.
 pub(super) fn open_here(
     store: &mut Store,
     worktree: &Worktree,
     folders: &Folders,
     caller: Option<Handle>,
 ) -> Result<String> {
-    const OWN: &str = "self (this session)";
-    let snapshot = Snapshot::read(folders);
+    let snapshot = Snapshot::read(folders, caller);
     let here = worktree.common_dir()?;
     // A session's folder may be gone, and then it is in no repository.
     let is_here = |folder: &Path| {
@@ -289,27 +288,33 @@ pub(super) fn open_here(
             .is_some_and(|common| common == here)
     };
     let mut table = Table::new();
-    let mut listed_caller = false;
+    if let Some(caller) = caller {
+        // Its record may be made only once its screen exits.
+        let recorded = store.session(caller)?;
+        table.add_row([
+            "self (this session)".to_owned(),
+            Presence::Running.as_str().to_owned(),
+            recorded
+                .as_ref()
+                .map_or_default(|session| name(session, folders)),
+            recorded
+                .as_ref()
+                .map_or(worktree.root(), session::Session::cwd)
+                .display()
+                .to_string(),
+        ]);
+    }
     for session in store.sessions()? {
-        let own = caller == Some(session.id());
         let presence = snapshot.of(&session);
-        if !own
-            && (presence == Presence::Closed
-                || !is_here(session.worktree().unwrap_or(session.cwd())))
+        if caller == Some(session.id())
+            || presence == Presence::Closed
+            || !is_here(session.worktree().unwrap_or(session.cwd()))
         {
             continue;
         }
-        listed_caller |= own;
         table.add_row([
-            if own {
-                OWN.to_owned()
-            } else {
-                session.id().to_string()
-            },
-            // It runs this.
-            if own { Presence::Running } else { presence }
-                .as_str()
-                .to_owned(),
+            session.id().to_string(),
+            presence.as_str().to_owned(),
             name(&session, folders),
             session.cwd().display().to_string(),
         ]);
@@ -322,21 +327,22 @@ pub(super) fn open_here(
         {
             continue;
         }
-        let own = caller.is_some_and(|caller| caller.client() == placement.client)
+        // The caller may be its conversation, or a subagent of that one.
+        let above = caller.is_some_and(|caller| caller.client() == placement.client)
             && ProcessTable
                 .is_ours(launch.wrapper().pid())
                 .unwrap_or(false);
-        if own && listed_caller {
-            continue;
-        }
-        listed_caller |= own;
+        let product = placement.client.product();
         table.add_row([
-            if own {
-                OWN.to_owned()
+            if above {
+                format!(
+                    "the new {product} session this runs in: use `self`, or if you are its \
+                     subagent, `none` and tell the user"
+                )
             } else {
                 format!(
-                    "a new {} session, which TJ can't name until it closes: use `none` and tell the user",
-                    placement.client.product()
+                    "a new {product} session, which TJ can't name until it closes: use `none` \
+                     and tell the user"
                 )
             },
             presence.as_str().to_owned(),

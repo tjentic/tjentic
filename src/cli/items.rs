@@ -855,7 +855,7 @@ impl Recipient {
         let told = if watched(handle, folders)? {
             "TJ shows it in the running session"
         } else {
-            match (handle.client(), Snapshot::read(folders).of(&session)) {
+            match (handle.client(), Snapshot::read(folders, filer).of(&session)) {
                 (Client::Claude, Presence::Running) => {
                     "the session runs without `tj watch`, so it is told only once that runs or it \
                      is next opened with tj recover: tell the user now"
@@ -1041,10 +1041,17 @@ fn owned(store: &mut Store) -> Result<HashMap<Reference, Handle>> {
 }
 
 /// The `open` items, each with the session that owns it, or only those none owns when
-/// `unowned`, an item to a row, and how many of all have no owner.
-fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) -> Result<String> {
+/// `unowned`, an item to a row, and how many of all have no owner. `caller` is the session that
+/// asks.
+fn owners(
+    open: &[Listed],
+    store: &mut Store,
+    folders: &Folders,
+    caller: Option<Handle>,
+    unowned: bool,
+) -> Result<String> {
     let owned = owned(store)?;
-    let snapshot = Snapshot::read(folders);
+    let snapshot = Snapshot::read(folders, caller);
     let mut table = Table::new();
     table.set_header(["item", "title", "owner", "state", "session"]);
     let mut without = 0;
@@ -1137,6 +1144,7 @@ impl Items {
                     &open,
                     &mut Store::open(state)?,
                     &invocation.folders,
+                    invocation.caller.conversation(),
                     unowned,
                 )?
             }

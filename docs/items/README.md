@@ -83,7 +83,7 @@ In a `tj claude` or `tj codex` session, ask the agent to create the item. It use
 
 ## Say who owns an item
 
-TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks is listed as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
+TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
 
 | Owner | What TJ does |
 | --- | --- |
@@ -97,7 +97,7 @@ When another session is told depends on its client:
 - **A running Codex session** can't be reached yet. It is told when you next open it with `tj recover`, and the result of filing says so.
 - **A closed session** is told when you next open it with `tj recover`.
 
-Repeating a request, from any session or a shell, never tells the owner twice, and never gives an owned item to another session. Until the owner has the message, the result repeats how it will hear of the item. An item that lost its owner goes to the session a repeat names. An item that was created but couldn't be finished, such as one whose parent couldn't be linked, still goes to its owner.
+Repeating a request, from any session or a shell, never tells the owner twice, and never gives an owned item to another session. Until the owner has the message, the result repeats how it will hear of the item. An item that lost its owner goes to the session a repeat names, and a session that loses an item before it was told of it isn't told. An item that was created but couldn't be finished, such as one whose parent couldn't be linked, still goes to its owner.
 
 ## List open items and their owners
 
@@ -110,10 +110,10 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 
 | State | Meaning |
 | --- | --- |
-| `running` | Its `tj` runs |
+| `running` | Its `tj` runs, or it is the session that asks |
 | `outside TJ` | Claude or Codex has it open without `tj` |
 | `closed` | Nothing has it open |
-| `unknown` | TJ can't read its process, or can't tell whether a Codex that runs in its folder shows it |
+| `unknown` | TJ can't read its process, or can't tell whether a Codex that has run since TJ recorded the session still shows it |
 
 Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`.
 

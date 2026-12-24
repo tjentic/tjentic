@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use diesel::connection::SimpleConnection as _;
 use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
@@ -403,7 +403,10 @@ fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
         .output()
         .unwrap();
     let error = failure(&own);
-    assert!(row(&error).starts_with("self "), "{error}");
+    // It may be that session, or a subagent of it, which would own the item only for a moment.
+    assert!(row(&error).contains("session this runs in"), "{error}");
+    let own = error.lines().find(|line| line.starts_with("self "));
+    assert!(own.unwrap().contains("running"), "{error}");
 }
 
 /// A process ended with the test.
@@ -419,71 +422,103 @@ impl Drop for Screen {
 
 #[test]
 fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
-    // No other test's stand-in for Codex names it.
+    // No other test's stand-in for Codex names either.
+    const ENDED: &str = "019a0000-0000-7000-8000-0000000000c7";
     const THREAD: &str = "019a0000-0000-7000-8000-0000000000c8";
     let (project, _) = project();
     let folder = project.root.path().join("checkout");
-    let codex = Handle::new(Client::Codex, THREAD.parse().unwrap());
-    Store::open(&super::state(project.root.path()))
-        .unwrap()
-        .register_discovered(codex, &folder, Utc::now())
-        .unwrap();
     let bench = Bench::new();
     let screen = |arguments: &[&str]| {
         let child = Command::new(&bench.fixture)
             .arg("wait")
             .args(arguments)
-            .current_dir(&folder)
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
         Screen(child)
     };
-    let row = || {
+    let row = |thread: &str| {
         let error = failure(&file(&project, &[]));
-        let line = error.lines().find(|line| line.contains(THREAD));
+        let line = error.lines().find(|line| line.contains(thread));
         line.map(str::to_owned)
     };
+    // A screen that opened another session first, in another folder.
+    let _screen = screen(&["019a0000-0000-7000-8000-0000000000c9"]);
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    // No Codex that runs now ran when the first was recorded, and that screen did for the second.
+    for (thread, recorded) in [
+        (ENDED, DateTime::from_timestamp(1_000_000_000, 0).unwrap()),
+        (THREAD, Utc::now() + TimeDelta::seconds(5)),
+    ] {
+        store
+            .register_discovered(
+                Handle::new(Client::Codex, thread.parse().unwrap()),
+                &folder,
+                recorded,
+            )
+            .unwrap();
+    }
 
-    // Recorded, and nothing has it open.
-    assert_eq!(row(), None);
-    // One that shows another session, then one that names none.
-    let another = screen(&["019a0000-0000-7000-8000-0000000000c9"]);
-    assert_eq!(row(), None);
-    drop(another);
-    let unnamed = screen(&[]);
-    assert!(row().unwrap().contains("unknown"));
-    drop(unnamed);
-    let _named = screen(&[THREAD]);
-    assert!(row().unwrap().contains("outside TJ"));
-    let filed = json(&file(&project, &["--owner", &codex.to_string()]));
+    assert_eq!(row(ENDED), None);
+    assert!(row(THREAD).unwrap().contains("unknown"));
+    let _named = screen(&[ENDED]);
+    assert!(row(ENDED).unwrap().contains("outside TJ"));
+    let owner = format!("codex:{ENDED}");
+    let filed = json(&file(&project, &["--owner", &owner]));
     let told = filed["told"].as_str().unwrap();
     assert!(told.contains("tell the user now"), "{told}");
     let listed = String::from_utf8(project.run(&["list"]).stdout).unwrap();
     assert!(listed.contains("outside TJ"), "{listed}");
+    // The session that asks runs, whatever else TJ can see of it.
+    let listed = project
+        .command(&["list"])
+        .env("CODEX_THREAD_ID", ENDED)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains("running"), "{listed}");
 }
 
 #[test]
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
-    let first = json(&file(&project, &["--owner", &owner.to_string()]));
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
-    let unlinked = super::tj(project.root.path())
-        .args(["sessions", "link", "--role", "reviewer", "--session"])
-        .args([&owner.to_string(), "--item"])
-        .arg("https://github.com/paper/widget/issues/1")
-        .output()
-        .unwrap();
-    assert!(unlinked.status.success());
+    let give = |session: Handle| {
+        let named = session.to_string();
+        json(&project.run(&[&FIELDS[..], &["--owner", &named]].concat()))
+    };
+    let review = |session: Handle| {
+        let unlinked = super::tj(project.root.path())
+            .args(["sessions", "link", "--role", "reviewer", "--session"])
+            .args([&session.to_string(), "--item"])
+            .arg("https://github.com/paper/widget/issues/1")
+            .output()
+            .unwrap();
+        assert!(unlinked.status.success());
+    };
+    let first = give(owner);
 
-    let named = filer.to_string();
-    let by_hand = [&FIELDS[..], &["--owner", &named]].concat();
-    let again = json(&project.run(&by_hand));
+    review(owner);
+    // It isn't told of an item it no longer owns.
+    assert_eq!(waiting(&project, owner), 0);
+    let again = give(filer);
 
     assert_eq!(again["request"], first["request"]);
     assert_eq!(again["owner"], filer.to_string());
     assert_eq!(waiting(&project, filer), 1);
     assert_eq!(project.calls(POST), 1);
+    // One that had it, heard of it and lost it is told when it has it again.
+    let watched = super::tj(project.root.path())
+        .args(["watch", "--once"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", FILER)
+        .output()
+        .unwrap();
+    assert!(watched.status.success());
+    assert_eq!(waiting(&project, filer), 0);
+    review(filer);
+    assert!(give(filer)["told"].is_string());
+    assert_eq!(waiting(&project, filer), 1);
 }
 
 #[test]

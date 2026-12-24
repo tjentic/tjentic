@@ -394,6 +394,15 @@ mod tests {
         }
     }
 
+    /// A process table that can't read any process.
+    struct Unreadable;
+
+    impl Processes for Unreadable {
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            Err(ProcessTableError("access is denied".into()))
+        }
+    }
+
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -508,5 +517,16 @@ mod tests {
         let reused = Table(HashMap::from([(42, recorded + TimeDelta::minutes(5))]));
         assert_eq!(profile.running(id, &reused).unwrap(), None);
         assert_eq!(profile.running(id, &Table(HashMap::new())).unwrap(), None);
+
+        assert_eq!(
+            profile.open(&original).unwrap(),
+            HashMap::from([(id, true)])
+        );
+        assert!(profile.open(&reused).unwrap().is_empty());
+        // One whose process can't be read may have ended.
+        assert_eq!(
+            profile.open(&Unreadable).unwrap(),
+            HashMap::from([(id, false)])
+        );
     }
 }

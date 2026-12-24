@@ -87,10 +87,7 @@ impl Assignment {
                 title.as_str()
             );
             Message::new(
-                TypedUuid::from_untyped_uuid(Uuid::new_v5(
-                    &request.into_untyped_uuid(),
-                    owner.to_string().as_bytes(),
-                )),
+                Self::message_id(request, owner),
                 owner,
                 Body::new(text).expect("the text is never blank"),
             )
@@ -100,6 +97,14 @@ impl Assignment {
             owner,
             message,
         }
+    }
+
+    /// The ID of the message that tells `owner` it has the item `request` filed.
+    pub(crate) fn message_id(request: TypedUuid<Request>, owner: Handle) -> TypedUuid<Message> {
+        TypedUuid::from_untyped_uuid(Uuid::new_v5(
+            &request.into_untyped_uuid(),
+            owner.to_string().as_bytes(),
+        ))
     }
 
     /// The item.

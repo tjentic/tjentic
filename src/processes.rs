@@ -8,11 +8,7 @@ pub mod foreground;
 /// The signals that ask a session process to end.
 pub mod signals;
 
-use std::{
-    collections::HashSet,
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, ffi::OsString};
 
 use chrono::{DateTime, Datelike as _, Utc};
 use easy_ext::ext;
@@ -251,9 +247,7 @@ impl Table {
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing()
-                .with_cmd(UpdateKind::Always)
-                .with_cwd(UpdateKind::Always),
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
         let complete = system
             .process(Pid::from_u32(std::process::id()))
@@ -279,13 +273,13 @@ impl Table {
     /// not count.
     pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
         let (screens, complete) = Self::codex()?;
-        match screens.naming(id) {
-            Some(pid) => Ok(Some(pid)),
+        match screens.naming(id).find(|codex| !codex.ours) {
+            Some(codex) => Ok(Some(codex.pid)),
             None => complete.map(|()| None),
         }
     }
 
-    /// The Codex processes that run now, but for this process's ancestors.
+    /// The Codex processes that run now.
     pub fn codex_screens(&self) -> Result<CodexScreens, ProcessTableError> {
         let (screens, complete) = Self::codex()?;
         complete.map(|()| screens)
@@ -304,7 +298,7 @@ impl Table {
         let ours = ancestry(&system);
         let mut screens = CodexScreens::default();
         for (pid, process) in system.processes() {
-            if ours.contains(pid) || process.has_exited() {
+            if process.has_exited() {
                 continue;
             }
             let command = match process.command() {
@@ -326,7 +320,8 @@ impl Table {
                         .iter()
                         .map(|argument| argument.to_string_lossy().into_owned())
                         .collect(),
-                    folder: process.cwd().map(Path::to_path_buf),
+                    started_at: StartTime(process.start_time()).time().ok(),
+                    ours: ours.contains(pid),
                 });
             }
         }
@@ -356,39 +351,36 @@ pub struct CodexScreens(Vec<Codex>);
 struct Codex {
     pid: u32,
     arguments: Vec<String>,
-    /// The folder it runs in, when that could be read.
-    folder: Option<PathBuf>,
+    /// When it started, if that could be read.
+    started_at: Option<DateTime<Utc>>,
+    /// Whether it is this process or one of those it was started under.
+    ours: bool,
 }
 
 impl CodexScreens {
-    /// The process that names `session` on its command line.
-    fn naming(&self, session: Uuid) -> Option<u32> {
+    /// The processes that name `session` on their command line.
+    fn naming(&self, session: Uuid) -> impl Iterator<Item = &Codex> {
         let session = session.to_string();
         self.0
             .iter()
-            .find(|codex| codex.arguments.contains(&session))
-            .map(|codex| codex.pid)
+            .filter(move |codex| codex.arguments.contains(&session))
     }
 
     /// Whether one names `session` on its command line, such as a plain `codex resume <id>`.
     pub fn name(&self, session: Uuid) -> bool {
-        self.naming(session).is_some()
+        self.naming(session).next().is_some()
     }
 
-    /// Whether one may show a session of `folder` that its command line doesn't name: it runs
-    /// there, or where can't be read, and it names no other session.
-    pub fn may_show(&self, folder: &Path) -> bool {
-        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    /// Whether one may still show a session recorded at `recorded`, which ran at that moment: it
+    /// started before then. Its command line and folder rule nothing out, since a screen can
+    /// open another session.
+    pub fn may_show(&self, recorded: DateTime<Utc>) -> bool {
         self.0.iter().any(|codex| {
-            let names_another = codex
+            !codex
                 .arguments
                 .iter()
-                .any(|argument| argument == "app-server" || Uuid::parse_str(argument).is_ok());
-            let here = codex.folder.as_ref().is_none_or(|runs_in| {
-                *runs_in == folder
-                    || std::fs::canonicalize(runs_in).is_ok_and(|runs_in| runs_in == folder)
-            });
-            !names_another && here
+                .any(|argument| argument == "app-server")
+                && codex.started_at.is_none_or(|started| started <= recorded)
         })
     }
 }

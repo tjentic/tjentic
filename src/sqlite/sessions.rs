@@ -5,8 +5,8 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl,
-    SelectableHelper,
+    ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension, QueryDsl,
+    RunQueryDsl, SelectableHelper,
     dsl::auto_type,
     expression_methods::SqliteExpressionMethods,
     result::Error as DieselError,
@@ -20,7 +20,8 @@ use thiserror::Error;
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{
-        launches, session_links, session_resumes, sessions, tracker_references, worktree_claims,
+        item_requests, launches, session_links, session_resumes, sessions, tracker_references,
+        worktree_claims,
     },
 };
 use crate::domain::{
@@ -489,6 +490,36 @@ impl Tables<'_> {
             .map_err(WriteError::storage)
     }
 
+    /// The session that owns `item`.
+    fn owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        Ok(self
+            .items()?
+            .into_iter()
+            .find(|linked| linked.item == *item)
+            .and_then(|linked| linked.owner()))
+    }
+
+    /// Withdraw what TJ was still to tell `former` of `item`, which it no longer owns.
+    fn withdraw_assignment(&mut self, item: &Reference, former: Handle) -> Result<(), WriteError> {
+        let request: Option<String> = item_requests::table
+            .inner_join(
+                tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
+            )
+            .filter(tracker_references::provider.eq(item.provider().as_str()))
+            .filter(tracker_references::scope.eq(item.scope().as_str()))
+            .filter(tracker_references::native_id.eq(item.native_id().as_str()))
+            .select(item_requests::id.assume_not_null())
+            .first(self.0)
+            .optional()
+            .map_err(WriteError::storage)?;
+        // TJ tells only of the items it filed itself, under the request's ID.
+        if let Some(request) = request.and_then(|id| id.parse().ok()) {
+            self.withdraw(Assignment::message_id(request, former))
+                .map_err(WriteError::storage)?;
+        }
+        Ok(())
+    }
+
     /// The running launches whose conversation isn't known yet, oldest first.
     fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
         launches::table
@@ -686,6 +717,14 @@ impl Store {
             |e| LinkError::Write(WriteError::storage(e)),
             |tx| {
                 let mut tables = Tables(tx);
+                let former = tables.owner(&item).map_err(LinkError::Read)?;
+                if let Some(former) = former
+                    && (former == handle) != (role == Role::owner())
+                {
+                    tables
+                        .withdraw_assignment(&item, former)
+                        .map_err(LinkError::Write)?;
+                }
                 if role == Role::owner() {
                     tables.disown(&item).map_err(LinkError::Write)?;
                 }
@@ -713,13 +752,7 @@ impl Store {
             |e| AssignError::Write(WriteError::storage(e)),
             |tx| {
                 let mut tables = Tables(tx);
-                let owned = tables
-                    .items()
-                    .map_err(AssignError::Read)?
-                    .into_iter()
-                    .find(|linked| linked.item == *assignment.item())
-                    .and_then(|linked| linked.owner());
-                match owned {
+                match tables.owner(assignment.item()).map_err(AssignError::Read)? {
                     Some(owner) if owner == assignment.owner() => return Ok(false),
                     Some(owner) => {
                         return Err(AssignError::Owned {
@@ -736,7 +769,13 @@ impl Store {
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
                 match assignment.message() {
-                    Some(message) => tables.tell_once(message).map_err(AssignError::Tell),
+                    Some(message) => {
+                        // It may have had the item before, and is told of having it again.
+                        tables
+                            .forget(message.id())
+                            .map_err(|e| AssignError::Write(WriteError::storage(e)))?;
+                        tables.tell_once(message).map_err(AssignError::Tell)
+                    }
                     None => Ok(false),
                 }
             },

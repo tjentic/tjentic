@@ -269,14 +269,14 @@ fn main() {
         assert_eq!((method, fields), ("PATCH", &["-F".to_owned(), "body=@-".to_owned()][..]));
         let mut body = String::new();
         std::io::stdin().read_to_string(&mut body).unwrap();
-        if folder.join("refuse-edits").exists() {
-            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
-        }
         let tried = folder.join("edits-tried");
         let count = fs::read_to_string(&tried)
             .map_or(0, |count| count.trim().parse::<usize>().unwrap())
             + 1;
         fs::write(&tried, count.to_string()).unwrap();
+        if folder.join("refuse-edits").exists() {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
         if fs::read_to_string(folder.join("refuse-edit")).is_ok_and(|refused| {
             refused
                 .lines()

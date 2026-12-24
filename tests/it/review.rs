@@ -1528,6 +1528,17 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
         "{}",
         stderr(&output)
     );
+    // One part changing alone is whole whichever text it has, so TJ puts nothing back.
+    assert!(
+        !stderr(&output).contains("mixes edited and unedited parts"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(forge.path().join("gh/edits-tried")).unwrap(),
+        "1",
+        "it asks for the one edit and puts nothing back"
+    );
     assert!(
         stderr(&output).contains("that can wait: https://github.com/"),
         "{}",

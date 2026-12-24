@@ -700,17 +700,24 @@ impl Forge for Pull {
             .and_then(Response::success::<serde::de::IgnoredAny>)
             .map(drop)
         };
+        let changed: Vec<(&Listed, &str)> = parts
+            .iter()
+            .zip(texts)
+            .map(|(&index, text)| (&comments[index], text.as_str()))
+            .filter(|(listed, text)| {
+                listed.body.as_deref().unwrap_or_default().trim_end() != text.trim_end()
+            })
+            .collect();
         let mut edited: Vec<&Listed> = Vec::new();
-        for (&index, text) in parts.iter().zip(texts) {
-            let listed = &comments[index];
-            let old = listed.body.as_deref().unwrap_or_default();
-            if old.trim_end() == text.trim_end() {
-                continue;
-            }
+        for &(listed, text) in &changed {
             if let Err(source) = edit(listed.id, text) {
-                // A row can move between parts, so a comment half edited could show it in
-                // neither or twice: put back the parts already edited, and this one when GitHub
-                // may have applied its edit, so it reads as first posted.
+                // One part changing alone is whole whichever text it has. Several can move a
+                // row between them, so a comment half edited could show it in neither or
+                // twice: put back the parts already edited, and this one when GitHub may have
+                // applied its edit, so it reads as first posted.
+                if changed.len() == 1 {
+                    return Err(failed(source.into()));
+                }
                 if source.sent() {
                     edited.push(listed);
                 }

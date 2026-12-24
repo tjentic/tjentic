@@ -11,8 +11,9 @@
 //! a `502` and post nothing once the pull request has N, `garble-comments-from`, which holds N
 //! and makes it post each comment but reply in a form TJ can't read once the pull request has
 //! N, `refuse-deletes`, which makes it refuse to delete a comment, `refuse-edits`, which makes it
-//! refuse each edit of one, `refuse-edit`, which holds N and makes it refuse only the Nth edit
-//! asked for, `unlisted-after-post`, which
+//! refuse each edit of one, `refuse-edit`, which holds numbers N, one a line, and makes it refuse
+//! the Nth edit asked for with a `403`, `lose-edit`, which holds N and makes it apply the Nth
+//! edit but reply with a `502`, `unlisted-after-post`, which
 //! holds N and makes it fail to list the comments once more than N have been posted, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
@@ -276,11 +277,15 @@ fn main() {
             .map_or(0, |count| count.trim().parse::<usize>().unwrap())
             + 1;
         fs::write(&tried, count.to_string()).unwrap();
-        if fs::read_to_string(folder.join("refuse-edit"))
-            .is_ok_and(|refused| refused.trim().parse::<usize>().unwrap() == count)
-        {
-            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        if fs::read_to_string(folder.join("refuse-edit")).is_ok_and(|refused| {
+            refused
+                .lines()
+                .any(|line| line.trim().parse::<usize>().unwrap() == count)
+        }) {
+            reply("403 Forbidden", "{\"message\":\"Forbidden\"}");
         }
+        let lost = fs::read_to_string(folder.join("lose-edit"))
+            .is_ok_and(|lost| lost.trim().parse::<usize>().unwrap() == count);
         log(folder, &format!("{{\"edit\":{id},\"body\":{}}}", quote(&body)));
         let comments = folder.join("comments");
         let held = fs::read_to_string(&comments).unwrap();
@@ -295,8 +300,14 @@ fn main() {
                 _ => format!("{line}\n"),
             })
             .collect();
-        assert_ne!(held, edited, "no comment {id} to change");
+        assert!(
+            held.lines().any(|line| line.starts_with(&start)),
+            "no comment {id} to change"
+        );
         fs::write(comments, edited).unwrap();
+        if lost {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
         reply("200 OK", "{}");
     }
     if path.ends_with("/issues/7/comments") {

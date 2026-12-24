@@ -4503,6 +4503,77 @@ fn a_continued_comment_whose_edit_is_refused_part_way_is_put_back_as_posted() {
 }
 
 #[test]
+fn a_continued_comment_whose_edit_reply_is_lost_part_way_is_put_back_as_posted() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/lose-edit"), "2").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let held: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(held.len() > 1, "{}", held.len());
+    assert_eq!(held, forge.comments(), "every part reads as first posted");
+    assert!(
+        stderr(&output).contains("update the review comment"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_continued_comment_tj_cannot_put_back_says_its_parts_are_mixed() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/refuse-edit"), "2\n3").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    assert!(
+        stderr(&output).contains("mixes edited and unedited parts"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn a_later_part_whose_reply_is_lost_when_the_list_cannot_be_read_deletes_nothing() {
     let forge = long_findings();
     fs::write(forge.path().join("gh/lose-comments-from"), "1").unwrap();

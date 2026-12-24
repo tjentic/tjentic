@@ -709,7 +709,11 @@ impl Forge for Pull {
             }
             if let Err(source) = edit(listed.id, text) {
                 // A row can move between parts, so a comment half edited could show it in
-                // neither: put back the parts already edited, so it reads as first posted.
+                // neither or twice: put back the parts already edited, and this one when GitHub
+                // may have applied its edit, so it reads as first posted.
+                if source.sent() {
+                    edited.push(listed);
+                }
                 let restored = edited
                     .iter()
                     .all(|part| edit(part.id, part.body.as_deref().unwrap_or_default()).is_ok());

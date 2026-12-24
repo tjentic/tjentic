@@ -180,7 +180,7 @@ When the findings don't fit in one GitHub comment, TJ continues them in as many 
 
 - Each part after the first is headed `part 2 of 3` and so on, and each before the last names the next.
 - The status links to the first part. The tick boxes and the record are in the last.
-- When TJ updates the comment to name what it filed, it edits each part in place. If GitHub refuses one edit, TJ puts back the parts it already edited, and the terminal says the comment doesn't name what was filed.
+- When TJ updates the comment to name what it filed, it edits each part in place. If one edit fails, TJ puts back the parts it already edited, and the terminal says the comment doesn't name what was filed. When TJ can't put a part back, the terminal says the parts are mixed.
 
 The reviewer rates each finding by how likely it is in real use and what it does then, whatever the client's built-in reviewer rated it. So a case that needs several unlikely events at once doesn't hold a merge.
 

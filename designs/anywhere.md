@@ -127,8 +127,11 @@ moves = [
 | Standards | `appendSystemPrompt` in the first message | `developerInstructions` on each `thread/start`, `thread/resume` and `thread/fork` | The agent's own field where it has one, as Antigravity does; otherwise ahead of the first message, as T3 Code does |
 | TJ's tools | Its arguments | `config` on the same requests | `mcpServers` on `session/new`, `session/load` and `session/resume` |
 | Plugins | Loaded by Claude | Loaded by Codex, through `config` | Their skills, listed and opened through a TJ tool. ACP has no plugins, so their hooks don't run. |
+| A plugin's new pin | Its `reload_plugins` message, and a resume for changed standards | A new folder beside the old one, and a resume with the new text | The skills tool gives the new version; changed standards go in with the next message |
 | A lane's model | TJ's table | TJ's table | Your `[lanes]` settings, set through the agent's `model` option. Without one, a handoff to it is refused and says so. |
 | A refusal | Its own error ends the turn | Its own error answers the request | Its own error answers the request |
+
+   The shared path says that a pin moved, and each part applies it its own way. [#614](https://github.com/tjentic/tjentic/pull/614) decides when a running session reloads; this change only gives each part its place to do it.
 
    Standards that changed since a conversation last ran go in with its next message where the agent keeps the old ones, as the [core design](core.md#32-codex-driver) decided for Codex.
 
@@ -138,7 +141,7 @@ moves = [
 
 | Choice | Chosen | Instead of |
 | --- | --- | --- |
-| How agents differ | One shared path and one part per protocol. 91% of TJ's code is shared already. T3 Code does the same, with thousands of lines per agent. | One path with no per-agent parts: each agent starts, takes instructions and reports errors its own way. A part for each ACP agent: most need nothing of their own. |
+| How agents differ | One shared path and one part per protocol. 91% of TJ's code is shared already. T3 Code does the same, with thousands of lines per agent. | One path with no per-agent parts: each agent starts, takes instructions and reports errors its own way. A full part for each ACP agent: most need little or nothing of their own. Claude and Codex through ACP: they'd lose their own plugins and reloads. |
 | Where TJ sits | Between the app and the agent, speaking the agent's protocol | A plugin or setting for each app: every app needs its own, and an unknown one gets nothing. TJ's own app: a bigger project, still open. |
 | How an app reaches TJ | One program, installed under a name per agent | `tj claude` with any argument: these settings hold a program, not a command with a word after it. A script: some apps can't start one on Windows. |
 | TJ's tools for other agents | Added by TJ in the conversation | T3 Code's own list of tools for every agent: it would give tools without standards or lanes, and only in T3 Code |
@@ -146,7 +149,7 @@ moves = [
 | A folder Codex isn't trusted in | Refused, with the command that trusts it | Asking on the terminal: there may be none. Starting without the standards: nobody would know. |
 | An update found when Codex's first conversation starts | TJ updates, starts Codex again and repeats the app's opening message | Checking when the process starts: every sign-in check would wait for a build |
 
-**Rust checklist.** One package, one more binary target. The store's six columns that allow only `claude` or `codex` take any agent name, and a conversation's ID is the agent's own text, since ACP's isn't a UUID. `cli::launch` splits: preparing a session moves to a module every path calls. An `agents` module holds the shared path, with `claude`, `codex` and `acp` under it, one protocol each. `places` holds a port with two real adapters, `kitty` (today's `terminal`) and `t3code`. Errors: one enum per protocol for a start it refuses, one for a session a place couldn't open. One launch record per conversation. ACP's messages use the official crate the [core design](core.md) chose. Toolchain: unchanged.
+**Rust checklist.** One package, one more binary target. The store's six columns that allow only `claude` or `codex` take any agent name, and a conversation's ID is the agent's own text, since ACP's isn't a UUID. `cli::launch` splits: preparing a session moves to a module every path calls. An `agents` module holds the shared path, with `claude`, `codex` and `acp` under it, one protocol each. An ACP agent gets a module under `acp` only for what it does differently: `antigravity` is the first, for its own instructions field. `places` holds a port with two real adapters, `kitty` (today's `terminal`) and `t3code`. Errors: one enum per protocol for a start it refuses, one for a session a place couldn't open. One launch record per conversation. ACP's messages use the official crate the [core design](core.md) chose. Toolchain: unchanged.
 
 **Order of work,** in one pull request, each step passing on its own: the shared path and the store, with nothing new to see; Claude and Codex through apps; places, with T3 Code; then ACP.
 

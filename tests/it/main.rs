@@ -30,6 +30,7 @@ mod messages;
 #[cfg(test)]
 mod native;
 #[cfg(test)]
+mod owners;
 mod plugins;
 #[cfg(test)]
 mod processes;

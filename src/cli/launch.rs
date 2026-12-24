@@ -564,16 +564,19 @@ impl Opened {
                 Err(Undelivered::Unsubmitted(NotStarted))
             }
         };
-        let finished = runtime.block_on(self.worker.run(move |store| -> Result<()> {
-            for claim in notices {
-                store.finish(claim, &outcome())?;
-            }
-            for message in messages {
-                store.finish_message(&message, &outcome())?;
-            }
-            Ok(())
-        }));
-        if let Err(error) = settled(finished) {
+        let finished = runtime
+            .block_on(self.worker.run(move |store| -> Result<()> {
+                for claim in notices {
+                    store.finish(claim, &outcome())?;
+                }
+                for message in messages {
+                    store.finish_message(&message, &outcome())?;
+                }
+                Ok(())
+            }))
+            .map_err(anyhow::Error::from)
+            .flatten();
+        if let Err(error) = finished {
             report(&error.context("recording what became of the held review notices and messages"));
         }
     }

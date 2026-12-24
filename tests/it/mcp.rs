@@ -134,6 +134,7 @@ fn item() -> Value {
         "needs": ["none"],
         "problem": "Steps: sign in",
         "done_when": ["It signs in"],
+        "owner": "none",
     })
 }
 
@@ -253,9 +254,9 @@ fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
 
         assert!(failed, "{text}");
         assert!(text.contains("this project selects no tracker"), "{text}");
-        let (failed, text) = server.call("create_item", &item_with("owner", json!("me")), None);
+        let (failed, text) = server.call("create_item", &item_with("session", json!("me")), None);
         assert!(failed, "{text}");
-        assert!(text.contains("unknown field `owner`"), "{text}");
+        assert!(text.contains("unknown field `session`"), "{text}");
     }
 }
 

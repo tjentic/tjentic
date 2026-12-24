@@ -23,7 +23,7 @@ use tj::{
         item::{
             Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
             Progress, Request, Revision, State, Title,
-            assignment::{Assignee, Assignment},
+            assignment::{self, Assignee},
             description::{Description, Design, DesignError, Details, DoneWhen, Problem},
             ports::{CheckError, Listed, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
@@ -925,8 +925,13 @@ impl Creation {
             })?;
         if let (Some(recipient), Some(created)) = (&recipient, request.progress().item()) {
             let title = request.item().title();
-            let assignment =
-                Assignment::filed(request.id(), created, title, recipient.handle, filer);
+            let assignment = assignment::Assignment::filed(
+                request.id(),
+                created,
+                title,
+                recipient.handle,
+                filer,
+            );
             store.assign(&assignment, now).with_context(|| {
                 format!(
                     "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \

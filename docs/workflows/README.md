@@ -167,7 +167,7 @@ The review runs two headless passes of the client on its subjects' lane, as abov
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location and in the list of unread paths:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location, in the list of unread paths and in the files a wait names:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |
@@ -224,10 +224,32 @@ Every comment with an open finding offers a box to waive it and, where TJ can fi
 
 After a failing round, `tj review` prints the range that holds only your fixes from then on. Run your client's built-in review on it, and fix what it finds, before the next round.
 
-After 3 failing rounds, or a round that fixed none of the blockers it started with and found a new one, TJ hands over: the comment recommends what to do with each open finding and adds an "Allow another round" box.
+#### After 3 failing rounds
 
-- While it waits, no reviewer runs and the status stays `failure`, waiting for a decision.
+After 3 failing rounds, or one that fixed none of the blockers it started with and found a new one, a round has to be earned. TJ then waits for fixes, not for you:
+
+- **An earned round runs with no tick** when a push changes the file of every open blocker since the last reviewed commit: added, edited, renamed or deleted.
+  - It also runs after a push TJ can't compare with that commit, as after a rebase or a merge of the base that needed conflicts resolved. It reads the whole pull request.
+  - It is an ordinary round, and its comment opens with why it ran.
+- **Any other push waits:** an empty commit, only the base branch merged in, or a blocker's file left alone. No reviewer runs and no comment is posted.
+  - The status stays `failure`. It and the terminal name the blockers still to change and their files.
+- **The comment** says which files the next push must change, recommends what to do with each open finding and adds an "Allow another round" box.
+
+After 3 more failing rounds, 6 in all when none were allowed or settled, TJ hands over: no reviewer runs, whatever is pushed, until a box is ticked.
+
+The boxes that change the count:
+
+- **"Allow another round"**, before or at a handover, runs one round whatever was pushed. If it fails, up to 3 more can be earned before the next handover.
+- **Waiving or filing every open blocker** lets the review go on, and the count of 3 starts again.
+- **Waiving or filing some** leaves fresh boxes for the rest, and a push is held against the files of the rest.
 - Boxes ticked during a run that chose to wait don't pass what changed since, a push or a retarget: its status stays `failure` until the next `tj review` reads it.
-- Ticking "Allow another round" lets exactly one more failing round run, however many failed before.
+
+When you are needed:
+
+| What the comment says | What you do |
+| --- | --- |
+| A round failed, under 3 failing rounds | Nothing: the agent fixes it. Or tick a box |
+| **Waiting for fixes, not for you** | Nothing. Tick to waive or file a finding, or to allow a round when the fix belongs in another file |
+| **Handed over: waiting for your decision** | Tick a box, then run `tj review` again |
 
 The status is `failure` while a blocker is open; a small finding still open doesn't fail it.

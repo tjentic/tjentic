@@ -7,6 +7,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -14,13 +15,14 @@ use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
+    sqlite::Store,
     worktree::LOCATION_VARIABLES,
 };
 use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -446,7 +448,7 @@ fn output_of_a_copy(command: &mut Command) -> Output {
     for _ in 0..50 {
         match command.output() {
             Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(100));
             }
             output => return output.unwrap(),
         }
@@ -859,4 +861,85 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
         stderr(&refused)
     );
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+}
+
+/// Runs `tj claude` through a sleep that ends the turn of the conversation `/clear` had opened,
+/// calls `after_waking` once the computer wakes, ends the session, and returns what the session was told.
+fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let mut session = rig
+        .command(&rig.project, None)
+        .env("STAND_IN_WAIT", "1")
+        .spawn()
+        .unwrap();
+    eventually("Claude never started", || rig.path("pid").exists());
+    let pid = fs::read_to_string(rig.path("pid")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let started = chrono::Utc::now().timestamp_millis();
+    let watched: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
+    let cleared = Uuid::new_v4();
+    fs::create_dir_all(rig.path("claude/sessions")).unwrap();
+    let record = |status: &str| {
+        let record = json!({
+            "pid": pid, "sessionId": cleared, "startedAt": started, "status": status,
+        });
+        let file = rig.path(&format!("claude/sessions/{pid}.json"));
+        fs::write(file, record.to_string()).unwrap();
+    };
+
+    // Stopping `tj` for longer than any pause is what it sees of a sleep.
+    record("busy");
+    thread::sleep(Duration::from_secs(2));
+    signal(session.id(), "-STOP");
+    let error = json!({
+        "type": "assistant", "sessionId": cleared, "isApiErrorMessage": true,
+        "message": {"content": [{"type": "text", "text": "API Error"}]},
+    });
+    let transcript = rig.path(&format!("claude/projects/stand-in/{cleared}.jsonl"));
+    fs::write(transcript, format!("{error}\n")).unwrap();
+    record("shell");
+    thread::sleep(Duration::from_secs(12));
+    signal(session.id(), "-CONT");
+    after_waking(&rig, watched);
+
+    signal(session.id(), "-TERM");
+    session.wait().unwrap();
+    told(&rig, watched)
+}
+
+fn signal(process: u32, name: &str) {
+    let sent = Command::new("kill")
+        .args([name, &process.to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+}
+
+/// The messages waiting for the conversation `id`.
+fn told(rig: &Rig, id: Uuid) -> Vec<String> {
+    Store::open(&state(rig.root.path()))
+        .unwrap()
+        .pending_messages(Handle::new(Client::Claude, id))
+        .unwrap()
+        .iter()
+        .map(|message| message.body().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_session_whose_turn_a_sleep_broke_is_told_to_go_on_once() {
+    let messages = told_after_a_sleep(|rig, id| {
+        eventually("the session was told nothing", || !told(rig, id).is_empty());
+        thread::sleep(Duration::from_secs(2));
+    });
+
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("went to sleep"));
+}
+
+#[test]
+fn a_session_closed_soon_after_the_computer_woke_is_told_nothing() {
+    let messages = told_after_a_sleep(|_, _| thread::sleep(Duration::from_secs(3)));
+
+    assert_eq!(messages, Vec::<String>::new());
 }

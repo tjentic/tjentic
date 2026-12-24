@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
     time::Duration,
 };
@@ -18,6 +18,7 @@ use easy_ext::ext;
 use file_id::FileId;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
+    awake::{self, Awake},
     domain::{
         message::ports::Messages,
         plugin::{
@@ -54,6 +55,27 @@ const GREETING: Duration = Duration::from_secs(5);
 
 /// How long open connections get to hear that the runtime is leaving.
 const FAREWELL: Duration = Duration::from_secs(1);
+
+/// How long the runtime keeps the computer awake after work that asked it to: enough for the
+/// session that waited for the work to start its next turn, and take a hold of its own.
+const LINGER: Duration = Duration::from_secs(15);
+
+/// Keep the computer awake for [`LINGER`], on a thread of its own. Returns once the hold is in
+/// place, or the computer has none to give.
+async fn linger() {
+    let (held, holds) = oneshot::channel();
+    thread::spawn(move || {
+        let system = awake::System {
+            reason: "tj hands work over",
+        };
+        let awake = Awake::quietly(system, &AtomicBool::new(false));
+        // The runtime may have left, which ends this thread too.
+        let _ = held.send(());
+        thread::sleep(LINGER);
+        drop(awake);
+    });
+    let _ = holds.await;
+}
 
 /// The user this process runs as: a user number on Unix, a security identifier on Windows.
 fn current_user() -> Option<sysinfo::Uid> {
@@ -113,6 +135,18 @@ impl Service {
         let link: Link = tokio()?.block_on(self.connector()?.connect(None))?;
         drop(link);
         Ok(())
+    }
+
+    /// Have the runtime keep the computer awake a little longer, before this process lets go of
+    /// its own hold. Where it can't, the work goes on, and the computer may sleep.
+    pub(super) fn linger(&self) {
+        let _: Result<()> = tokio().and_then(|runtime| {
+            runtime.block_on(async {
+                let connector = self.connector()?;
+                let asked = async { Ok(connector.connect(None).await?.linger().await?) };
+                timeout(LINGER, asked).await?
+            })
+        });
     }
 
     /// Reach this state folder's runtime, when one may be running, before the caller opens the
@@ -718,6 +752,10 @@ impl Attendant {
                     Ok(Request::Hold(holding)) => {
                         let held = self.writer.hold(*holding).await;
                         peer.answer_hold(&held).await?;
+                    }
+                    Ok(Request::Linger) => {
+                        linger().await;
+                        peer.answer_linger().await?;
                     }
                     Err(RequestError::Closed) => return Ok(()),
                     Err(error) => return Err(error.into()),

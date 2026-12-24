@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). Earned rounds ([goal 3](#2-goals), [done when 4 and 7](#5-done-when)) are Proposed, 24 Dec 2026, and wait for his acceptance |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). Earned rounds ([goal 3](#2-goals), [done when 4 and 7](#5-done-when)) were accepted by Tommy and built in [#666](https://github.com/tjentic/tjentic/pull/666), 24 Dec 2026 |
 | Level | Full, confirmed by Tommy on 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), the cap and handover, [#368](https://github.com/tjentic/tjentic/issues/368), reviewing only what changed, and [#663](https://github.com/tjentic/tjentic/issues/663), no click where there is nothing to decide |
 | Design | [design.md](design.md) |

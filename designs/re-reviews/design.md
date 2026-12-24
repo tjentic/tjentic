@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). [Earned rounds](#45-the-cap-and-the-handover) are Proposed, 24 Dec 2026, and wait for his acceptance |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). [Earned rounds](#45-the-cap-and-the-handover) were accepted by Tommy and built in [#666](https://github.com/tjentic/tjentic/pull/666), 24 Dec 2026 |
 | Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) say, confirmed by Tommy on 19 Dec 2026 |
 | Requirements | [requirements.md](requirements.md) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368) and [#663](https://github.com/tjentic/tjentic/issues/663) |

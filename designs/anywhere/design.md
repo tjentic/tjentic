@@ -190,8 +190,8 @@ The small program only passes messages. For each new conversation it runs the in
 You add another ACP agent in your own `config.toml`, never in a repository's, because it names a program to run:
 
 ```toml
-[agents.kiro]
-command = ["kiro-cli", "acp"]
+[agents.opencode]
+command = ["opencode", "acp"]
 ```
 
 ---

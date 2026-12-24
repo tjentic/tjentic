@@ -726,7 +726,17 @@ mod tests {
             assert_eq!(course.observe(&step(Action::Edits(own))), []);
             assert_eq!(course.observe(&step(Action::Reads("src".into()))), []);
         }
+        let rust = Path::new(WORK).join("rust");
         assert_eq!(course.observe(&step(Action::Reads(dev.clone()))), []);
+        assert_eq!(course.observe(&step(Action::Reads(rust))), []);
+        assert_eq!(
+            course.observe(&step(Action::Reads(dev.clone()))),
+            [Notice::Investigation {
+                commands: 3,
+                repositories: vec!["dev".to_owned(), "rust".to_owned()],
+                own: "own".to_owned(),
+            }]
+        );
         assert_eq!(
             course.observe(&step(Action::Edits(dev))),
             elsewhere("dev", Change::Edit("lib.rs".to_owned()))

@@ -32,7 +32,7 @@ The session of 23 and 24 Dec 2026 knew the rule and still did separate work in i
 | The #627 session, own work only | 62 | 0 | No false alarm |
 | The session that built this | 39 | 0 | No false alarm |
 
-Tests: the rules as unit tests on the real commands, a replay of a recorded conversation through the built `tj`, and the monitor plugin's two commands. The 29 Nov, 3 Dec and 5 Dec sessions are no longer on disk, so their cases are written from their descriptions.
+Tests: the rules as unit tests on the real commands, replays of two recorded conversations through the built `tj`, a conversation followed while it is written, the monitor plugin's two commands, and a native case where the pinned Claude's own screen gives the model a notice. The 29 Nov, 3 Dec and 5 Dec sessions are no longer on disk, so their cases are written from their descriptions.
 
 ## Open questions
 

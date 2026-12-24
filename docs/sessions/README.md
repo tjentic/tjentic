@@ -35,6 +35,35 @@ permission_mode = "bypassPermissions"
 
 The first time Claude Code opens in `bypassPermissions` it asks you to accept that mode, and remembers your answer in its profile. TJ doesn't answer for you: accept it once in the first session.
 
+## When a conversation starts separate work
+
+TJ follows each Claude conversation `tj claude`, `tj recover` or a handoff opens, and tells it when its own work spreads. The notice arrives as a monitor event, usually with the next tool result, and names a subagent or `tj handoff` as the place for that work.
+
+| Notice | When the conversation itself |
+| --- | --- |
+| `elsewhere` | changes another repository: a commit, a push, a new branch, `gh pr create`, or an edit with a file tool. Once for each repository until it next starts a subagent. |
+| `second-branch` | creates a branch in the session's repository after working on another there |
+| `investigation` | runs 3 commands against other repositories since it last started a subagent, or 10 since the last notice about one |
+| `size` | holds 300,000 tokens, then each 100,000 more. A compaction starts this over. |
+
+- **What draws nothing:** work on the session's own branch in its own repository, in any worktree of that clone, and everything a subagent does.
+- **The session's repository** is the one that holds the folder it started in. A session started outside a repository is told only about its size.
+- **What TJ reads:** the folder a command runs in, `cd`, `git -C`, `gh --repo`, `gh api repos/…` and absolute paths. A place a variable names isn't counted, nor is a command inside a subshell's parentheses, such as `(cd ../other && git push)`.
+- **A resumed conversation** hears nothing again: TJ reads what it already did only to know where it stands.
+
+To see what a past conversation would have been told, give TJ its transcript, a `.jsonl` file in a folder under `projects/` in Claude's profile:
+
+```sh
+tj drift --replay ~/.claude/projects/PROJECT/SESSION_UUID.jsonl
+```
+
+TJ can't do these yet:
+
+- It tells the conversation and stops nothing: Claude's own screen gives TJ no say over a tool call.
+- Codex sessions are told nothing, because TJ sees nothing of a Codex turn while it runs.
+- After `/clear`, TJ still follows the conversation the session opened with ([#358](https://github.com/tjentic/tjentic/issues/358)).
+- It can't see what you typed, so a second branch you asked for in the same conversation is told as separate work too.
+
 ## Session names
 
 A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).

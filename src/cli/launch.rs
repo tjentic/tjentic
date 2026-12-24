@@ -59,7 +59,7 @@ use tj::{
 
 use super::handoff::{Holder, RecipientClaim};
 use super::{
-    Invocation, Service,
+    Invocation, Service, notes,
     plugins::{AtomicBoolExt as _, GitHubApi},
     selection, tokio, update,
 };
@@ -344,6 +344,14 @@ pub(super) fn open<D: Driver>(
         .collect::<Result<Vec<_>, _>>()?;
     let listing = skills.iter().map(|skills| skills.listing).sum();
     let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+    let notes = notes::brief(
+        worktree.as_ref(),
+        &opening.folder,
+        &invocation.folders,
+        admitted,
+        &runtime,
+        &endings,
+    )?;
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
     if endings.asked() {
@@ -378,6 +386,7 @@ pub(super) fn open<D: Driver>(
             always_on,
             listing,
             personal,
+            notes,
             setting: opening.setting,
             title: opening.title,
             prompt: opening.prompt,

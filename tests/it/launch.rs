@@ -315,6 +315,14 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     }
 }
 
+/// Codex was given neither the plugin `notes` nor a skill of its.
+fn nothing_of_notes(rig: &Rig) {
+    let arguments = rig.codex_arguments().join("\n");
+    for absent in ["notes@", "notes:", "the rule of"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+    }
+}
+
 #[test]
 fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let rig = Rig::new();
@@ -326,7 +334,7 @@ fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]
@@ -343,7 +351,7 @@ fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_hold
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]

@@ -7,10 +7,15 @@
 | Requirements | [requirements.md](requirements.md), accepted 24 Dec 2026 |
 | Item | [#643](https://github.com/tjentic/tjentic/issues/643) |
 
-## 1. High-level design
+### In 30 seconds
 
-- **Closing a tab.** TJ starts Claude and Codex without the address of Kitty or tmux, so a close command an agent runs finds no terminal to talk to. TJ keeps the address for itself, to open and name tabs.
-- **Ending a `tj`.** Linux tells a program which process asked it to end. Every command an agent runs carries its session's ID, so `tj` reads who asked and decides:
+- **Closing a tab:** TJ starts Claude and Codex without the address of Kitty or tmux, so an agent's close command finds no terminal. TJ keeps the address, to open and name tabs.
+- **Ending a session:** Linux tells a program which process asked it to end. Every command an agent runs carries its session's ID, so `tj` sees who asked, and refuses another session's agent.
+- **You** close tabs, log out and use `kill` as today, but for the few cases in D3 and D4.
+
+---
+
+## 1. How a request to end is decided
 
 ```mermaid
 ---
@@ -21,9 +26,9 @@ config:
 ---
 flowchart TB
     start(["Something asks a tj to end"])
-    system{"Is it the system itself,<br>as when its tab closes?"}
+    system{"Is it Linux itself, as<br>when its tab closes?"}
     ends("It ends, as today")
-    seen{"Can TJ still see<br>which program asked?"}
+    seen{"Can TJ still see which program<br>asked, or what started it?"}
     agent{"Did an agent's command ask?"}
     hangup{"Is it a hang-up, as a<br>terminal sends when it quits?"}
     own{"Does this tj belong to<br>that agent's session?"}
@@ -51,11 +56,11 @@ kind = "decision-flow"
 start = { text = "Something asks a tj to end", then = "system" }
 
 [questions.system]
-text = "Is it the system itself, as when its tab closes?"
+text = "Is it Linux itself, as when its tab closes?"
 answers = { yes = "ends", no = "seen" }
 
 [questions.seen]
-text = "Can TJ still see which program asked?"
+text = "Can TJ still see which program asked, or what started it?"
 answers = { yes = "agent", no = "hangup" }
 
 [questions.hangup]
@@ -85,115 +90,150 @@ text = "It keeps running, and tells that agent whose session this is"
 | Decision | What you notice |
 | --- | --- |
 | **D1.** Agents don't get Kitty's or tmux's address | Nothing in Kitty. In tmux, Claude and Codex can't tell from `TMUX` that they run in it |
-| **D2.** An agent's own `tmux` commands use a tmux server apart from yours. Without this, `tmux kill-window` finds your server by itself and closes a window there | To attach to something an agent started in tmux, you use the command [§2.1](#21-the-terminals-address) gives |
-| **D3.** `tj` refuses an agent's request to end unless the agent's session started that `tj` | Nothing. Closing a tab, logging out and your own `kill` end it as today |
-| **D4.** When the program that asked is already gone, `tj` keeps running | About 1 time in 500, a `kill` you send with `pkill` or `/usr/bin/kill` does nothing and you send it again. 7 in 500 on a busy machine |
-| **D5.** This covers every `tj` that keeps running: a session's, the shared background runtime, and `tj watch`, `tj mcp`, `tj review` and `tj update` | Nothing |
-| **D6.** The agent that asked gets a TJ message naming the session | The agent may mention it to you |
+| **D2.** Each session's agent gets a tmux server of its own. Without that, `tmux kill-window` finds yours by itself and closes a window there | To attach to what an agent started in tmux, you use the command in [§3.1](#31-the-terminals-address) |
+| **D3.** `tj` refuses an agent's request to end unless that `tj` belongs to the agent's session | Your own `kill` is refused too where it looks like an agent's: typed as `!kill` in Claude, or in a terminal or editor that an agent opened. Close the tab instead |
+| **D4.** When the program that asked can't be seen any more, `tj` keeps running | On a busy computer, about 1 in 70 of your `pkill` or `/usr/bin/kill` does nothing, and you send it again |
+| **D5.** This covers a session's `tj` and the `tj watch`, `tj mcp`, `tj review` and `tj update` in it. The background runtime that all sessions share still ends when asked, and the next `tj` command starts another | Nothing |
+| **D6.** The agent that asked gets a TJ message naming the session | The agent may mention it |
+| **D7.** An agent that has systemd end a session, as with `systemctl --user stop`, isn't stopped. TJ can't tell that from you logging out | A fourth gap, beside the [three you accepted](requirements.md#6-what-still-gets-through) |
 
 ---
 
-## 2. The plan
+## 2. Worked example
+
+Session A works on `#706`. Session B, in another tab, works on `#620`.
+
+1. **A's agent runs `kitten @ close-tab --match title:#620`.**
+   - `KITTY_LISTEN_ON` isn't set, so `kitten` finds no Kitty and fails. B's tab stays.
+2. **It runs `pkill tj`.**
+   - Each `tj` gets `SIGTERM` with the ID of the `pkill` process. That process, or the shell that started it, carries A's session ID.
+   - B's `tj` belongs to B, so it keeps running. A's own `tj` ends, and A with it.
+3. **It runs `kill` with the ID of B's `tj`.**
+   - B keeps running. A gets this message:
+
+   > TJ kept session claude:019a… ("#620 Fix tj review") running. A command of this session asked it to end, and only its own agent or the user may. If it has to end, ask the user.
+
+4. **You close B's tab.**
+   - Linux itself tells B's `tj`, which ends B as today.
+
+---
+
+## 3. The plan
 
 **Inside the change:** how TJ starts a client, how `tj handoff` finds the terminal, and how a running `tj` takes a request to end. **Outside it:** the clients, the terminals, and the store's tables, which don't change.
 
-### 2.1 The terminal's address
+### 3.1 The terminal's address
 
-- **What goes.** TJ removes `KITTY_LISTEN_ON`, `KITTY_PUBLIC_KEY`, `TMUX` and `TMUX_PANE` from every client it starts. `KITTY_PID` and `KITTY_WINDOW_ID` stay: they give no way in, and clients read them to know the terminal.
-- **tmux finds a server without `TMUX`.** It looks in `/tmp/tmux-<user>`. So TJ also sets tmux's own `TMUX_TMPDIR` to the folder `tmux` in TJ's state folder, which it makes first, since tmux goes back to `/tmp` when the folder is missing. All your TJ sessions share it, so a server an agent starts outlives its session as today. To attach: `TMUX_TMPDIR=~/.local/state/tjentic/tmux tmux attach`.
-- **`tj handoff`** reads the terminal's variables from the sender's `tj`, which started with them, instead of from the agent's shell. It already opens the tab with that environment; now it finds the terminal with it too. Outside a TJ session it reads its own, as today.
+- **What goes:** TJ removes `KITTY_LISTEN_ON`, `KITTY_PUBLIC_KEY`, `TMUX` and `TMUX_PANE` from each client it starts. `KITTY_PID` and `KITTY_WINDOW_ID` stay, since they give no way in and clients read them to know the terminal.
+- **Kitty's other way in:** with `allow_remote_control yes`, `kitten` can also ask through the terminal a command runs on. Claude gives its commands none, so it fails there too. The recommended `socket-only` closes it for every client.
+- **tmux's other way in:** without `TMUX`, tmux looks in `/tmp/tmux-<user ID>`. So TJ sets tmux's own `TMUX_TMPDIR` to a folder for the conversation under `tmux` in its state folder, or for the launch while a new Codex thread has no ID. TJ makes the folder first, since tmux goes back to `/tmp` when it's missing.
+- **One for each session,** because tmux gives every window the variables its server started with. In a shared server, B's windows would carry A's session ID, and B's `kill` would count as A's.
+- **To attach,** ask the agent for its `TMUX_TMPDIR`, then run `TMUX_TMPDIR=<that folder> tmux attach`. A server an agent leaves running outlives the session, and its folder is found again when you recover the session. When none runs, TJ removes the folder as the session ends.
+- **`tj handoff`** finds the terminal with the variables the sender's `tj` started with, which it already opens the tab with. The `tmux` it asks runs with them too, and the store, which names that `tj`, is opened first. Outside a TJ session it reads its own variables, as today.
 - **Tab names** need no change: the session's `tj` asks the terminal itself.
 
-### 2.2 Who asked
+### 3.2 Who asked
 
-- **The sender.** The signal carries the sender's process ID, or says that it came from the system. A closing tab and Ctrl+C come from the system.
-- **The agent.** TJ reads the environment of the sender, then of each process above it, and stops at the first with a client's marker: `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE` or `CODEX_THREAD_ID`. That one names the session. With none, no agent asked. A command an agent left running in the background still carries the marker, though its parent has gone.
-- **The same session.** A `tj` belongs to the agent's session when it carries the same ID, when it runs under that session's client, or when the agent runs under it. So an agent can end the `tj` its test started, in its own tmux too, and its own session.
-- **A process that can't be read,** such as root's, is passed over and the one above it is read. `pkexec kill` from an agent is therefore still the agent's.
-- **Gone before TJ looks.** `/usr/bin/kill` exits as soon as it has asked. TJ reads the sender first, before anything slower. If it has still gone, `SIGTERM` and `SIGINT` are refused and `SIGHUP` is obeyed.
+| The sender | What TJ decides |
+| --- | --- |
+| Linux itself: a closed tab, or Ctrl+C | It ends |
+| A `tj`, such as the runtime ending what a dead session left | It ends: that is TJ's own work |
+| A running program | TJ reads its variables, then those of each program above it, up to the first that has a session ID: `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE` or `CODEX_THREAD_ID`. With none, no agent asked |
+| A running program whose variables can't be read, such as root's or systemd | It is passed over and the one above it is read, so an agent's `pkexec kill` is still the agent's, and a logout isn't |
+| A program that has exited, while Linux still names its parent | The programs above it are read in the same way. With no ID among them but a session's `tj`, it was that session's agent, whose shell had exited |
+| A program Linux no longer knows | `SIGTERM`, `SIGINT` and `SIGQUIT` are refused, and `SIGHUP` is obeyed |
 
-### 2.3 What the agent is told
+- **Exited senders are common.** `/usr/bin/kill` had exited before TJ could read its variables in 270 of 500 tries, and its parent was known in all of them.
+- **A command left in the background** still carries the ID, though the programs above it have gone.
+- **The same session.** A `tj` belongs to the agent's session when it carries the same ID, when it runs under that session's client, or when the agent runs directly under it. An agent inside the agent's own commands, such as a reviewer that `tj review` started, isn't directly under it. So an agent can end its own session and the `tj` its test started, also in its own tmux.
 
-The refusing `tj` stores a TJ message for the asking session, which `tj watch` or the client's queue delivers as it does any other:
+### 3.3 What the agent is told
 
-> TJ kept session claude:019a… ("#620 Fix tj review") running. A command of this session asked it to end, and only its own agent or the user may. If it has to end, ask the user.
-
-- For the background runtime, the message says it is the runtime that every session uses.
+- The refusing `tj` stores a TJ message for the asking session, which `tj watch` or the client's queue delivers as it does any other.
 - `pkill tj` reaches several `tj` of one session at once, so the message's ID is made from the asker, the session it tried to end and the minute. The store keeps one of each.
-- With a marker but no session ID, or when the store can't be written, `tj` still refuses. It then reports that nobody was told, and the session goes on.
+- With no session ID to tell, or a store that can't be written, `tj` still refuses, and nobody is told.
+
+### 3.4 Each `tj` it covers
+
+- **A session's `tj`, `tj review` and `tj update`** already end in order when asked, and now ask first who it is.
+- **`tj watch` and `tj mcp`** take no such signals today. They now take them to decide, and an accepted one ends them at once, as Linux does today.
+- **The background runtime** keeps today's rule. No session owns it, and tests end the ones they start.
 
 ---
 
-## 3. Decisions in the detail
+## 4. Options
 
 All are decided.
 
 | Question | Chosen | Instead of |
 | --- | --- | --- |
-| How to see the sender | `signal-hook` 0.4 with `extended-siginfo`: TJ forbids `unsafe`, and it gives the sender on Linux and macOS | `ctrlc`, which doesn't give it; `nix`'s `signalfd`, which is Linux only and needs the signals blocked in every thread |
-| How to know an agent's process | The marker its client sets | Looking up each parent in the store, which misses a command left in the background and fails while the store is locked |
-| An unreadable sender | Refuse | Obey, which would lose a session with work in it. A refused `kill` costs only a second one |
-| Agents' tmux | One folder for all TJ sessions | A folder for each session, whose servers nobody could reach once it ends |
-| Stopping `kill -9` | Not done, as the [requirements](requirements.md#6-what-still-gets-through) say | `no_new_privs`, which breaks `pkexec` and `sudo` |
+| How to see the sender | `signal-hook` 0.4 with `extended-siginfo`: TJ forbids `unsafe`, and this gives the sender and its cause | `ctrlc`, which doesn't; `nix`'s `signalfd`, which needs the signals blocked in every thread |
+| How to know an agent's command | The ID its client sets | Looking up each parent in the store, which misses a command left in the background and fails while the store is locked |
+| A sender Linux no longer knows | Refuse | Obey, which would lose a session with work in it. A refused `kill` costs only a second one |
+| Agents' tmux | A server for each session | One for all, whose windows carry the wrong session's ID; none set, where tmux finds yours |
+| Stopping `kill -9` | Not done, as the [requirements](requirements.md#6-what-still-gets-through) say | `no_new_privs`, Landlock or a namespace, which each break `pkexec` |
 
 ---
 
-## 4. What could go wrong
+## 5. What could go wrong
 
 | Risk | What happens |
 | --- | --- |
-| You open an editor from an agent's command, then `kill` a session from its terminal | That terminal carries the agent's marker, so `tj` refuses. Close the tab, or use another terminal |
-| An agent asks systemd to stop something, such as with `systemctl --user stop` | systemd is the sender, so `tj` ends. Refusing it would block logging out |
-| Logout or shutdown | systemd asks and stays, so TJ sees it and ends at once |
+| Logout or shutdown | systemd asks. TJ can't read its variables and finds no ID above it, so it ends at once |
 | An agent retries in a loop | Each is refused, with one message a minute |
 | Two requests arrive together | Linux may merge them into one. If the agent's is the one kept, send yours again |
+| An agent sends another signal that ends a program, such as `SIGUSR1` | It gets through, as `kill -9` does |
+| An agent deletes TJ's tmux folder | Its own server can't be reached. Yours is elsewhere |
 | A session started by an older `tj` | It keeps the old behaviour until it's reopened |
-| Windows | Unchanged: `ctrlc` stays there, and the [plan](../../plans/migration/PLAN.md) records the gap |
+| macOS and Windows | Requests to end are taken as today, through `ctrlc`. macOS doesn't say whether the system asked, and TJ's CI doesn't run there. The [plan](../../plans/migration/PLAN.md) records both gaps |
 
 ---
 
-## 5. Tests
+## 6. Tests
 
-Integration tests on Linux run the real `tj` with stand-in clients, under scratch folders. "Done when" numbers are the [requirements'](requirements.md#5-done-when).
+Integration tests on Linux run the real `tj` with stand-in clients, under scratch folders. Senders start from a tmux of the test's own with no session ID, so an agent that runs the tests gets the same result as CI. The numbers are the [requirements'](requirements.md#5-done-when) "Done when".
 
 | Case | Done when |
 | --- | --- |
-| A client's environment has no terminal address, and its `tmux kill-window` leaves the server around it alone | 1 |
-| `tj handoff` from that client opens a window beside the sender's in a real tmux; Kitty's detection from the sender's variables is a unit test | 1 |
-| A marked shell's `kill`, sent to another session's `tj`, leaves it running and stores one message naming it. The same for the runtime and `tj watch` | 2 |
-| The same from a command left in the background, and with `kill -HUP` | 2 |
-| An unmarked shell's `kill` ends the session, and so does closing its window | 3 |
-| A session's agent ends a `tj` it started, directly and in its own tmux | 4 |
-| A sender that has gone: `SIGTERM` refused, `SIGHUP` obeyed (unit) | 2, 3 |
+| A client's variables hold no terminal address, and its `tmux kill-window` leaves the server around it alone | 1 |
+| `tj handoff` from that client opens a window beside the sender's in a real tmux. Finding Kitty from the sender's variables is a unit test | 1 |
+| `kitten @ close-tab` fails in a session: tried by hand in Kitty, which CI doesn't have | 1 |
+| Another session's `kill` leaves a session's `tj` running, with one message naming it. The same for its `tj watch`, `tj mcp` and `tj review` | 2 |
+| The same from `/usr/bin/kill`, from a shell that exits at once, from a command left in the background, and with `kill -HUP` | 2 |
+| A `kill` with no session ID ends the session, and so does closing its window | 3 |
+| A sender whose variables can't be read, with no ID above it, ends it (unit) | 3 |
+| A sender Linux no longer knows: `SIGTERM` refused, `SIGHUP` obeyed (unit) | 2, 3 |
+| Two sessions' agents each end a `tj` they started in their own tmux, and neither the other's | 2, 4 |
 
 ---
 
-## 6. Delivery
+## 7. Running it and delivery
+
+There is nothing to set up and no data to move. It takes effect in each session as it's next opened, and reverting the pull request undoes it. After the merge, the skill rule keeps only what TJ doesn't refuse.
 
 One pull request, [#711](https://github.com/tjentic/tjentic/pull/711), in this order:
-1. The terminal's address, with `tj handoff` reading it from the sender's `tj`.
+1. The terminal's address, with `tj handoff` finding it from the sender's `tj`.
 2. Who asked, and the refusal.
 3. The message.
 4. The docs for [sessions](../../docs/sessions/README.md), [workflows](../../docs/workflows/README.md) and [architecture](../../docs/architecture/README.md), and the gaps in the [plan](../../plans/migration/PLAN.md).
 
-There is nothing to set up and no data to move. It takes effect in each session as it's next opened, and reverting the pull request undoes it. After the merge, the skill rule keeps only what TJ doesn't refuse.
-
 ---
 
-## 7. Rust checklist
+## 8. Rust checklist
 
-- **Structure:** one crate. `processes::signals` keeps `Endings` and gains the decision; `processes` gains the walk up from any process, which `Ancestor::all` does today only for its own. The list of address variables sits in `terminal`, beside the code that reads them. `tj review` and `tj update` take their signals through `Endings` instead of calling `ctrlc` themselves.
-- **Wiring:** `Endings::take` is given what to do on a refusal, so `processes` doesn't know the store. Each command passes the part that stores the message.
-- **Domain types:** `Caller` already turns markers into a session's `Handle`. New is one enum for the answer: end, or keep running, with the asking session when it's known. No entity, aggregate, state or event changes.
-- **Ports, wire and row types, storage:** none new. The message is stored through `tell_once`, which keeps the first of an ID.
-- **Errors:** `EndingsError` wraps `signal-hook`'s error on Unix and `ctrlc`'s on Windows. A process that can't be read isn't an error. No new panics.
-- **Dependencies:** `signal-hook` replaces `ctrlc` on Unix. Its base, `signal-hook-registry`, is already in TJ's lock file.
+- **Structure:** one crate and one new module, `processes::asker`, which finds who asked and decides. `processes::signals` keeps `Endings`, which asks it. The address variables are a constant in `terminal`, beside the code that reads them. Everything new is `pub(crate)` unless the `tj` binary uses it.
+- **Wiring:** `Endings::take` is given what to do on a refusal, so `processes` doesn't know the store. Each command passes the part that stores the message. `tj review` and `tj update` use `Endings` instead of calling `ctrlc` themselves.
+- **Domain types:** `Caller` already turns the variables into a session's `Handle`. New are `Asker`, an enum of the rows in [§3.2](#32-who-asked), and its method that gives the answer: end, or keep running with the session to tell. No entity, aggregate, state or event changes.
+- **Ports, wire and row types:** none new.
+- **Storage:** one new public operation on `Store` that stores a message once, over today's internal `tell_once`. No schema change.
+- **Errors:** `EndingsError` wraps `signal-hook`'s error on Linux and `ctrlc`'s elsewhere. A program that can't be read is one of the `Asker` cases, not an error. No new panics.
+- **Dependencies:** `signal-hook` 0.4.6, for Linux only. Its base, `signal-hook-registry` 1.4.9, is already in TJ's lock file. `ctrlc` stays for macOS and Windows.
 - **Toolchain:** unchanged. `extended-siginfo` compiles a small C file, as TJ's bundled SQLite already needs.
 
 ---
 
-## 8. Open questions
+## 9. Open questions
 
 None.
 
-*Tried on this machine on 24 Dec 2026, with Kitty 0.51.1 and tmux 3.8: which processes carry the marker, how often a sender has gone (a C program, 500 signals each, idle and loaded), and tmux with and without `TMUX` and `TMUX_TMPDIR`. The code was read at `cc7a98e0`. Not verified: what Claude and Codex change when `TMUX` is missing, how macOS reports a sender, and the 1-in-500 figure for the Rust build.*
+*Tried on this computer on 24 Dec 2026, with Kitty 0.51.1 and tmux 3.8: which programs carry the ID, how often a sender has exited or gone (a C program, 300 to 500 signals each, idle and loaded), and tmux with and without `TMUX` and `TMUX_TMPDIR`. The code was read at `cc7a98e0`. Not verified: what Claude and Codex change when `TMUX` is missing, whether Codex gives its commands a terminal, and these rates for the Rust build.*

@@ -4,7 +4,10 @@ use easy_ext::ext;
 use thiserror::Error;
 use url::Url;
 
-use super::slug::{self, Slug, Token};
+use super::{
+    forge::Repository,
+    slug::{self, Slug, Token},
+};
 
 /// The tracker that owns a work item, such as `github` or `azure-devops`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -164,6 +167,12 @@ pub enum SelectionError {
 }
 
 impl Selection {
+    /// The issues of `repository` on github.com.
+    pub fn github(repository: &Repository) -> Self {
+        Self::new(Provider::GITHUB, &format!("github.com/{repository}"))
+            .expect("a GitHub repository's characters form a tracker scope")
+    }
+
     /// Name a tracker scope independently of the repository's code host, canonicalising known
     /// providers.
     pub fn new(provider: &str, scope: &str) -> Result<Self, SelectionError> {
@@ -385,6 +394,26 @@ impl Reference {
     /// The tracker's id for the item.
     pub fn native_id(&self) -> &NativeId {
         &self.native_id
+    }
+
+    /// How people write the item where `selected` is the project's tracker: `#620` in it,
+    /// `widget#14` in another GitHub repository, and `AB#123` in another Azure organization.
+    pub fn short(&self, selected: Option<&Selection>) -> String {
+        let id = self.native_id.as_str();
+        // A scope or a page's address ends in its most telling part.
+        let last = |text: &str| {
+            text.rsplit('/')
+                .find(|part| !part.is_empty())
+                .map(str::to_owned)
+        };
+        if selected.is_some_and(|selected| selected.contains(self)) {
+            return format!("#{id}");
+        }
+        match self.provider.as_str() {
+            Provider::GITHUB => format!("{}#{id}", last(self.scope.as_str()).unwrap_or_default()),
+            Provider::AZURE_DEVOPS => format!("AB#{id}"),
+            _ => last(id).unwrap_or_else(|| id.to_owned()),
+        }
     }
 }
 

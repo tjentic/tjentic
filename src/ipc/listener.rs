@@ -304,6 +304,8 @@ pub enum Request {
     Received(TypedUuid<Message>),
     /// Hold these plugins at their pins for the session's process.
     Hold(Box<Holding>),
+    /// Keep the computer awake a little longer.
+    Linger,
 }
 
 /// A session's request to hold plugins at their pins.
@@ -344,7 +346,9 @@ impl Peer {
                     session,
                 })
             }
-            Some(Ok(Up::Received { .. } | Up::Hold { .. })) => Err(GreetingError::OutOfOrder),
+            Some(Ok(Up::Received { .. } | Up::Hold { .. } | Up::Linger)) => {
+                Err(GreetingError::OutOfOrder)
+            }
         }
     }
 
@@ -409,8 +413,17 @@ impl Peer {
                     plugins,
                 })))
             }
+            Some(Ok(Up::Linger)) => Ok(Request::Linger),
             Some(Ok(Up::Hello { .. })) => Err(RequestError::OutOfOrder),
         }
+    }
+
+    /// Say that the computer is kept awake a little longer, where it can be.
+    pub async fn answer_linger(&mut self) -> Result<(), ReplyError> {
+        self.writer
+            .send(&Down::Lingering)
+            .await
+            .map_err(ReplyError::Write)
     }
 
     /// Answer a hold: the copies held, or why none are.

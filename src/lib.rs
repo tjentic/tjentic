@@ -30,6 +30,7 @@ pub mod history;
 pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;
+pub mod notes;
 /// The operating system's process table, and the process groups a session starts and ends.
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.
@@ -38,7 +39,7 @@ pub mod project;
 pub mod revisions;
 /// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
-/// The terminal a handoff opens its recipient's tab in: Kitty, through its remote control.
+/// The terminal a handoff opens its recipient's tab in, and how each one opens it.
 pub mod terminal;
 /// The update check: an installed `tj` whose branch moved rebuilds itself before a session starts.
 pub mod update;

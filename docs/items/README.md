@@ -52,17 +52,17 @@ A part's name is lowercase letters, digits and `-`, at most 30 characters, and n
 
 ## Create an item
 
-Run the command from any directory in the project. Every field but the design and the details is required.
+Run the command from any directory in the project. Every field but the design and the details is required, and so is the [owner](#say-who-owns-an-item).
 
 ```sh
 tj item create --title "Fix the login" --type Bug --priority P1 \
   --affects items --broken --needs none \
   --problem "Signing in fails after the token expires." \
   --done-when "Signing in works after the token expires." \
-  --details "Seen on Windows."
+  --details "Seen on Windows." --owner none
 tj item create --title "Tag the release" --type Task --priority P3 --affects ci --needs ci \
   --problem "The release has no tag." --done-when "The release is tagged." \
-  --field attribution=TechOps --parent 1234
+  --field attribution=TechOps --parent 1234 --owner none
 ```
 
 | Option | What it holds |
@@ -75,10 +75,49 @@ tj item create --title "Tag the release" --type Task --priority P3 --affects ci 
 | `--done-when` | A result that finishes it, on one line. Repeat for each |
 | `--design PATH` | Its accepted design, a file on the main branch such as `designs/NAME/design.md` |
 | `--details` | Anything else |
+| `--owner` | The session that does its work: `self`, a session such as `claude:UUID`, or `none` |
 
 `--description` is refused: a work item's description is its problem, when it is done and its details. A bare parent number refers to the selected tracker’s scope. GitHub also accepts a scoped parent in another repository under the same owner. TJ prints JSON with the item’s scoped `ref`, its `url` when available, and the request UUID.
 
 In a `tj claude` or `tj codex` session, ask the agent to create the item. It uses TJ's `create_item` tool with the same fields and rules, and the tool lists the repository's parts.
+
+## Say who owns an item
+
+TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that are open, or may be, in the repository, so you can pick one. The session that asks comes first, as `self`. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
+
+| Owner | What TJ does |
+| --- | --- |
+| `self` | Records the session that files the item as its owner. A plain shell has no session, so it can't use this |
+| `claude:UUID` or `codex:UUID` | Records that session as the owner and tells it about the item |
+| `none` | Files the item with no owner, and `tj item list --unowned` shows it |
+
+When another session is told depends on its client:
+
+- **A running Claude session** gets the message in its conversation, through `tj watch`. When no watch runs for it, the result of filing says to tell the user.
+- **A running Codex session** can't be reached yet. It is told when you next open it with `tj recover`, and the result of filing says so.
+- **A closed session** is told when you next open it with `tj recover`.
+
+Repeating a request, from any session or a shell, never tells the owner twice, and never gives an owned item to another session. Until the owner has the message, the result repeats how it will hear of the item. An item that lost its owner goes to the session a repeat names, and a session that loses an item before it was told of it isn't told. An item that was created but couldn't be finished, such as one whose parent couldn't be linked, still goes to its owner.
+
+## List open items and their owners
+
+```sh
+tj item list             # every open item
+tj item list --unowned   # only those no session owns
+```
+
+The list is read from the tracker, so it includes items filed outside TJ, such as with `gh issue create`. On Azure Boards it holds the work item types your tracker's `types` names. Each row shows the item, its title, its owner's name, the owner's state, and the owner's session. The state is one of:
+
+| State | Meaning |
+| --- | --- |
+| `running` | Its `tj` runs, or it is the session that asks |
+| `outside TJ` | Claude or Codex has it open without `tj` |
+| `closed` | Nothing has it open |
+| `unknown` | TJ can't read its process, or can't tell whether a Codex that has run since TJ recorded the session still shows it |
+
+Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`.
+
+Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
 
 ## Where the fields are kept
 

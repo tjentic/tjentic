@@ -348,7 +348,7 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
         .unwrap();
     assert!(matches!(
         store.finish(
-            claim,
+            &claim,
             &Ok::<_, tj::domain::delivery::Failure<()>>(Receipt::Queued)
         ),
         Err(FinishError::LostClaim)

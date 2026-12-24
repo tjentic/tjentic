@@ -17,11 +17,99 @@ From your project directory, run `tj claude` for Claude Code or `tj codex` for C
 
 To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
+## Claude's permission mode
+
+To open every `tj claude` session in one permission mode, set it in the `[claude]` table of `config.toml` in TJ's settings folder (`~/.config/tjentic`, under `$XDG_CONFIG_HOME` when that is set, or `%APPDATA%\tjentic` on Windows):
+
+```toml
+[claude]
+permission_mode = "bypassPermissions"
+```
+
+- **A handoff's recipient opens in this mode too**, even when you switched the session that sent it to a stricter one.
+- **Which launches.** TJ passes `--permission-mode=<mode>` for `tj claude`, `tj recover` and a handoff's recipient. `tj review` keeps its own confined mode, and `claude` started without TJ keeps yours.
+- **Within a session**, you can still switch modes. Subagents follow Claude's own rules.
+- **Where it is set.** Only this file sets it, for all your projects. TJ refuses a `[claude]` table in a clone's `.git/tjentic/config.toml`. The mode comes before a `permissions.defaultMode` in Claude's settings.
+- **What TJ checks:** that the mode isn't empty and that the file holds no table or key it doesn't know. Claude checks the name, so any mode your Claude Code accepts works, such as `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions`, and a name it doesn't know stops the launch with Claude's own error.
+- **The default:** leave the key out to keep Claude's.
+
+The first time Claude Code opens in `bypassPermissions` it asks you to accept that mode, and remembers your answer in its profile. TJ doesn't answer for you: accept it once in the first session.
+
+## Keep the computer awake
+
+While TJ has work running, the computer doesn't go to sleep for being idle. There is nothing to install or start, and the screen still turns off as usual. TJ holds sleep off for:
+
+| Work | From | Until |
+| --- | --- | --- |
+| A Claude session's turn, its subagents included | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A Codex session's turn | The turn starts | It ends. Codex holds it itself, since TJ turns on its `prevent_idle_sleep` feature, which Codex still calls experimental |
+| `tj review` | The review starts. When `tj` updates itself first, it also holds while it builds | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
+
+An open session that waits for you holds nothing. On a server, in a container or in CI, where nothing can sleep or be asked, sessions and reviews run as they always do.
+
+TJ asks for a power assertion on macOS, an execution state on Windows, and on Linux a systemd-logind `idle` lock and GNOME's own suspend inhibitor. To see it, run `pmset -g assertions` on macOS, `powercfg /requests` as an administrator on Windows, or `systemd-inhibit --list` on Linux.
+
+### What TJ can't prevent
+
+- **You put it to sleep:** closing the lid, the power button or the menu.
+- **It loses power:** it is off, or its battery is empty or low enough that the system sleeps to save it.
+- **A Mac that has gone to sleep** wakes by itself for seconds or minutes at a time, and on battery nothing can keep it awake then.
+- **Windows laptops with Modern Standby**, on battery, end every program's hold 5 minutes after the sleep timer runs out.
+- **A command Claude leaves running in the background** after its turn, such as a long test run: Claude reports it the same way as TJ's own monitor, so TJ can't tell that it is work.
+- **Codex on GNOME:** Codex doesn't ask GNOME, so the computer can suspend during its turn.
+
+### After a sleep
+
+- **A review** that a sleep broke starts again from the start once the computer has been awake for 30 seconds, and says so. Each further sleep doubles that wait, up to 4 minutes.
+- **A Claude session** whose turn ended in an error within half an hour of a sleep is told to go on, once the computer has been awake for 30 seconds, and longer when sleeps keep breaking its turns, up to 4 minutes. If you have gone on yourself or closed it by then, it is told nothing.
+- **A Codex session** relies on Codex, which tries a lost connection again a few times. TJ can't wake a Codex session, so a turn that failed waits for you.
+
+## Memory notes
+
+A memory note is a correction or fact the agent saves for later sessions. In a TJ session it is temporary: it names the GitHub issue or pull request that will make it needless, such as a change to a skill, and goes once that ships. TJ does this in every repository, for both clients.
+
+- **Saving one.** The agent calls TJ's `write_note` tool, with a description of one line and at most 200 characters. It refuses a note that names no replacement, or one that is closed or that your `gh` sign-in can't read. If GitHub can't be reached it saves the note and says so. A character in the description that a person couldn't see is saved as its code, such as `\u{202e}`. Claude's own tools can't change the notes.
+- **At each start**, TJ asks GitHub about every replacement, for at most 10 seconds. A note whose pull request merged, or whose issue closed as completed, moves to the archive, and TJ says which.
+- **What stays is listed** for you and the agent: a note that names nothing, one whose replacement closed without shipping or can't be read, and one TJ couldn't move. When time runs out, the next start begins at another note.
+- **Where they are.** `tjentic/memory/notes/` in the clone's Git folder, shared by its worktrees, with the archive beside it in `archive/<date>/`. TJ never deletes a note. To bring one back, move its file into `notes/` and add its line to `MEMORY.md`; to drop one, delete both yourself.
+- **Your existing notes.** The first start in a clone copies the Markdown files of the notes Claude kept for that repository and leaves the originals alone. `claude` started without TJ keeps using the originals.
+- **Which folder is copied.** Only Claude's own default folder for the repository, `projects/<repository>/memory` in its profile, following no link. Where your Claude settings name another with `autoMemoryDirectory`, TJ copies nothing from it and says so once, naming it, so you can move those notes yourself.
+- **Codex** gets the notes' index in its instructions, quoted and called saved notes rather than instructions, at most 200 lines or 8 KiB of it.
+- **What the check found** is quoted the same way in both clients' instructions. In quoted text, a character a person couldn't see is shown as its code.
+- **Codex's own memories are off** in TJ sessions (`features.memories=false`), whatever your settings say. This is TJ's default, not yet the maintainer's decision. `codex` started without TJ keeps your setting.
+- **A folder Codex doesn't trust** gives a session none of its notes, TJ checks none of them, and `write_note` saves nothing there.
+- **When something fails**, the session still starts, without what TJ couldn't read, and TJ says what failed. `write_note` fails with its reason. `tj claude` itself stops on Claude settings it can't read.
+- **Turned off.** If you turned Claude's memory off, it loads no notes.
+
+Current limits:
+
+- A script can write to the folder; the next start lists what it left.
+- The replacement can't yet be an Azure Boards item.
+- Where managed settings set `autoMemoryDirectory`, Claude keeps its notes in that folder, not TJ's.
+- For a repository whose path is over 200 characters, TJ copies none of Claude's notes and says so: Claude shortens such a path, so TJ can't tell its folder from another repository's.
+- TJ reads only your own Claude settings for a folder they name, so it says nothing of one that managed settings or a repository's name.
+
+Why it works this way:
+
+- **Temporary**, because a correction belongs in a skill, an instruction file or code, where it is reviewed and holds for everyone.
+- **Only TJ writes**, because a permission rule matches a path, not a note's text, so only a tool can check that a note names its replacement.
+- **Checked at start**, because a note reaches a session only through the index loaded then.
+- **Archived, not deleted**, because a closed issue doesn't prove that the change covers the note.
+- **No Codex memories**, because a background model writes them from whole chats, with nothing to name a replacement.
+
 ## Session names
 
-A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).
+A tab's name starts with the work items its session owns, in the order it took them, then says what the work is: `#620 #622 Review comment split`. An item of another GitHub repository has its repository's name, such as `press#14`, and one of another Azure organization is `AB#7`.
 
-TJ titles no tab for `tj claude` or `tj codex`, so a session started that way keeps the name its client gives it.
+- **A handoff** names the tab or window from the ITEM and the [title](../workflows/README.md#hand-off-a-task). The recipient owns each tracker item in ITEM once it takes the handoff.
+- **`tj recover`** names the tab again: the items the session owns now, then the name the conversation was given, or else the title TJ recorded. A session that owns no item and that TJ never named keeps the name its client gives it.
+- **While the session runs in Kitty with remote control on, or in tmux**, TJ looks at the tab's name every 5 seconds. When you, the agent or the client changed it, TJ puts the items back at its start and leaves the other words. An item the session starts to own appears there too, and one it no longer owns goes, also when its pull request merges. Two sessions in one tab each add their own items. When a session that `tj handoff` didn't open ends, TJ takes its items out: the tab keeps a name you gave it, or else is called what it was before.
+- **In other terminals**, which don't say what a tab is called, the name stays as the tab opened, and on Windows `tj recover` doesn't change it.
+- **A new Codex session** isn't known to TJ until its screen exits, so its tab shows the items it was handed, and those it takes later appear once you recover it.
+
+A Claude session gets the tab's name for itself as it opens: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex thread ([#447](https://github.com/tjentic/tjentic/issues/447)).
+
+`tj claude` and `tj codex` leave a new tab's name to the client until its session owns an item.
 
 ## Keep TJentic current
 
@@ -78,7 +166,7 @@ Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude 
 
 ## Link a session to a tracker item
 
-A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions.
+A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions but only one `owner`, the default role: linking a session as its owner makes the one before a `former-owner`.
 
 ```sh
 tj sessions link --session claude:SESSION_UUID --item https://github.com/OWNER/REPO/issues/42 --role reviewer
@@ -87,7 +175,7 @@ tj sessions linked --item https://github.com/OWNER/REPO/issues/42
 tj sessions items
 ```
 
-An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
+An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. In a project that [selects a tracker](../items/README.md), a bare `42` or `#42` is an item of the one it uses by default, and an address is read as any tracker it lists spells it. Elsewhere it is refused, because a repository's Git remote does not decide its tracker.
 
 ## When the store is reset
 

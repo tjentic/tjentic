@@ -19,8 +19,8 @@ use crate::domain::{
     item::{
         Created, Destination, Item, Kind, Mark, Placement, PriorityPlace, Revision, Saved,
         ports::{
-            Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
-            PriorityFieldError, ReadError, SendError, Tracker,
+            Cause, CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+            NotCreated, PriorityFieldError, ReadError, SendError, Tracker,
         },
     },
     part::Parts,
@@ -54,11 +54,10 @@ pub struct Issues {
 impl Issues {
     /// Create issues in `repository` on github.com, keeping each one's priority in `priority`.
     pub fn new(repository: Repository, priority: PriorityPlace) -> Self {
-        let tracker = Selection::new(Provider::GITHUB, &format!("github.com/{repository}"))
-            .expect("a GitHub repository's characters form a tracker scope");
+        let destination = Destination::new(Selection::github(&repository), "");
         Self {
             repository,
-            destination: Destination::new(tracker, ""),
+            destination,
             priority,
             field: OnceLock::new(),
             stop: None,
@@ -545,6 +544,53 @@ impl Tracker for Issues {
         Ok(found)
     }
 
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let (owner, name) = (self.repository.owner(), self.repository.name());
+        let (query, owner) = (format!("query={OPEN}"), format!("owner={owner}"));
+        let name = format!("repo={name}");
+        let mut open = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
+            if let Some(after) = &after {
+                args.extend(["-f", after]);
+            }
+            let page = self
+                .read::<OpenReply>(&args)
+                .map_err(|error| failed(error.into()))?
+                .page()
+                .map_err(|error| failed(error.into()))?;
+            for issue in page.nodes {
+                let at = Address {
+                    number: issue.number,
+                    url: &issue.url,
+                };
+                open.push(Listed {
+                    item: at
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                    title: issue.title,
+                });
+            }
+            match page.page_info {
+                PageInfo {
+                    has_next_page: true,
+                    end_cursor: Some(cursor),
+                } => after = Some(format!("after={cursor}")),
+                PageInfo {
+                    has_next_page: true,
+                    end_cursor: None,
+                } => return Err(failed(OpenError::Unfinished.into())),
+                PageInfo { .. } => break,
+            }
+        }
+        Ok(open)
+    }
+
     fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
         let not_found = || ReadError::NotFound {
             tracker: TRACKER,
@@ -885,6 +931,104 @@ struct User {
     login: String,
 }
 
+/// A page of a repository's open issues, oldest first. It starts after an issue, not at a page
+/// number, so an issue closed while the pages are read moves no other one off them.
+const OPEN: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url}pageInfo{hasNextPage endCursor}}}}";
+
+/// GitHub's reply to [`OPEN`].
+#[derive(Deserialize)]
+struct OpenReply {
+    #[serde(default)]
+    errors: Vec<Refusal>,
+    data: Option<OpenData>,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct OpenData {
+    repository: Option<OpenRepository>,
+}
+
+#[derive(Deserialize)]
+struct OpenRepository {
+    issues: OpenIssues,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenIssues {
+    nodes: Vec<OpenIssue>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+struct OpenIssue {
+    number: u64,
+    title: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// GitHub's reply doesn't hold a page of open issues.
+#[derive(Debug, Error)]
+enum OpenError {
+    /// It refused the query, or part of it.
+    #[error("GitHub refused to list the open issues: {0}")]
+    Refused(String),
+    /// The repository isn't there, or this sign-in can't see it.
+    #[error("GitHub shows no such repository")]
+    Missing,
+    /// It has more pages and doesn't say where the next starts.
+    #[error("GitHub didn't say where its next page of open issues starts")]
+    Unfinished,
+}
+
+impl OpenReply {
+    /// The page, when all of it came back.
+    fn page(self) -> Result<OpenIssues, OpenError> {
+        if !self.errors.is_empty() {
+            let said: Vec<String> = self.errors.into_iter().map(|e| e.message).collect();
+            return Err(OpenError::Refused(said.join("; ")));
+        }
+        self.data
+            .and_then(|data| data.repository)
+            .map(|repository| repository.issues)
+            .ok_or(OpenError::Missing)
+    }
+}
+
+/// Where GitHub says an issue is.
+struct Address<'a> {
+    number: u64,
+    url: &'a str,
+}
+
+impl Address<'_> {
+    /// The issue, when it is in `tracker`.
+    fn item(&self, tracker: &Selection) -> Result<Created, ItemError> {
+        let expected = Reference::new(
+            Provider::GITHUB,
+            tracker.scope().as_str(),
+            &self.number.to_string(),
+        )
+        .map_err(ItemError::Number)?;
+        if Reference::parse(self.url, None).map_err(ItemError::Address)? != expected {
+            return Err(ItemError::Elsewhere(expected));
+        }
+        Ok(Created::new(expected, Some(self.url.to_owned())))
+    }
+}
+
 /// An issue as GitHub returns it.
 #[derive(Deserialize)]
 struct Returned {
@@ -908,17 +1052,15 @@ struct Returned {
 impl Returned {
     /// The created item, when this is an issue in `tracker`.
     fn item(&self, tracker: &Selection) -> Result<Created, ItemError> {
-        let expected = Reference::new(
-            Provider::GITHUB,
-            tracker.scope().as_str(),
-            &self.number.to_string(),
-        )
-        .map_err(ItemError::Number)?;
-        let returned = Reference::parse(&self.html_url, None).map_err(ItemError::Address)?;
-        if self.pull_request.is_some() || returned != expected {
-            return Err(ItemError::Elsewhere(expected));
+        let item = Address {
+            number: self.number,
+            url: &self.html_url,
         }
-        Ok(Created::new(expected, Some(self.html_url.clone())))
+        .item(tracker)?;
+        if self.pull_request.is_some() {
+            return Err(ItemError::Elsewhere(item.reference().clone()));
+        }
+        Ok(item)
     }
 
     /// Whether this issue was created at or after `since` with `item`'s title and description.

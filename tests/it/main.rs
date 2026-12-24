@@ -1,5 +1,7 @@
 //! Integration tests of `tj` against native subprocesses and real `SQLite` databases.
 
+#[cfg(all(test, target_os = "linux"))]
+mod awake;
 #[cfg(test)]
 mod azure;
 #[cfg(all(test, unix))]
@@ -27,8 +29,14 @@ mod local_github;
 mod mcp;
 #[cfg(test)]
 mod messages;
+#[cfg(all(test, unix))]
+mod names;
 #[cfg(test)]
 mod native;
+#[cfg(all(test, unix))]
+mod notes;
+#[cfg(test)]
+mod owners;
 #[cfg(test)]
 mod plugins;
 #[cfg(test)]
@@ -132,6 +140,8 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     for marker in Caller::MARKERS {
         command.env_remove(marker);
     }
+    // Nor the terminal tab the tests run in, which `tj` would name.
+    command.env_remove("KITTY_LISTEN_ON").env_remove("TMUX");
     command
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))

@@ -34,8 +34,8 @@ use crate::{
             Created, Destination, FieldName, Item, Kind, Mark, Placement, PriorityPlace, Revision,
             Saved,
             ports::{
-                Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
-                ReadError as ItemReadError, SendError, Tracker,
+                Cause, CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                NotCreated, ReadError as ItemReadError, SendError, Tracker,
             },
         },
         part::Parts,
@@ -206,6 +206,11 @@ impl Settings {
             collection,
             selection,
         })
+    }
+
+    /// The tracker scope its work items are referenced in.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
     }
 
     /// The organization's base address. A server other than Azure DevOps Services must be
@@ -395,6 +400,32 @@ impl Boards {
             .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
             .map(|state| state.name)
             .collect())
+    }
+
+    /// Each work item type TJ creates, with its closed states, which may be open states of
+    /// another type.
+    fn types_with_closed_states(&self) -> Result<Vec<(String, BTreeSet<String>)>, ReadError> {
+        self.types
+            .values()
+            .map(|name| {
+                Ok((
+                    name.clone(),
+                    self.closed_states(name)?.into_iter().collect(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The work items `ids` names, at most [`BATCH`] of them, with their titles.
+    fn titled(&self, ids: &[u64]) -> Result<Vec<Work>, ReadError> {
+        let list: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let url = self.endpoint(
+            false,
+            &["_apis", "wit", "workitems"],
+            &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
+        );
+        let reply = self.get(&url).map_err(ReadError::Exchange)?;
+        Ok(reply.read::<Fetched>().map_err(ReadError::Reply)?.value)
     }
 
     /// The ids of the work items `wiql` selects, posted to `url`.
@@ -771,18 +802,7 @@ impl Tracker for Boards {
             .map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
         for chunk in ids.chunks(BATCH) {
-            let list: Vec<String> = chunk.iter().map(ToString::to_string).collect();
-            let url = self.endpoint(
-                false,
-                &["_apis", "wit", "workitems"],
-                &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
-            );
-            let reply = self.get(&url).map_err(|error| failed(error.into()))?;
-            for work in reply
-                .read::<Fetched>()
-                .map_err(|error| failed(error.into()))?
-                .value
-            {
+            for work in self.titled(chunk).map_err(|error| failed(error.into()))? {
                 let same = work
                     .fields
                     .as_ref()
@@ -804,14 +824,9 @@ impl Tracker for Boards {
             tracker: TRACKER,
             source,
         };
-        // Each type has its own closed states, which may be open states of another.
-        let mut types = Vec::new();
-        for work_item_type in self.types.values() {
-            let closed = self
-                .closed_states(work_item_type)
-                .map_err(|error| failed(error.into()))?;
-            types.push((work_item_type.clone(), closed.into_iter().collect()));
-        }
+        let types = self
+            .types_with_closed_states()
+            .map_err(|error| failed(error.into()))?;
         let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
             .query(&url, &Wiql::marked(&types, marker))
@@ -819,6 +834,35 @@ impl Tracker for Boards {
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
             .collect()
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let types = self
+            .types_with_closed_states()
+            .map_err(|error| failed(error.into()))?;
+        let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
+        let ids = self
+            .query(&url, &Wiql::open(&types))
+            .map_err(|error| failed(error.into()))?;
+        let mut open = Vec::new();
+        for chunk in ids.chunks(BATCH) {
+            for work in self.titled(chunk).map_err(|error| failed(error.into()))? {
+                open.push(Listed {
+                    item: self
+                        .item(work.id, work.links.as_ref())
+                        .map_err(|error| failed(error.into()))?,
+                    title: work
+                        .fields
+                        .and_then(|fields| fields.title)
+                        .unwrap_or_default(),
+                });
+            }
+        }
+        Ok(open)
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ItemReadError> {
@@ -1321,9 +1365,33 @@ struct Wiql {
 }
 
 impl Wiql {
+    /// The work items of any of `types`, each in none of its type's closed states.
+    fn open(types: &[(String, BTreeSet<String>)]) -> Self {
+        Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND ({}) ORDER BY [System.Id]",
+                Self::in_open_states(types)
+            ),
+        }
+    }
+
     /// The work items the signed-in user created whose description holds `marker`, each of one
     /// of `types` and in none of that type's closed states.
     fn marked(types: &[(String, BTreeSet<String>)], marker: &str) -> Self {
+        Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND [System.Description] CONTAINS WORDS {} AND [System.CreatedBy] = @Me \
+                 AND ({})",
+                Self::literal(marker),
+                Self::in_open_states(types)
+            ),
+        }
+    }
+
+    /// The condition for one of `types` in none of that type's closed states.
+    fn in_open_states(types: &[(String, BTreeSet<String>)]) -> String {
         let open: Vec<String> = types
             .iter()
             .map(|(name, closed)| {
@@ -1340,15 +1408,7 @@ impl Wiql {
                 }
             })
             .collect();
-        Self {
-            query: format!(
-                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.Description] CONTAINS WORDS {} AND [System.CreatedBy] = @Me \
-                 AND ({})",
-                Self::literal(marker),
-                open.join(" OR ")
-            ),
-        }
+        open.join(" OR ")
     }
 
     /// The work items of any of `types` titled `title` that the signed-in user created at or

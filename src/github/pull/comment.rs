@@ -9,7 +9,7 @@ use super::{
 use crate::domain::plugin::Marketplace;
 use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
-    record::{Ledger, Record, Settled, Settlement, Tracked},
+    record::{Awaited, FindingId, Ledger, Record, Settled, Settlement, Tracked},
 };
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
@@ -56,7 +56,7 @@ impl Tail {
             if !boxes.is_empty() {
                 lines.extend([
                     String::new(),
-                    if kept.handover() {
+                    if kept.awaited() == Some(Awaited::Decision) {
                         "**Your decision.** Tick, then run `tj review` again: ticking runs nothing \
                          by itself."
                     } else {
@@ -194,6 +194,9 @@ impl<'a> Comment<'a> {
                 return row;
             };
             // TJ's own text, so a filed item's address may link.
+            if let Some(filed) = self.followed_up(finding) {
+                return format!("{row} filed as {} |", filed.place());
+            }
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() && tracks && finding.tracked().is_none() => {
@@ -227,6 +230,11 @@ impl<'a> Comment<'a> {
             }
         }));
         rows
+    }
+
+    /// The item the record holds `finding` as filed as, once this round tracked it.
+    fn followed_up(&self, finding: &Finding) -> Option<&'a Filed> {
+        self.0.round()?.record().find(finding.tracked()?)?.filed()
     }
 
     /// The header, then the procedure and the plugins the review ran with, which every run's
@@ -411,7 +419,10 @@ impl<'a> Comment<'a> {
             lines.extend(self.table(&blocking, None));
         }
         if !others.is_empty() {
-            let advice = if others.iter().any(|finding| finding.in_change()) {
+            let advice = if others
+                .iter()
+                .any(|finding| finding.in_change() && self.followed_up(finding).is_none())
+            {
                 " Fix each marked for this PR before merging; the next review at the new head \
                  confirms it."
             } else {
@@ -473,15 +484,24 @@ impl<'a> Comment<'a> {
     }
 
     /// The round's part: where the record stands, the decisions applied before it, a verdict
-    /// on each earlier finding, and at a handover a recommendation for each one left open.
+    /// on each earlier finding, and while it waits a recommendation for each one left open.
     fn round(&self, round: Round<'_>, findings: &Findings) -> Vec<String> {
         let shown = Shown(round.ledger(), self.1);
         let record = round.record();
-        let mut lines = shown.standing();
-        if record.handover() && round.progress().stalled() {
+        let earned = round.progress().earned().then(|| {
+            if self.0.candidate().since().is_some() {
+                "TJ allowed this round itself: the push changed the file of every open blocker."
+            } else {
+                "TJ allowed this round itself: it couldn't compare the push with the last \
+                 review, so it read the whole pull request."
+            }
+        });
+        let mut lines = shown.standing(earned);
+        // Past the limit, a round waits whether or not it made progress.
+        if record.handover() && round.progress().stalled() && record.failing() < record.limit() {
             lines.extend([
                 "This round fixed none of the blocking findings it started with, and found a \
-                 new one, so TJ hands over early."
+                 new one, so TJ waits for fixes before the cap."
                     .to_owned(),
                 String::new(),
             ]);
@@ -553,28 +573,41 @@ impl Shown<'_> {
         )
     }
 
-    /// The round, the failing rounds against the cap, and whether it waits for a decision.
-    fn standing(&self) -> Vec<String> {
+    /// The round, the failing rounds against the limit, why TJ ran it when `earned` says it
+    /// allowed it itself, and what the pull request waits for.
+    fn standing(&self, earned: Option<&str>) -> Vec<String> {
         let record = self.0.record();
-        // Waiving or filing every blocker ends a handover without raising the limit, so a later
-        // failing review can pass it.
+        // Past the limit, as after an earned round, there's no count left to reach.
         let failing = if record.failing() > record.limit() {
-            format!(
-                "failing {} (limit {} reached)",
-                record.failing(),
-                record.limit()
-            )
+            format!("failing {}", record.failing())
         } else {
             format!("failing {} of {}", record.failing(), record.limit())
         };
-        let mut lines = vec![format!("Round {}, {failing}.", record.round())];
-        if record.handover() {
-            lines.push(format!(
-                "**Handed over: waiting for your decision.** {} open, and no reviewer runs until \
-                 a box below is ticked.",
+        let mut opening = vec![format!("Round {}, {failing}.", record.round())];
+        match record.awaited() {
+            None => opening.extend(earned.map(str::to_owned)),
+            Some(Awaited::Fixes) => {
+                opening.extend(earned.map(str::to_owned));
+                let more = record
+                    .limit()
+                    .saturating_add(record.cap().get())
+                    .saturating_sub(record.failing());
+                opening.push(format!(
+                    "**Waiting for fixes, not for you.** TJ reviews the next push that changes \
+                     {}. After {} it needs your decision.",
+                    self.files(),
+                    Counted(more as usize, "more failing round")
+                ));
+            }
+            // Why TJ stopped opens it, rather than why it ran this last round.
+            Some(Awaited::Decision) => opening.push(format!(
+                "**Handed over: waiting for your decision.** The {} TJ allowed itself failed \
+                 too. {} open, and no reviewer runs until a box below is ticked.",
+                Counted(record.cap().get() as usize, "round"),
                 Counted(record.blockers().count(), "blocking finding")
-            ));
+            )),
         }
+        let mut lines = vec![opening.join(" ")];
         if self.0.skipped() > 0 && self.0.is_first() {
             lines.push(format!(
                 "TJ skipped {} it couldn't read, and none before them could be read, so the \
@@ -591,16 +624,37 @@ impl Shown<'_> {
         lines
     }
 
-    /// The decisions ticked and applied since the last record.
+    /// Each file with an open blocker, and the blockers in it: "`a.rs` (R1-1) and `b.rs`
+    /// (R1-2, R2-1)".
+    fn files(&self) -> String {
+        let mut files: Vec<(&str, Vec<FindingId>)> = Vec::new();
+        for tracked in self.0.record().blockers() {
+            let file = tracked.wording().location().file();
+            match files.iter_mut().find(|(listed, _)| *listed == file) {
+                Some((_, ids)) => ids.push(tracked.id()),
+                None => files.push((file, vec![tracked.id()])),
+            }
+        }
+        let mut named: Vec<String> = files
+            .into_iter()
+            .map(|(file, ids)| {
+                let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                format!("{} ({})", self.1.path(file).inline(), ids.join(", "))
+            })
+            .collect();
+        match named.pop() {
+            Some(last) if !named.is_empty() => format!("{} and {last}", named.join(", ")),
+            last => last.unwrap_or_default(),
+        }
+    }
+
+    /// The decisions applied since the last record, and what TJ filed.
     fn applied(&self) -> Vec<String> {
         let decided = self.0.decisions_applied();
         let mut said = Vec::new();
         if !decided.waived().is_empty() {
             let ids: Vec<String> = decided.waived().iter().map(ToString::to_string).collect();
             said.push(format!("waived {}", ids.join(", ")));
-        }
-        for (id, item) in decided.filed() {
-            said.push(format!("filed {id} as {}", item.place()));
         }
         if decided.another_round() {
             said.push("allowed another round".to_owned());
@@ -611,6 +665,14 @@ impl Shown<'_> {
                 format!("Decisions applied: {}.", said.join("; ")),
                 String::new(),
             ]);
+        }
+        if !decided.filed().is_empty() {
+            let filed: Vec<String> = decided
+                .filed()
+                .iter()
+                .map(|(id, item)| format!("{id} as {}", item.place()))
+                .collect();
+            lines.extend([format!("Filed: {}.", filed.join("; ")), String::new()]);
         }
         for (id, why) in decided.unfileable() {
             lines.extend([
@@ -670,7 +732,7 @@ impl Shown<'_> {
         lines
     }
 
-    /// At a handover, a recommendation for each open finding.
+    /// While the pull request waits, a recommendation for each open finding.
     fn recommendations(&self) -> Vec<String> {
         let record = self.0.record();
         if !record.handover() {
@@ -752,7 +814,14 @@ impl fmt::Display for Note<'_> {
                      the record moves to this head.",
                     record.round()
                 ),
-                // A handed over pull request isn't reviewed again until a decision allows it.
+                // It isn't reviewed until a push earns a round or a decision allows one.
+                _ if settlement.unreviewed() && record.awaited() == Some(Awaited::Fixes) => {
+                    format!(
+                        "Not reviewed: TJ reviews what changed since round {} once a push \
+                         changes the file of every open blocker, so no reviewer ran.",
+                        record.round()
+                    )
+                }
                 _ if settlement.unreviewed() && record.handover() => format!(
                     "Not reviewed: what changed since round {} waits for a decision on its \
                      findings, so no reviewer ran.",
@@ -771,13 +840,14 @@ impl fmt::Display for Note<'_> {
             },
             String::new(),
         ];
-        lines.extend(shown.standing());
+        lines.extend(shown.standing(None));
         lines.extend(shown.applied());
         lines.extend(shown.recommendations());
         if !record.handover() {
             lines.extend(shown.open());
         }
-        lines.push(format!("**{settlement}.**"));
+        let said = settlement.description(|file| self.1.path(file).inline());
+        lines.push(format!("**{said}.**"));
         let lines = Body(lines).within(LIMIT - self.2.len());
         for line in lines {
             writeln!(f, "{}", line.respell())?;

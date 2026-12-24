@@ -40,7 +40,7 @@ decides what replaces it.
 
 ## Hand off a task
 
-From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
+From a managed Claude or Codex session in your Git worktree, in any terminal, run the following command.
 
 ```sh
 tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
@@ -51,8 +51,8 @@ A title says what the work is in plain words, at most 6 words and 32
 characters, and is more than a number. An offer you made before can be repeated without it. TJ keeps the
 first title an offer records for an item, even if that offer is later cancelled:
 a later handoff may leave `--title` out, and a different one is ignored with a
-notice. The title alone names the recipient's tab and
-[its session](../sessions/README.md#session-names).
+notice. The title names the recipient's tab and
+[its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
@@ -63,9 +63,9 @@ When the session's context fills, the client compacts it in the same tab. TJ
 refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
-  live. TJ matches only the item's exact name in this worktree. It doesn't yet
-  match a GitHub reference to an owned item, such as `#N` or a URL, or an item
-  owned in another worktree. A merged pull request's closeout
+  live. TJ knows a tracker item however ITEM writes it, such as `#N` or a URL,
+  and in whichever worktree its session is. It matches any other item, and a
+  task's text, by the exact name in this worktree. A merged pull request's closeout
   closes its item, which is then no longer owned. A new task whose offers were
   all cancelled, with none accepted, isn't owned either: it never became
   anyone's work. Once a recipient has accepted it, it stays owned.
@@ -77,10 +77,10 @@ launch. An item stays owned until its merged pull request's closeout, so one
 finished without a watched pull request is still owned. TJ does not yet check
 that a new task is genuinely separate work.
 
-The receiving Claude Code or Codex conversation opens in another tab in the
-same window, in the item's worktree, or for `--to` in the folder that session
+The receiving Claude Code or Codex conversation opens in [a tab or window of its
+own](#where-the-recipient-opens), in the item's worktree, or for `--to` in the folder that session
 was recorded in. TJ sends the assignment as the first prompt and transfers
-ownership once the client records the session. Claude records it as it starts.
+ownership once the client records the session. Claude records it as it starts, or for `--to` once it adds to the session.
 A new Codex thread is found only after its tab's Codex exits, but its recipient
 can register a pull request meanwhile: its first `watch_pull_request` on the
 item takes the item then, if it is the tab's first conversation. A subagent, a
@@ -90,6 +90,7 @@ Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+For several items, quote them together, such as `tj handoff "#620 #622"`. Commas and `and` between them are fine. With `--next`, TJ refuses other words beside them, and an item it can't tell, such as `press#14`, whose owner isn't given: use its URL. In a project with no [tracker](../items/README.md), `#620` is a name like any other, and TJ doesn't check who owns it. Each is finished by its own pull request, so register each issue's wait on its own.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
@@ -105,6 +106,26 @@ reuses the recorded lane. Repeating the original command with a different lane
 or reason is refused.
 
 A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+
+### Where the recipient opens
+
+A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a script that runs the recipient, and the system opens it in your default terminal. A terminal that TJ starts itself gets the variables your own `tj` started with, not what your client added for the commands it runs. The window outlives your session, and waits at the end so you can read the last words.
+
+Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session runs in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
+
+- **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
+- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ prints the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
+
+To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above, and may be a terminal itself or a command that asks a running one:
+
+```toml
+[terminal]
+command = ["wezterm", "cli", "spawn", "--", "{command}"]
+```
+
+On Windows, the desktop starts this command, with the desktop's variables, so that it doesn't end with your session. Over SSH there is no desktop, and TJ refuses the handoff. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
+
+`{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 
@@ -167,7 +188,7 @@ The review runs two headless passes of the client on its subjects' lane, as abov
 
 A repository names the procedure the second pass follows for each subject in the `[review]` table of its committed `.tjentic/config.toml`, shown above, which TJ reads at the base branch, so a pull request can't change its own review. The old `review` and `review-documents` keys are refused, naming the line and the key that replaces each.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location and in the list of unread paths:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed, and a character that could hide or reorder text is shown escaped, such as `\u{202e}`, in a finding's location, in the list of unread paths and in the files a wait names:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |
@@ -176,20 +197,21 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `failure` | It holds at least one, from this round or an earlier one: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file, that isn't fixed, waived or filed | 1 |
 | `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, left out a verdict on an open finding, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or TJ couldn't read the pull request's comments again just before posting or GitHub refused the comment | 2 |
 
+The reviewer rates each finding by how likely it is in real use and what it does then, whatever the client's built-in reviewer rated it. So a case that needs several unlikely events at once doesn't hold a merge.
+
 A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment lists the blocking findings the [record](#re-reviews) holds open, whichever round found them, and marks each of this round's other findings:
 
 - **Fix in this PR**: the pull request's own change brings it or makes it worse. Fix it before merging; the next `tj review` at the new head confirms the fix.
-- **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. Each issue has every work item field: a Bug for a defect and a Task otherwise, P2 for a `MEDIUM` finding and P3 for a `LOW` one, affecting the part the reviewer names from those `.tjentic/config.toml` lists on the base branch, and needing none. Its problem is the finding's summary and consequence, it is done when a review no longer reports it at that file, and its details hold the rest. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own. A finding you tick to file gets the same fields, P1 when it blocks.
+- **Filed as** an issue, from the pull request's own change: the reviewer recommends filing it rather than fixing it here. TJ files it as its own item right after posting this comment, as if you had ticked its box, and updates the comment to name the item. It does the same for an earlier small finding once a later round recommends it. A blocking finding, or one that could expose something, always waits for a person. When TJ can't file it, for a reason **Not filed** below gives, it stays open, marked to fix in this PR, and a later round that still recommends filing it tries again.
+- **Outside this change, filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. Each issue has every work item field: a Bug for a defect and a Task otherwise, P2 for a `MEDIUM` finding and P3 for a `LOW` one, affecting the part the reviewer names from those `.tjentic/config.toml` lists on the base branch, and needing none. Its problem is the finding's summary and consequence, it is done when a review no longer reports it at that file, and its details hold the rest. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own. A finding you tick to file gets the same fields, P1 when it blocks.
 - **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/config.toml` may list no parts, or its `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or an owner's Priority field may have options other than `P1`, `P2` and `P3`, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status. TJ keeps each finding it didn't file in its [record](#re-reviews), open and not blocking, so it isn't lost. Where TJ can file, the comment offers a File box for it: tick it and run `tj review` again to file it as its own item. A finding whose record doesn't say its kind, severity and part, such as one recorded by a `tj` from before work items had fields or while the base branch listed no parts, gets no File box, since no later review adds them; file it with `tj item create`. TJ checks the tracker takes both a Bug and a Task before it offers any box, and a ticked finding it can't file stays open without stopping the others. TJ doesn't retry on its own. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved, the pull request is closed or merged, it changes nothing against its base branch's tip, or its newest record was written by a newer `tj`, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
 
-While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
+While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 
-- It is a systemd-logind `idle` lock on Linux, a power assertion on macOS and an execution state on Windows.
-- Sleep you ask for, such as the power menu or closing the lid, still happens.
-- When TJ can't take the block, or the computer takes longer than 15 seconds to answer, it prints one line saying why and the review goes on. Ctrl-C stops the wait.
-- A desktop that decides automatic suspend from its own session inhibitors rather than logind's, as GNOME may, can still suspend during a review, with no line printed.
+- When the computer refuses, or takes longer than 15 seconds to answer, `tj review` prints one line saying why and goes on. Ctrl-C stops the wait, and the whole review, before any status is set.
+- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, from the start, once the computer has been awake for 30 seconds. Ctrl-C stops that wait too.
 
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 
@@ -207,8 +229,8 @@ TJ keeps a record of each pull request's findings in a hidden block that ends it
 - **A later round** reads only what the author changed since the last reviewed commit: that commit moved onto today's base with `git merge-tree`, diffed with the head, so a merge of the base branch drops out.
   - The whole pull request is there for context, and its subjects still choose the lane and the procedures, as for the first round. Both passes read the range.
   - **Verdicts:** the second pass gives a verdict on every open finding, fixed or not, with its evidence. A missing verdict ends the review in `error`, posting no record.
-  - **New findings:** a new small finding on lines the round didn't read is shown folded away at the end of the comment, and not tracked. Any other new finding is tracked under its own ID, even at an open one's file and line, so a repeat can only add a blocker, never hide one. The reviewer is told not to list an open finding again.
-  - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was.
+  - **New findings:** a new small finding on lines the round didn't read is shown folded away at the end of the comment, and not tracked, unless the reviewer recommends filing it and TJ can. Any other new finding is tracked under its own ID, even at an open one's file and line, so a repeat can only add a blocker, never hide one. The reviewer is told not to list an open finding again.
+  - **Settled findings:** a finding that names a fixed one reopens it, taking the new finding's severity and wording. The reviewer is told not to report a waived or filed finding again while its code is unchanged. A finding that names one anyway, or names a reopened one a second time, is tracked as its own, and the earlier one stays as it was. TJ doesn't file such a repeat unless a later round recommends filing it again.
 - **The whole pull request is read again** after a rebase, a retarget to another base branch, even with nothing pushed, a merge of the base that needed conflicts resolved, or whenever the last reviewed commit isn't in the head's history.
 - **Only the base branch merged in** since the last round: no reviewer runs, and the record moves to the new head with its status.
 - **Nothing new**, at the same head, base branch and merge base, with nothing ticked: no reviewer runs, no comment is posted, and the status is set again. TJ still fetches, to compare the merge base, so a base branch force-pushed back is read again.
@@ -219,10 +241,34 @@ Every comment with an open finding offers a box to waive it and, where TJ can fi
 - Ticking runs nothing: run `tj review` again, and TJ applies the ticks first, whether or not anything was pushed.
 - When both are ticked for one finding, it's filed. A filing that fails leaves the finding open, and the comment says why.
 
-After 3 failing rounds, or a round that fixed none of the blockers it started with and found a new one, TJ hands over: the comment recommends what to do with each open finding and adds an "Allow another round" box.
+After a failing round, `tj review` prints the range that holds only your fixes from then on. Run your client's built-in review on it, and fix what it finds, before the next round.
 
-- While it waits, no reviewer runs and the status stays `failure`, waiting for a decision.
+#### After 3 failing rounds
+
+After 3 failing rounds, or one that fixed none of the blockers it started with and found a new one, a round has to be earned. TJ then waits for fixes, not for you:
+
+- **An earned round runs with no tick** when a push changes the file of every open blocker since the last reviewed commit: added, edited, renamed or deleted.
+  - It also runs after a push TJ can't compare with that commit, as after a rebase or a merge of the base that needed conflicts resolved. It reads the whole pull request.
+  - It is an ordinary round, and its comment opens with why it ran.
+- **Any other push waits:** an empty commit, only the base branch merged in, or a blocker's file left alone. No reviewer runs and no comment is posted.
+  - The status stays `failure`. It and the terminal name the blockers still to change and their files.
+- **The comment** says which files the next push must change, recommends what to do with each open finding and adds an "Allow another round" box.
+
+After 3 more failing rounds, 6 in all when none were allowed or settled, TJ hands over: no reviewer runs, whatever is pushed, until a box is ticked.
+
+The boxes that change the count:
+
+- **"Allow another round"**, before or at a handover, runs one round whatever was pushed. If it fails, up to 3 more can be earned before the next handover.
+- **Waiving or filing every open blocker** lets the review go on, and the count of 3 starts again.
+- **Waiving or filing some** leaves fresh boxes for the rest, and a push is held against the files of the rest.
 - Boxes ticked during a run that chose to wait don't pass what changed since, a push or a retarget: its status stays `failure` until the next `tj review` reads it.
-- Ticking "Allow another round" lets exactly one more failing round run, however many failed before.
+
+When you are needed:
+
+| What the comment says | What you do |
+| --- | --- |
+| A round failed, under 3 failing rounds | Nothing: the agent fixes it. Or tick a box |
+| **Waiting for fixes, not for you** | Nothing. Tick to waive or file a finding, or to allow a round when the fix belongs in another file |
+| **Handed over: waiting for your decision** | Tick a box, then run `tj review` again |
 
 The status is `failure` while a blocker is open; a small finding still open doesn't fail it.

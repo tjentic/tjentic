@@ -2,9 +2,12 @@ use std::str::FromStr;
 
 use diesel::{
     ExpressionMethods, Insertable, QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper,
+    delete,
     dsl::{exists, not, select},
     insert_into,
+    result::Error as DieselError,
     sqlite::Sqlite,
+    update,
 };
 use newtype_uuid::TypedUuid;
 use uuid::Uuid;
@@ -12,10 +15,12 @@ use uuid::Uuid;
 use super::{
     ReadError, SqliteConnectionExt, Store,
     schema::{messages, receipts},
+    sessions::Tables,
     worker::Worker,
 };
 use crate::domain::{
     client::Client,
+    delivery::{Failure, Submission},
     message::{
         Message, Receipt,
         ports::{Messages, PendingError, RecordReceiptError, SendError},
@@ -70,38 +75,119 @@ impl<'a> From<&'a Message> for NewMessage<'a> {
     }
 }
 
+impl Tables<'_> {
+    /// Store `message` in the transaction the caller holds. The same message again stores nothing
+    /// new.
+    pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
+        insert_into(messages::table)
+            .values(NewMessage::from(message))
+            .on_conflict(messages::id)
+            .do_nothing()
+            .execute(self.0)
+            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+        let stored = messages::table
+            .filter(messages::id.eq(message.id().to_string()))
+            .select(MessageRow::as_select())
+            .get_result(self.0)
+            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+        let stored = Message::try_from(stored).map_err(|e| SendError::Unavailable(Box::new(e)))?;
+        if stored.matches(message) {
+            Ok(())
+        } else {
+            Err(SendError::Conflict { id: message.id() })
+        }
+    }
+
+    /// Forget the message with `id` unless it was given to its session, or is being given.
+    pub(super) fn withdraw(&mut self, id: TypedUuid<Message>) -> Result<(), DieselError> {
+        delete(
+            messages::table
+                .filter(messages::id.eq(id.to_string()))
+                .filter(not(exists(
+                    receipts::table.filter(receipts::message.eq(messages::id)),
+                ))),
+        )
+        .execute(self.0)
+        .map(|_| ())
+    }
+
+    /// Forget the message with `id`, and that its session got it, unless it is being given now.
+    pub(super) fn forget(&mut self, id: TypedUuid<Message>) -> Result<(), DieselError> {
+        delete(
+            receipts::table
+                .filter(receipts::message.eq(id.to_string()))
+                .filter(receipts::state.ne(Receipt::Claimed.as_str())),
+        )
+        .execute(self.0)?;
+        self.withdraw(id)
+    }
+
+    /// Store `message` unless one with its ID is stored, whatever that says: another session may
+    /// have filed the same item for the same owner. Returns whether it was stored now.
+    pub(super) fn tell_once(&mut self, message: &Message) -> Result<bool, SendError> {
+        insert_into(messages::table)
+            .values(NewMessage::from(message))
+            .on_conflict(messages::id)
+            .do_nothing()
+            .execute(self.0)
+            .map(|rows| rows == 1)
+            .map_err(|e| SendError::Unavailable(Box::new(e)))
+    }
+
+    /// Claim `message` for one delivery, before anything contacts its session. Returns whether
+    /// this caller has it: a message with any receipt is never given to its session again.
+    pub(super) fn claim_message(&mut self, message: &Message) -> Result<bool, DieselError> {
+        insert_into(receipts::table)
+            .values((
+                receipts::message.eq(message.id().to_string()),
+                receipts::state.eq(Receipt::Claimed.as_str()),
+            ))
+            .on_conflict(receipts::message)
+            .do_nothing()
+            .execute(self.0)
+            .map(|rows| rows == 1)
+    }
+}
+
 impl Store {
     pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
-        let id = message.id().to_string();
         self.connection.write(
             |e| SendError::Unavailable(Box::new(e)),
-            |tx| {
-                insert_into(messages::table)
-                    .values(NewMessage::from(message))
-                    .on_conflict(messages::id)
-                    .do_nothing()
-                    .execute(tx)
-                    .map_err(|e| SendError::Unavailable(Box::new(e)))?;
-                let stored = messages::table
-                    .filter(messages::id.eq(&id))
-                    .select(MessageRow::as_select())
-                    .get_result(tx)
-                    .map_err(|e| SendError::Unavailable(Box::new(e)))?;
-                let stored =
-                    Message::try_from(stored).map_err(|e| SendError::Unavailable(Box::new(e)))?;
-                if stored.matches(message) {
-                    Ok(())
-                } else {
-                    Err(SendError::Conflict { id: message.id() })
-                }
-            },
+            |tx| Tables(tx).send_message(message),
         )
     }
 
-    pub(super) fn pending_messages(
+    /// Claim `message` for one delivery, before anything contacts its session. Returns whether
+    /// this caller has it: a message with any receipt is never given to its session again.
+    pub fn claim_message(&mut self, message: &Message) -> Result<bool, RecordReceiptError> {
+        Tables(&mut self.connection)
+            .claim_message(message)
+            .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+    }
+
+    /// Record what became of a claimed `message`: delivered, pending again when nothing reached
+    /// the session, or uncertain.
+    pub fn finish_message<E>(
         &mut self,
-        session: Handle,
-    ) -> Result<Vec<Message>, PendingError> {
+        message: &Message,
+        submission: &Submission<E>,
+    ) -> Result<(), RecordReceiptError> {
+        let claim = receipts::table
+            .filter(receipts::message.eq(message.id().to_string()))
+            .filter(receipts::state.eq(Receipt::Claimed.as_str()));
+        match submission {
+            Ok(_) => return self.record_receipt(message.recipient(), message.id()),
+            Err(Failure::Unsubmitted(_)) => delete(claim).execute(&mut self.connection),
+            Err(Failure::Uncertain(_)) => update(claim)
+                .set(receipts::state.eq(Receipt::Uncertain.as_str()))
+                .execute(&mut self.connection),
+        }
+        .map(|_| ())
+        .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+    }
+
+    /// The messages for `session` without a receipt, in the order they were first sent.
+    pub fn pending_messages(&mut self, session: Handle) -> Result<Vec<Message>, PendingError> {
         messages::table
             .filter(messages::host.eq(session.client().as_str()))
             .filter(messages::native_id.eq(session.native_id().to_string()))

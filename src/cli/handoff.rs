@@ -1,8 +1,7 @@
-//! `tj handoff`: give a task, or an item no session owns, to a new session in a Kitty tab of its
-//! own, on the lane's model and effort; and `tj item status`, which shows what became of it.
+//! `tj handoff`: give a task, or an item no session owns, to a new session in a terminal tab of
+//! its own, on the lane's model and effort; and `tj item status`, which shows what became of it.
 
 use std::{
-    collections::HashSet,
     ffi::OsString,
     fmt::Write as _,
     fs::{File, OpenOptions, TryLockError},
@@ -18,30 +17,32 @@ use clap::Args;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tj::{
     codex::{Program, binding, server::Server},
     config,
     domain::{
         client::Client,
-        item::handoff::{self, Decision, State, Transfer, Work},
+        item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
         session::{Handle, Launch},
+        tab::Items,
+        tracker::Reference,
     },
     folders::PathExt as _,
+    processes::{Ancestor, Table},
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
     },
-    terminal::{Kitty, Tab},
+    terminal::{self, Tab, TabError, Terminal, script::Script, system::System},
     worktree::Worktree,
 };
 use uuid::Uuid;
 
-use super::{Invocation, Service, update};
+use super::{Invocation, Service, sessions, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
-/// profiles, since Kitty starts a tab from its own environment.
+/// profiles, since a terminal starts a tab from its own environment.
 const PASSED: [&str; 9] = [
     "PATH",
     "HOME",
@@ -74,7 +75,7 @@ fn title_help() -> String {
 /// `tj handoff`.
 #[derive(Args)]
 pub(crate) struct Handoff {
-    /// The task, or with --next a tracked item's name.
+    /// The task, or with --next a tracked item's name, or several in one quoted argument.
     #[arg(
         value_name = "TASK",
         required_unless_present_any = ["retry", "cancel"],
@@ -271,22 +272,7 @@ impl Drop for RecipientClaim {
 /// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
 /// the `tj` that launched Codex.
 fn runs_under(pid: u32) -> bool {
-    let Ok(mut system) = System::new() else {
-        return false;
-    };
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut seen = HashSet::new();
-    let mut next = Some(Pid::from_u32(std::process::id()));
-    while let Some(process) = next {
-        if process.as_u32() == pid {
-            return true;
-        }
-        if !seen.insert(process) {
-            return false;
-        }
-        next = system.process(process).and_then(sysinfo::Process::parent);
-    }
-    false
+    Ancestor::all().iter().any(|ancestor| ancestor.pid == pid)
 }
 
 impl Handoff {
@@ -328,13 +314,32 @@ impl Handoff {
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
         }
-        let kitty = Kitty::from_environment(|name| std::env::var_os(name))
-            .context("run tj handoff in a Kitty terminal with remote control, so TJ can open the recipient's tab")?;
         if let ControlFlow::Break(code) =
             update::require_current(invocation, "handoff", ExitCode::FAILURE)
         {
             return Ok(code);
         }
+        let settings = config::File::new(invocation.folders.config()?);
+        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
+            // The desktop starts it there, so there must be one.
+            if cfg!(windows) {
+                System::detect(|name| std::env::var_os(name))?;
+            }
+            vec![Box::new(template)]
+        } else {
+            let (found, default) =
+                terminal::detect(|name| std::env::var_os(name), &Ancestor::all());
+            if found.is_empty() {
+                default.with_context(|| {
+                    format!(
+                        "TJ can't open the recipient's window; the [terminal] table of {} can \
+                         give a command that does",
+                        settings.path().display()
+                    )
+                })?;
+            }
+            found
+        };
         Service::at(invocation.folders.state()?).reach_running();
         let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
@@ -352,6 +357,15 @@ impl Handoff {
                 if caller.is_some() && handoff.transfer.sender() != caller {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
+                // Another session may have come to own an item while the offer waited.
+                let item = &handoff.item;
+                let tracked = sessions::items_named(item.name(), item.worktree());
+                Self::refuse_owned(
+                    &mut store,
+                    &tracked.unwrap_or_default(),
+                    item.worktree(),
+                    caller,
+                )?;
                 id
             }
             None => self.offer(invocation, &mut store, caller)?,
@@ -360,10 +374,10 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let title = item
-            .title()
-            .map_or(item.name(), handoff::TabTitle::as_str)
-            .to_owned();
+        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let items = Items::new(&items, sessions::tracker(item.worktree()).as_ref());
+        let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
+        let title = items.name(title, &items);
         let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -376,15 +390,54 @@ impl Handoff {
             .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
             .collect();
         eprintln!("TJ transfer {id}");
-        kitty.open(
-            &Tab {
-                folder: item.worktree(),
-                title: &title,
-                command: &command,
-                environment: &environment,
-            },
-            &AtomicBool::new(false),
+        let script = Script::write(
+            &invocation.folders.state()?.join("transfers"),
+            &title,
+            &command,
+            &environment,
         )?;
+        let tab = Tab {
+            title: &title,
+            script: &script,
+        };
+        // As the sender's `tj` started, without what its client added for the commands it runs.
+        // The client's process group names that `tj` before the client's session is known.
+        // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
+        // the recorded session names it.
+        let clients = store.groups()?;
+        let recorded = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        };
+        let sender = Ancestor::all()
+            .iter()
+            .find_map(|ancestor| {
+                clients
+                    .iter()
+                    .map(|(wrapper, _)| *wrapper)
+                    .find(|wrapper| wrapper.pid() == ancestor.pid)
+            })
+            .or_else(|| recorded?.wrapper())
+            .and_then(|wrapper| Table.environment(wrapper))
+            .unwrap_or_else(|| std::env::vars_os().collect());
+        let mut left = terminals.iter();
+        while let Some(terminal) = left.next() {
+            match terminal::open(terminal.as_ref(), tab, &sender, &AtomicBool::new(false)) {
+                Ok(()) => {
+                    if let Some(whereabouts) = terminal.whereabouts(tab) {
+                        eprintln!("{whereabouts}");
+                    }
+                    break;
+                }
+                // One that may have opened the tab isn't followed by another.
+                Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
+                    if left.len() > 0 =>
+                {
+                    eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
@@ -410,6 +463,28 @@ impl Handoff {
         Ok(ExitCode::SUCCESS)
     }
 
+    /// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.
+    fn refuse_owned(
+        store: &mut Store,
+        items: &[Reference],
+        folder: &Path,
+        caller: Option<Handle>,
+    ) -> Result<()> {
+        for item in items {
+            if let Some(owner) = store.item_owner(item)? {
+                let name = item.short(sessions::tracker(folder).as_ref());
+                return Err(if caller == Some(owner) {
+                    OfferError::OwnItem(name)
+                } else {
+                    let owner = owner.native_id();
+                    OfferError::Owned { name, owner }
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     /// Record the offer this command asks for, or find the same one recorded before, and
     /// return its transfer.
     fn offer(
@@ -419,6 +494,7 @@ impl Handoff {
         caller: Option<Handle>,
     ) -> Result<TypedUuid<Transfer>> {
         let name = self.item.unwrap_or_default();
+        let named_item = self.next.is_some();
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
             bail!(
@@ -453,7 +529,8 @@ impl Handoff {
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let (handle, folder) = super::recover::saved(thread, Some(client), invocation)?;
+                let saved = super::recover::saved(thread, Some(client), invocation)?;
+                let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
                     .ok()
@@ -504,6 +581,32 @@ impl Handoff {
                 true,
             ),
         };
+        // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
+        let tracked = match sessions::items_named(&name, tree.root()) {
+            Err(error) if named_item && existing.is_none() => return Err(error),
+            tracked => tracked.unwrap_or_default(),
+        };
+        Self::refuse_owned(store, &tracked, tree.root(), caller)?;
+        // Once an item's session was linked to it, the link says whose it is.
+        let linked = match item.owner() {
+            Some(owner) => store
+                .session(owner)?
+                .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
+            None => false,
+        };
+        let item = if linked { item.released() } else { item };
+        for (offer, other) in store.waiting_offers()? {
+            let theirs = sessions::items_named(other.name(), other.worktree()).unwrap_or_default();
+            if other.key() != item.key()
+                && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
+            {
+                return Err(OfferError::Outstanding {
+                    name: shared.short(sessions::tracker(tree.root()).as_ref()),
+                    transfer: offer.id(),
+                }
+                .into());
+            }
+        }
         let waiting = store.waiting_offer(item.key(), item.client())?;
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)

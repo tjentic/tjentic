@@ -92,6 +92,9 @@ impl Loading {
             // On whatever the user's settings say, for TJ's launch only (Tommy, 4 Dec 2026).
             ("features.plugins".to_owned(), Value::Boolean(true)),
             ("features.hooks".to_owned(), Value::Boolean(true)),
+            // A background model writes Codex's own memories, with nothing to say what replaces
+            // one, so a session gets TJ's notes alone.
+            ("features.memories".to_owned(), Value::Boolean(false)),
         ];
         if let Some((folder, trust)) = &self.trust {
             let mut level = Table::new();
@@ -194,6 +197,8 @@ impl Screen {
             ),
             // Creating an item can wait for another caller's create, then for each tracker.
             ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
+            // Codex alone knows when its turns run, and holds off idle sleep for each.
+            ("features.prevent_idle_sleep".to_owned(), true.into()),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (
@@ -324,6 +329,7 @@ mod tests {
             Some("sha256:ab")
         );
         assert_eq!(settings["features.hooks"].as_bool(), Some(true));
+        assert_eq!(settings["features.memories"].as_bool(), Some(false));
     }
 
     #[test]

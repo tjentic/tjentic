@@ -7,17 +7,22 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
     time::Duration,
 };
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
-use tj::worktree::LOCATION_VARIABLES;
+use tj::{
+    domain::{client::Client, session::Handle},
+    sqlite::Store,
+    worktree::LOCATION_VARIABLES,
+};
 use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
     scratch, sql, state,
 };
 
@@ -312,6 +317,14 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     }
 }
 
+/// Codex was given neither the plugin `notes` nor a skill of its.
+fn nothing_of_notes(rig: &Rig) {
+    let arguments = rig.codex_arguments().join("\n");
+    for absent in ["notes@", "notes:", "the rule of"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+    }
+}
+
 #[test]
 fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let rig = Rig::new();
@@ -323,7 +336,7 @@ fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]
@@ -340,7 +353,7 @@ fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_hold
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]
@@ -435,7 +448,7 @@ fn output_of_a_copy(command: &mut Command) -> Output {
     for _ in 0..50 {
         match command.output() {
             Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(100));
             }
             output => return output.unwrap(),
         }
@@ -587,6 +600,11 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
 fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+    register_issue(rig, thread, item, 7)
+}
+
+/// As [`register`], for the issue `number`.
+fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     let path = std::env::join_paths(
@@ -598,7 +616,8 @@ fn register(rig: &Rig, thread: &str, item: &str) -> Output {
         .args([
             "register", "--host", "codex", "--thread", thread, "--item", item,
         ])
-        .args(["--issue", "https://github.com/paper/widget/issues/7"])
+        .arg("--issue")
+        .arg(format!("https://github.com/paper/widget/issues/{number}"))
         .current_dir(&rig.project)
         .env("PATH", path)
         .env("HOME", rig.path("home"))
@@ -760,6 +779,62 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
 }
 
 #[test]
+fn each_item_of_a_handoff_of_several_waits_for_its_own_pull_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let recipient = Uuid::new_v4().to_string();
+    let issues = [7, 8].map(|n| format!("https://github.com/paper/widget/issues/{n}"));
+    let item = issues.join(" ");
+    let transfer = offer(&rig, &item);
+    list_threads(&rig, &[Listed::main(&recipient, 100)]);
+
+    let held = claim(&rig, &transfer, std::process::id());
+    for number in [7, 8] {
+        let registered = register_issue(&rig, &recipient, &item, number);
+        assert!(registered.status.success(), "{}", stderr(&registered));
+    }
+    drop(held);
+
+    assert_eq!(rig.status(&item)["owner"], recipient.as_str());
+    let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
+    let mut waits: Vec<String> = store
+        .waits()
+        .unwrap()
+        .iter()
+        .map(|wait| wait.issue().as_str().to_owned())
+        .collect();
+    waits.sort();
+    assert_eq!(waits, issues);
+}
+
+#[test]
+fn the_last_session_to_wait_for_an_issue_owns_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
+    let handle = |thread: &str| Handle::new(Client::Codex, thread.parse().unwrap());
+    let owner = |store: &mut tj::sqlite::Store| {
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        items[0].owner().unwrap()
+    };
+    let [first, second] = [(); 2].map(|()| Uuid::new_v4().to_string());
+
+    let registered = register(&rig, &first, "parser");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&first));
+
+    // Another session takes the issue up under a name of its own.
+    let registered = register(&rig, &second, "parser again");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&second));
+}
+
+#[test]
 fn only_the_first_conversation_of_a_recipient_s_codex_takes_the_item() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -823,4 +898,85 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
         stderr(&refused)
     );
     assert_eq!(rig.status(item)["transfers"][0]["state"], "offered");
+}
+
+/// Runs `tj claude` through a sleep that ends the turn of the conversation `/clear` had opened,
+/// calls `after_waking` once the computer wakes, ends the session, and returns what the session was told.
+fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let mut session = rig
+        .command(&rig.project, None)
+        .env("STAND_IN_WAIT", "1")
+        .spawn()
+        .unwrap();
+    eventually("Claude never started", || rig.path("pid").exists());
+    let pid = fs::read_to_string(rig.path("pid")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let started = chrono::Utc::now().timestamp_millis();
+    let watched: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
+    let cleared = Uuid::new_v4();
+    fs::create_dir_all(rig.path("claude/sessions")).unwrap();
+    let record = |status: &str| {
+        let record = json!({
+            "pid": pid, "sessionId": cleared, "startedAt": started, "status": status,
+        });
+        let file = rig.path(&format!("claude/sessions/{pid}.json"));
+        fs::write(file, record.to_string()).unwrap();
+    };
+
+    // Stopping `tj` for longer than any pause is what it sees of a sleep.
+    record("busy");
+    thread::sleep(Duration::from_secs(2));
+    signal(session.id(), "-STOP");
+    let error = json!({
+        "type": "assistant", "sessionId": cleared, "isApiErrorMessage": true,
+        "message": {"content": [{"type": "text", "text": "API Error"}]},
+    });
+    let transcript = rig.path(&format!("claude/projects/stand-in/{cleared}.jsonl"));
+    fs::write(transcript, format!("{error}\n")).unwrap();
+    record("shell");
+    thread::sleep(Duration::from_secs(12));
+    signal(session.id(), "-CONT");
+    after_waking(&rig, watched);
+
+    signal(session.id(), "-TERM");
+    session.wait().unwrap();
+    told(&rig, watched)
+}
+
+fn signal(process: u32, name: &str) {
+    let sent = Command::new("kill")
+        .args([name, &process.to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+}
+
+/// The messages waiting for the conversation `id`.
+fn told(rig: &Rig, id: Uuid) -> Vec<String> {
+    Store::open(&state(rig.root.path()))
+        .unwrap()
+        .pending_messages(Handle::new(Client::Claude, id))
+        .unwrap()
+        .iter()
+        .map(|message| message.body().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_session_whose_turn_a_sleep_broke_is_told_to_go_on_once() {
+    let messages = told_after_a_sleep(|rig, id| {
+        eventually("the session was told nothing", || !told(rig, id).is_empty());
+        thread::sleep(Duration::from_secs(2));
+    });
+
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("went to sleep"));
+}
+
+#[test]
+fn a_session_closed_soon_after_the_computer_woke_is_told_nothing() {
+    let messages = told_after_a_sleep(|_, _| thread::sleep(Duration::from_secs(3)));
+
+    assert_eq!(messages, Vec::<String>::new());
 }

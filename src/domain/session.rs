@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::{
     client::{self, Client},
     lane,
+    note::Briefing,
     plugin::{Identity, replica::Replica},
     slug::{self, Slug},
     standards::Skills,
@@ -113,6 +114,11 @@ impl Role {
     /// The default role.
     pub fn owner() -> Self {
         Self(Slug::parse(Self::OWNER).expect("owner is a valid role"))
+    }
+
+    /// The role of a session whose item another session now owns.
+    pub fn former_owner() -> Self {
+        Self(Slug::parse("former-owner").expect("former-owner is a valid role"))
     }
 
     /// Accept any lowercase role name.
@@ -821,6 +827,22 @@ impl Session {
         Ok(())
     }
 
+    /// The tracker items the session owns, in the order it was linked to them.
+    pub fn owned(&self) -> impl Iterator<Item = &Reference> {
+        self.links
+            .iter()
+            .filter(|link| *link.role() == Role::owner())
+            .map(Link::item)
+    }
+
+    /// The tracker items the session owns or once owned, in the order it was linked to them.
+    pub fn ever_owned(&self) -> impl Iterator<Item = &Reference> {
+        self.links
+            .iter()
+            .filter(|link| [Role::owner(), Role::former_owner()].contains(link.role()))
+            .map(Link::item)
+    }
+
     /// Link a tracker item, or change the role of an existing link.
     pub fn link(&mut self, item: Reference, role: Role, now: DateTime<Utc>) {
         match self.links.iter_mut().find(|link| link.item == item) {
@@ -1064,6 +1086,9 @@ pub struct Start {
     /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
     /// from its own install of them.
     pub personal: Vec<Identity>,
+    /// The memory notes it starts with, and what the check of them found; `None` when TJ can't
+    /// tell where they are.
+    pub notes: Option<Briefing>,
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,

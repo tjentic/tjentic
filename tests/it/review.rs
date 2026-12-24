@@ -85,7 +85,7 @@ fn compile(source: &str, output: &Path) {
 
 /// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
 /// and its publishers on a local GitHub API.
-struct Forge {
+pub(super) struct Forge {
     root: TempDir,
     base: String,
     head: String,
@@ -99,7 +99,7 @@ struct Forge {
 }
 
 impl Forge {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let bare = path.join("github.git");
@@ -173,7 +173,7 @@ impl Forge {
         forge
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.root.path()
     }
 
@@ -218,7 +218,14 @@ impl Forge {
     fn publish(&mut self, files: &[(&str, &str)]) -> String {
         let author = self.author();
         git(&author, &["checkout", "--quiet", "feature"]);
-        self.head = commit(&author, files, "Another change");
+        commit(&author, files, "Another change");
+        self.push_head()
+    }
+
+    /// Push the feature branch as the pull request's head, as GitHub then shows it.
+    fn push_head(&mut self) -> String {
+        let author = self.author();
+        self.head = git(&author, &["rev-parse", "feature"]);
         git(
             &author,
             &[
@@ -313,7 +320,15 @@ impl Forge {
         fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    /// `tj review` with `args`, starting no runtime once it ends.
+    pub(super) fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.handing_over(args);
+        command.arg("--no-handover");
+        command
+    }
+
+    /// `tj review` with `args`, as an agent runs it.
+    pub(super) fn handing_over(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
@@ -372,6 +387,14 @@ impl Forge {
                     .map(str::to_owned)
             })
             .collect()
+    }
+
+    /// TJ's newest comment as GitHub shows it now, with any edit since it was posted.
+    fn shown(&self) -> String {
+        self.lines("gh/comments").pop().unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     fn states(&self) -> Vec<String> {
@@ -543,6 +566,7 @@ fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review(
     let output = forge
         .command(&["7", "--host", "claude"])
         .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .output()
         .unwrap();
 
@@ -565,9 +589,99 @@ fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review(
     }
 }
 
+/// Runs a copy of `tj` under a name of its own, since Windows lists a hold by its program and
+/// other tests review at the same time.
+#[cfg(windows)]
+#[test]
+fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // `None` where Windows shows its list only to an administrator, as CI's user is.
+    let held = |name: &str| {
+        let listed = Command::new("powercfg").arg("/requests").output().unwrap();
+        assert!(
+            listed.status.success() || env::var_os("CI").is_none(),
+            "{listed:?}"
+        );
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        listed.status.success().then(|| text.contains(name))
+    };
+    let forge = Forge::new();
+    forge.answer("native", "hang");
+    let name = "tj-held-probe.exe";
+    let program = forge.path().join(name);
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
+    let mut command = Command::new(&program);
+    command
+        .args(plain.get_args())
+        .current_dir(plain.get_current_dir().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (variable, value) in plain.get_envs() {
+        match value {
+            Some(value) => command.env(variable, value),
+            None => command.env_remove(variable),
+        };
+    }
+    let mut review = command.spawn().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut listed = held(name);
+    while listed == Some(false) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+        listed = held(name);
+    }
+    assert_eq!(review.wait().unwrap().code(), Some(2));
+
+    if let Some(listed) = listed {
+        assert!(listed, "Windows never listed the hold");
+        assert_eq!(held(name), Some(false), "still held after the review");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_the_computer_slept_through_starts_again_and_finishes() {
+    for pass in ["native", "judge"] {
+        let forge = Forge::new();
+        forge.answer(pass, "nap");
+
+        let output = forge.review(&["--settle-seconds", "1"]);
+
+        assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
+        assert_eq!(
+            forge.states(),
+            ["pending", "error", "pending", "success"],
+            "{pass}"
+        );
+        let said = stderr(&output);
+        assert_eq!(
+            said.matches("the computer slept while the review ran")
+                .count(),
+            1,
+            "{pass}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_review_that_fails_while_the_computer_is_awake_does_not_start_again() {
+    let forge = Forge::new();
+    forge.answer("native", "crash");
+
+    let output = forge.review(&["--settle-seconds", "1"]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+}
+
 /// A system bus that accepts every connection and never answers, and how many it has accepted.
 #[cfg(target_os = "linux")]
-fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+pub(super) fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1348,6 +1462,250 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
     );
 }
 
+/// `findings`, each recommended to be filed rather than fixed.
+fn can_wait(findings: &str) -> String {
+    findings.replace(
+        r#"{"action":"fix","reason":"Fix it."}"#,
+        r#"{"action":"file","reason":"It is rare."}"#,
+    )
+}
+
+#[test]
+fn a_small_finding_the_reviewer_recommends_filing_is_filed_with_no_box_to_tick() {
+    let mut forge = Forge::with_parts();
+    forge.answer(
+        "findings.json",
+        &can_wait(&rated(&[("MEDIUM", "change", false)])),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains("recommends filing it"), "{body}");
+    assert!(body.contains("- Finding: ` MEDIUM change"), "{body}");
+    assert_eq!(issue["issue_field_values"][0]["value"], "P2");
+    let comment = forge.shown();
+    assert!(
+        comment.contains(&format!(
+            "| filed as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+    assert!(!comment.contains("fix in this PR"), "{comment}");
+    assert_eq!(forge.comments().len(), 1, "it updates the comment");
+    assert!(
+        forge.statuses().last().unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .contains("0 to fix in this PR, 0 filed, 1 to file"),
+        "{:?}",
+        forge.statuses()
+    );
+
+    // The record holds it as filed, so the next round asks for no verdict on it and files
+    // nothing more.
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.verdicts(&[], &[]);
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+}
+
+#[test]
+fn an_earlier_small_finding_is_filed_once_a_verdict_says_it_can_wait() {
+    let mut forge = Forge::with_parts();
+    forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(
+        comment.contains(&format!(
+            "Filed: R1-1 as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+}
+
+#[test]
+fn a_later_round_files_what_can_wait_on_lines_it_did_not_read() {
+    let mut forge = Forge::with_parts();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(
+        &[],
+        &[&in_app(&found("app.txt", 1, "MEDIUM", "change", false))],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(comment.contains("Filed: R2-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_names_a_settled_one_gets_no_item_nobody_asked_for() {
+    for (first, tick) in [
+        (in_waiting("file"), None),
+        (in_waiting("fix"), Some("Waive R1-1")),
+    ] {
+        let mut forge = Forge::with_parts();
+        forge.verdicts(&[], &[&in_app(&first)]);
+        assert_eq!(code(&forge.review(&[])), 0);
+        let filed = forge.issues().len();
+        if let Some(tick) = tick {
+            forge.tick(tick);
+        }
+        forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+        let again = in_waiting("file").replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
+        forge.verdicts(&[], &[&in_app(&again)]);
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert_eq!(forge.issues().len(), filed);
+        let comment = forge.shown();
+        assert!(comment.contains("- [ ] Waive R2-1"), "{comment}");
+    }
+}
+
+/// A small finding in the change that the reviewer recommends to `action`.
+fn in_waiting(action: &str) -> String {
+    found("app.txt", 1, "LOW", "change", false)
+        .replace(r#""action":"file""#, &format!(r#""action":"{action}""#))
+}
+
+#[test]
+fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
+    let mut forge = Forge::with_parts();
+    // A summary that names a local folder, which the comment hides, still finds its item.
+    let small = in_app(&in_waiting("file")).replace("LOW on", "{cwd} on");
+    forge.verdicts(&[], &[&small]);
+    let refuse = forge.path().join("gh/refuse-comments");
+    fs::write(&refuse, "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(
+        forge.issues(),
+        Vec::<Value>::new(),
+        "no comment holds it yet"
+    );
+    fs::remove_file(&refuse).unwrap();
+    let refuse = forge.path().join("gh/refuse-edits");
+    fs::write(&refuse, "").unwrap();
+
+    let output = forge.review(&[]);
+
+    // The review stands as posted, whatever happens to the edit that names the item.
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("may not say what TJ filed"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("that can wait: https://github.com/"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.states().last().unwrap(), "success");
+    assert_eq!(forge.issues().len(), 1);
+    assert!(forge.shown().contains("- [ ] File R1-1"));
+
+    fs::remove_file(&refuse).unwrap();
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(comment.contains("Filed: R1-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_can_wait_on_unread_lines_stays_folded_away_where_nothing_can_be_filed() {
+    let mut forge = Forge::with_parts();
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(&[], &[&in_app(&in_waiting("file"))]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = forge.shown();
+    assert!(comment.contains("not tracked"), "{comment}");
+    assert!(!comment.contains("R2-1"), "{comment}");
+}
+
+#[test]
+fn a_finding_that_can_wait_stays_open_with_its_boxes_when_it_cannot_be_filed() {
+    let small = found("app.txt", 1, "LOW", "change", false);
+    let refused = Forge::with_parts();
+    refused.verdicts(&[], &[&in_app(&small)]);
+    fs::write(refused.path().join("gh/refuse-issues"), "").unwrap();
+    let partless = Forge::new();
+    partless.verdicts(&[], &[&small]);
+
+    for (forge, said) in [
+        (refused, Some("Not filed, so still open: R1-1.")),
+        (partless, None),
+    ] {
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        let comment = forge.shown();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        if let Some(said) = said {
+            assert!(comment.contains(said), "{comment}");
+        }
+    }
+}
+
+#[test]
+fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_a_person() {
+    for (severity, exposes) in [("CRITICAL", false), ("HIGH", false), ("LOW", true)] {
+        let forge = Forge::with_parts();
+        forge.answer(
+            "findings.json",
+            &can_wait(&rated(&[(severity, "change", exposes)])),
+        );
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 1, "{severity}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "failure"], "{severity}");
+        assert_eq!(forge.issues(), Vec::<Value>::new(), "{severity}");
+        let comment = forge.comments().pop().unwrap();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        // The author is told to check the fix before it costs another round.
+        assert!(
+            stdout(&output).contains(&format!("built-in review of {}..HEAD", &forge.head[..12])),
+            "{}",
+            stdout(&output)
+        );
+    }
+}
+
 #[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
@@ -1465,7 +1823,7 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     assert_eq!(forge.passes(), passes, "no reviewer ran");
     assert_eq!(forge.issues().len(), 1);
     let note = forge.comments().last().unwrap().clone();
-    assert!(note.contains("filed R1-2 as"), "{note}");
+    assert!(note.contains("Filed: R1-2 as "), "{note}");
 }
 
 #[test]
@@ -2179,7 +2537,7 @@ fn a_pull_request_its_base_branch_already_holds_is_refused_after_a_record_too() 
                     &[&found("b.txt", 1, "HIGH", "change", false)],
                 );
                 assert_eq!(code(&forge.review(&[])), 1);
-                assert!(forge.comments()[1].contains("waiting for your decision"));
+                assert!(forge.comments()[1].contains("Waiting for fixes"));
             }
         }
         let author = forge.author();
@@ -3210,6 +3568,93 @@ impl Forge {
     fn passes(&self) -> usize {
         self.calls().len()
     }
+
+    /// The description of the status set last.
+    fn said(&self) -> String {
+        self.statuses().last().unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Push a commit that changes nothing.
+    fn publish_nothing(&mut self) -> String {
+        let author = self.author();
+        git(&author, &["checkout", "--quiet", "feature"]);
+        git(
+            &author,
+            &["commit", "--quiet", "--allow-empty", "-m", "Run CI again"],
+        );
+        self.push_head()
+    }
+
+    /// Run `rounds` failing rounds, each after the first fixing the blocker before it and
+    /// raising another, so each makes progress. Round 1's blocker is on `app.txt`, and each
+    /// later round's on the file [`blocked`] names.
+    fn fail(&mut self, rounds: u32) {
+        self.answer("findings.json", &findings(&[DEFECT]));
+        assert_eq!(code(&self.review(&[])), 1);
+        for round in 2..=rounds {
+            let output = self.fail_again(round);
+            assert_eq!(code(&output), 1, "round {round}: {}", stderr(&output));
+        }
+    }
+
+    /// Push a change to the file of the last round's blocker, with a new file, and run review
+    /// `round`, which finds that blocker fixed and another on the new file.
+    fn fail_again(&mut self, round: u32) -> Output {
+        let (fixed, new) = (blocked(round - 1), blocked(round));
+        let change = format!("fixed in round {round}\n");
+        self.publish(&[(&fixed, &change), (&new, "broken\n")]);
+        self.verdicts(
+            &[(&format!("R{}-1", round - 1), true)],
+            &[&found(&new, 1, "HIGH", "change", false)],
+        );
+        self.review(&[])
+    }
+
+    /// Run two failing rounds and a third that leaves two blockers open: `R3-1` on `r3.txt`
+    /// and `R3-2` on `s3.txt`.
+    fn fail_with_two_blockers(&mut self) {
+        self.fail(2);
+        self.publish(&[
+            ("r2.txt", "fixed\n"),
+            ("r3.txt", "broken\n"),
+            ("s3.txt", "broken\n"),
+        ]);
+        self.verdicts(
+            &[("R2-1", true)],
+            &[
+                &found("r3.txt", 1, "HIGH", "change", false),
+                &found("s3.txt", 1, "HIGH", "change", false),
+            ],
+        );
+        assert_eq!(code(&self.review(&[])), 1);
+    }
+
+    /// Run a review that must run no reviewer, post no comment and fail the head.
+    fn wait(&self) -> String {
+        let (passes, comments) = (self.passes(), self.comments().len());
+        let output = self.review(&[]);
+        assert_eq!(code(&output), 1, "{}", stderr(&output));
+        assert_eq!(self.passes(), passes, "no reviewer ran");
+        assert_eq!(self.comments().len(), comments, "no comment while it waits");
+        let last = self.statuses().last().unwrap().clone();
+        assert_eq!(last["commit"], self.head.as_str());
+        assert_eq!(last["state"], "failure");
+        let said = self.said();
+        assert!(stdout(&output).contains(&said), "{}", stdout(&output));
+        said
+    }
+}
+
+/// The file the blocker round `round` raises is on in [`Forge::fail`].
+fn blocked(round: u32) -> String {
+    if round == 1 {
+        "app.txt".to_owned()
+    } else {
+        format!("r{round}.txt")
+    }
 }
 
 #[test]
@@ -3226,7 +3671,9 @@ fn a_push_that_only_fixes_a_finding_settles_it_by_its_id() {
     forge.publish(&[("app.txt", "x = 1\n")]);
     forge.verdicts(
         &[("R1-1", true)],
-        &[&in_app(&found("feature.txt", 1, "LOW", "change", false))],
+        &[&in_app(
+            &in_waiting("fix").replace("app.txt", "feature.txt"),
+        )],
     );
 
     let output = forge.review(&[]);
@@ -3364,54 +3811,306 @@ fn nothing_new_sets_the_status_again_with_no_reviewer_or_comment() {
 }
 
 #[test]
-fn three_failing_rounds_hand_over_and_a_push_then_waits() {
+fn after_the_cap_a_push_that_changes_every_blocker_s_file_is_reviewed_with_no_tick() {
     let mut forge = Forge::new();
-    forge.answer("findings.json", &findings(&[DEFECT]));
-    assert_eq!(code(&forge.review(&[])), 1);
-    // Each round fixes the earlier blocker and raises another, so it makes progress.
-    for (round, file) in [(2, "b.txt"), (3, "c.txt")] {
-        forge.publish(&[(file, "z = 1\n")]);
-        let earlier = format!("R{}-1", round - 1);
-        forge.verdicts(
-            &[(earlier.as_str(), true)],
-            &[&found(file, 1, "HIGH", "change", false)],
-        );
-        assert_eq!(code(&forge.review(&[])), 1);
-    }
-    let handover = forge.comments()[2].clone();
-    assert!(handover.contains("Round 3, failing 3 of 3."), "{handover}");
-    assert!(handover.contains("waiting for your decision"), "{handover}");
-    assert!(handover.contains("**Recommendations**"), "{handover}");
-    assert!(handover.contains("- [ ] Allow another round"), "{handover}");
+    forge.fail(3);
+    let third = forge.comments()[2].clone();
+    assert!(
+        third.contains("Round 3, failing 3 of 3. **Waiting for fixes, not for you.**"),
+        "{third}"
+    );
+    assert!(
+        third.contains(
+            "TJ reviews the next push that changes ` r3.txt ` (R3-1). After 3 more failing \
+             rounds it needs your decision."
+        ),
+        "{third}"
+    );
+    assert!(third.contains("**Recommendations**"), "{third}");
+    assert!(third.contains("- [ ] Allow another round"), "{third}");
+    assert!(forge.said().starts_with("Waiting for fixes after round 3"));
     let passes = forge.passes();
-    let pushed = forge.publish(&[("d.txt", "z = 1\n")]);
+    forge.publish(&[("r3.txt", "fixed\n")]);
+    forge.verdicts(&[("R3-1", true)], &[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes + 2);
+    let fourth = forge.comments()[3].clone();
+    assert!(
+        fourth.contains(
+            "Round 4, failing 3 of 3. TJ allowed this round itself: the push changed the file \
+             of every open blocker."
+        ),
+        "{fourth}"
+    );
+
+    // A push TJ can't compare with the last review: it reads the whole pull request.
+    for way in ["rebase", "conflicted merge"] {
+        let mut forge = Forge::new();
+        forge.fail(3);
+        if way == "rebase" {
+            forge.advance_main(&[("more.md", "more\n")]);
+            forge.rebase();
+        } else {
+            forge.advance_main(&[("app.txt", "x = 9\n")]);
+            forge.merge_main();
+        }
+        forge.verdicts(&[("R3-1", false)], &[]);
+        let passes = forge.passes();
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 1, "{way}: {}", stderr(&output));
+        assert_eq!(forge.passes(), passes + 2, "{way}");
+        assert_eq!(forge.since(), None, "{way}");
+        let fourth = forge.comments()[3].clone();
+        assert!(
+            fourth.contains(
+                "Round 4, failing 4. TJ allowed this round itself: it couldn't compare the \
+                 push with the last review, so it read the whole pull request."
+            ),
+            "{way}: {fourth}"
+        );
+        assert!(
+            fourth.contains("After 2 more failing rounds"),
+            "{way}: {fourth}"
+        );
+    }
+}
+
+#[test]
+fn after_the_cap_any_other_push_waits_and_names_the_blockers_it_leaves() {
+    let mut forge = Forge::new();
+    forge.fail_with_two_blockers();
+    let comment = forge.comments()[2].clone();
+    assert!(
+        comment.contains("changes ` r3.txt ` (R3-1) and ` s3.txt ` (R3-2)."),
+        "{comment}"
+    );
+    let both = "Waiting for fixes after round 3: still to change R3-1 in r3.txt, R3-2 in s3.txt";
+
+    // Nothing pushed, an empty commit, and only the base branch merged in.
+    assert_eq!(forge.wait(), both);
+    forge.publish_nothing();
+    assert_eq!(forge.wait(), both);
+    forge.advance_main(&[("more.md", "more\n")]);
+    forge.merge_main();
+    assert_eq!(forge.wait(), both);
+    // One blocker's file left alone.
+    forge.publish(&[("r3.txt", "fixed\n")]);
+    assert_eq!(
+        forge.wait(),
+        "Waiting for fixes after round 3: still to change R3-2 in s3.txt"
+    );
+
+    // The change to each file counts from the last review, so the other one now runs it.
+    forge.publish(&[("s3.txt", "fixed\n")]);
+    forge.verdicts(&[("R3-1", true), ("R3-2", true)], &[]);
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn a_waiting_blocker_s_file_name_is_inert_in_the_comment_and_escaped_elsewhere() {
+    let mut forge = Forge::new();
+    // Spelled as the reviewer's JSON spells them: a line break and U+202E.
+    forge.answer(
+        "findings.json",
+        &findings(&[
+            &found("pkg/__init__.py", 1, "HIGH", "change", false),
+            &found(r"a\nb\u202ec.rs", 1, "HIGH", "change", false),
+        ]),
+    );
+    assert_eq!(code(&forge.review(&[])), 1);
+    // Round 2 fixes neither and raises another, so the pull request waits for fixes.
+    forge.publish(&[("app.txt", "x = 1\n")]);
+    forge.verdicts(
+        &[("R1-1", false), ("R1-2", false)],
+        &[&found("packages/@scope/x.ts", 1, "HIGH", "change", false)],
+    );
+    assert_eq!(code(&forge.review(&[])), 1);
+
+    assert_eq!(
+        forge.wait(),
+        r"Waiting for fixes after round 2: still to change R1-1 in pkg/__init__.py, R1-2 in a\nb\u{202e}c.rs, R2-1 in packages/@scope/x.ts"
+    );
+    forge.tick("Waive R2-1");
+    let output = forge.review(&[]);
+
+    let said = r"Waiting for fixes after round 2: still to change R1-1 in pkg/__init__.py, R1-2 in a\nb\u{202e}c.rs";
+    assert_eq!(forge.said(), said);
+    assert!(stdout(&output).contains(said), "{}", stdout(&output));
+    let note = forge.comments()[2].clone();
+    assert!(
+        note.contains(
+            r"**Waiting for fixes after round 2: still to change R1-1 in ` pkg/__init__.py `, R1-2 in ` a\nb\u{202e}c.rs `.**"
+        ),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_review_that_never_settles_needs_a_person_after_each_three_more_failing_rounds() {
+    let mut forge = Forge::new();
+    forge.fail(3);
+    for round in 4..=6 {
+        let passes = forge.passes();
+        assert_eq!(code(&forge.fail_again(round)), 1);
+        assert_eq!(
+            forge.passes(),
+            passes + 2,
+            "round {round} runs with no tick"
+        );
+    }
+    let sixth = forge.comments()[5].clone();
+    assert!(
+        sixth.contains(
+            "Round 6, failing 6. **Handed over: waiting for your decision.** The 3 rounds TJ \
+             allowed itself failed too."
+        ),
+        "{sixth}"
+    );
+    assert!(sixth.contains("**Recommendations**"), "{sixth}");
+    assert!(sixth.contains("**Your decision.**"), "{sixth}");
+    assert!(sixth.contains("- [ ] Allow another round"), "{sixth}");
+    assert!(sixth.contains("- [ ] Waive R6-1"), "{sixth}");
+    // A push that changes every blocker's file waits too.
+    forge.publish(&[("r6.txt", "fixed\n")]);
+    assert_eq!(
+        forge.wait(),
+        "Waiting for a decision on 1 blocking finding after round 6"
+    );
+
+    // One more round, whatever was pushed, and three more can then be earned.
+    forge.tick("Allow another round");
+    assert_eq!(code(&forge.fail_again(7)), 1);
+    let seventh = forge.comments()[6].clone();
+    assert!(seventh.contains("allowed another round"), "{seventh}");
+    assert!(seventh.contains("Round 7, failing 7 of 7."), "{seventh}");
+    assert!(
+        !seventh.contains("TJ allowed this round itself"),
+        "{seventh}"
+    );
+    assert!(seventh.contains("After 3 more failing rounds"), "{seventh}");
+    for round in 8..=10 {
+        assert_eq!(code(&forge.fail_again(round)), 1);
+    }
+    assert!(
+        forge.comments()[9].contains("**Handed over: waiting for your decision.**"),
+        "{}",
+        forge.comments()[9]
+    );
+
+    // Waiving every blocker starts the count again.
+    forge.tick("Waive R10-1");
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    forge.publish(&[("r11.txt", "broken\n")]);
+    forge.verdicts(&[], &[&found("r11.txt", 1, "HIGH", "change", false)]);
+    assert_eq!(code(&forge.review(&[])), 1);
+    let eleventh = forge.comments().last().unwrap().clone();
+    assert!(
+        eleventh.contains("**Waiting for fixes, not for you.**"),
+        "{eleventh}"
+    );
+    assert!(
+        eleventh.contains("After 2 more failing rounds"),
+        "{eleventh}"
+    );
+    assert_eq!(code(&forge.fail_again(12)), 1);
+    assert_eq!(code(&forge.fail_again(13)), 1);
+    let thirteenth = forge.comments().last().unwrap().clone();
+    assert!(
+        thirteenth.contains("**Handed over: waiting for your decision.**"),
+        "{thirteenth}"
+    );
+}
+
+#[test]
+fn allowing_another_round_reviews_a_push_that_leaves_the_blocker_alone() {
+    let mut forge = Forge::new();
+    forge.fail(3);
+    forge.publish(&[("d.txt", "z = 1\n")]);
+    forge.wait();
+    let passes = forge.passes();
+    forge.tick("Allow another round");
+    forge.verdicts(&[("R3-1", true)], &[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes + 2);
+    let fourth = forge.comments()[3].clone();
+    assert!(fourth.contains("allowed another round"), "{fourth}");
+    assert!(!fourth.contains("TJ allowed this round itself"), "{fourth}");
+}
+
+#[test]
+fn a_push_after_a_partial_waive_is_held_against_the_blockers_left() {
+    let mut forge = Forge::new();
+    forge.fail_with_two_blockers();
+    forge.tick("Waive R3-1");
+    let passes = forge.passes();
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 1, "{}", stderr(&output));
-    assert_eq!(forge.passes(), passes, "no reviewer ran");
-    assert_eq!(forge.comments().len(), 3, "no comment while it waits");
-    let last = forge.statuses().last().unwrap().clone();
-    assert_eq!(last["commit"], pushed.as_str());
-    assert!(
-        last["description"]
-            .as_str()
-            .unwrap()
-            .starts_with("Waiting for a decision"),
-        "{last}"
-    );
+    assert_eq!(forge.passes(), passes);
+    let note = forge.comments()[3].clone();
+    assert!(note.contains("Decisions applied: waived R3-1."), "{note}");
+    assert!(note.contains("changes ` s3.txt ` (R3-2)."), "{note}");
+    assert!(note.contains("- [ ] Waive R3-2"), "{note}");
+    assert!(!note.contains("- [ ] Waive R3-1"), "{note}");
 
-    // Allowing another round lets the push be reviewed.
-    forge.tick("Allow another round");
-    forge.verdicts(&[("R3-1", true)], &[]);
+    // The waived blocker's file earns nothing.
+    forge.publish(&[("r3.txt", "fixed\n")]);
+    forge.wait();
+    forge.publish(&[("s3.txt", "fixed\n")]);
+    forge.verdicts(&[("R3-2", true)], &[]);
     let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.passes(), passes + 2);
-    assert!(forge.comments()[3].contains("allowed another round"));
+}
+
+/// The record `tj` 0.1.0 at 772658a7 posted after three failing rounds of [`Forge::fail`],
+/// with `HEAD` and `MERGE_BASE` for those two commits.
+const RELEASED: &str = r#"<!-- tj-review-record {"version":2,"pull":7,"round":3,"head":"HEAD","base":"main","merge_base":"MERGE_BASE","origin":2,"failing":3,"cap":3,"limit":3,"handover":true,"skipped":0,"tracked":[{"id":"R1\u002d1","file":"app.txt","line":1,"label":"HIGH · defect","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","blocks":true,"exposes":false,"in_change":true,"standing":"fixed","raised":1,"settled":2,"filed":null,"recommendation":{"action":"fix","reason":"Return 1."},"rating":{"kind":"defect","severity":"HIGH","part":null}},{"id":"R2\u002d1","file":"r2.txt","line":1,"label":"HIGH · defect","convention":null,"summary":"HIGH on r2.txt:1.","consequence":"It breaks.","blocks":true,"exposes":false,"in_change":true,"standing":"fixed","raised":2,"settled":3,"filed":null,"recommendation":{"action":"file","reason":"It can wait."},"rating":{"kind":"defect","severity":"HIGH","part":null}},{"id":"R3\u002d1","file":"r3.txt","line":1,"label":"HIGH · defect","convention":null,"summary":"HIGH on r3.txt:1.","consequence":"It breaks.","blocks":true,"exposes":false,"in_change":true,"standing":"open","raised":3,"settled":null,"filed":null,"recommendation":{"action":"file","reason":"It can wait."},"rating":{"kind":"defect","severity":"HIGH","part":null}}]} -->"#;
+
+#[test]
+fn a_record_a_released_tj_posted_waits_for_fixes_and_is_reviewed_once_they_are_pushed() {
+    let mut forge = Forge::new();
+    let record = RELEASED
+        .replace("HEAD", &forge.head)
+        .replace("MERGE_BASE", &forge.merge_base());
+    let comment = json!({
+        "id": 1,
+        "html_url": format!("{PULL}#issuecomment-1"),
+        "body": record,
+        "user": {"login": "you"},
+    });
+    fs::write(forge.path().join("gh/comments"), format!("{comment}\n")).unwrap();
+    forge.publish(&[("b.txt", "z = 1\n")]);
+    assert_eq!(
+        forge.wait(),
+        "Waiting for fixes after round 3: still to change R3-1 in r3.txt"
+    );
+    forge.publish(&[("r3.txt", "fixed\n")]);
+    forge.verdicts(&[("R3-1", true)], &[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = forge.comments().last().unwrap().clone();
+    assert!(
+        comment.contains("TJ allowed this round itself"),
+        "{comment}"
+    );
 }
 
 #[test]
-fn a_round_that_fixes_nothing_and_adds_a_blocker_hands_over_early() {
+fn a_round_that_fixes_nothing_and_adds_a_blocker_has_the_next_one_earned() {
     let mut forge = Forge::new();
     forge.answer("findings.json", &findings(&[DEFECT]));
     assert_eq!(code(&forge.review(&[])), 1);
@@ -3423,7 +4122,19 @@ fn a_round_that_fixes_nothing_and_adds_a_blocker_hands_over_early() {
 
     assert_eq!(code(&forge.review(&[])), 1);
 
-    assert!(forge.comments()[1].contains("waiting for your decision"));
+    let second = forge.comments()[1].clone();
+    assert!(second.contains("Round 2, failing 2 of 3."), "{second}");
+    assert!(
+        second.contains("**Waiting for fixes, not for you.**"),
+        "{second}"
+    );
+    assert!(second.contains("After 4 more failing rounds"), "{second}");
+    forge.publish(&[("b.txt", "z = 2\n")]);
+    forge.wait();
+    forge.publish(&[("app.txt", "x = 1\n")]);
+    forge.verdicts(&[("R1-1", true), ("R2-1", true)], &[]);
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
 
     // Not when it started with no blocker open.
     let mut forge = Forge::new();
@@ -3431,7 +4142,7 @@ fn a_round_that_fixes_nothing_and_adds_a_blocker_hands_over_early() {
     forge.publish(&[("b.txt", "z = 1\n")]);
     forge.verdicts(&[], &[&found("b.txt", 1, "HIGH", "change", false)]);
     assert_eq!(code(&forge.review(&[])), 1);
-    assert!(!forge.comments()[1].contains("waiting for your decision"));
+    assert!(!forge.comments()[1].contains("Waiting for fixes"));
 }
 
 #[test]
@@ -3472,7 +4183,10 @@ fn a_partial_waive_offers_fresh_boxes_for_the_rest_and_filing_follows_a_tick() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let note = forge.comments()[1].clone();
-    assert!(note.contains("waived R1-1; filed R1-2 as "), "{note}");
+    assert!(
+        note.contains("Decisions applied: waived R1-1.") && note.contains("Filed: R1-2 as "),
+        "{note}"
+    );
     let issues = forge.issues();
     assert_eq!(issues.len(), 1, "{issues:?}");
     let body = issues[0]["body"].as_str().unwrap();

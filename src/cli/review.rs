@@ -3,7 +3,8 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{IsTerminal as _, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
 use tj::{
-    awake::{self, Awake},
+    awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
@@ -28,7 +29,7 @@ use tj::{
         plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
-            record::{Cap, Ledger, Next, Record, Settled},
+            record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
             subject::Subjects,
         },
@@ -73,6 +74,13 @@ pub(super) struct Review {
     /// How many seconds TJ waits for the computer to hold off sleep
     #[arg(long, hide = true, default_value_t = 15)]
     hold_seconds: u64,
+    /// How many seconds the computer must stay awake before a review that a sleep broke runs
+    /// again, doubled each time
+    #[arg(long, hide = true, default_value_t = awake::SETTLE.as_secs())]
+    settle_seconds: u64,
+    /// Let the computer sleep as soon as the review ends, and start no runtime
+    #[arg(long, hide = true)]
+    no_handover: bool,
     #[command(flatten)]
     api: GitHubApi,
 }
@@ -85,19 +93,36 @@ impl Review {
 
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
-    pub(super) fn run(&self, invocation: &Invocation, credential: azure::Credential) -> ExitCode {
-        self.review(invocation, credential).unwrap_or_else(|error| {
-            // A failed write is ignored, because nothing is left to report it to.
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "{}",
-                format!("tj: {error:#}").for_terminal()
-            );
-            Self::unfinished()
-        })
+    pub(super) fn run(&self, invocation: &Invocation, credential: &azure::Credential) -> ExitCode {
+        self.review_awake(invocation, credential)
+            .unwrap_or_else(|error| Self::refused(&error))
     }
 
-    fn review(&self, invocation: &Invocation, credential: azure::Credential) -> Result<ExitCode> {
+    /// Say why the review stopped before it concluded.
+    fn refused(error: &anyhow::Error) -> ExitCode {
+        // A failed write is ignored, because nothing is left to report it to.
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            format!("tj: {error:#}").for_terminal()
+        );
+        Self::unfinished()
+    }
+
+    /// Reviews the pull request with the computer kept from idle-sleeping, and again from the
+    /// start when the computer slept all the same and the review didn't finish. Nothing of a
+    /// broken run is kept but its status, which the next replaces.
+    fn review_awake(
+        &self,
+        invocation: &Invocation,
+        credential: &azure::Credential,
+    ) -> Result<ExitCode> {
+        // Before the handler, since an update handles Ctrl-C itself.
+        if let ControlFlow::Break(code) =
+            super::update::require_current(invocation, "tj review", Self::unfinished())
+        {
+            return Ok(code);
+        }
         match (self.host, invocation.caller.client()) {
             (Some(Client::Codex), _) => bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
@@ -115,12 +140,56 @@ impl Review {
             .context("cannot handle Ctrl-C")?;
         // Held until the review ends, so the computer can't idle-sleep under the fetches, the
         // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
-        let _awake = Awake::hold(
-            awake::System,
+        let awake = Awake::hold(
+            awake::System {
+                reason: "tj review is running",
+            },
             Duration::from_secs(self.hold_seconds),
             &interrupted,
             &mut std::io::stderr(),
         );
+        let sleeps = Sleeps::watch();
+        let mut settle = Duration::from_secs(self.settle_seconds);
+        let code = loop {
+            let code = self
+                .review(invocation, credential.clone(), &interrupted)
+                .unwrap_or_else(|error| Self::refused(&error));
+            if code != Self::unfinished() || interrupted.load(Ordering::SeqCst) || !sleeps.slept() {
+                break code;
+            }
+            // A failed write is ignored, because nothing is left to report it to.
+            let _ = writeln!(
+                std::io::stderr(),
+                "tj review: the computer slept while the review ran, so the review starts again \
+                 once the computer has been awake for {} seconds",
+                settle.as_secs()
+            );
+            sleeps.wait_awake(settle, &interrupted);
+            if interrupted.load(Ordering::SeqCst) {
+                break code;
+            }
+            settle = (settle * 2).min(awake::LONGEST_SETTLE);
+        };
+        // An agent that waits for this review starts its next turn after `tj` has exited. Any agent
+        // may, so all that rules one out is a person's terminal.
+        let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
+        if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
+        {
+            let state = invocation.folders.state()?.to_path_buf();
+            let github = tj::github::Client;
+            super::Service { state, github }.linger();
+        }
+        Ok(code)
+    }
+
+    /// Reviews the pull request once, stopped when `interrupted` is set.
+    fn review(
+        &self,
+        invocation: &Invocation,
+        credential: azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Result<ExitCode> {
+        let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
             Worktree::discover_until(directory, Arc::clone(&interrupted)).with_context(|| {
@@ -230,12 +299,26 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted while it applied the boxes ticked");
         }
-        // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
-        let settled = match ledger.next(&candidate) {
+        // A fetch first even with nothing ticked: "nothing new" needs the merge base too. What
+        // the author changed since the record is what a round reads, and what earns one after
+        // the limit.
+        let record = ledger.record();
+        let moved = record.round() > 0
+            && (candidate.head() != record.head() || candidate.merge_base() != record.merge_base());
+        let since = if moved {
+            checkout.since(record, &candidate, Path::new(claude::SINCE_DIFF))?
+        } else {
+            None
+        };
+        let settled = match ledger.next(&candidate, since.as_ref()) {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),
             Next::Proceed => None,
+        };
+        let candidate = match since {
+            Some(since) => candidate.with_since(since),
+            None => candidate,
         };
         if let Some(settled) = settled {
             let concluded = if settled == Settled::Recount {
@@ -245,18 +328,11 @@ impl Review {
             };
             return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
         }
-        let mut candidate = candidate;
-        if ledger.record().round() > 0 {
-            match checkout.since(ledger.record(), &candidate, Path::new(claude::SINCE_DIFF))? {
-                Some(since) if since.is_empty() => {
-                    ledger.carry(&candidate);
-                    let concluded =
-                        service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-                    return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
-                }
-                Some(since) => candidate = candidate.with_since(since),
-                None => {}
-            }
+        if candidate.since().is_some_and(Since::is_empty) {
+            ledger.carry(&candidate);
+            let concluded =
+                service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
+            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.
@@ -308,7 +384,19 @@ impl Review {
             &standards,
             ledger,
         );
+        let failed = concluded
+            .as_ref()
+            .is_ok_and(|concluded| concluded.status == Status::Failure);
         let code = report(concluded, Some(&backlog), &pull, candidate.head());
+        if failed {
+            // A closed output can't change how the review ended.
+            let _ = writeln!(
+                std::io::stdout(),
+                "Before the next tj review, run your client's built-in review of {}..HEAD, your \
+                 fixes alone, and fix what it finds: a new blocker in a fix costs another round.",
+                &candidate.head().as_str()[..12]
+            );
+        }
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -681,7 +769,8 @@ fn report<R: tj::domain::item::ports::Requests>(
         for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
-                "tj review filed no more findings outside the change or ticked to file: {}",
+                "tj review filed no more findings outside the change, ticked to file or that can \
+                 wait: {}",
                 stop.for_terminal()
             );
         }
@@ -690,10 +779,15 @@ fn report<R: tj::domain::item::ports::Requests>(
             let _ = writeln!(stderr, "tj review: {}", note.for_terminal());
         }
         let places = backlog.places();
-        if concluded.is_err() && !places.is_empty() {
+        // The comment names them otherwise.
+        let unsaid = concluded
+            .as_ref()
+            .map_or(true, |concluded| concluded.stale.is_some());
+        if unsaid && !places.is_empty() {
             let _ = writeln!(
                 stderr,
-                "tj review filed or linked, for findings outside the change or ticked to file: {}",
+                "tj review filed or linked, for findings outside the change, ticked to file or that \
+                 can wait: {}",
                 places.join(", ").for_terminal()
             );
         }
@@ -729,6 +823,13 @@ fn report<R: tj::domain::item::ports::Requests>(
             return ExitCode::from(Status::Error.exit_code());
         }
     };
+    if let Some(why) = &concluded.stale {
+        let _ = writeln!(
+            stderr,
+            "tj review's comment may not say what TJ filed after posting it: {}",
+            why.for_terminal()
+        );
+    }
     drop(stderr);
     // The status is set, so the exit code is its; a closed output can't change that.
     let mut stdout = std::io::stdout().lock();

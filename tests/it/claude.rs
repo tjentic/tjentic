@@ -29,9 +29,9 @@ pub(super) const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
 /// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
-/// TJ's instructions to `instructions` and its subagents' to `subagents`, all in the folder named
-/// by its own location's
-/// parent. A new conversation it records in Claude's history, as Claude does, unless
+/// TJ's instructions to `instructions`, its subagents' to `subagents` and the clone's memory index
+/// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
+/// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
@@ -40,6 +40,9 @@ printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 env | grep '^GIT_' | sort > "$out/git-env" || true
 : > "$out/args"
+# The memory index as this start finds it.
+git="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || true)"
+cp "$git/tjentic/memory/notes/MEMORY.md" "$out/index" 2> /dev/null || rm -f "$out/index"
 next=
 session=
 for argument in "$@"; do
@@ -50,12 +53,14 @@ for argument in "$@"; do
     next=
     if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
     if [ "$argument" = --append-subagent-system-prompt-file ]; then next=subagents; fi
-    if [ "$argument" = --session-id ]; then next=session; fi
+    if [ "$argument" = --session-id ] || [ "$argument" = --resume ]; then next=session; fi
 done
 if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
     mkdir -p "$CLAUDE_CONFIG_DIR/projects/stand-in"
+    file="$(ls "$CLAUDE_CONFIG_DIR"/projects/*/"$session.jsonl" 2> /dev/null || true)"
+    file="${file:-$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl}"
     printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
-        "$session" "$PWD" > "$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl"
+        "$session" "$PWD" >> "$file"
 fi
 if [ -n "$STAND_IN_WAIT" ]; then
     printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
@@ -513,8 +518,10 @@ impl Rig {
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .envs(markers.iter().copied())
+            .env_remove("TMUX")
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_WINDOW_ID", "3")
+            .env("KITTY_PID", std::process::id().to_string())
             .stdin(Stdio::null());
         command.output().unwrap()
     }
@@ -570,13 +577,10 @@ fn a_handoff_opens_claude_as_the_recipient_which_takes_the_item_on_its_lane() {
         .collect();
     assert_eq!(after(&tab, "--tab-title"), "Parser review");
     assert_eq!(after(&tab, "--match"), "window_id:3");
-    let opened = tab
-        .iter()
-        .position(|argument| argument == "--hold")
-        .unwrap();
-    assert_eq!(
-        &tab[opened + 2..],
-        ["claude", "--handoff", transfer.as_str()]
+    let script = fs::read_to_string(tab.last().unwrap()).unwrap();
+    assert!(
+        script.contains(&format!(" claude --handoff {transfer}\n")),
+        "{script}"
     );
     let status = rig.status("Review the parser change");
     assert_eq!(
@@ -644,7 +648,7 @@ fn a_handoff_opens_claude_as_the_recipient_which_takes_the_item_on_its_lane() {
 }
 
 #[test]
-fn a_handoff_without_a_lane_or_outside_kitty_is_refused_before_anything_is_recorded() {
+fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded() {
     let rig = Rig::new();
     let sender = Uuid::new_v4().to_string();
 
@@ -652,19 +656,281 @@ fn a_handoff_without_a_lane_or_outside_kitty_is_refused_before_anything_is_recor
 
     assert!(!unlaned.status.success());
     assert!(String::from_utf8_lossy(&unlaned.stderr).contains("--lane and --reason"));
-    let mut outside = Command::new(env!("CARGO_BIN_EXE_tj"));
-    scratch(&mut outside, rig.root.path());
-    let refused = outside
-        .args([
-            "handoff", "Task", "--title", "A task", "--lane", "L4", "--reason", "r", "--host",
-            "claude",
-        ])
-        .current_dir(&rig.project)
-        .env_remove("KITTY_LISTEN_ON")
+    let refused = rig
+        .plain_handoff()
+        .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+        .env("PATH", rig.path("bin"))
         .output()
         .unwrap();
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("Kitty"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
+}
+
+/// Take from `command` what would have it open tabs in the terminal these tests run in.
+fn in_no_known_terminal(command: &mut Command) {
+    for name in [
+        "TMUX",
+        "KITTY_LISTEN_ON",
+        "GHOSTTY_SURFACE_ID",
+        "TERM_PROGRAM",
+        "TERMINAL",
+        "SSH_CONNECTION",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+impl Rig {
+    /// `tj handoff` of a task from a plain shell, in a terminal TJ has no command for.
+    fn plain_handoff(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.root.path());
+        command
+            .args([
+                "handoff", "Task", "--title", "A task", "--lane", "L4", "--reason", "r", "--host",
+                "claude",
+            ])
+            .current_dir(&self.project)
+            .env("HOME", self.path("home"))
+            .stdin(Stdio::null());
+        in_no_known_terminal(&mut command);
+        command
+    }
+
+    /// The `PATH` with the stand-in `script` first on it as each of `names`.
+    fn path_with(&self, names: &[&str], script: &str) -> std::ffi::OsString {
+        for name in names {
+            let program = self.path("bin").join(name);
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    // macOS's opener and Linux's, saying what they were given and whose session they are in.
+    let path = rig.path_with(
+        &["open", "xdg-terminal-exec"],
+        "#!/bin/sh\nfor last; do :; done\ncp \"$last\" \"$(dirname \"$0\")/../opened\"\n\
+         echo \"$CLAUDECODE\" > \"$(dirname \"$0\")/../marker\"\n",
+    );
+
+    let offered = rig
+        .plain_handoff()
+        .env("PATH", path)
+        .env("DISPLAY", ":0")
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
+        .output()
+        .unwrap();
+
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let script = fs::read_to_string(rig.path("opened")).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap();
+    assert!(
+        script.contains(&format!(" claude --handoff {transfer}\n")),
+        "{script}"
+    );
+    assert_eq!(fs::read_to_string(rig.path("marker")).unwrap(), "\n");
+}
+
+#[test]
+fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX\" \
+         >> \"$(dirname \"$0\")/../given\"\n",
+    );
+    // Claude, which adds a variable to the commands it runs and hands a task off: as itself, as a
+    // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
+    let client = format!(
+        "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+         while [ \"$1\" != --session-id ]; do shift; done\n\
+         export ONLY_THE_CLIENT_S=1\n\
+         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
+         --lane L4 --reason r > \"$out/said\" 2>&1\n\
+         CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
+         --lane L4 --reason r >> \"$out/said\" 2>&1\n\
+         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" sh -c '(\n\
+         while kill -0 $$ 2> /dev/null; do sleep 0.1; done\n\
+         \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
+         : > \"$1/finished\") &' '{tj}' \"$out\"\n\
+         tries=0\n\
+         while [ ! -e \"$out/finished\" ] && [ $tries -lt 300 ]; do\n\
+         sleep 0.1; tries=$((tries + 1))\n\
+         done\n",
+        tj = env!("CARGO_BIN_EXE_tj"),
+        thread = Uuid::new_v4()
+    );
+    rig.path_with(&["claude"], &client);
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[terminal]\ncommand = [\"my-terminal\", \"{command}\"]\n",
+    )
+    .unwrap();
+
+    let ran = rig
+        .command(&rig.project, None)
+        .env("PATH", path)
+        .env("THE_USER_S", "a b")
+        .env("GIT_PREFIX", "a-hook-s")
+        .output()
+        .unwrap();
+
+    let said = fs::read_to_string(rig.path("said"))
+        .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
+    let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
+    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
+}
+
+#[test]
+fn a_terminal_that_refuses_is_followed_by_the_default_one_and_one_that_may_have_opened_is_not() {
+    for (kitten, opens) in [("exit 1", true), ("sleep 30", false)] {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        rig.path_with(&["kitten"], &format!("#!/bin/sh\n{kitten}\n"));
+        let path = rig.path_with(
+            &["open", "xdg-terminal-exec"],
+            "#!/bin/sh\n: > \"$(dirname \"$0\")/../opened\"\n",
+        );
+
+        let offered = rig
+            .plain_handoff()
+            .env("PATH", path)
+            .env("DISPLAY", ":0")
+            .env("KITTY_LISTEN_ON", "unix:/kitty")
+            .env("KITTY_WINDOW_ID", "3")
+            .env("KITTY_PID", std::process::id().to_string())
+            .output()
+            .unwrap();
+
+        let said = String::from_utf8_lossy(&offered.stderr);
+        assert_eq!(offered.status.success(), opens, "{said}");
+        assert_eq!(rig.path("opened").exists(), opens, "{said}");
+        let why = if opens {
+            "trying another way"
+        } else {
+            "did not confirm"
+        };
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/../given\"\n",
+    );
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[terminal]\ncommand = [\"my-terminal\", \"--\", \"{command}\"]\n",
+    )
+    .unwrap();
+
+    let offered = rig.plain_handoff().env("PATH", path).output().unwrap();
+
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let given = fs::read_to_string(rig.path("given")).unwrap();
+    let script = given.trim().strip_prefix("--\nsh\n").unwrap();
+    let script = fs::read_to_string(script).unwrap();
+    assert!(script.contains(" claude --handoff "), "{script}");
+}
+
+/// tmux itself runs the sender and the tab, in a server of this test's own.
+#[test]
+fn a_handoff_in_tmux_opens_a_window_there_and_keeps_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let folder = tempfile::tempdir_in("/tmp").unwrap();
+    let tmux = |arguments: &[&str]| {
+        let output = Command::new("tmux")
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", folder.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    // The recipient's Claude ends at once, which leaves only the script's own wait.
+    let path = rig.path_with(&["claude"], "#!/bin/sh\nexit 3\n");
+    let mut handoff = rig.plain_handoff();
+    handoff.env("PATH", path);
+    let quoted =
+        |text: &std::ffi::OsStr| format!("'{}'", text.to_str().unwrap().replace('\'', r"'\''"));
+    let mut sender = vec![format!("cd {}", quoted(rig.project.as_os_str()))];
+    for (name, value) in handoff.get_envs() {
+        let name = name.to_str().unwrap();
+        // tmux sets its own in the pane.
+        if name == "TMUX" {
+            continue;
+        }
+        sender.push(match value {
+            Some(value) => format!("export {name}={}", quoted(value)),
+            None => format!("unset {name}"),
+        });
+    }
+    let words: Vec<String> = std::iter::once(handoff.get_program())
+        .chain(handoff.get_args())
+        .map(quoted)
+        .collect();
+    let said = rig.path("said");
+    sender.push(format!(
+        "{} > {} 2>&1\necho \"gave $?\" >> {1}\nsleep 60\n",
+        words.join(" "),
+        quoted(said.as_os_str())
+    ));
+    let script = rig.path("sender.sh");
+    fs::write(&script, sender.join("\n")).unwrap();
+
+    tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "sender",
+        "sh",
+        script.to_str().unwrap(),
+    ]);
+
+    let output = || fs::read_to_string(&said).unwrap_or_default();
+    eventually("the handoff never ended", || output().contains("gave "));
+    let windows = tmux(&["list-windows", "-t", "sender", "-F", "#{window_name}"]);
+    assert!(output().contains("gave 0"), "{}", output());
+    assert!(windows.lines().any(|name| name == "A task"), "{windows}");
+    eventually("the window did not wait at its end", || {
+        tmux(&["capture-pane", "-p", "-t", "sender:A task"]).contains("[Press Enter to close]")
+    });
+    tmux(&["kill-server"]);
 }
 
 #[test]
@@ -710,6 +976,153 @@ fn a_recipient_whose_claude_records_no_conversation_leaves_the_offer_waiting() {
     let status = rig.status("Review the lexer change");
     assert_eq!(status["owner"], Value::Null);
     assert_eq!(status["transfers"][0]["state"], "offered");
+}
+
+/// Claude's history can't be read, as when it holds two transcripts of one conversation.
+#[test]
+fn a_recipient_whose_history_cannot_be_read_takes_the_item_only_while_claude_runs() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let saved = |folder: &str| {
+        let path = rig.path(&format!("claude/projects/{folder}/{recipient}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = serde_json::json!(
+            {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+        );
+        fs::write(path, format!("{record}\n")).unwrap();
+    };
+    saved("one");
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    saved("two");
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command
+            .args(["--handoff", &transfer])
+            .env("STAND_IN_NO_RECORD", "1");
+        command
+    };
+
+    let exited = launch().output().unwrap();
+
+    let said = String::from_utf8_lossy(&exited.stderr);
+    assert!(said.contains("is still offered"), "{said}");
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    let mut running = launch().env("STAND_IN_WAIT", "1").spawn().unwrap();
+    eventually("the recipient never took the item", || {
+        rig.status("Task")["owner"] == recipient.as_str()
+    });
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
+/// A profile on a network drive can take its files' times from a clock ahead of this one.
+#[test]
+fn a_saved_conversation_dated_ahead_does_not_count_as_the_recipient_starting() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let path = rig.path(&format!("claude/projects/one/{recipient}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = serde_json::json!(
+        {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+    );
+    fs::write(&path, format!("{record}\n")).unwrap();
+    let ahead = std::time::SystemTime::now() + Duration::from_hours(1);
+    fs::File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command.args(["--handoff", receipt["transfer"].as_str().unwrap()]);
+        command
+    };
+
+    launch().env("STAND_IN_NO_RECORD", "1").output().unwrap();
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    // Claude's next record is dated by this clock, so earlier than the last.
+    launch().output().unwrap();
+    assert_eq!(rig.status("Task")["owner"], recipient.as_str());
+}
+
+#[test]
+fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let clone = rig.project.join(".git/tjentic");
+    fs::create_dir_all(&clone).unwrap();
+    for (table, key) in [
+        ("[claude]", "permission_mode = \"plan\""),
+        ("[terminal]", "command = [\"t\", \"{command}\"]"),
+    ] {
+        fs::write(clone.join("config.toml"), format!("{table}\n{key}\n")).unwrap();
+
+        let ran = rig.command(&rig.project, None).output().unwrap();
+
+        assert_ne!(ran.status.code(), Some(EXIT));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(said.contains(table), "{said}");
+        assert!(said.contains("your TJ settings folder"), "{said}");
+    }
+}
+
+#[test]
+fn claude_opens_in_the_permission_mode_the_config_sets() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[claude]\npermission_mode = \"plan\"\n",
+    )
+    .unwrap();
+
+    let ran = rig.command(&rig.project, None).output().unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        rig.arguments()
+            .contains(&"--permission-mode=plan".to_owned()),
+        "{:?}",
+        rig.arguments()
+    );
 }
 
 #[test]
@@ -771,6 +1184,18 @@ fn a_named_recipient_resumes_in_its_own_folder_of_this_worktree_and_no_other() {
     let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
     let transfer = receipt["transfer"].as_str().unwrap().to_owned();
     fs::create_dir_all(rig.path("home")).unwrap();
+
+    // Claude refuses the permission mode and exits, having recorded nothing more.
+    let refused = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .env("STAND_IN_NO_RECORD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(EXIT));
+    let status = rig.status("Review the lexer change");
+    assert_eq!(status["owner"], Value::Null);
+    assert_eq!(status["transfers"][0]["state"], "offered");
 
     let ran = rig
         .command(&rig.path("home"), None)

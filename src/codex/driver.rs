@@ -30,9 +30,10 @@ use crate::{
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
         standards::{self, SkillNameError, TagName, TwiceError},
     },
+    escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
     revisions::{Skills, SkillsError},
-    sqlite::worker::Worker,
+    sqlite::{Store, worker::Worker},
     worktree::{GitError, Worktree},
 };
 
@@ -206,6 +207,19 @@ impl Driver {
             .flatten()
             .collect();
         Ok((root, candidates))
+    }
+
+    /// Whether the profile `home` trusts `folder`, without asking: Codex's own settings do, or
+    /// the user told TJ to, as [`Port::admits`] takes them.
+    pub fn trusts(home: &Path, store: &mut Store, folder: &Path) -> Result<bool, AdmitError> {
+        let (asked, candidates) = Self::places(folder)?;
+        if trust::recorded(home, &candidates)? == Some(Trust::Trusted) {
+            return Ok(true);
+        }
+        let answer = store
+            .trust(home.text()?, asked.text()?)
+            .map_err(|error| AdmitError::Store(Box::new(error)))?;
+        Ok(answer == Some(true))
     }
 
     /// The answer the user last gave TJ for `place` in the profile `profile`.
@@ -408,6 +422,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
+            start.notes.as_ref(),
             &Self::always_on(start, &listed)?,
         );
         let screen = Settings {
@@ -448,7 +463,14 @@ impl Driver {
         if let Some(prompt) = &start.prompt {
             arguments.push(prompt.into());
         }
-        instructions::fits(&self.program.path().as_os_str().to_owned(), &arguments)?;
+        instructions::fits(
+            &self.program.path().as_os_str().to_owned(),
+            &arguments,
+            start
+                .notes
+                .as_ref()
+                .map_or(0, |notes| notes.note_bytes(str::visible)),
+        )?;
         Ok(Screen {
             program: self.program.path().to_path_buf(),
             arguments,

@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 
 use self::{
     ports::FileError,
-    record::{FindingId, Progress, Recommendation, Record, Since, Verdict},
+    record::{Action, Awaited, FindingId, Progress, Recommendation, Record, Since, Verdict},
     subject::{Paths, Subject, Subjects},
 };
 
@@ -400,6 +400,15 @@ impl Finding {
             &self.location.file,
             self.convention.as_deref().unwrap_or_default(),
         )
+    }
+
+    /// Whether the reviewer recommends filing it and names the part its work item needs.
+    pub(crate) fn wants_item(&self) -> bool {
+        self.part.is_some()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action() == Action::File)
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -1309,14 +1318,25 @@ impl fmt::Display for Report<'_> {
                 };
                 let record = round.record();
                 let blocking = record.blockers().count();
-                if record.handover() {
-                    let wait = if blocking == 1 { "waits" } else { "wait" };
-                    return write!(
-                        f,
-                        "Handed over after round {}: {} in {range} {wait} for a decision",
-                        record.round(),
-                        Counted(blocking, "blocking finding")
-                    );
+                match record.awaited() {
+                    Some(Awaited::Fixes) => {
+                        return write!(
+                            f,
+                            "Waiting for fixes after round {}: {} in {range}",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    Some(Awaited::Decision) => {
+                        let wait = if blocking == 1 { "waits" } else { "wait" };
+                        return write!(
+                            f,
+                            "Handed over after round {}: {} in {range} {wait} for a decision",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    None => {}
                 }
                 if blocking > 0 {
                     return write!(
@@ -1329,18 +1349,29 @@ impl fmt::Display for Report<'_> {
                 write!(f, "No blocking findings in {range}")?;
                 // What the author has to fix is what the record holds open in the change,
                 // whichever round found it.
-                let fix = record
+                let open = record
                     .open()
                     .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
                     .count();
-                match (fix, findings.followed_up()) {
-                    (0, (0, 0)) => Ok(()),
-                    (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
-                    (fix, (filed, unfiled)) => write!(
-                        f,
-                        ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
-                    ),
+                let waiting = if round.follows_up() {
+                    round.ledger().waiting().count()
+                } else {
+                    0
+                };
+                let fix = open - waiting;
+                let (outside, unfiled) = findings.followed_up();
+                let filed = outside + round.ledger().decisions_applied().filed().len();
+                if fix + waiting + filed + unfiled > 0 {
+                    write!(f, ": {fix} to fix in this PR, {filed} filed")?;
                 }
+                // TJ files these from the comment this names, and leaves the status as set.
+                if waiting > 0 {
+                    write!(f, ", {waiting} to file")?;
+                }
+                if unfiled > 0 {
+                    write!(f, ", {unfiled} not filed")?;
+                }
+                Ok(())
             }
         }
     }

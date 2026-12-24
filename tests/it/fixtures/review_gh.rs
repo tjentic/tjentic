@@ -6,7 +6,7 @@
 //! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
-//! each comment, `garble-comments`, which makes it post each comment but reply in a form TJ
+//! each comment, `refuse-edits`, which makes it refuse each edit of one, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
@@ -227,6 +227,31 @@ fn main() {
             Err(_) if login == "you" => reply("200 OK", "{\"permission\":\"admin\"}"),
             Err(_) => reply("404 Not Found", "{\"message\":\"Not Found\"}"),
         }
+    }
+    if let Some((_, id)) = path.split_once("/issues/comments/") {
+        assert_eq!((method, fields), ("PATCH", &["-F".to_owned(), "body=@-".to_owned()][..]));
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).unwrap();
+        if folder.join("refuse-edits").exists() {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
+        log(folder, &format!("{{\"edit\":{id},\"body\":{}}}", quote(&body)));
+        let comments = folder.join("comments");
+        let held = fs::read_to_string(&comments).unwrap();
+        let start = format!("{{\"id\":{id},");
+        let edited: String = held
+            .lines()
+            .map(|line| match line.split_once(",\"body\":") {
+                Some((head, _)) if line.starts_with(&start) => format!(
+                    "{head},\"body\":{},\"user\":{{\"login\":\"you\"}}}}\n",
+                    quote(&body)
+                ),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        assert_ne!(held, edited, "no comment {id} to change");
+        fs::write(comments, edited).unwrap();
+        reply("200 OK", "{}");
     }
     if path.ends_with("/issues/7/comments") {
         assert_eq!(fields, ["-F", "body=@-"]);

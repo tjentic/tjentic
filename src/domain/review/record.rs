@@ -121,8 +121,8 @@ impl Recommendation {
         self.action
     }
 
-    /// This recommendation for a finding that could expose something, which is never filed:
-    /// to fix it, rather than file it.
+    /// This recommendation for a finding TJ must not file unasked, such as one that could expose
+    /// something: to fix it, rather than file it.
     #[must_use]
     pub(crate) fn for_exposing(self) -> Self {
         match self.action {
@@ -300,7 +300,8 @@ impl Effect {
 }
 
 /// Where a tracked finding stands. Only a later review's verdict fixes one, only new evidence
-/// reopens a fixed one, and only the maintainer waives one or has it filed.
+/// reopens a fixed one, and only the maintainer waives one. The maintainer has one filed, or TJ
+/// files one that [can wait](Tracked::can_wait).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Standing {
     /// Not settled.
@@ -315,9 +316,9 @@ pub enum Standing {
         /// The round whose handover settled it.
         round: u32,
     },
-    /// Filed as `item` at the handover after `round`, to file.
+    /// Filed as `item` after `round`, when ticked or because it can wait.
     Filed {
-        /// The round whose handover settled it.
+        /// The round after which it was filed.
         round: u32,
         /// Where it was filed.
         item: Filed,
@@ -460,6 +461,30 @@ impl Tracked {
         self.rating
             .as_ref()
             .is_some_and(|rating| rating.part().is_some())
+    }
+
+    /// Whether TJ files it as if it had been ticked: the reviewer recommends filing it, it is
+    /// open in the change, its record holds what its work item needs, and it neither blocks nor
+    /// could expose something. One that blocks waits for the maintainer, whatever is
+    /// recommended.
+    pub(crate) fn can_wait(&self) -> bool {
+        self.is_open()
+            && self.effect.in_change
+            && !self.effect.blocks
+            && !self.effect.exposes
+            && self.is_fileable()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action == Action::File)
+    }
+
+    /// The item it was filed as.
+    pub(crate) fn filed(&self) -> Option<&Filed> {
+        match &self.standing {
+            Standing::Filed { item, .. } => Some(item),
+            Standing::Open | Standing::Fixed { .. } | Standing::Waived { .. } => None,
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -1203,7 +1228,12 @@ impl Record {
                 number: NonZeroU32::new(raised).expect("counted from 1"),
             };
             raised_blocking |= finding.blocks();
-            self.tracked.push(Tracked::raised(id, finding, checkout));
+            let mut tracked = Tracked::raised(id, finding, checkout);
+            // It may repeat one already filed or waived, so the maintainer decides.
+            if named_unfixed {
+                tracked.recommendation = tracked.recommendation.map(Recommendation::for_exposing);
+            }
+            self.tracked.push(tracked);
             finding.tracked = Some(id);
         }
         self.round = round;
@@ -1246,10 +1276,16 @@ impl Record {
         self.handover = failing && (self.failing >= self.limit() || progress.stalled);
     }
 
-    /// Track each of `findings` outside the change that this round couldn't file, so none is
-    /// lost: open, not blocking, and filed once someone ticks to file it. Its path is read as
-    /// [`Record::merge`] reads one.
-    pub(crate) fn keep_unfiled(&mut self, findings: &mut Findings, checkout: &[String]) {
+    /// Track each of `findings` that would be lost otherwise, open and not blocking: one outside
+    /// the change that this round couldn't file, which a tick files, and one in the change on
+    /// lines this round didn't review that the reviewer recommends filing, where TJ `files`,
+    /// which is asked only for such a one. Its path is read as [`Record::merge`] reads one.
+    pub(crate) fn keep_unfiled(
+        &mut self,
+        findings: &mut Findings,
+        files: impl Fn() -> bool,
+        checkout: &[String],
+    ) {
         let Some(round) = NonZeroU32::new(self.round) else {
             return;
         };
@@ -1259,11 +1295,12 @@ impl Record {
             .filter(|tracked| tracked.id.round == round)
             .count();
         for finding in &mut findings.kept {
-            if finding.in_change()
-                || finding.blocks()
-                || finding.filed().is_some()
-                || finding.tracked.is_some()
-            {
+            let lost = if finding.in_change() {
+                finding.wants_item() && files()
+            } else {
+                finding.filed().is_none()
+            };
+            if !lost || finding.blocks() || finding.tracked.is_some() {
                 continue;
             }
             raised += 1;
@@ -1488,6 +1525,31 @@ impl Ledger {
         }
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
+    }
+
+    /// The findings that [can wait](Tracked::can_wait) for TJ to file: none once an item
+    /// couldn't be filed, since the tracker would refuse these too.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &Tracked> {
+        self.record
+            .open()
+            .filter(|tracked| self.decided.unfiled.is_none() && tracked.can_wait())
+    }
+
+    /// File with `follow_up` each finding [waiting](Self::waiting) in the record, which `comment`
+    /// now holds, as if it had been ticked there.
+    pub(crate) fn file_waiting(
+        &mut self,
+        comment: &Comment,
+        mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
+    ) {
+        let waiting = self.waiting().map(Tracked::id).collect();
+        let origin = *self.record.origin.get_or_insert(comment.id());
+        let decided = self
+            .record
+            .apply(&Decisions::new(false, Vec::new(), waiting), |tracked| {
+                follow_up(tracked, comment, origin)
+            });
+        self.decided.add(decided);
     }
 
     /// The record.
@@ -2073,7 +2135,7 @@ mod tests {
         record.merge(&candidate('b'), &mut findings, &[]).unwrap();
         findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
 
-        record.keep_unfiled(&mut findings, &[]);
+        record.keep_unfiled(&mut findings, || false, &[]);
 
         assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
         assert_eq!(findings.kept[1].tracked, None);

@@ -296,17 +296,21 @@ struct Naming {
 struct Put {
     /// The whole name.
     name: String,
-    /// What it says after the items.
+    /// Those of this session's items that it starts with.
+    own: Items,
+    /// What it says after every session's items.
     words: String,
 }
 
 impl Put {
-    /// The tab's name `name`, where `items` are those of every session in the tab.
-    fn new(name: &str, items: &Items) -> Self {
+    /// The tab's name `name`, where `known` are the items this session may have put there and
+    /// `others` those of the other sessions in the tab.
+    fn new(name: &str, known: &Items, others: &Items) -> Self {
         let none = Items::default();
         Self {
             name: name.to_owned(),
-            words: none.name(name, items, &none),
+            own: known.leading(name, others),
+            words: none.name(name, &known.and(others), &none),
         }
     }
 }
@@ -322,17 +326,24 @@ struct Renamed {
 }
 
 impl Renamed {
-    /// The tab `called` this, which is about to get the name `name`, where `items` are those of
-    /// every session in the tab. `before` is what it is without TJ, when that is known.
-    fn giving(name: &str, called: &Called, items: &Items, before: Option<Self>) -> Self {
-        let had = Put::new(&called.name, items);
+    /// The tab `called` this, which is about to get the name `name`, where `known` are the
+    /// items this session may have put there and `others` those of the other sessions in the tab.
+    /// `before` is what it is without TJ, when that is known.
+    fn giving(
+        name: &str,
+        called: &Called,
+        known: &Items,
+        others: &Items,
+        before: Option<Self>,
+    ) -> Self {
+        let had = Put::new(&called.name, known, others);
         let before = match before {
             Some(renamed) => renamed.before,
             None => Some(had.words.clone()).filter(|words| called.given && !words.is_empty()),
         };
         Self {
             before,
-            put: vec![Put::new(name, items), had],
+            put: vec![Put::new(name, known, others), had],
         }
     }
 
@@ -344,9 +355,8 @@ impl Renamed {
         if self.put.iter().any(|put| put.name == called.name) {
             return;
         }
-        let now = Put::new(&called.name, &known.and(others));
-        let own = |name: &str| known.leading(name, others);
-        let theirs = |put: &Put| put.words == now.words && own(&put.name) == own(&now.name);
+        let now = Put::new(&called.name, known, others);
+        let theirs = |put: &Put| put.words == now.words && put.own == now.own;
         if !called.given {
             self.before = None;
         } else if !self.put.iter().any(theirs) {
@@ -488,8 +498,7 @@ impl Naming {
             let others = others.unwrap_or_default();
             let had = Items::new(&known, self.tracker.as_ref());
             if others.leading(&called.name, &had).is_empty() {
-                let every = had.and(&others);
-                renamed = Some(Renamed::giving(name.as_str(), &called, &every, None));
+                renamed = Some(Renamed::giving(name.as_str(), &called, &had, &others, None));
                 terminal::rename(terminal, Some(name.as_str()), stopped);
             }
         }
@@ -540,7 +549,6 @@ impl Naming {
         let Some(others) = others(&called) else {
             return false;
         };
-        let every = known.and(&others);
         if let Some(renamed) = renamed {
             renamed.see(&called, known, &others);
         }
@@ -568,7 +576,7 @@ impl Naming {
         }
         let new = Some(name.as_str()).filter(|name| !name.is_empty());
         // Recorded first, since a rename that is stopped may still have reached the terminal.
-        let giving = Renamed::giving(&name, &called, &every, renamed.take());
+        let giving = Renamed::giving(&name, &called, known, &others, renamed.take());
         let giving = renamed.insert(giving);
         let done = terminal::rename(terminal, new, stopped);
         if done {
@@ -1351,11 +1359,23 @@ mod tests {
 
         // Whether or not the terminal took the name before the command was stopped.
         for now in [called(&name, true), called("Fix it", false)] {
-            let mut renamed = Renamed::giving(&name, &called("Fix it", false), &items, None);
+            let mut renamed = Renamed::giving(
+                &name,
+                &called("Fix it", false),
+                &items,
+                &Items::default(),
+                None,
+            );
             renamed.see(&now, &items, &Items::default());
             assert_eq!(renamed.before, None);
         }
-        let mut renamed = Renamed::giving(&name, &called("Fix it", false), &items, None);
+        let mut renamed = Renamed::giving(
+            &name,
+            &called("Fix it", false),
+            &items,
+            &Items::default(),
+            None,
+        );
         renamed.see(&called("Release", true), &items, &Items::default());
         assert_eq!(renamed.before.as_deref(), Some("Release"));
     }
@@ -1378,7 +1398,7 @@ mod tests {
             ("Fix it".to_owned(), Some("Fix it")),
         ] {
             let first = called("Parser".to_owned(), false);
-            let mut renamed = Renamed::giving(&name, &first, &own, None);
+            let mut renamed = Renamed::giving(&name, &first, &own, &other, None);
             renamed.see(&called(now, true), &own, &other);
             assert_eq!(renamed.before.as_deref(), before);
         }

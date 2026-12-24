@@ -379,7 +379,7 @@ impl ports::Notes for Folder {
 }
 
 /// A file that may be one of the notes'.
-#[ext(MarkdownExt)]
+#[ext(PathExt)]
 impl Path {
     /// Whether its name says it is Markdown.
     fn is_markdown(&self) -> bool {

@@ -116,6 +116,59 @@ pub trait Terminal {
     }
 }
 
+/// A terminal that says what the tab this process runs in is called, and takes a new name for it.
+pub trait Renames: Send {
+    /// The program that prints the tab's name, and its arguments.
+    fn asks(&self) -> (OsString, Vec<OsString>);
+
+    /// The name in what that program printed, `said`.
+    fn read(&self, said: &str) -> Option<String>;
+
+    /// The program that calls the tab `name`, and its arguments.
+    fn renames(&self, name: &str) -> (OsString, Vec<OsString>);
+}
+
+/// What this process's tab is called, or `None` when `terminal` doesn't say before `stop` is set.
+pub fn tab_name(terminal: &dyn Renames, stop: &AtomicBool) -> Option<String> {
+    let output = ask(terminal.asks(), stop)?;
+    terminal.read(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Have `terminal` call this process's tab `name`, unless `stop` is set first. Returns whether
+/// it did.
+pub fn rename_tab(terminal: &dyn Renames, name: &str, stop: &AtomicBool) -> bool {
+    ask(terminal.renames(name), stop).is_some()
+}
+
+/// What `command` printed, when it succeeded in time and before `stop` was set.
+fn ask(command: (OsString, Vec<OsString>), stop: &AtomicBool) -> Option<Output> {
+    let (program, arguments) = command;
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Group::new(command)
+        .spawn()
+        .ok()?
+        .output_until(TIMEOUT, stop)
+        .ok()?
+        .filter(|output| output.status.success())
+}
+
+/// The terminal this process's tab is in, when it can rename the tab: tmux or Kitty, found as
+/// [`detect`] finds them.
+pub fn renames(
+    variable: impl Fn(&str) -> Option<OsString>,
+    ancestors: &[Ancestor],
+) -> Option<Box<dyn Renames>> {
+    if let Some(tmux) = Tmux::detect(&variable, ancestors) {
+        return Some(Box::new(tmux));
+    }
+    Some(Box::new(Kitty::detect(&variable, ancestors)?))
+}
+
 /// Run `terminal`'s command for `tab` with the variables `environment`, unless `stop` is set
 /// first.
 ///

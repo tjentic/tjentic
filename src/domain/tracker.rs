@@ -395,6 +395,26 @@ impl Reference {
     pub fn native_id(&self) -> &NativeId {
         &self.native_id
     }
+
+    /// How people write the item where `selected` is the project's tracker: `#620` in it,
+    /// `widget#14` in another GitHub repository, and `AB#123` in another Azure organization.
+    pub fn short(&self, selected: Option<&Selection>) -> String {
+        let id = self.native_id.as_str();
+        // A scope or a page's address ends in its most telling part.
+        let last = |text: &str| {
+            text.rsplit('/')
+                .find(|part| !part.is_empty())
+                .map(str::to_owned)
+        };
+        if selected.is_some_and(|selected| selected.contains(self)) {
+            return format!("#{id}");
+        }
+        match self.provider.as_str() {
+            Provider::GITHUB => format!("{}#{id}", last(self.scope.as_str()).unwrap_or_default()),
+            Provider::AZURE_DEVOPS => format!("AB#{id}"),
+            _ => last(id).unwrap_or_else(|| id.to_owned()),
+        }
+    }
 }
 
 impl fmt::Display for Reference {

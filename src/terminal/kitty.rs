@@ -1,6 +1,8 @@
 use std::{ffi::OsString, process::Output};
 
-use super::{Tab, Terminal};
+use serde::Deserialize;
+
+use super::{Renames, Tab, Terminal};
 use crate::processes::Ancestor;
 
 /// The Kitty window a command runs in, reachable through its remote control socket.
@@ -62,6 +64,44 @@ impl Terminal for Kitty {
     }
 }
 
+/// One of Kitty's windows of the desktop, as `kitten @ ls` gives it.
+#[derive(Deserialize)]
+struct Desktop {
+    tabs: Vec<Listed>,
+}
+
+/// One of its tabs.
+#[derive(Deserialize)]
+struct Listed {
+    title: String,
+}
+
+impl Kitty {
+    /// `kitten`'s arguments that send this Kitty the remote control `command`.
+    fn control(&self, command: &[&str]) -> (OsString, Vec<OsString>) {
+        let mut arguments: Vec<OsString> = vec!["@".into(), "--to".into(), self.socket.clone()];
+        arguments.extend(command.iter().map(OsString::from));
+        ("kitten".into(), arguments)
+    }
+}
+
+impl Renames for Kitty {
+    fn asks(&self) -> (OsString, Vec<OsString>) {
+        self.control(&["ls", "--match", &format!("id:{}", self.window)])
+    }
+
+    /// Only the tab with the window is listed.
+    fn read(&self, said: &str) -> Option<String> {
+        let desktops: Vec<Desktop> = serde_json::from_str(said).ok()?;
+        Some(desktops.into_iter().next()?.tabs.into_iter().next()?.title)
+    }
+
+    fn renames(&self, name: &str) -> (OsString, Vec<OsString>) {
+        let window = format!("window_id:{}", self.window);
+        self.control(&["set-tab-title", "--match", &window, "--", name])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +160,25 @@ mod tests {
                 "sh",
                 "/s x/id.command",
             ]
+        );
+    }
+    #[test]
+    fn its_own_tab_is_read_and_renamed_by_the_window_in_it() {
+        let kitty = Kitty {
+            socket: "unix:/k".into(),
+            window: 7,
+        };
+
+        let listed = r##"[{"id": 1, "tabs": [{"title": "#1 Fix", "windows": [{"id": 7}]}]}]"##;
+        assert_eq!(kitty.read(listed).as_deref(), Some("#1 Fix"));
+        assert_eq!(kitty.read("[]"), None);
+        assert_eq!(
+            kitty.asks().1[3..],
+            ["ls", "--match", "id:7"].map(OsString::from)
+        );
+        assert_eq!(
+            kitty.renames("-x").1[3..],
+            ["set-tab-title", "--match", "window_id:7", "--", "-x"].map(OsString::from)
         );
     }
 }

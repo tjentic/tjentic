@@ -22,9 +22,10 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{self, Decision, State, Transfer, Work},
+        item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
         session::{Handle, Launch},
+        tab::Items,
     },
     folders::PathExt as _,
     processes::{Ancestor, Table},
@@ -37,7 +38,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, Service, update};
+use super::{Invocation, Service, sessions, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since a terminal starts a tab from its own environment.
@@ -73,7 +74,7 @@ fn title_help() -> String {
 /// `tj handoff`.
 #[derive(Args)]
 pub(crate) struct Handoff {
-    /// The task, or with --next a tracked item's name.
+    /// The task, or with --next a tracked item's name, or several in one quoted argument.
     #[arg(
         value_name = "TASK",
         required_unless_present_any = ["retry", "cancel"],
@@ -363,10 +364,9 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let title = item
-            .title()
-            .map_or(item.name(), handoff::TabTitle::as_str)
-            .to_owned();
+        let items = sessions::items_named(item.name(), item.worktree());
+        let title = Items::new(&items, sessions::tracker(item.worktree()).as_ref())
+            .name(item.title().map_or(item.name(), handoff::TabTitle::as_str));
         let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -495,7 +495,7 @@ impl Handoff {
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let (handle, folder) = super::recover::saved(thread, Some(client), invocation)?;
+                let (handle, folder, _) = super::recover::saved(thread, Some(client), invocation)?;
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
                     .ok()
@@ -546,6 +546,18 @@ impl Handoff {
                 true,
             ),
         };
+        for tracked in sessions::items_named(&name, tree.root()) {
+            if let Some(owner) = store.item_owner(&tracked)? {
+                let name = name.clone();
+                return Err(if caller == Some(owner) {
+                    OfferError::OwnItem(name)
+                } else {
+                    let owner = owner.native_id();
+                    OfferError::Owned { name, owner }
+                }
+                .into());
+            }
+        }
         let waiting = store.waiting_offer(item.key(), item.client())?;
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)

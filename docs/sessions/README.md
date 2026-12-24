@@ -70,9 +70,15 @@ Why it works this way:
 
 ## Session names
 
-A handoff opens a tab or window with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).
+A tab's name starts with the work items its session owns, in the order it took them, then says what the work is: `#620 #622 Review comment split`. An item of another GitHub repository has its repository's name, such as `press#14`, and one of another Azure organization is `AB#7`.
 
-TJ titles no tab for `tj claude` or `tj codex`, so a session started that way keeps the name its client gives it.
+- **A handoff** names the tab or window from the ITEM and the [title](../workflows/README.md#hand-off-a-task). The recipient owns each tracker item in ITEM once it takes the handoff.
+- **`tj recover`** names the tab again from the items the session owns now and what its client calls the conversation, or for Codex the title TJ recorded. A session that owns no item and that TJ never named keeps the name its client gives it.
+- **While the session runs in Kitty with remote control on, or in tmux**, TJ looks at the tab's name every 5 seconds. When you, the agent or the client changed it, TJ puts the items back at its start and leaves the other words. An item the session starts to own appears there too. Other terminals don't tell TJ what a tab is called, so there the name stays as the tab opened, and on Windows `tj recover` doesn't change it.
+
+A Claude session gets the tab's name for itself as it opens: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex thread ([#447](https://github.com/tjentic/tjentic/issues/447)).
+
+`tj claude` and `tj codex` leave a new tab's name to the client until its session owns an item.
 
 ## Keep TJentic current
 

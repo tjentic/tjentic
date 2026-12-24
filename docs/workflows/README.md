@@ -51,8 +51,8 @@ A title says what the work is in plain words, at most 6 words and 32
 characters, and is more than a number. An offer you made before can be repeated without it. TJ keeps the
 first title an offer records for an item, even if that offer is later cancelled:
 a later handoff may leave `--title` out, and a different one is ignored with a
-notice. The title alone names the recipient's tab and
-[its session](../sessions/README.md#session-names).
+notice. The title names the recipient's tab and
+[its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
@@ -90,6 +90,7 @@ Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+For several items, quote them together, such as `tj handoff "#620 #622"`.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already

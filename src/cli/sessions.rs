@@ -11,7 +11,7 @@ use tj::{
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::{ParseError, Provider, Reference},
+        tracker::{ParseError, Provider, Reference, Selection},
     },
     escape::StrExt,
     folders::Folders,
@@ -178,7 +178,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
             }
-            let item = reference(&text, invocation)?;
+            let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
@@ -192,7 +192,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Items => items(&store.items()?),
         Command::Linked { item: text } => {
-            let reference = reference(&text, invocation)?;
+            let reference = reference(&text, invocation.directory().ok())?;
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
@@ -214,10 +214,29 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
+/// The tracker items `text` is made of, such as `#620` or `#620 #622`, in the project of
+/// `directory`; none when any word of it is something else.
+pub(super) fn items_named(text: &str, directory: &Path) -> Vec<Reference> {
+    text.split_whitespace()
+        .map(|word| {
+            reference(word, Some(directory)).ok().filter(|item| {
+                [Provider::GITHUB, Provider::AZURE_DEVOPS].contains(&item.provider().as_str())
+            })
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+/// The tracker the project of `directory` uses unless told otherwise, if it has one.
+pub(super) fn tracker(directory: &Path) -> Option<Selection> {
+    let selected = Destination::select_for(directory, None, Purpose::Read).ok()?;
+    Some(selected.tracker.selection())
+}
+
 /// The item `text` names, as the tracker that has it spells it, so it is the same reference the
 /// tracker's own items have. A bare number is an item of the tracker the current folder's project
 /// uses unless told otherwise, and any address may be of any tracker the project lists.
-fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
+fn reference(text: &str, directory: Option<&Path>) -> Result<Reference> {
     let plain = Reference::parse(text, None);
     let address = match &plain {
         Ok(item) if item.provider().as_str() == Provider::URL => true,
@@ -225,7 +244,7 @@ fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
         // It names its tracker, or nothing any tracker could.
         _ => return Ok(plain?),
     };
-    let Ok(directory) = invocation.directory() else {
+    let Some(directory) = directory else {
         return Ok(plain?);
     };
     let listed = if address {

@@ -9,7 +9,7 @@ use serde_json::json;
 use tj::{
     domain::{
         client::Client,
-        session::{Conversation as Opened, Handle, Session},
+        session::{Conversation as Opened, Handle, Session, Title},
     },
     history::{Conversation, Query},
     processes::Table,
@@ -145,11 +145,12 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
     let id = Uuid::parse_str(text)
         .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
-    let (handle, folder) = saved(id, None, invocation)?;
+    let (handle, folder, title) = saved(id, None, invocation)?;
     let opening = Opening {
         conversation: Opened::Resume(handle),
         folder,
-        title: None,
+        title: Title::parse(&title).ok(),
+        items: Vec::new(),
         setting: None,
         prompt: None,
         transfer: None,
@@ -160,14 +161,14 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given: its handle and the folder it was
-/// recorded in. Refused when the folder is gone, or while a Claude Code process or a plain Codex
+/// The saved conversation `id`, of `client` when one is given: its handle, the folder it was
+/// recorded in and its title. Refused when the folder is gone, or while a Claude Code process or a plain Codex
 /// terminal has it open.
 pub(super) fn saved(
     id: Uuid,
     client: Option<Client>,
     invocation: &Invocation,
-) -> Result<(Handle, PathBuf)> {
+) -> Result<(Handle, PathBuf, String)> {
     let profiles = Profiles::new(&invocation.folders);
     let claude = profiles.claude()?;
     let in_codex = || -> Result<_> {
@@ -210,7 +211,7 @@ pub(super) fn saved(
     {
         bail!("cannot open session {id}: Codex process {pid} has it open");
     }
-    Ok((handle, folder))
+    Ok((handle, folder, conversation.title().to_owned()))
 }
 
 /// List the scope's conversations, or those whose text holds the search.

@@ -872,6 +872,12 @@ impl Store {
         })
     }
 
+    /// The session that owns `item`.
+    pub fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        self.connection
+            .read(ReadError::from, |tx| Tables(tx).owner(item))
+    }
+
     /// Sessions linked to a tracker item, oldest first.
     pub fn linked(&mut self, item: &Reference) -> Result<Vec<Session>, ReadError> {
         let linking = session_links::table

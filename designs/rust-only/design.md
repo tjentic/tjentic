@@ -42,7 +42,7 @@
 **Talks to:**
 - Claude Code and Codex, at `clients.toml`'s versions;
 - GitHub: the marketplace, tarballs, `git ls-remote` and your `gh` token;
-- Kitty;
+- the user's terminal;
 - the clients' history folders.
 
 ---
@@ -206,7 +206,7 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 - **The recipient runs on the sender's client, as today:** a handoff from Claude opens Claude, and one from Codex opens Codex. Both clients can hand off. Choosing the other client would be a new feature, outside the requirements.
 - **`tj workflow status ITEM` becomes `tj item status ITEM`.** It shows the item's owner, each transfer with its recipient and lane, the pull-request waits and each notice's receipts, as the workflows page describes. `hold` and `release` pause a workflow run between foreground runs, so they leave with `tj workflow` for #334, and a notice no longer checks a hold.
 - **`tj recover <session id>` reopens a session** through its recorded client's `Driver`, in its recorded folder.
-- **The recipient opens in a Kitty tab through the `terminal` adapter**, on the lane's model and effort.
+- **The recipient opens in a tab or window of the user's terminal through the `terminal` adapter**, on the lane's model and effort.
 - **Ownership and transfers are Rust tables, and their rules live in `domain::item`.** The `pr_eligible` view becomes a domain query with unit tests.
 
 **How stage 6a built it** ([#359](https://github.com/tjentic/tjentic/issues/359)), in the switch's pull request:
@@ -221,7 +221,23 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 
   A new task's item records its sender, but `is_owned` is false until a recipient accepts, so cancelled offers leave it nobody's work, as the workflows page says. `accept` takes only the named recipient. `cancel` works only while the offer waits. `tab_title` keeps the page's 6 words and 32 characters, and refuses a title that is only a number.
 - **The store.** `sqlite::handoffs` writes an offer whole, in one transaction: a new item, the first title, the transfer, `offers`, `lane_decisions` with a hash of the lane, reason, action and recipient, and `recipient_launches` with the assignment. A rerun with the same action and recipient repeats the waiting offer. One that differs only in lane or reason is refused. `accept_transfer` moves the item to the recipient only while its owner is still the one offered from, so `pr_owner_changed` moves its waits. `item_status` reads the item, its transfers with their lanes, its waits, and its owner's messages with their receipts.
-- **The tab.** `terminal::Kitty` comes from `KITTY_LISTEN_ON` and `KITTY_WINDOW_ID`. It runs `kitten @ launch --type tab` beside the caller's window, with the item's title and worktree and `--hold`, and has 10 seconds to answer with a window number. Kitty starts a tab from its own environment, so the tab gets the sender's `PATH`, `HOME` and every folder variable TJ reads. A handoff outside Kitty is refused before anything is recorded.
+- **The tab.** Stage 6a opened it in Kitty alone. [#635](https://github.com/tjentic/tjentic/pull/635) replaced that, and is built: any terminal works ([#505](https://github.com/tjentic/tjentic/issues/505), [R18](#3-decisions)).
+
+  TJ finds the terminals to try before it records the offer. With none, the handoff is refused and nothing is recorded:
+
+  | Order | Terminal | When |
+  | --- | --- | --- |
+  | Alone, in place of the rest | The user's own command | `config.toml` has a `[terminal]` table |
+  | 1 | tmux, Kitty with remote control, or Ghostty, by its own command, which opens a tab beside the sender's | The sender runs under it, which `terminal::detect` checks against TJ's parent processes |
+  | 2, with a display | The default terminal: `open` on macOS, `explorer.exe` on Windows, and on Linux `$TERMINAL`, `xdg-terminal-exec` or `x-terminal-emulator` | A desktop is there: not over SSH, and on Linux `DISPLAY` or `WAYLAND_DISPLAY` is set |
+  | 2, with no display | A detached tmux session, whose attach command TJ prints | Linux and macOS, with tmux installed |
+
+  - **The script.** Every terminal runs one file, which `terminal::script` writes: it sets the variables and the title, runs the recipient, and waits for Enter. It has a new random name in `transfers` in TJ's state folder, never a shared temporary folder. On Unix TJ creates its folders readable by their owner alone, and the script is mode `0700`. A script older than a day is removed at the next handoff.
+  - **Quoting.** A title is text an agent chose, so no shell runs any part of it. Control characters are taken out of the title, so it can't end the escape sequence that sets it. In the POSIX script `shlex` quotes the title, each variable's value and each word of the command. In the batch file `%` is doubled, a word of the command that holds a character `cmd` reads is quoted, the title loses `&`, `|`, `<`, `>` and `^`, and a variable loses its quotes and control characters. A terminal's own command takes the title as one argument, and for tmux, which runs `#(...)` in a name, `#` is doubled. The folder isn't in the script: the recipient reads it from the offer.
+  - **The variables.** The script sets the sender's `PATH`, `HOME` and every folder variable TJ reads. A terminal TJ starts gets the variables the sender's own `tj` started with, not those its client added. `terminal::open` also takes out the clients' session markers (`Caller::MARKERS`) and Git's location variables, so neither the terminal nor a tmux server it starts acts as the sender's session.
+  - **Outliving the sender.** A command that may be the terminal itself runs in a Unix session of its own, with no output pipe, and is left running; TJ waits 2 seconds to see it fail. On Windows the desktop starts it, with the desktop's variables and outside the job the sender's client runs in. A command that only asks a terminal is TJ's child and has 10 seconds to answer.
+  - **Failing after the offer.** When a terminal can't be run or refuses, TJ says so and tries the next. One that doesn't answer in time may have opened the tab, so TJ tries no other. If none opens, the offer waits for `--retry` or `--cancel`.
+  - **The user's command.** `[terminal]` holds `command`, a list of words. `{command}` stands for the script's command: alone, it becomes one argument for each word, and inside a longer argument it is quoted for a POSIX shell. A list without it is refused. The reader of `[claude]` and `[lanes]` lets the table through.
 - **The recipient.** The tab runs `tj claude --handoff <transfer>` or `tj codex --handoff <transfer>`. The flag is hidden. After the store opens, `launch::Opening::resolve` reads the offer: the worktree, the title, the lane's setting, the assignment as the first prompt, and for `--to` a resume of that session. Claude gets `--model` and `--effort`, and the prompt after `--`. Codex gets `-m` with the newest `gpt-<release>-<family>` its `model/list` offers, `-c model_reasoning_effort=...`, and the prompt as its last argument. While its session opens, the recipient holds a lock on the transfer, `transfers/<id>.lock` in the state folder. A second recipient is refused while that lock is held, and so is a cancel. The item becomes the recipient's once its client has started and recorded its conversation. For a new Claude conversation that is once Claude's history holds it, which TJ checks while Claude runs and as it exits, so a Claude that exits before recording anything leaves the offer waiting. For a resumed one it is once Claude adds to it, since a Claude that refuses its arguments exits too ([#628](https://github.com/tjentic/tjentic/issues/628)). When the history can't be read for ten seconds while Claude runs, the recipient takes the item and TJ says why. For Codex it is when the launch binds the thread, after the tab's Codex exits. Binding a running Codex thread is a gap for stage 6b's wake work. Until then the recipient takes the item at its first wait ([#448](https://github.com/tjentic/tjentic/issues/448) item 9, narrowed by [#483](https://github.com/tjentic/tjentic/issues/483)):
   - a record file beside the lock, `transfers/<id>.holder`, holds one line from the launch that holds it: its process ID, its launch ID, when it recorded itself and the folder its client runs in;
   - `register` accepts the offer for a Codex thread only when the lock is still held, the thread's process runs under that launch's process, and the thread is the launch's first conversation, the earliest thread in that folder since then that is no fork or subagent's and whose rollout carries the launch's label;
@@ -474,7 +490,7 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 ### 2.13 Process groups and the terminal
 
 This is core step 2g, with the runtime's environment and its Windows handles. It guarantees:
-- every process a session starts is ended when the session ends, however it ends, and a process ID the system has since reused is never signalled;
+- every process a session starts is ended when the session ends, however it ends, except the terminal a handoff opens ([§2.5](#25-handoff)), and a process ID the system has since reused is never signalled;
 - the interactive client reads the terminal as if started from the shell, and the tab is usable after it exits, also when it crashed in raw mode;
 - a signal that arrives while a session is ending never cuts the ending short;
 - the runtime takes no session's own variables, and on Windows holds none of its starter's output pipes, so whatever reads that starter's output to its end isn't kept waiting.
@@ -559,6 +575,7 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | R17 | `tj recover <session id>` is the only way to resume, `--search TEXT` searches, bare `tj recover` lists as today, from the project inside Git or from the current folder down outside it, which replaces `--project`, `--all` keeps listing every project's sessions from any folder, and every `--resume` flag goes. L13's other forms come with #151 after the switch. | Decided by Tommy, as [#151's L13](https://github.com/tjentic/tjentic/pull/151) records; `--all` kept by Tommy, 5 Dec 2026 | **Three routes, as today** (`tj claude --resume`, `tj codex --resume`, `tj recover --resume`): redundant, and two need you to know the client. Given up: the old flags, which are rejected. |
 | R16 | A plugin from another marketplace that a repository's settings enable is left out of TJ's selection and named, as a replaced one is, and loads as the client decides, as today. TJ's pins and check cover the `@tommystandards` plugins. | Decided, as the plan's gap row proposed; Tommy can reverse it. For the personal layer, Tommy decided on 6 Dec 2026 that it keeps such a plugin and a Claude session gets its conventions ([#456](https://github.com/tjentic/tjentic/issues/456)). | **Refuse them, as step 2b's rule does:** the repository wouldn't launch, which Python allows today. Given up: a session's other plugins aren't checked against pins. |
 | R15 | The plan in [plan: how TJ works once built](#2-plan-how-tj-works-once-built) decides routes and guarantees. Each stage's pull request designs its mechanism within them. | Decided by Tommy, 4 Dec 2026, as for #151 | **Every mechanism here:** the page grew past ten pages, and each review found more stage-level detail. Given up: each stage's pull request carries a design review of its own. |
+| R18 | A handoff opens in any terminal: TJ writes a script, and the system opens it in the user's default terminal. Where the sender's own terminal takes a command for a tab, that is tried first. `[terminal] command` in `config.toml` replaces both. With no display, the recipient runs in a detached tmux session. | Decided by Tommy, 23 Dec 2026 ([#505](https://github.com/tjentic/tjentic/issues/505)); built in [#635](https://github.com/tjentic/tjentic/pull/635) | **Kitty alone, as stage 6a built it:** no handoff on Windows. **An adapter for each terminal:** a terminal TJ doesn't know would open nothing. **Refusing with no display:** no handoff over SSH. Given up: most terminals open a window, not a tab beside the sender's, and on Windows TJ can't see a terminal fail after it starts. |
 | R13 | Done-when 4 and the non-goal "reset, with a copy beside it" change: Rust never opens or moves Python's database, and the Python folders stay untouched for a rollback | Accepted by Tommy, 4 Dec 2026 | **As accepted:** Rust would have to know Python's file names and folders, including the old `tjterm` ones this machine uses, which shapes Rust around Python |
 
 ---
@@ -585,6 +602,7 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 | --- | --- | --- |
 | 1 | CI on Ubuntu and Windows puts a `python` and `python3` that fail at the front of `PATH`, so any use of Python fails the job, and removes `uv`. It runs the installer from a fresh clone of the pull request's head, with clean profiles. On Linux, `tj claude` and `tj codex` start under `tmux`. On Windows, they start with a stub client first on `PATH` that records its arguments and exits, which exercises the installed entry point, update check, runtime start and launch arguments without a terminal. On both systems, `tests/it`'s `native` module starts each client through its `Driver` with the same arguments in print mode (`claude -p` with stream JSON, `codex exec --json`), and the start message lists the selected plugins at their pins. | CI, native |
 | 2 | PR #11's routing cases pass from a Claude session and from a Codex session, each opening its own client, and `tj item status` shows the recipient and lane | Integration, native |
+| [#505](https://github.com/tjentic/tjentic/issues/505) | A handoff opens in a real tmux window and in an unknown terminal, by the user's command and with no display, and is refused with no tmux. A title and variables that hold quotes, `%`, `&` or control characters run nothing. | Integration, unit |
 | 3 | No `tj-listener` name, no `pyproject.toml`, `uv.lock`, `MANIFEST.in` or `.python-version`, no `*.py` file, and no `python` or `uv` outside the names of the `python` plugin and the replaced `tjentic-python` marketplace, and the CI step that puts the failing `python` and `python3` first, in `src/`, `tests/`, `scripts/` or `.github/`. The docs check moves from `uv tool run` to tommystandards/documentation's own action ([question 5](#9-open-questions)). | CI |
 | 4 | A fresh state folder gets a `store.sqlite3` with exactly the baseline's tables, and a `workflows.sqlite3` beside it is never opened or changed | Integration, real SQLite |
 | 5 | For both clients: a stale first record for a deleted worktree still loads the pinned revision, a folder changed on disk is replaced from the pin, and a second mismatch refuses the start, naming the plugin | Native, integration |
@@ -689,7 +707,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 **`rust:design-checklist`**
 - **Crates:** one package, `tj`, at the root (core §2.1).
 - **Modules:**
-  - **New:** `claude` and `codex` (the `Driver` adapters), `cli::mcp` (`rmcp`; stage 5c placed it in `cli`, [TJ's tools](#212-tjs-tools)), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/it/native`.
+  - **New:** `claude` and `codex` (the `Driver` adapters), `cli::mcp` (`rmcp`; stage 5c placed it in `cli`, [TJ's tools](#212-tjs-tools)), `terminal` (any terminal, for a handoff's recipient), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/it/native`.
   - **Extended:** `revisions`, which reads plugin revision trees today, gains step 2h's downloads and records.
   - **Gone:** `hosts`, which is split between `claude` and `codex`.
   - **New types:** `domain::review::Subject` and `domain::session::Caller`.
@@ -718,6 +736,7 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
 - **Errors:**
   - `LaunchError`: `PinMismatch { plugin, pinned, found }`, `ClientMissing`, `Marketplace`, `Store`;
   - `CallerError`;
+  - `terminal::TabError`: `Run`, `Unconfirmed`, `Start` and `Refused`, each naming the terminal, with `system::MissingError`, `template::ParseError`, `script::WriteError` and `config::TerminalError`;
   - `HandoffError`;
   - `TransferError`;
   - `update::CheckError`, which keeps self-update's outcomes, with `record::ReadError`, `git::HeadError`, `git::ToolchainError` and `cargo::BuildError` as its sources, and the store's `CopyError`;
@@ -738,6 +757,11 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
   | `sha2` | 0.11.3 | 30 Nov | 28,208 | `ring`'s digest (2,384), which brings a C build for one hash |
   | `dunce` | 1.0.5 | 4 Aug 2024, stable | 941 | `normpath` (68), and a hand-written strip of `\\?\` that must know when the short form is safe |
 
+  For R18, compared on crates.io on 24 Dec 2026, with no crate added:
+  - **Quoting for a POSIX shell:** `shlex` 2.0.1 (927 dependents), which TJ has. `shell-words` (969) quotes text, not a path's raw bytes.
+  - **Finding a program, and a Unix session of its own:** `which` and `process-wrap`, which TJ has.
+  - **Opening a script in the default terminal:** no crate found. `open` (1,469) and `opener` (162) open a file with its default program, which on Linux isn't a terminal.
+  - **Quoting for a batch file:** by hand in `terminal::script`, tested by running `cmd`.
 - **Tests:** as in [tests](#5-tests). Unit tests sit beside the code. `tests/it` holds a module per area. Its `native` module needs the pinned clients and runs only in its CI jobs ([native checks](#211-native-checks)).
 - **Toolchain:** the package is renamed and moved in stage 1. The edition is unchanged. The pin and `rust-version` moved to 1.100.1 and 1.100 on `main` (#381), which came in with the sync of `main` into `rust-only`. The CI gate loses its Python jobs. No `unsafe`.
 

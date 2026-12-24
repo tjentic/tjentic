@@ -4,7 +4,10 @@ use easy_ext::ext;
 use thiserror::Error;
 use url::Url;
 
-use super::slug::{self, Slug, Token};
+use super::{
+    forge::Repository,
+    slug::{self, Slug, Token},
+};
 
 /// The tracker that owns a work item, such as `github` or `azure-devops`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -164,6 +167,12 @@ pub enum SelectionError {
 }
 
 impl Selection {
+    /// The issues of `repository` on github.com.
+    pub fn github(repository: &Repository) -> Self {
+        Self::new(Provider::GITHUB, &format!("github.com/{repository}"))
+            .expect("a GitHub repository's characters form a tracker scope")
+    }
+
     /// Name a tracker scope independently of the repository's code host, canonicalising known
     /// providers.
     pub fn new(provider: &str, scope: &str) -> Result<Self, SelectionError> {

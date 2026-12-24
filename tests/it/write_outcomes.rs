@@ -6,8 +6,8 @@ use tj::{
         item::{
             Created, Destination, Item, Kind, Placement, Progress, Revision, Saved,
             ports::{
-                CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
-                Tracker,
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                ReadError, SendError, Tracker,
             },
             service::{self, CreateError, Outcome, Resolution, Source, Unresolved},
         },
@@ -77,6 +77,10 @@ impl Tracker for LostReply {
 
     fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
         Ok(Vec::new())
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        unreachable!("no case here lists open items")
     }
 
     fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {

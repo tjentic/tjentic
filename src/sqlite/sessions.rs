@@ -24,6 +24,8 @@ use super::{
     },
 };
 use crate::domain::{
+    item::assignment::Assignment,
+    message::ports::SendError,
     session::{
         self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
         Link, Resume, Role, Session, TakeOverError, ports::Processes,
@@ -98,6 +100,31 @@ pub enum LinkError {
     Read(#[source] ReadError),
     /// The link could not be recorded.
     #[error("cannot record the link")]
+    Write(#[source] WriteError),
+}
+
+/// An item could not be given to a session.
+#[derive(Debug, Error)]
+pub enum AssignError {
+    /// Another session owns it.
+    #[error("{item} is owned by session {owner}")]
+    Owned {
+        /// The item.
+        item: Reference,
+        /// The session that owns it.
+        owner: Handle,
+    },
+    /// The new owner has no record.
+    #[error("session {0} is not registered")]
+    NotRegistered(Handle),
+    /// What the owner is told could not be stored.
+    #[error("cannot store what the owner is told")]
+    Tell(#[source] SendError),
+    /// The recorded sessions could not be read.
+    #[error("cannot read the recorded sessions")]
+    Read(#[source] ReadError),
+    /// The ownership could not be recorded.
+    #[error("cannot record the item's owner")]
     Write(#[source] WriteError),
 }
 
@@ -183,6 +210,17 @@ pub struct LinkedItem {
     pub item: Reference,
     /// Each linked session and its role.
     pub sessions: Vec<(Handle, Role)>,
+}
+
+impl LinkedItem {
+    /// The session that owns the item. Giving it to one takes it from another, so there is at
+    /// most one.
+    pub fn owner(&self) -> Option<Handle> {
+        self.sessions
+            .iter()
+            .find(|(_, role)| *role == Role::owner())
+            .map(|(session, _)| *session)
+    }
 }
 
 /// The id of the `sessions` row a handle names, as a scalar subquery: NULL when no row has it,
@@ -439,6 +477,33 @@ impl Tables<'_> {
         Ok(())
     }
 
+    /// Leave `item` with no owner. A session that owned it stays linked as a former one.
+    pub(super) fn disown(&mut self, item: &Reference) -> Result<(), WriteError> {
+        let reference = self.0.reference_id(item).map_err(WriteError::Storage)?;
+        diesel::update(session_links::table)
+            .filter(session_links::reference.eq(reference))
+            .filter(session_links::role.eq(Role::OWNER))
+            .set(session_links::role.eq(Role::former_owner().as_str()))
+            .execute(self.0)
+            .map(|_| ())
+            .map_err(WriteError::storage)
+    }
+
+    /// The running launches whose conversation isn't known yet, oldest first.
+    fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::session.is_null())
+            .filter(launches::ended_at.is_null())
+            .order_by(launches::id)
+            .select(rows::Launch::as_select())
+            .load(self.0)?
+            .into_iter()
+            .map(Launch::try_from)
+            .collect()
+    }
+
     fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         let links: Vec<(rows::Link, HandleColumns)> = session_links::table
             .inner_join(tracker_references::table)
@@ -621,6 +686,9 @@ impl Store {
             |e| LinkError::Write(WriteError::storage(e)),
             |tx| {
                 let mut tables = Tables(tx);
+                if role == Role::owner() {
+                    tables.disown(&item).map_err(LinkError::Write)?;
+                }
                 let mut session = tables
                     .session(handle)
                     .map_err(LinkError::Read)?
@@ -628,6 +696,49 @@ impl Store {
                 session.link(item, role, now);
                 tables.save_session(&session).map_err(LinkError::Write)?;
                 Ok(session)
+            },
+        )
+    }
+
+    /// Give a filed item to the session `assignment` names and store what TJ tells that session,
+    /// both or neither, and say whether it was given now. One that session already owns is left
+    /// as it is, so a repeat, whoever makes it, tells the owner nothing more. An item another
+    /// session owns is refused.
+    pub fn assign(
+        &mut self,
+        assignment: &Assignment,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AssignError> {
+        self.connection.write(
+            |e| AssignError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let owned = tables
+                    .items()
+                    .map_err(AssignError::Read)?
+                    .into_iter()
+                    .find(|linked| linked.item == *assignment.item())
+                    .and_then(|linked| linked.owner());
+                match owned {
+                    Some(owner) if owner == assignment.owner() => return Ok(false),
+                    Some(owner) => {
+                        return Err(AssignError::Owned {
+                            item: assignment.item().clone(),
+                            owner,
+                        });
+                    }
+                    None => {}
+                }
+                let mut session = tables
+                    .session(assignment.owner())
+                    .map_err(AssignError::Read)?
+                    .ok_or(AssignError::NotRegistered(assignment.owner()))?;
+                session.link(assignment.item().clone(), Role::owner(), now);
+                tables.save_session(&session).map_err(AssignError::Write)?;
+                if let Some(message) = assignment.message() {
+                    tables.send_message(message).map_err(AssignError::Tell)?;
+                }
+                Ok(true)
             },
         )
     }
@@ -742,6 +853,12 @@ impl Store {
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()
+    }
+
+    /// The launches not recorded as ended whose conversation isn't known yet, such as a new Codex
+    /// session's until its screen exits, oldest first.
+    pub fn unnamed_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).unnamed_launches()
     }
 
     /// One recorded launch.

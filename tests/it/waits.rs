@@ -238,7 +238,7 @@ fn offered_transferred_or_changed_candidates_never_consume_the_original_wait() {
     let claim = store.begin_submission(&event).unwrap().unwrap();
     store
         .finish(
-            claim,
+            &claim,
             &Ok::<_, tj::domain::delivery::Failure<()>>(Receipt::Emitted),
         )
         .unwrap();

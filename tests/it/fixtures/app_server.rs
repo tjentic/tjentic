@@ -78,6 +78,17 @@ fn main() {
             "initialize" => "{}".to_owned(),
             "config/read" => r#"{"config":{}}"#.to_owned(),
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
+            // The thread as a search for it finds it.
+            "thread/resume" => {
+                let thread = text(&line, "threadId").expect("a thread to resume");
+                let found = fs::read_to_string(directory.join(format!("find-{thread}.json")))
+                    .expect("the thread is saved");
+                let thread = found
+                    .strip_prefix(r#"{"data":["#)
+                    .and_then(|found| found.strip_suffix("]}"))
+                    .expect("one thread");
+                format!(r#"{{"thread":{thread}}}"#)
+            }
             // The skills a test says Codex loads, or none.
             "skills/list" => fs::read_to_string(directory.join("skills.json"))
                 .unwrap_or_else(|_| r#"{"data":[{"cwd":"","errors":[],"skills":[]}]}"#.to_owned()),

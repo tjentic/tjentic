@@ -21,8 +21,8 @@ use tj::{
             Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Revision,
             Saved, Step, Title,
             ports::{
-                CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
-                ReadError as ItemReadError, Requests, SendError, Tracker,
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                NotCreated, ReadError as ItemReadError, Requests, SendError, Tracker,
             },
             service::{self, CreateError, FinishError, Outcome, Resolution, Source, Unresolved},
         },
@@ -230,6 +230,10 @@ impl Tracker for Fake {
         self.board.drops.store(false, Ordering::SeqCst);
         self.board.edits.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        unreachable!("no case here lists open items")
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {

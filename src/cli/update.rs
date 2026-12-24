@@ -11,11 +11,10 @@ use std::{
 use anyhow::{Context, Result};
 use tj::{
     awake::{self, Awake},
-    github,
     update::{Audience, Check, Next},
 };
 
-use super::{Invocation, Service, runtime::Upgrade};
+use super::{Invocation, runtime::Upgrade};
 
 /// Make sure this build is current before `command` (`tj <command>`) starts, updating it first
 /// when its branch moved, and then run the command again from the new build. Breaks with the
@@ -58,20 +57,10 @@ pub(super) fn require_current(
     drop(messages);
     match next {
         Ok(Next::Start) => ControlFlow::Continue(()),
-        Ok(Next::Restart(program)) => {
-            // On Unix the hold goes with this process, before the new build takes its own.
-            if let Ok(state) = invocation.folders.state() {
-                let service = Service {
-                    state: state.to_path_buf(),
-                    github: github::Client,
-                };
-                service.linger();
-            }
-            match restart(&program) {
-                Ok(code) => ControlFlow::Break(code),
-                Err(error) => refuse(&error, audience.advice()),
-            }
-        }
+        Ok(Next::Restart(program)) => match restart(&program) {
+            Ok(code) => ControlFlow::Break(code),
+            Err(error) => refuse(&error, audience.advice()),
+        },
         Err(error) => {
             let advice = error.advice(audience);
             refuse(&anyhow::Error::new(error), &advice)

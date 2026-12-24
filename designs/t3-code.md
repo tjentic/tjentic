@@ -11,9 +11,8 @@
 ### In 30 seconds
 
 - [T3 Code](https://github.com/pingdotgg/t3code) is the screen: one app that shows the conversations of every machine you link, live.
-- TJ installs a second, very small program, `tj-claude`, which runs the `tj` beside it. You name it once per machine as T3 Code's Claude program.
+- TJ installs a second, very small program, `tj-claude`, which runs the `tj` beside it; `tj claude` stays as it is. You name it once per machine as T3 Code's Claude program.
 - Each Claude conversation T3 Code opens then has the project's pinned plugins, TJ's tools and the always-on standards, as `tj claude` gives in a terminal.
-- `tj claude` and `tj codex` stay as they are.
 
 ## Requirements
 
@@ -45,12 +44,12 @@
 T3 Code runs one program with Claude's arguments and talks to it over standard input and output. `tj-claude` hands those arguments to the `tj` beside it, so the update check, the background runtime, TJ's tools and notices all name `tj`, as today. Then `tj`:
 
 1. **Decides whether this is a conversation:** `stream-json` input without `--no-session-persistence`. Anything else, such as `--version`, the sign-in check or a thread title, runs `claude` with the same arguments, untouched.
-2. **Prepares it as `tj claude` does:** the same update check, plugin pins, launch record and cleanup, in the folder T3 Code chose. The conversation's ID comes from `--session-id` or `--resume`. A start with neither, or with `--continue` or `--fork-session`, is refused, so none runs without the standards.
+2. **Prepares it as `tj claude` does:** the same update check, plugin pins, launch record and cleanup, in the folder T3 Code chose. The conversation's ID comes from `--session-id` or `--resume`. A start with neither, or with `--continue` or `--fork-session`, is refused, so none runs without the standards. An ID to resume that neither TJ nor Claude has a record of starts as a new conversation with that ID, because T3 Code resumes a thread even when its first turn was refused.
 3. **Adds TJ's arguments to T3 Code's:** the plugin folders, TJ's tools, the subagents' standards, `--system-prompt-snapshot off`, and `--disallowedTools` for T3 Code's two delegation tools.
    - Both `--settings` values become one, where T3 Code's wins except for which plugins are on.
    - T3 Code's permission mode, model and effort stand. TJ's own `permission_mode` setting isn't added.
-4. **Adds the standards to the first message.** T3 Code's `initialize` message replaces instructions given as arguments, so TJ appends its own to that message's `appendSystemPrompt`, without the `tj handoff` hint. Every other byte passes unchanged both ways.
-5. **Says why when it can't start.** TJ answers T3 Code's messages itself and ends the first turn with Claude's own error result, holding the reason. T3 Code shows that result's text as the turn's error.
+4. **Adds the standards to the first message.** T3 Code's `initialize` message replaces instructions given as arguments, so TJ appends its own to that message's `appendSystemPrompt`, without how to run `tj handoff` but with what each lane is for. Every other byte passes unchanged both ways.
+5. **Says why when it can't start.** TJ answers T3 Code's messages itself and ends the first turn with Claude's own error result, holding the reason and what to do. T3 Code shows that text as the turn's error, and sending again tries the start again.
 6. **Ends when either side does,** and passes on Claude's exit code. TJ and the update's `cargo` and `rustup` write only to standard error.
 
 A conversation resumed while its last process is still ending waits up to 10 seconds for it, as T3 Code itself does, then is refused.
@@ -63,33 +62,25 @@ A conversation resumed while its last process is still ending waits up to 10 sec
 | How a refusal reaches you | Claude's own error result | Standard error, where T3 Code keeps it only in its log. A TJ report: you would have to know to look. |
 | T3 Code's delegation | Its two tools are off; Claude's own subagents work as in `tj claude` today | Leaving them on: the agent picks the model, which the [principles](../AGENTS.md#principles) refuse. Giving them a lane: later, with TJ's own delegation. |
 
-**Rust checklist**
-
-- **Crates:** one package, with a second binary target that only starts `tj`.
-- **Modules:** `claude::relay` reads the client's arguments, changes `initialize` and writes the error result. The launch code stays in `cli::launch`, which takes how the client is seated: on the terminal, or on pipes.
-- **Wiring:** a hidden option of `tj claude` carries the client's arguments.
-- **Errors:** one enum for a start TJ refuses, and one for an `initialize` message it can't read. Both reach T3 Code as step 5 says.
-- Domain types, storage, dependencies and toolchain are unchanged.
+**Rust checklist.** One package, with a second binary target that only starts `tj`; a hidden option of `tj claude` carries the client's arguments. A new module, `claude::relay`, reads those arguments, changes `initialize` and writes the error result. The launch code stays in `cli::launch`, which takes how the client is seated: on the terminal or on pipes. Errors: one enum for a start TJ refuses, one for an `initialize` message it can't read. Domain types, storage, dependencies and toolchain: unchanged.
 
 ## Tests
 
-- **Native, with the pinned Claude and a fake API:** done-when 1 to 4, each read from the request Claude sends. The resumed case changes the standards between its two starts and sees the new ones. A subagent's request carries the standards.
+- **Native, with the pinned Claude and a fake API:** done-when 1 to 4, each read from the request Claude sends. The resumed case changes the standards between its starts and sees the new ones. A subagent's request carries the standards.
 - **Integration, with a stand-in client:**
-  - Arguments that aren't a conversation pass unchanged, and a start step 2 doesn't recognise is refused.
-  - Both `--settings` are joined, `permission_mode` isn't added and the handoff hint is absent.
-  - Every message after `initialize` passes byte for byte.
-  - A refused update and a missing plugin each end the first turn with their reason.
-  - An update through `tj-claude` starts the conversation, with nothing of its own on standard output.
-  - Stopping and resuming at once works, and the client's processes end when `tj-claude` is stopped or killed.
+  - Other arguments pass unchanged, an unrecognised start is refused, and messages after `initialize` pass byte for byte.
+  - Both `--settings` are joined, `permission_mode` isn't added, and the lanes are named without `tj handoff`.
+  - A refused update and a missing plugin each end the turn with their reason; once the cause is gone, sending again starts.
+  - An update through `tj-claude` puts nothing on standard output. Stopping and resuming at once works, and nothing outlives `tj-claude`.
 - **By hand, in T3 Code with an empty profile, before merging:** done-when 1 to 6, on two linked machines.
 
 ## Risks and limits
 
 | Risk or limit | Answer |
 | --- | --- |
-| An agent in T3 Code can't open a new session for separate work: `create_threads` is off, and `tj handoff` needs a Kitty window | You open the thread yourself. TJ leaves its handoff hint out, so the agent isn't sent to a command that fails. |
+| An agent in T3 Code can't open a new session for separate work: `create_threads` is off, and `tj handoff` needs a Kitty window | You open the thread yourself, and the agent isn't told of a command that would fail. |
 | An update runs before a conversation, with nothing on screen. It took 1 minute 18 seconds on 24 Dec 2026; TJ allows up to ten for a first build. | T3 Code waits 5 minutes for Claude to start. After that the turn fails, and sending it again continues the build. The [update rule](rust-only/design.md#27-install-and-self-update) stays. |
-| On Windows TJ can't replace itself while it runs, so once `main` moves each start is refused | The thread says so and what to do: close every TJ session, T3 Code's conversations included, and run `install.ps1`. |
+| On Windows TJ can't replace itself while it runs, so once `main` moves each start is refused | Close every TJ session, T3 Code's conversations included, and run the command the thread shows. For a start from T3 Code, the refusal names those conversations too. |
 | T3 Code can rename its tools or change how it starts Claude | A changed start is refused, with the reason in the thread. A renamed delegation tool would be offered, so the docs name the T3 Code version tested, and a newer one is checked against done-when 4. |
 | T3 Code's skill menu comes from its sign-in check, which isn't a conversation, so it may not list the project's plugins | The agent still has them. Accepted for now. |
 | Codex | T3 Code runs one Codex process for every project, so plugins must be set per conversation inside that connection. That belongs with the [Codex relay](core.md#41-relay-codexs-terminal). |

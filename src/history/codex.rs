@@ -183,7 +183,8 @@ impl TryFrom<Member<Thread>> for Conversation {
             .updated_at
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
             .ok_or(ServerError::Invalid("thread timestamp"))?;
-        let title = [thread.name, thread.preview]
+        let name = thread.name.filter(|name| !name.is_empty());
+        let title = [name.clone(), thread.preview]
             .into_iter()
             .flatten()
             .find(|title| !title.is_empty())
@@ -192,6 +193,7 @@ impl TryFrom<Member<Thread>> for Conversation {
             Handle::new(Client::Codex, id),
             cwd,
             title,
+            name,
             updated,
         ))
     }

@@ -51,8 +51,8 @@ A title says what the work is in plain words, at most 6 words and 32
 characters, and is more than a number. An offer you made before can be repeated without it. TJ keeps the
 first title an offer records for an item, even if that offer is later cancelled:
 a later handoff may leave `--title` out, and a different one is ignored with a
-notice. The title alone names the recipient's tab and
-[its session](../sessions/README.md#session-names).
+notice. The title names the recipient's tab and
+[its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
@@ -63,9 +63,9 @@ When the session's context fills, the client compacts it in the same tab. TJ
 refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
-  live. TJ matches only the item's exact name in this worktree. It doesn't yet
-  match a GitHub reference to an owned item, such as `#N` or a URL, or an item
-  owned in another worktree. A merged pull request's closeout
+  live. TJ knows a tracker item however ITEM writes it, such as `#N` or a URL,
+  and in whichever worktree its session is. It matches any other item, and a
+  task's text, by the exact name in this worktree. A merged pull request's closeout
   closes its item, which is then no longer owned. A new task whose offers were
   all cancelled, with none accepted, isn't owned either: it never became
   anyone's work. Once a recipient has accepted it, it stays owned.
@@ -90,6 +90,7 @@ Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+For several items, quote them together, such as `tj handoff "#620 #622"`. Commas and `and` between them are fine. With `--next`, TJ refuses other words beside them, and an item it can't tell, such as `press#14`, whose owner isn't given: use its URL. In a project with no [tracker](../items/README.md), `#620` is a name like any other, and TJ doesn't check who owns it. Each is finished by its own pull request, so register each issue's wait on its own.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already

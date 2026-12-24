@@ -600,6 +600,11 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
 fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+    register_issue(rig, thread, item, 7)
+}
+
+/// As [`register`], for the issue `number`.
+fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     let path = std::env::join_paths(
@@ -611,7 +616,8 @@ fn register(rig: &Rig, thread: &str, item: &str) -> Output {
         .args([
             "register", "--host", "codex", "--thread", thread, "--item", item,
         ])
-        .args(["--issue", "https://github.com/paper/widget/issues/7"])
+        .arg("--issue")
+        .arg(format!("https://github.com/paper/widget/issues/{number}"))
         .current_dir(&rig.project)
         .env("PATH", path)
         .env("HOME", rig.path("home"))
@@ -770,6 +776,37 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn each_item_of_a_handoff_of_several_waits_for_its_own_pull_request() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let recipient = Uuid::new_v4().to_string();
+    let issues = [7, 8].map(|n| format!("https://github.com/paper/widget/issues/{n}"));
+    let item = issues.join(" ");
+    let transfer = offer(&rig, &item);
+    list_threads(&rig, &[Listed::main(&recipient, 100)]);
+
+    let held = claim(&rig, &transfer, std::process::id());
+    for number in [7, 8] {
+        let registered = register_issue(&rig, &recipient, &item, number);
+        assert!(registered.status.success(), "{}", stderr(&registered));
+    }
+    drop(held);
+
+    assert_eq!(rig.status(&item)["owner"], recipient.as_str());
+    let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
+    let mut waits: Vec<String> = store
+        .waits()
+        .unwrap()
+        .iter()
+        .map(|wait| wait.issue().as_str().to_owned())
+        .collect();
+    waits.sort();
+    assert_eq!(waits, issues);
 }
 
 #[test]

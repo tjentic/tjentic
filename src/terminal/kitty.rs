@@ -1,6 +1,8 @@
 use std::{ffi::OsString, process::Output};
 
-use super::{Tab, Terminal};
+use serde::Deserialize;
+
+use super::{Called, Renames, Tab, Terminal};
 use crate::processes::Ancestor;
 
 /// The Kitty window a command runs in, reachable through its remote control socket.
@@ -62,6 +64,72 @@ impl Terminal for Kitty {
     }
 }
 
+/// One of Kitty's windows of the desktop, as `kitten @ ls` gives it.
+#[derive(Deserialize)]
+struct Desktop {
+    tabs: Vec<Listed>,
+}
+
+/// One of its tabs.
+#[derive(Deserialize)]
+struct Listed {
+    title: String,
+    /// Whether it was given that title. A Kitty that doesn't say leaves the title to tell.
+    title_overridden: Option<bool>,
+    #[serde(default)]
+    windows: Vec<Shown>,
+}
+
+/// One of a tab's windows.
+#[derive(Deserialize)]
+struct Shown {
+    id: u64,
+    title: String,
+}
+
+impl Kitty {
+    /// `kitten`'s arguments that send this Kitty the remote control `command`.
+    fn control(&self, command: &[&str]) -> (OsString, Vec<OsString>) {
+        let mut arguments: Vec<OsString> = vec!["@".into(), "--to".into(), self.socket.clone()];
+        arguments.extend(command.iter().map(OsString::from));
+        ("kitten".into(), arguments)
+    }
+}
+
+impl Renames for Kitty {
+    fn asks(&self) -> (OsString, Vec<OsString>) {
+        self.control(&["ls", "--match", &format!("id:{}", self.window)])
+    }
+
+    /// Only the tab with the window is listed.
+    fn read(&self, said: &str) -> Option<Called> {
+        let desktops: Vec<Desktop> = serde_json::from_str(said).ok()?;
+        let tab = desktops.into_iter().next()?.tabs.into_iter().next()?;
+        let window = tab
+            .windows
+            .into_iter()
+            .find(|shown| shown.id == self.window);
+        let window = window.map(|shown| shown.title);
+        Some(Called {
+            given: tab
+                .title_overridden
+                .unwrap_or_else(|| window.as_ref() != Some(&tab.title)),
+            name: tab.title,
+            window,
+        })
+    }
+
+    fn renames(&self, name: &str) -> (OsString, Vec<OsString>) {
+        let window = format!("window_id:{}", self.window);
+        self.control(&["set-tab-title", "--match", &window, "--", name])
+    }
+
+    /// An empty name is none.
+    fn releases(&self) -> (OsString, Vec<OsString>) {
+        self.renames("")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +188,39 @@ mod tests {
                 "sh",
                 "/s x/id.command",
             ]
+        );
+    }
+    #[test]
+    fn its_own_tab_is_read_and_renamed_by_the_window_in_it() {
+        let kitty = Kitty {
+            socket: "unix:/k".into(),
+            window: 7,
+        };
+
+        let listed = r##"[{"id": 1, "tabs": [
+            {"title": "#1 Fix", "title_overridden": true, "windows": [{"id": 7, "title": "Fix"}]}
+        ]}]"##;
+        assert_eq!(
+            kitty.read(listed),
+            Some(Called {
+                name: "#1 Fix".into(),
+                given: true,
+                window: Some("Fix".into()),
+            })
+        );
+        // Another split has the focus, so a tab with no name of its own shows that one's title.
+        let split = r#"[{"id": 1, "tabs": [
+            {"title": "htop", "title_overridden": false, "windows": [{"id": 7, "title": "Fix"}]}
+        ]}]"#;
+        assert_eq!(kitty.read(split).map(|called| called.given), Some(false));
+        assert_eq!(kitty.read("[]"), None);
+        assert_eq!(
+            kitty.asks().1[3..],
+            ["ls", "--match", "id:7"].map(OsString::from)
+        );
+        assert_eq!(
+            kitty.renames("-x").1[3..],
+            ["set-tab-title", "--match", "window_id:7", "--", "-x"].map(OsString::from)
         );
     }
 }

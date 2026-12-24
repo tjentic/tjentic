@@ -16,6 +16,7 @@ pub struct Conversation {
     handle: Handle,
     directory: PathBuf,
     title: String,
+    name: Option<String>,
     updated_at: DateTime<Utc>,
 }
 
@@ -24,12 +25,14 @@ impl Conversation {
         handle: Handle,
         directory: PathBuf,
         title: String,
+        name: Option<String>,
         updated_at: DateTime<Utc>,
     ) -> Self {
         Self {
             handle,
             directory,
             title,
+            name,
             updated_at,
         }
     }
@@ -47,6 +50,11 @@ impl Conversation {
     /// The host's name for the conversation, or its first prompt.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The name it was given, by a person or by TJ as it opened, not one its host made up.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// When the conversation last changed.

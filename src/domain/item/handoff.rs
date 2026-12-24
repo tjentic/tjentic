@@ -18,8 +18,9 @@ pub fn hint() -> String {
     format!(
         "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
          --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM \
-         --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work \
-         is in at most {} words and {} characters, and is more than a number. LANE is the \
+         --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY', with several as '#1 #2'. TAB \
+         NAME says what the work is in at most {} words and {} characters; TJ puts the items \
+         before it. LANE is the \
          capability the work needs, from L1, the most capable, to L6; TJ sets the model and \
          effort. The lanes: {}.",
         TabTitle::WORDS,
@@ -103,6 +104,15 @@ impl Work {
     /// recipient has accepted, which never became anyone's work.
     pub fn is_owned(&self) -> bool {
         self.open && self.owner.is_some() && !self.unanswered_task
+    }
+
+    /// The item once the tracker item it names is no session's any more: nobody's work.
+    #[must_use]
+    pub fn released(self) -> Self {
+        Self {
+            owner: None,
+            ..self
+        }
     }
 
     /// Whether `caller` owns this item's work.

@@ -302,6 +302,7 @@ impl Profile {
             return Ok(None);
         };
         let matched = transcript.matched;
+        let name = transcript.custom_title.clone();
         let title = transcript.title();
         if query.is_some_and(|q| !matched && !q.matches(&title)) {
             return Ok(None);
@@ -310,6 +311,7 @@ impl Profile {
             Handle::new(Client::Claude, id),
             cwd,
             title,
+            name,
             path.modified_at()?,
         )))
     }

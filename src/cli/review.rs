@@ -28,7 +28,7 @@ use tj::{
         plugin::{self, Identity, Selection},
         review::{
             Part, Procedure, Procedures, Skill, Standards, Status,
-            record::{Cap, Ledger, Next, Record, Settled},
+            record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
             subject::Subjects,
         },
@@ -296,12 +296,26 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted while it applied the boxes ticked");
         }
-        // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
-        let settled = match ledger.next(&candidate) {
+        // A fetch first even with nothing ticked: "nothing new" needs the merge base too. What
+        // the author changed since the record is what a round reads, and what earns one after
+        // the limit.
+        let record = ledger.record();
+        let moved = record.round() > 0
+            && (candidate.head() != record.head() || candidate.merge_base() != record.merge_base());
+        let since = if moved {
+            checkout.since(record, &candidate, Path::new(claude::SINCE_DIFF))?
+        } else {
+            None
+        };
+        let settled = match ledger.next(&candidate, since.as_ref()) {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),
             Next::Proceed => None,
+        };
+        let candidate = match since {
+            Some(since) => candidate.with_since(since),
+            None => candidate,
         };
         if let Some(settled) = settled {
             let concluded = if settled == Settled::Recount {
@@ -311,18 +325,11 @@ impl Review {
             };
             return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
         }
-        let mut candidate = candidate;
-        if ledger.record().round() > 0 {
-            match checkout.since(ledger.record(), &candidate, Path::new(claude::SINCE_DIFF))? {
-                Some(since) if since.is_empty() => {
-                    ledger.carry(&candidate);
-                    let concluded =
-                        service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-                    return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
-                }
-                Some(since) => candidate = candidate.with_since(since),
-                None => {}
-            }
+        if candidate.since().is_some_and(Since::is_empty) {
+            ledger.carry(&candidate);
+            let concluded =
+                service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
+            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.

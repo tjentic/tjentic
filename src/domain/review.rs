@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 
 use self::{
     ports::FileError,
-    record::{Action, FindingId, Progress, Recommendation, Record, Since, Verdict},
+    record::{Action, Awaited, FindingId, Progress, Recommendation, Record, Since, Verdict},
     subject::{Paths, Subject, Subjects},
 };
 
@@ -1318,14 +1318,25 @@ impl fmt::Display for Report<'_> {
                 };
                 let record = round.record();
                 let blocking = record.blockers().count();
-                if record.handover() {
-                    let wait = if blocking == 1 { "waits" } else { "wait" };
-                    return write!(
-                        f,
-                        "Handed over after round {}: {} in {range} {wait} for a decision",
-                        record.round(),
-                        Counted(blocking, "blocking finding")
-                    );
+                match record.awaited() {
+                    Some(Awaited::Fixes) => {
+                        return write!(
+                            f,
+                            "Waiting for fixes after round {}: {} in {range}",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    Some(Awaited::Decision) => {
+                        let wait = if blocking == 1 { "waits" } else { "wait" };
+                        return write!(
+                            f,
+                            "Handed over after round {}: {} in {range} {wait} for a decision",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    None => {}
                 }
                 if blocking > 0 {
                     return write!(

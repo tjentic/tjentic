@@ -25,32 +25,57 @@ impl Items {
         self.0.is_empty()
     }
 
-    /// `title` with these items at its start instead of any it started with. With none, `title`
-    /// as it is.
-    pub fn name(&self, title: &str) -> String {
-        if self.is_empty() {
-            return title.to_owned();
+    /// `title` with these items at its start, and without those of `known`, the items the session
+    /// has ever had, that it no longer has. A title that says so already is left as it is, also
+    /// when another session in the same tab put its own items there.
+    pub fn name(&self, title: &str, known: &Self) -> String {
+        let mut words: Vec<&str> = title.split_whitespace().collect();
+        if !self.is_empty() {
+            // A client puts a sign of what it is doing first.
+            let signs = words
+                .iter()
+                .take_while(|word| !word.chars().any(char::is_alphanumeric))
+                .count();
+            words.drain(..signs);
         }
+        let leading = words
+            .iter()
+            .take_while(|word| Self::is_item(word) || self.has(word) || known.has(word))
+            .count();
+        let lead = &words[..leading];
+        let whole = self.0.iter().all(|item| lead.contains(&item.as_str()));
+        let stale = lead.iter().any(|word| known.has(word) && !self.has(word));
+        if whole && !stale {
+            return if words.len() == title.split_whitespace().count() {
+                title.to_owned()
+            } else {
+                words.join(" ")
+            };
+        }
+        let others = lead
+            .iter()
+            .filter(|word| !self.has(word) && !known.has(word));
         let items = self.0.iter().map(String::as_str);
-        items.chain(self.words(title)).collect::<Vec<_>>().join(" ")
+        items
+            .chain(others.copied())
+            .chain(words[leading..].iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
-    /// What `title` says the work is, in as many of its words as a tab title holds.
-    pub fn brief(&self, title: &str) -> String {
-        if self.is_empty() {
-            return brief(title.split_whitespace());
+    /// `title` without those of these items that it starts with.
+    pub fn strip<'a>(&self, title: &'a str) -> &'a str {
+        let mut rest = title.trim_start();
+        while let Some(word) = rest.split_whitespace().next()
+            && self.has(word)
+        {
+            rest = rest[word.len()..].trim_start();
         }
-        brief(self.words(title))
+        rest
     }
 
-    /// The words of `title` after the items it starts with, and the sign a client puts first of
-    /// what it is doing.
-    fn words<'a>(&'a self, title: &'a str) -> impl Iterator<Item = &'a str> {
-        title.split_whitespace().skip_while(|word| {
-            Self::is_item(word)
-                || self.0.iter().any(|item| item == word)
-                || !word.chars().any(char::is_alphanumeric)
-        })
+    fn has(&self, word: &str) -> bool {
+        self.0.iter().any(|item| item == word)
     }
 
     /// Whether `word` is written as an item is, such as `#620` or `widget#14`.
@@ -60,10 +85,11 @@ impl Items {
     }
 }
 
-/// As many of `words` as a tab title holds.
-fn brief<'a>(words: impl Iterator<Item = &'a str>) -> String {
+/// As many of `text`'s first words as a tab title holds, such as of a conversation's first
+/// prompt.
+pub fn brief(text: &str) -> String {
     let mut title = String::new();
-    for word in words.take(TabTitle::WORDS) {
+    for word in text.split_whitespace().take(TabTitle::WORDS) {
         let space = usize::from(!title.is_empty());
         let left = TabTitle::CHARACTERS - title.chars().count();
         if word.chars().count() + space > left {
@@ -103,39 +129,45 @@ mod tests {
             "https://tracker.example/browse/KEY-3",
         ]);
 
-        assert_eq!(items.name("Fix it"), "#620 press#14 AB#7 KEY-3 Fix it");
+        let name = items.name("Fix it", &items);
+
+        assert_eq!(name, "#620 press#14 AB#7 KEY-3 Fix it");
+        assert_eq!(items.name(&name, &items), name);
+        assert_eq!(items.strip(&name), "Fix it");
     }
 
     #[test]
-    fn a_name_takes_the_place_of_the_items_and_the_sign_a_title_started_with() {
-        let items = items(&["#620", "#622"]);
+    fn a_name_loses_only_the_items_the_session_had_and_the_client_s_sign() {
+        let (had, has) = (items(&["#620", "#622"]), items(&["#622"]));
 
-        for title in [
-            "Fix C# #9",
-            "#620 Fix C# #9",
-            "\u{2733} Fix C# #9",
-            "#1 x#2 Fix C# #9",
+        for (title, name) in [
+            ("#620 #622 Fix it", "#622 Fix it"),
+            ("\u{2733} Fix it", "#622 Fix it"),
+            ("\u{2733} #622 Fix it", "#622 Fix it"),
+            ("Fix #622", "#622 Fix #622"),
+            ("C#12 upgrade", "#622 C#12 upgrade"),
+            // Another session in the same tab puts its own there, and each leaves the other's.
+            ("#7 Fix it", "#622 #7 Fix it"),
+            ("#7 #622 Fix it", "#7 #622 Fix it"),
         ] {
-            assert_eq!(items.name(title), "#620 #622 Fix C# #9");
+            assert_eq!(has.name(title, &had), name);
         }
-        assert_eq!(items.name("#620 #622"), "#620 #622");
-        assert_eq!(Items::default().name("#1 Fix"), "#1 Fix");
+        let none = Items::default();
+        assert_eq!(none.name("#620 #622 Fix it", &had), "Fix it");
+        assert_eq!(none.name("#1  Fix it", &had), "#1  Fix it");
     }
 
     #[test]
     fn a_long_text_gives_its_first_whole_words() {
-        let (some, none) = (items(&["#620"]), Items::default());
-
-        assert_eq!(some.brief("#1 #620 Fix it"), "Fix it");
-        assert_eq!(none.brief("#1 Fix it"), "#1 Fix it");
+        assert_eq!(brief("#1 Fix it"), "#1 Fix it");
         assert_eq!(
-            none.brief("Please read the whole\nparser and fix it"),
+            brief("Please read the whole\nparser and fix it"),
             "Please read the whole parser and"
         );
         assert_eq!(
-            none.brief("Understanding internationalisation bugs"),
+            brief("Understanding internationalisation bugs"),
             "Understanding"
         );
-        assert_eq!(none.brief(&"x".repeat(40)), "x".repeat(32));
+        assert_eq!(brief(&"x".repeat(40)), "x".repeat(32));
     }
 }

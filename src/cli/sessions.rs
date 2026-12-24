@@ -215,16 +215,38 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
 }
 
 /// The tracker items `text` is made of, such as `#620` or `#620 #622`, in the project of
-/// `directory`; none when any word of it is something else.
-pub(super) fn items_named(text: &str, directory: &Path) -> Vec<Reference> {
-    text.split_whitespace()
-        .map(|word| {
-            reference(word, Some(directory)).ok().filter(|item| {
-                [Provider::GITHUB, Provider::AZURE_DEVOPS].contains(&item.provider().as_str())
-            })
-        })
-        .collect::<Option<_>>()
-        .unwrap_or_default()
+/// `directory`; none when it is something else, such as a task. Text that names an item beside
+/// other words is refused, since it can't be told which it is.
+pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>> {
+    let mut items = Vec::new();
+    let mut other = None;
+    let mut mentions = false;
+    for word in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+    {
+        let written = word.starts_with('#') || word.contains("://");
+        match reference(word, Some(directory)) {
+            Ok(item)
+                if [Provider::GITHUB, Provider::AZURE_DEVOPS]
+                    .contains(&item.provider().as_str()) =>
+            {
+                mentions |= written;
+                if !items.contains(&item) {
+                    items.push(item);
+                }
+            }
+            Err(error) if written => return Err(error),
+            _ => other = Some(word),
+        }
+    }
+    match other {
+        Some(_) if !mentions => Ok(Vec::new()),
+        Some(word) => bail!(
+            "{text:?} names tracker items beside {word:?}: give only the items, such as '#1 #2'"
+        ),
+        None => Ok(items),
+    }
 }
 
 /// The tracker the project of `directory` uses unless told otherwise, if it has one.

@@ -106,6 +106,15 @@ impl Work {
         self.open && self.owner.is_some() && !self.unanswered_task
     }
 
+    /// The item once the tracker item it names is no session's any more: nobody's work.
+    #[must_use]
+    pub fn released(self) -> Self {
+        Self {
+            owner: None,
+            ..self
+        }
+    }
+
     /// Whether `caller` owns this item's work.
     pub fn is_owned_by(&self, caller: Handle) -> bool {
         self.is_owned() && self.owner == Some(caller)

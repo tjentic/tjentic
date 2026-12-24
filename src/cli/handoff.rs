@@ -26,6 +26,7 @@ use tj::{
         lane::Lane,
         session::{Handle, Launch},
         tab::Items,
+        tracker::Reference,
     },
     folders::PathExt as _,
     processes::{Ancestor, Table},
@@ -356,6 +357,15 @@ impl Handoff {
                 if caller.is_some() && handoff.transfer.sender() != caller {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
+                // Another session may have come to own an item while the offer waited.
+                let item = &handoff.item;
+                let tracked = sessions::items_named(item.name(), item.worktree());
+                Self::refuse_owned(
+                    &mut store,
+                    &tracked.unwrap_or_default(),
+                    item.worktree(),
+                    caller,
+                )?;
                 id
             }
             None => self.offer(invocation, &mut store, caller)?,
@@ -364,9 +374,10 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let items = sessions::items_named(item.name(), item.worktree());
-        let title = Items::new(&items, sessions::tracker(item.worktree()).as_ref())
-            .name(item.title().map_or(item.name(), handoff::TabTitle::as_str));
+        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let items = Items::new(&items, sessions::tracker(item.worktree()).as_ref());
+        let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
+        let title = items.name(title, &items);
         let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -452,6 +463,28 @@ impl Handoff {
         Ok(ExitCode::SUCCESS)
     }
 
+    /// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.
+    fn refuse_owned(
+        store: &mut Store,
+        items: &[Reference],
+        folder: &Path,
+        caller: Option<Handle>,
+    ) -> Result<()> {
+        for item in items {
+            if let Some(owner) = store.item_owner(item)? {
+                let name = item.short(sessions::tracker(folder).as_ref());
+                return Err(if caller == Some(owner) {
+                    OfferError::OwnItem(name)
+                } else {
+                    let owner = owner.native_id();
+                    OfferError::Owned { name, owner }
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     /// Record the offer this command asks for, or find the same one recorded before, and
     /// return its transfer.
     fn offer(
@@ -461,6 +494,7 @@ impl Handoff {
         caller: Option<Handle>,
     ) -> Result<TypedUuid<Transfer>> {
         let name = self.item.unwrap_or_default();
+        let named_item = self.next.is_some();
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
             bail!(
@@ -495,7 +529,8 @@ impl Handoff {
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let (handle, folder, _) = super::recover::saved(thread, Some(client), invocation)?;
+                let saved = super::recover::saved(thread, Some(client), invocation)?;
+                let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
                     .ok()
@@ -546,14 +581,28 @@ impl Handoff {
                 true,
             ),
         };
-        for tracked in sessions::items_named(&name, tree.root()) {
-            if let Some(owner) = store.item_owner(&tracked)? {
-                let name = name.clone();
-                return Err(if caller == Some(owner) {
-                    OfferError::OwnItem(name)
-                } else {
-                    let owner = owner.native_id();
-                    OfferError::Owned { name, owner }
+        // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
+        let tracked = match sessions::items_named(&name, tree.root()) {
+            Err(error) if named_item && existing.is_none() => return Err(error),
+            tracked => tracked.unwrap_or_default(),
+        };
+        Self::refuse_owned(store, &tracked, tree.root(), caller)?;
+        // Once an item's session was linked to it, the link says whose it is.
+        let linked = match item.owner() {
+            Some(owner) => store
+                .session(owner)?
+                .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
+            None => false,
+        };
+        let item = if linked { item.released() } else { item };
+        for (offer, other) in store.waiting_offers()? {
+            let theirs = sessions::items_named(other.name(), other.worktree()).unwrap_or_default();
+            if other.key() != item.key()
+                && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
+            {
+                return Err(OfferError::Outstanding {
+                    name: shared.short(sessions::tracker(tree.root()).as_ref()),
+                    transfer: offer.id(),
                 }
                 .into());
             }

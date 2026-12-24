@@ -4,7 +4,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use super::{Renames, TIMEOUT, Tab, Terminal};
+use super::{Called, Renames, TIMEOUT, Tab, Terminal};
 use crate::{command::Group, processes::Ancestor};
 
 /// tmux, whose windows are its tabs, for a command that runs in one of its panes.
@@ -48,7 +48,7 @@ impl Tmux {
 
     /// `title` as a word tmux takes as it is: it expands `#` in a name, `#(...)` by running it,
     /// and ends a command at a word's last `;`.
-    fn word(title: &str) -> String {
+    pub(super) fn word(title: &str) -> String {
         let mut title = title.replace('#', "##");
         if title.ends_with(';') {
             title.insert(title.len() - 1, '\\');
@@ -77,12 +77,21 @@ impl Terminal for Tmux {
 impl Renames for Tmux {
     fn asks(&self) -> (OsString, Vec<OsString>) {
         let mut arguments: Vec<OsString> = ["display-message", "-p", "-t"].map(Into::into).into();
-        arguments.extend([self.pane.clone(), "#{window_name}".into()]);
+        arguments.extend([
+            self.pane.clone(),
+            "#{automatic-rename} #{window_name}".into(),
+        ]);
         ("tmux".into(), arguments)
     }
 
-    fn read(&self, said: &str) -> Option<String> {
-        said.lines().next().map(str::to_owned)
+    fn read(&self, said: &str) -> Option<Called> {
+        let (automatic, name) = said.lines().next()?.split_once(' ')?;
+        Some(Called {
+            name: name.to_owned(),
+            given: automatic != "1",
+            // The window takes its name from the command, not from what the client says.
+            window: None,
+        })
     }
 
     fn renames(&self, name: &str) -> (OsString, Vec<OsString>) {
@@ -92,6 +101,12 @@ impl Renames for Tmux {
             self.pane.clone(),
             Self::word(name).into(),
         ];
+        ("tmux".into(), arguments)
+    }
+
+    fn releases(&self) -> (OsString, Vec<OsString>) {
+        let mut arguments: Vec<OsString> = ["set-option", "-w", "-u", "-t"].map(Into::into).into();
+        arguments.extend([self.pane.clone(), "automatic-rename".into()]);
         ("tmux".into(), arguments)
     }
 }
@@ -122,6 +137,15 @@ mod tests {
             tmux.renames("#620 Fix").1,
             ["rename-window", "-t", "%1", "##620 Fix"].map(OsString::from)
         );
-        assert_eq!(tmux.read("#620 Fix\n").as_deref(), Some("#620 Fix"));
+        let called = |name: &str, given| {
+            let (name, window) = (name.to_owned(), None);
+            Some(Called {
+                name,
+                given,
+                window,
+            })
+        };
+        assert_eq!(tmux.read("0 #620 Fix\n"), called("#620 Fix", true));
+        assert_eq!(tmux.read("1 bash\n"), called("bash", false));
     }
 }

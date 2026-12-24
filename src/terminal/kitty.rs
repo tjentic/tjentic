@@ -2,7 +2,7 @@ use std::{ffi::OsString, process::Output};
 
 use serde::Deserialize;
 
-use super::{Renames, Tab, Terminal};
+use super::{Called, Renames, Tab, Terminal};
 use crate::processes::Ancestor;
 
 /// The Kitty window a command runs in, reachable through its remote control socket.
@@ -74,6 +74,15 @@ struct Desktop {
 #[derive(Deserialize)]
 struct Listed {
     title: String,
+    #[serde(default)]
+    windows: Vec<Shown>,
+}
+
+/// One of a tab's windows.
+#[derive(Deserialize)]
+struct Shown {
+    id: u64,
+    title: String,
 }
 
 impl Kitty {
@@ -91,14 +100,29 @@ impl Renames for Kitty {
     }
 
     /// Only the tab with the window is listed.
-    fn read(&self, said: &str) -> Option<String> {
+    fn read(&self, said: &str) -> Option<Called> {
         let desktops: Vec<Desktop> = serde_json::from_str(said).ok()?;
-        Some(desktops.into_iter().next()?.tabs.into_iter().next()?.title)
+        let tab = desktops.into_iter().next()?.tabs.into_iter().next()?;
+        let window = tab
+            .windows
+            .into_iter()
+            .find(|shown| shown.id == self.window);
+        let window = window.map(|shown| shown.title);
+        Some(Called {
+            given: window.as_ref() != Some(&tab.title),
+            name: tab.title,
+            window,
+        })
     }
 
     fn renames(&self, name: &str) -> (OsString, Vec<OsString>) {
         let window = format!("window_id:{}", self.window);
         self.control(&["set-tab-title", "--match", &window, "--", name])
+    }
+
+    /// An empty name is none.
+    fn releases(&self) -> (OsString, Vec<OsString>) {
+        self.renames("")
     }
 }
 
@@ -169,8 +193,17 @@ mod tests {
             window: 7,
         };
 
-        let listed = r##"[{"id": 1, "tabs": [{"title": "#1 Fix", "windows": [{"id": 7}]}]}]"##;
-        assert_eq!(kitty.read(listed).as_deref(), Some("#1 Fix"));
+        let listed = r##"[{"id": 1, "tabs": [
+            {"title": "#1 Fix", "windows": [{"id": 7, "title": "Fix"}]}
+        ]}]"##;
+        assert_eq!(
+            kitty.read(listed),
+            Some(Called {
+                name: "#1 Fix".into(),
+                given: true,
+                window: Some("Fix".into()),
+            })
+        );
         assert_eq!(kitty.read("[]"), None);
         assert_eq!(
             kitty.asks().1[3..],

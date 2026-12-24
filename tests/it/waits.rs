@@ -11,6 +11,8 @@ use tj::{
         delivery::Receipt,
         forge::{IssueRef, Links, Oid, Pull, PullRef, State},
         owner::Owner,
+        session::{Handle, Role},
+        tracker::Reference,
         wait::{Candidate, ItemName, Wait},
     },
     sqlite::{
@@ -295,6 +297,29 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
         .get_result(&mut sql(root))
         .unwrap();
     assert_eq!(error, None);
+}
+
+#[test]
+fn a_finished_item_is_no_session_s_any_more() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
+    let session = Handle::new(Client::Codex, Uuid::parse_str(THREAD).unwrap());
+    let item = Reference::parse(ISSUE, None).unwrap();
+    let now = chrono::Utc::now();
+    store.register_discovered(session, root, now).unwrap();
+    store
+        .link(session, item.clone(), Role::owner(), now)
+        .unwrap();
+    assert_eq!(store.item_owner(&item).unwrap(), Some(session));
+
+    wait.observe(&links(merged(), SHA)).unwrap();
+    store.save(&mut wait).unwrap();
+
+    assert_eq!(store.item_owner(&item).unwrap(), None);
+    let session = store.session(session).unwrap().unwrap();
+    assert_eq!(*session.links()[0].role(), Role::former_owner());
 }
 
 #[test]

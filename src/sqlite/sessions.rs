@@ -479,15 +479,42 @@ impl Tables<'_> {
     }
 
     /// Leave `item` with no owner. A session that owned it stays linked as a former one.
-    pub(super) fn disown(&mut self, item: &Reference) -> Result<(), WriteError> {
-        let reference = self.0.reference_id(item).map_err(WriteError::Storage)?;
+    pub(super) fn disown(&mut self, item: &Reference) -> Result<(), StorageError> {
+        let reference = self.0.reference_id(item)?;
         diesel::update(session_links::table)
             .filter(session_links::reference.eq(reference))
             .filter(session_links::role.eq(Role::OWNER))
             .set(session_links::role.eq(Role::former_owner().as_str()))
-            .execute(self.0)
-            .map(|_| ())
-            .map_err(WriteError::storage)
+            .execute(self.0)?;
+        Ok(())
+    }
+
+    /// Link the session `handle` to each of `items` as its owner, and return those that another
+    /// session owns, which stay its own.
+    pub(super) fn own(
+        &mut self,
+        handle: Handle,
+        items: &[Reference],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Reference>, LinkError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut session = self
+            .session(handle)
+            .map_err(LinkError::Read)?
+            .ok_or(LinkError::NotRegistered(handle))?;
+        let mut kept = Vec::new();
+        for item in items {
+            let owner = self.owner(item).map_err(LinkError::Read)?;
+            if owner.is_none_or(|owner| owner == handle) {
+                session.link(item.clone(), Role::owner(), now);
+            } else {
+                kept.push(item.clone());
+            }
+        }
+        self.save_session(&session).map_err(LinkError::Write)?;
+        Ok(kept)
     }
 
     /// The session that owns `item`.
@@ -726,7 +753,9 @@ impl Store {
                         .map_err(LinkError::Write)?;
                 }
                 if role == Role::owner() {
-                    tables.disown(&item).map_err(LinkError::Write)?;
+                    tables
+                        .disown(&item)
+                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 let mut session = tables
                     .session(handle)

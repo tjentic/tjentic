@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods,
     OptionalExtension, QueryDsl, RunQueryDsl, SqliteConnection,
@@ -16,6 +17,7 @@ use super::{
         items, lane_decisions, messages, offers, pr_decisions, pr_waits, receipts,
         recipient_launches, transfers,
     },
+    sessions::{LinkError, Tables},
 };
 use crate::domain::{
     client::{Client, Effort, Family},
@@ -23,6 +25,7 @@ use crate::domain::{
     item::handoff::{AnswerError, Decision, State, TabTitle, Transfer, Work},
     lane::{Lane, Setting},
     session::Handle,
+    tracker::Reference,
     wait::{DecisionKind, ItemState},
 };
 
@@ -119,6 +122,9 @@ pub enum AcceptError {
     /// The item changed owner since it was offered.
     #[error("{0} changed owner since it was offered")]
     OwnerChanged(String),
+    /// The recipient couldn't be linked to the items as their owner.
+    #[error("cannot record that the recipient owns its items")]
+    Own(#[source] LinkError),
     /// It couldn't be read.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -452,12 +458,34 @@ impl Store {
         })
     }
 
-    /// The recipient `receiver` took the transfer `id`: the item becomes its work, in one write.
+    /// Every offer still waiting for a recipient, with its item.
+    pub fn waiting_offers(&mut self) -> Result<Vec<(Transfer, Work)>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            let rows: Vec<(TransferRow, ItemRow)> = transfers::table
+                .inner_join(items::table)
+                .filter(transfers::state.eq(State::Offered.to_string()))
+                .select((transfer_columns(), item_columns()))
+                .load(tx)
+                .map_err(StorageError::from)?;
+            rows.into_iter()
+                .map(|(offer, work)| {
+                    let work = item(tx, work)?;
+                    Ok((transfer(work.client(), offer)?, work))
+                })
+                .collect()
+        })
+    }
+
+    /// The recipient `receiver` took the transfer `id` at `now`: the item becomes its work, and it
+    /// owns each of `tracked`, the tracker items the item names, in one write. Returns those
+    /// another session came to own first, which stay its own.
     pub fn accept_transfer(
         &mut self,
         id: TypedUuid<Transfer>,
         receiver: Handle,
-    ) -> Result<(), AcceptError> {
+        tracked: &[Reference],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Reference>, AcceptError> {
         self.connection.write(
             |error| AcceptError::Storage(error.into()),
             |tx| {
@@ -473,7 +501,7 @@ impl Store {
                 let item = item(tx, item_row)?;
                 let mut transfer = transfer(item.client(), transfer_row)?;
                 if transfer.state() == State::Accepted && transfer.receiver() == Some(receiver) {
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 transfer.accept(receiver)?;
                 let moved = diesel::update(
@@ -502,7 +530,9 @@ impl Store {
                     .set(lane_decisions::thread.eq(receiver.native_id().to_string()))
                     .execute(tx)
                     .map_err(StorageError::from)?;
-                Ok(())
+                Tables(tx)
+                    .own(receiver, tracked, now)
+                    .map_err(AcceptError::Own)
             },
         )
     }

@@ -9,7 +9,7 @@ use serde_json::json;
 use tj::{
     domain::{
         client::Client,
-        session::{Conversation as Opened, Handle, Session, Title},
+        session::{Conversation as Opened, Handle, Session},
     },
     history::{Conversation, Query},
     processes::Table,
@@ -145,12 +145,15 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
     let id = Uuid::parse_str(text)
         .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
-    let (handle, folder, title) = saved(id, None, invocation)?;
+    let conversation = saved(id, None, invocation)?;
+    let handle = conversation.handle();
     let opening = Opening {
         conversation: Opened::Resume(handle),
-        folder,
-        title: Title::parse(&title).ok(),
+        folder: conversation.directory().to_path_buf(),
+        saved: Some(conversation),
+        title: None,
         items: Vec::new(),
+        had: Vec::new(),
         setting: None,
         prompt: None,
         transfer: None,
@@ -161,14 +164,13 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given: its handle, the folder it was
-/// recorded in and its title. Refused when the folder is gone, or while a Claude Code process or a plain Codex
+/// The saved conversation `id`, of `client` when one is given. Refused when the folder is gone, or while a Claude Code process or a plain Codex
 /// terminal has it open.
 pub(super) fn saved(
     id: Uuid,
     client: Option<Client>,
     invocation: &Invocation,
-) -> Result<(Handle, PathBuf, String)> {
+) -> Result<Conversation> {
     let profiles = Profiles::new(&invocation.folders);
     let claude = profiles.claude()?;
     let in_codex = || -> Result<_> {
@@ -192,7 +194,7 @@ pub(super) fn saved(
         }
     };
     let handle = conversation.handle();
-    let folder = conversation.directory().to_path_buf();
+    let folder = conversation.directory();
     if !folder.is_dir() {
         bail!(
             "cannot open session {id}: the folder it was recorded in, {}, is gone",
@@ -211,7 +213,7 @@ pub(super) fn saved(
     {
         bail!("cannot open session {id}: Codex process {pid} has it open");
     }
-    Ok((handle, folder, conversation.title().to_owned()))
+    Ok(conversation)
 }
 
 /// List the scope's conversations, or those whose text holds the search.

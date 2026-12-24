@@ -2,7 +2,7 @@ use std::{ffi::OsString, path::PathBuf, process::Output};
 
 use thiserror::Error;
 
-use super::{Tab, Terminal};
+use super::{Tab, Terminal, tmux::Tmux};
 
 /// The commands by which a Linux desktop and distribution start the user's terminal, each with
 /// the arguments before the program it runs.
@@ -103,6 +103,8 @@ impl Terminal for System {
                     "-d".into(),
                     "-s".into(),
                     Self::session(tab).into(),
+                    "-n".into(),
+                    Tmux::word(tab.title).into(),
                 ];
                 arguments.extend(tab.script.words());
                 ("tmux".into(), arguments)
@@ -174,6 +176,8 @@ mod tests {
                 "-d",
                 "-s",
                 "tj-id",
+                "-n",
+                "Fix C##",
                 "sh",
                 "/s x/id.command"
             ]

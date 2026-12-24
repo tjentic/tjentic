@@ -24,12 +24,17 @@ use super::{
     scratch, state,
 };
 
-/// Kitty's remote control for one tab, whose name is the file `tab`.
+/// Kitty's remote control for one tab, whose name is the file `tab`, or while that is empty what
+/// its window is called, the file `window`.
 const KITTEN: &str = r#"#!/bin/sh
 tab="$(dirname "$0")/../tab"
+window="$(cat "$(dirname "$0")/../window")"
 for last; do :; done
 case "$4" in
-ls) printf '[{"tabs":[{"title":"%s"}]}]' "$(cat "$tab")" ;;
+ls)
+    name="$(cat "$tab")"
+    printf '[{"tabs":[{"title":"%s","windows":[{"id":3,"title":"%s"}]}]}]' \
+        "${name:-$window}" "$window" ;;
 set-tab-title) printf '%s' "$last" > "$tab" ;;
 esac
 "#;
@@ -146,10 +151,16 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     assert_eq!(store.item_owner(&issue(620)).unwrap(), Some(handle));
 
-    // What Claude calls it now stays, after the items the session owns now.
+    // Claude's own title for it doesn't take the place of the recorded one.
+    let recovered = recover(&rig, &session);
+
+    assert_eq!(recovered.status.code(), Some(EXIT));
+    assert_eq!(named(&rig).as_deref(), Some(name));
+
+    // The name it was given since stays whole, after the items the session owns now.
     let history = rig.path(&format!("claude/projects/stand-in/{session}.jsonl"));
     let renamed = serde_json::json!(
-        {"type": "custom-title", "customTitle": "#620 press#14 Split it", "sessionId": session}
+        {"type": "custom-title", "customTitle": "#620 press#14 Split a comment that is too long for GitHub", "sessionId": session}
     );
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{renamed}\n")).unwrap();
@@ -165,7 +176,10 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
-    assert_eq!(named(&rig).as_deref(), Some("#620 press#14 #622 Split it"));
+    assert_eq!(
+        named(&rig).as_deref(),
+        Some("#620 press#14 #622 Split a comment that is too long for GitHub")
+    );
 }
 
 #[test]
@@ -185,15 +199,36 @@ fn a_recovered_session_with_no_item_is_named_only_when_tj_named_it() {
     ));
     recipient(&rig, &transfer).output().unwrap();
     let task = after(&rig.arguments(), "--session-id").to_owned();
-    let history = rig.path(&format!("claude/projects/stand-in/{task}.jsonl"));
-    let kept = fs::read_to_string(&history).unwrap();
-    let title =
-        serde_json::json!({"type": "custom-title", "customTitle": "A task", "sessionId": task});
-    fs::write(&history, format!("{kept}{title}\n")).unwrap();
-
     recover(&rig, &task);
 
     assert_eq!(named(&rig).as_deref(), Some("A task"));
+}
+
+/// Put `rig`'s Kitty in place, with a tab that shows what its window is called, `window`.
+fn kitty(rig: &Rig, window: &str) {
+    let kitten = rig.path("bin/kitten");
+    fs::write(&kitten, KITTEN).unwrap();
+    fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(rig.path("tab"), "").unwrap();
+    fs::write(rig.path("window"), window).unwrap();
+}
+
+/// Have `command` run its client in `rig`'s Kitty until it is ended.
+fn in_kitty(command: &mut Command) -> &mut Command {
+    command
+        .env("STAND_IN_WAIT", "1")
+        .env("KITTY_LISTEN_ON", "unix:/kitty")
+        .env("KITTY_WINDOW_ID", "3")
+        .env("KITTY_PID", std::process::id().to_string())
+        .stdout(Stdio::null())
+}
+
+/// End the client that waits in `rig`, and wait for `running`, its `tj`.
+fn close(rig: &Rig, mut running: std::process::Child) {
+    let client = fs::read_to_string(rig.path("pid")).unwrap();
+    let ended = Command::new("kill").arg(client.trim()).status().unwrap();
+    assert!(ended.success());
+    running.wait().unwrap();
 }
 
 #[test]
@@ -201,21 +236,12 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
     let transfer = transfer(&hand_off(&rig, "#620"));
-    let kitten = rig.path("bin/kitten");
-    fs::write(&kitten, KITTEN).unwrap();
-    fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+    kitty(&rig, "");
     let tab = rig.path("tab");
     let called = |name: &str| fs::read_to_string(&tab).is_ok_and(|now| now == name);
     fs::write(&tab, "Renamed by the agent").unwrap();
 
-    let mut running = recipient(&rig, &transfer)
-        .env("STAND_IN_WAIT", "1")
-        .env("KITTY_LISTEN_ON", "unix:/kitty")
-        .env("KITTY_WINDOW_ID", "3")
-        .env("KITTY_PID", std::process::id().to_string())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let running = in_kitty(&mut recipient(&rig, &transfer)).spawn().unwrap();
 
     eventually("the item never came back to the tab's name", || {
         called("#620 Renamed by the agent")
@@ -226,33 +252,82 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
         owner = store.item_owner(&issue(620)).unwrap();
         owner.is_some()
     });
-    store
-        .link(owner.unwrap(), issue(622), Role::owner(), Utc::now())
-        .unwrap();
+    let link = |store: &mut Store, number, role| {
+        store
+            .link(owner.unwrap(), issue(number), role, Utc::now())
+            .unwrap();
+    };
+    link(&mut store, 622, Role::owner());
     eventually("the second item never reached the tab's name", || {
         called("#620 #622 Renamed by the agent")
     });
-    running.kill().unwrap();
-    running.wait().unwrap();
+    link(&mut store, 620, Role::former_owner());
+    link(&mut store, 622, Role::former_owner());
+    eventually("the items it lost never left the tab's name", || {
+        called("Renamed by the agent")
+    });
+    close(&rig, running);
+}
+
+#[test]
+fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the_end() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    kitty(&rig, "* Fix the parser");
+    let tab = rig.path("tab");
+    let called = |name: &str| fs::read_to_string(&tab).is_ok_and(|now| now == name);
+
+    let running = in_kitty(&mut rig.command(&rig.project, None))
+        .spawn()
+        .unwrap();
+    eventually("the client never started", || rig.path("pid").exists());
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    store
+        .link(handle, issue(620), Role::owner(), Utc::now())
+        .unwrap();
+
+    eventually("the item never reached the tab's name", || {
+        called("#620 Fix the parser")
+    });
+    fs::write(rig.path("window"), "* Test the parser").unwrap();
+    eventually(
+        "the client's new title never reached the tab's name",
+        || called("#620 Test the parser"),
+    );
+    close(&rig, running);
+    assert!(called(""), "{:?}", fs::read_to_string(&tab));
 }
 
 #[test]
 fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
+    let waiting = transfer(&hand_off(&rig, "#620"));
     let owner = Handle::new(Client::Claude, Uuid::new_v4());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .register_discovered(owner, &rig.project, Utc::now())
         .unwrap();
+    let refused = |offered: &Output, why: &[&str]| {
+        assert!(!offered.status.success());
+        let said = String::from_utf8_lossy(&offered.stderr);
+        assert!(why.iter().all(|part| said.contains(part)), "{said}");
+    };
+
+    // Another offer of the item waits.
+    let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");
+    refused(&again, &["#620 has an offer waiting", &waiting]);
+
     store
         .link(owner, issue(620), Role::owner(), Utc::now())
         .unwrap();
-    drop(store);
+    let session = owner.native_id().to_string();
+    let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");
+    refused(&again, &["#620", &session]);
+    let retried = rig.handoff(&Uuid::new_v4().to_string(), &["--retry", &waiting]);
+    assert!(!retried.status.success());
 
-    let refused = hand_off(&rig, "#7 https://github.com/paper/widget/issues/620");
-
-    assert!(!refused.status.success());
-    let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(said.contains(&owner.native_id().to_string()), "{said}");
+    refused(&hand_off(&rig, "#7 and #8"), &["\"and\""]);
 }

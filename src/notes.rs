@@ -274,7 +274,7 @@ impl ports::Notes for Folder {
 }
 
 /// Text of the notes' own files.
-#[ext(NoteText)]
+#[ext(StrExt)]
 impl str {
     /// What replaces the note this is. Its frontmatter is searched by line, not read as YAML:
     /// the clients write descriptions YAML refuses, such as one with an unquoted `: `.

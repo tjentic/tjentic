@@ -3,9 +3,9 @@
 | Fact | Value |
 | --- | --- |
 | Status | Proposed, 24 Dec 2026 |
-| Level | Full, proposed ([blast radius](#6-blast-radius-and-level)) |
+| Level | Full, proposed ([blast radius](#7-blast-radius-and-level)) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#346](https://github.com/tjentic/tjentic/issues/346). |
-| Design | Not written. It follows once these are accepted. |
+| Design | [Lanes that TJ's code runs: design](./design.md), Proposed |
 | Serves | [Vision §3, principles](../../VISION.md#3-principles): lanes, one tab for each item, and skills for judgement with TJ for the deterministic. [Vision §6](../../VISION.md#6-what-tj-never-does): no agent picks a model. |
 | Builds on | Tommy's decisions of 30 Nov 2026, [D2 and D6](../core.md#decisions-before-building), and the core design's [lanes and delegation](../core.md#35-lanes-and-delegation) |
 
@@ -18,7 +18,74 @@
 
 ---
 
-## 1. The problem
+## 1. What happens
+
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    start(["Work is about to start#58; a<br>session takes a work item, an<br>item reaches its next stage,<br>an agent wants a subagent, or<br>work goes to a new tab"])
+    judge["TJ puts the named skill in<br>front of the agent, which<br>judges where the work<br>runs, its lane and why"]
+    place{"Where does the work run?"}
+    own{"Is it on the<br>conversation's own lane?"}
+    subagent("TJ starts a subagent on the<br>lane's model and effort")
+    tab("TJ opens a tab on the<br>lane's model and effort")
+    stay("The conversation carries on")
+    move("TJ moves the conversation<br>to the lane's model and<br>effort, in the same tab")
+
+    start --> judge
+    judge --> place
+    place -->|"here"| own
+    place -->|"subagent"| subagent
+    place -->|"tab"| tab
+    own -->|"yes"| stay
+    own -->|"no"| move
+```
+
+<details>
+<summary>Diagram spec</summary>
+
+```toml
+kind = "decision-flow"
+start = { text = "Work is about to start: a session takes a work item, an item reaches its next stage, an agent wants a subagent, or work goes to a new tab", then = "judge" }
+steps.judge = { text = "TJ puts the named skill in front of the agent, which judges where the work runs, its lane and why", then = "place" }
+questions.place = { text = "Where does the work run?", answers = { here = "own", subagent = "subagent", tab = "tab" } }
+questions.own = { text = "Is it on the conversation's own lane?", answers = { yes = "stay", no = "move" } }
+outcomes.stay = { text = "The conversation carries on" }
+outcomes.move = { text = "TJ moves the conversation to the lane's model and effort, in the same tab" }
+outcomes.subagent = { text = "TJ starts a subagent on the lane's model and effort" }
+outcomes.tab = { text = "TJ opens a tab on the lane's model and effort" }
+```
+
+</details>
+
+What an agent calls, and what you see:
+
+```json
+{"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
+{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "subagent", "lane": "L6",
+ "reason": "inventory of three issues"}}
+```
+
+```text
+Started a_41 on L6 · Sonnet, low · inventory of three issues.
+```
+
+What a repository sets:
+
+```toml
+# .tjentic/config.toml
+[lanes]
+skill = "agent:lanes"
+```
+
+---
+
+## 2. The problem
 
 - **24 Dec 2026.** One handoff gave a single session the design of #497, its build and its merge at L1. It read long issues on the most capable model and reached the usage limit before any design was written ([#703](https://github.com/tjentic/tjentic/issues/703)).
 - **19 Dec 2026.** A session on a weaker model, with a full context, was about to write a full design itself. It used an L1 subagent only when Tommy asked ([#604](https://github.com/tjentic/tjentic/issues/604)).
@@ -32,7 +99,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 
 ---
 
-## 2. Goals
+## 3. Goals
 
 1. **It always runs.** At each of the four moments TJ's code asks for the judgement before the work starts. Nobody has to remember it, and the work doesn't start without it.
 2. **The agent judges, from the named skill.** TJ puts the skill's text in front of the agent that has the work, at that moment. The agent answers where the work runs, its lane and why. Tommy, 24 Dec 2026: "Surely the agent does, based on the skill."
@@ -45,17 +112,17 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 
 ---
 
-## 3. Non-goals
+## 4. Non-goals
 
 - **TJ's code, or a separate model run, judging the lane.** Considered and dropped: Tommy decided the agent judges.
-- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([open question 2](#7-open-questions)).
+- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([open question 2](#8-open-questions)).
 - **Deciding when a design is accepted.** That moment belongs to `tj design` ([#497](https://github.com/tjentic/tjentic/issues/497)). This gives it the judgement to run there.
-- **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#5-done-when)).
+- **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#6-done-when)).
 - **Which model a lane uses.** That table stays yours.
 
 ---
 
-## 4. Constraints
+## 5. Constraints
 
 - TJ controls each client from outside and runs it unmodified. Code inside a client is the last resort, and none is planned here.
 - An item's work stays in its tab, with one owning session.
@@ -65,7 +132,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 
 ---
 
-## 5. Done when
+## 6. Done when
 
 | # | Check | Goal |
 | --- | --- | --- |
@@ -84,13 +151,13 @@ Check 6 is certain once `tj design` supplies the moment a design is accepted. Un
 
 ---
 
-## 6. Blast radius and level
+## 7. Blast radius and level
 
 Full, proposed. It adds a command, a tool every session uses and a setting (B2). It reaches every TJ session (B4). It changes what agents may start, by switching off the clients' own subagent tools (B5). It keeps each judgement in TJ's store, so `git revert` alone doesn't undo it (B1).
 
 ---
 
-## 7. Open questions
+## 8. Open questions
 
 - [ ] **1. The vision's sentence** (owner: Tommy). Today it says deciding when to delegate "is a goal, not yet designed". Proposed: "TJ's code decides when work is judged: when a session takes an item, at an item's next stage, at a subagent and at a new tab. The agent judges where the work runs and its lane, from the skill the repository names, and TJ acts on the answer." D2 stands.
 - [ ] **2. Work an agent does itself** (owner: Tommy). *Recommendation:* TJ counts what each turn spent and shows it, and adds no code inside a client to stop it.

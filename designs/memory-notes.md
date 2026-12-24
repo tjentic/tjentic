@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Built |
 | Level | Brief: one pull request, no change to who may approve, merge or use credentials, and no store schema change |
 | Work item | [#645](https://github.com/tjentic/tjentic/issues/645) |
 | Decided by Tommy, 24 Dec 2026 | A client's memory stays on, only as a stopgap. Each note names the skill change or work item that replaces it, and goes once that ships. |
@@ -20,10 +20,12 @@
 
 - **One folder per clone.** Notes live in `tjentic/memory/notes/` in the clone's Git folder, so its worktrees share them and nothing is committed. Outside Git, the folder is under TJ's state folder.
 - **Claude reads it, and can't write it.** TJ's `--settings` name it as `autoMemoryDirectory` and deny `Edit` on it, which covers Claude's file tools and the shell commands it recognises. Claude still loads the index, `MEMORY.md`, itself.
-- **One tool writes it.** `write_note`, among TJ's tools in both clients, checks the replacement, then writes the note and its index line. An earlier version of the note is kept in the archive. TJ's instructions say to use it. Claude runs it without asking, as it does its own memory writes.
-- **Codex gets the same notes.** TJ puts the index in Codex's developer instructions, up to 200 lines or 8 KiB, with the folder to read the notes from.
-- **The check runs before the client starts,** because that is when the index loads. TJ asks GitHub about every replacement at once, for at most 10 seconds. A shipped note moves to `tjentic/memory/archive/<date>/` and its index line goes.
-- **Existing notes are copied once,** from Claude's own folder for the repository, when the clone has no notes folder yet. TJ compares each copy with its original before using it, and leaves the originals alone.
+- **One tool writes it.** `write_note`, among TJ's tools in both clients, checks the replacement, then writes the note and its index line, from a description of one line and at most 200 characters. An earlier version of the note is kept in the archive. TJ's instructions say to use it. Claude runs it without asking, as it does its own memory writes.
+- **Codex gets the same notes.** TJ puts the index in Codex's developer instructions, up to 200 lines or 8 KiB, with the folder to read the notes from. Each line is quoted and called a saved note, not an instruction, and each thing the check found is cut to 300 bytes.
+- **The check runs before the client starts,** because that is when the index loads. TJ asks GitHub about every replacement, eight at once, for at most 10 seconds, beginning at another one each start so none is always cut off. A shipped note moves to `tjentic/memory/archive/<date>/` and its index line goes.
+- **Existing notes are copied once,** when the clone has no notes folder yet: from the folder `autoMemoryDirectory` names in [Claude's settings](https://code.claude.com/docs/en/memory#storage-location), a repository's own only where Claude records your trust, or else Claude's folder for the repository. TJ compares each copy with its original before using it, and leaves the originals alone.
+- **No failure stops a session.** It starts without what TJ couldn't make or read, TJ says what failed, and Claude is still denied the writes. A copy that failed is tried again at the next start.
+- **A folder you don't trust gives no note.** Where Codex doesn't trust it, TJ copies, checks and loads nothing there. Claude starts no session until you trust the folder.
 
 ## Decisions
 
@@ -36,6 +38,7 @@
 
 ## What it can't guarantee
 
+- Managed settings outrank TJ's `--settings`: where they name a memory folder, Claude keeps its notes there.
 - A script the agent runs can write to the folder, and Codex has no rule that denies it. The next start flags what it finds.
 - A closed issue doesn't prove the skill covers the note, so the note is archived and not deleted.
 - `claude` started without TJ keeps its own folder: it sees no note TJ saved, and TJ doesn't see what it saves after the copy.
@@ -53,5 +56,8 @@
 | 5 | A note written by a script, naming no replacement, is flagged at the next start | Launcher |
 | 6 | With GitHub unreachable, notes are flagged and none moves | Launcher |
 | 7 | All of these hold in a repository with no plugins and no tracker | Launcher |
+| 8 | Where the notes can't be made or Claude's settings can't be read, both clients start and say why, and Claude is denied the writes | Launcher |
+| 9 | A folder Codex doesn't trust puts no note's text in its session | Launcher |
+| 10 | One note that can't be moved is flagged while the others move, and a check cut short reaches every note over its starts | Unit |
 
 Existing notes are copied and their originals unchanged: launcher. Rust checklist: new modules `domain::note`, `notes` and `github::replacements`, each operation with its own error; no new dependency, and the store is unchanged.

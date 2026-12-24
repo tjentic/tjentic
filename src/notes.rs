@@ -166,7 +166,10 @@ impl Folder {
 
     /// Replace the index with `lines`.
     fn write_index(&self, lines: &[String]) -> Result<(), FileError> {
-        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let mut text = lines.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
         replace(&self.notes().join(INDEX), &text)
     }
 

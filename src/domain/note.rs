@@ -104,7 +104,7 @@ pub enum Replacement {
 }
 
 /// The text names no issue or pull request.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 #[error(
     "`{0}` is not the URL of a GitHub issue or pull request, such as https://github.com/OWNER/REPO/issues/NUMBER"
 )]

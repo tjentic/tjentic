@@ -79,9 +79,8 @@ fn note(repository: &Path, name: &str, replaced_by: Option<&str>) {
     )
     .unwrap();
     let index = notes.join("MEMORY.md");
-    let mut lines = fs::read_to_string(&index).unwrap_or_default();
-    lines.push_str(&format!("- [{name}]({name}.md) — {name}\n"));
-    fs::write(index, lines).unwrap();
+    let lines = fs::read_to_string(&index).unwrap_or_default();
+    fs::write(index, format!("{lines}- [{name}]({name}.md) — {name}\n")).unwrap();
 }
 
 fn stderr(output: &Output) -> String {

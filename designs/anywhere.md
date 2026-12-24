@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted 24 Dec 2026 |
+| Status | Proposed, 24 Dec 2026 |
 | Owner | Tommy |
 | Items | [#545](https://github.com/tjentic/tjentic/issues/545), the live view across machines that [#642](https://github.com/tjentic/tjentic/issues/642) asks for, and handoffs outside Kitty, which [#505](https://github.com/tjentic/tjentic/issues/505) takes to more terminals |
 | Also closes | [#592](https://github.com/tjentic/tjentic/issues/592) and [#606](https://github.com/tjentic/tjentic/issues/606): one shared path, with each agent's differences in a part of its own |

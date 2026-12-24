@@ -21,8 +21,10 @@ use tj::{
         service::{self, Ports, Prepared},
     },
     ipc::{BUILD, link::Copies},
-    marketplace::remote::{Followed, Remote},
-    revisions::copies::Archives,
+    plugins::{
+        marketplace::remote::{Followed, Remote},
+        revisions::copies::Archives,
+    },
     sqlite::{Store, worker::Worker},
 };
 use url::Url;

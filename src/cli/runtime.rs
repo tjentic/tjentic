@@ -38,8 +38,8 @@ use tj::{
             RequestError,
         },
     },
+    plugins::revisions::copies::Copies,
     processes::{Table, signals::Endings},
-    revisions::copies::Copies,
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -587,8 +587,8 @@ impl Writer {
         // Detached: the runtime never waits for it, and a hold waits for its lock.
         drop(tokio::task::spawn_blocking(move || {
             let swept = exclusive(&state, &key, |store, state, key| {
-                let archives = tj::revisions::copies::Archives::new(
-                    url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
+                let archives = tj::plugins::revisions::copies::Archives::new(
+                    url::Url::parse(tj::plugins::revisions::copies::Archives::GITHUB)?,
                     None,
                 );
                 let holder = Wrapper::running(std::process::id(), &Table)?

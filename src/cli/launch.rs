@@ -46,7 +46,7 @@ use tj::{
     github,
     history::{self, claude::Profile as ClaudeProfile},
     ipc::link::{Copies, Link},
-    marketplace::remote::Followed,
+    plugins::{marketplace::remote::Followed, revisions::Tree},
     processes::{
         Ancestor, Table,
         child::{Child, Seat},
@@ -54,7 +54,6 @@ use tj::{
         signals::Endings,
     },
     project::selection::Checkout,
-    revisions::Tree,
     sqlite::{
         StorageError, Store,
         waits::{Claim, Claimed},

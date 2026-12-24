@@ -18,7 +18,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    codex::{Program, binding, server::Server},
+    agents::codex::{Program, binding, server::Server},
     config,
     domain::{
         client::Client,

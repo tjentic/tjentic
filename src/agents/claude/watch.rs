@@ -1,4 +1,3 @@
-use crate::hosts::Transport;
 use serde::Serialize;
 use std::{
     convert::Infallible,
@@ -6,13 +5,19 @@ use std::{
     path::Path,
 };
 use thiserror::Error;
-use tj::domain::{
-    client::Client,
-    delivery::{Failure, Notice, Receipt, Submission},
-    message::Message,
+
+use crate::{
+    agents::notices::Transport,
+    domain::{
+        client::Client,
+        delivery::{Failure, Notice, Receipt, Submission},
+        message::Message,
+    },
 };
 
-pub(crate) struct Monitor;
+/// Gives a Claude session its notices and messages, each a line of JSON on standard output, which
+/// the session's monitor shows.
+pub struct Monitor;
 
 #[derive(Serialize)]
 struct Event<'a> {
@@ -47,10 +52,13 @@ impl Monitor {
     }
 }
 
+/// An event couldn't be given to Claude's monitor.
 #[derive(Debug, Error)]
-pub(crate) enum SendError {
+pub enum SendError {
+    /// It couldn't be written as JSON.
     #[error("could not encode the Claude monitor event")]
     Encode(#[source] serde_json::Error),
+    /// Standard output took none or part of it.
     #[error("could not finish writing the Claude monitor event")]
     Write(#[source] io::Error),
 }

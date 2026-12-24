@@ -1,6 +1,9 @@
 //! A clone's memory notes on disk: one Markdown file each beside the index both clients read, and
 //! the archive of the notes that left. Every session of the clone shares them.
 
+/// Claude's memory notes, its own and TJ's.
+pub mod claude;
+
 use std::{
     ffi::OsStr,
     fs::{self, File},

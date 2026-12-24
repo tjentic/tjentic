@@ -1,12 +1,9 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
-/// Claude's record of its own installs, which holds the personal layer's plugins of other
-/// marketplaces.
-mod installs;
-/// Claude's memory notes, its own and TJ's.
-pub mod memory;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// A session's notices and messages as events of its monitor.
+pub mod watch;
 
 use std::{
     collections::BTreeMap,
@@ -30,9 +27,12 @@ use crate::{
     },
     escape::StrExt as _,
     folders::NotUnicodeError,
-    revisions::{self, Install},
+    notes::claude as memory,
+    plugins::{
+        claude::{self as installs, Installs},
+        revisions::{self, Install},
+    },
 };
-use installs::Installs;
 use monitor::Monitor;
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
@@ -399,7 +399,7 @@ fn listing_fraction(listing: usize) -> f64 {
 }
 
 /// A Claude settings file, which may enable plugins.
-struct SettingsFile(PathBuf);
+pub(crate) struct SettingsFile(pub(crate) PathBuf);
 
 impl SettingsFile {
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
@@ -411,7 +411,7 @@ impl SettingsFile {
     }
 
     /// Its settings, as [`Self::read`] gives them.
-    fn value(&self) -> io::Result<Value> {
+    pub(crate) fn value(&self) -> io::Result<Value> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
             Err(error)

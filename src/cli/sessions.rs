@@ -51,9 +51,9 @@ impl<'a> Profiles<'a> {
     pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
         let profile = self.folders.codex()?;
         // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
-        let program = match tj::codex::Program::find() {
+        let program = match tj::agents::codex::Program::find() {
             Ok(program) => program,
-            Err(tj::codex::FindError::Missing) => return Ok(None),
+            Err(tj::agents::codex::FindError::Missing) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         match AppServer::start(

@@ -44,12 +44,12 @@ use tj::{
             filing::{Filing, Target},
         },
     },
-    headless::{
+    plugins::revisions::Tree,
+    project::{self, parts, selection::Checkout},
+    review::{
         Pass,
         claude::{self, Claude},
     },
-    project::{self, parts, selection::Checkout},
-    revisions::Tree,
     sqlite::Store,
     worktree::{Detached, Worktree},
 };

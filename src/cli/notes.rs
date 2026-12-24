@@ -14,12 +14,14 @@ use std::{
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use tj::{
-    claude::memory::{self, Own},
     domain::note::{Briefing, Checked, service},
     escape::StrExt as _,
     folders::Folders,
     github::replacements::Replacements,
-    notes::Folder,
+    notes::{
+        Folder,
+        claude::{self as memory, Own},
+    },
     processes::signals::Endings,
     worktree::Worktree,
 };

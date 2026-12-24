@@ -15,11 +15,6 @@ mod selection;
 mod sessions;
 mod update;
 
-use crate::hosts::{
-    Transport,
-    claude::watch::Monitor,
-    codex::watch::{PrepareError, Queue},
-};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
@@ -38,6 +33,11 @@ use std::{
     time::{Duration, Instant},
 };
 use tj::{
+    agents::{
+        claude::watch::Monitor,
+        codex::watch::{PrepareError, Queue},
+        notices::Transport,
+    },
     domain::{
         client::Client,
         forge::IssueRef,
@@ -896,7 +896,7 @@ fn claude(
 ) -> Result<ExitCode> {
     let make = |_, _| {
         let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::claude::Driver::locate(
+        Ok(tj::agents::claude::Driver::locate(
             &runtime::Upgrade::installed()?,
             invocation.folders.claude()?,
             invocation.folders.cache()?,

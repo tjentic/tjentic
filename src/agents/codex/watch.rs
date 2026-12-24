@@ -1,25 +1,28 @@
-use crate::hosts::Transport;
 use std::{io, path::Path, process::Stdio};
 use thiserror::Error;
-use tj::domain::{
-    client::Client,
-    delivery::{Failure, Notice, Receipt, Submission},
-    message::Message,
+
+use crate::{
+    agents::notices::Transport,
+    domain::{
+        client::Client,
+        delivery::{Failure, Notice, Receipt, Submission},
+        message::Message,
+    },
 };
 
 /// Wakes a Codex session by queueing a notice for its thread.
-pub(crate) struct Queue;
+pub struct Queue;
 
 impl Queue {
     /// Whether TJ checks a thread before waking it. Until it does, the runtime's poller sends no
     /// Codex notice: each stays pending, without a failure logged every round, until the session is
     /// next opened through TJ, which gives it the notice in its first prompt.
-    pub(crate) const CHECKS_THREADS: bool = false;
+    pub const CHECKS_THREADS: bool = false;
 }
 
 /// A Codex wake can't be checked yet.
 #[derive(Debug, Error)]
-pub(crate) enum PrepareError {
+pub enum PrepareError {
     /// Before a wake, TJ must check the thread with its own code: that it exists, belongs to the
     /// item's worktree and runs on the pinned plugins. Until it can, the notice stays pending.
     #[error(
@@ -28,12 +31,16 @@ pub(crate) enum PrepareError {
     Unchecked,
 }
 
+/// `codex queue` didn't take a notice or a message.
 #[derive(Debug, Error)]
-pub(crate) enum SendError {
+pub enum SendError {
+    /// It didn't start.
     #[error("could not start codex queue")]
     Start(#[source] io::Error),
+    /// Its answer couldn't be read.
     #[error("could not read the Codex queue acknowledgement")]
     Acknowledgement(#[source] io::Error),
+    /// It failed, saying this.
     #[error("Codex queue failed: {0}")]
     Rejected(String),
 }

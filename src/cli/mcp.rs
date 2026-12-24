@@ -23,7 +23,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    codex::driver::Driver,
+    agents::codex::driver::Driver,
     domain::{
         client::Client,
         item::{FieldName, Kind, Request},

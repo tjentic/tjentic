@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Result;
 use tj::{
-    codex::{Program, driver::Driver},
+    agents::codex::{Program, driver::Driver},
     escape::StrExt,
 };
 

@@ -164,9 +164,10 @@ pub trait Backlog {
     fn files(&self) -> bool;
 
     /// File `tracked` as its own item, or link the one filed for it already: one the
-    /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
-    /// before. `origin`, the comment holding its record's first round, tells its ID apart
-    /// from the same ID in a record that was lost.
+    /// maintainer ticked to file in `comment`, one outside the change that TJ couldn't file
+    /// before, or one that [can wait](Tracked::can_wait), in the `comment` just posted. `origin`,
+    /// the comment holding its record's first round, tells its ID apart from the same ID in a
+    /// record that was lost.
     fn follow_up(
         &self,
         tracked: &Tracked,
@@ -285,10 +286,15 @@ pub trait Forge {
 
     /// Post the report as one comment, then set its status on the head, linked to the
     /// comment, so a verdict is never set without its findings: if either call fails,
-    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
+    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment. An
     /// error for a comment that wasn't posted, or that GitHub may have posted without saying
     /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
-    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+    fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
+
+    /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
+    /// findings from the record it holds. The status stays as set, since another review may have
+    /// set the head's since.
+    fn amend(&self, comment: &Comment, report: &Report<'_>) -> Result<(), ForgeError>;
 
     /// The report's comment as the terminal shows it when it can't be posted: its findings,
     /// without the record or its boxes.

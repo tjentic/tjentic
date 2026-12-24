@@ -25,7 +25,7 @@ use tj::{
         item::{FieldName, Kind, Request},
         part::Parts,
         priority::Priority,
-        session::Caller,
+        session::{Caller, Handle},
     },
     project::parts::Settings,
     sqlite::Store,
@@ -98,9 +98,10 @@ const WATCH: &str = "When the user authorizes finishing an item on merge and its
 const CREATE: &str = "Create one tracker item when the user asks for a new issue or work item. \
                       It goes to the GitHub repository or Azure Boards project that this project \
                       selects in .tjentic/tracker.toml, with every field: its type, priority, the \
-                      parts it affects and needs, its problem and when it is done. Repeating the \
-                      same request returns its recorded result. If a write was interrupted, the \
-                      tool reports how to check its outcome before retrying.";
+                      parts it affects and needs, its problem and when it is done, and the session \
+                      that owns its work, which TJ tells. Repeating the same request returns its \
+                      recorded result. If a write was interrupted, the tool reports how to check \
+                      its outcome before retrying.";
 
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +229,15 @@ impl Name {
                             "description": "The item to create this one under: an id, #id, URL \
                                             or provider:scope:id",
                         },
+                        "owner": {
+                            "type": "string",
+                            "description": "Always give it: the session that does this item's \
+                                            work. `self` for yours, or another session as \
+                                            claude:UUID or codex:UUID, which TJ then tells. \
+                                            `none` only when no running session has this work. \
+                                            If you don't know the sessions, leave it out: TJ \
+                                            creates nothing and lists those running here.",
+                        },
                     },
                     "required": [
                         "title", "type", "priority", "affects", "needs", "problem", "done_when"
@@ -269,6 +279,7 @@ struct CreateArguments {
     #[serde(default)]
     fields: BTreeMap<String, String>,
     parent: Option<String>,
+    owner: Option<String>,
 }
 
 /// What Codex says of its session in a request's `_meta`.
@@ -279,7 +290,8 @@ struct CodexMeta {
 }
 
 impl CreateArguments {
-    fn into_creation(self) -> Result<Creation> {
+    /// The item these describe, filed by the session `filer`.
+    fn into_creation(self, filer: Option<Handle>) -> Result<Creation> {
         Ok(Creation {
             tracker: self.tracker,
             request_id: self
@@ -310,6 +322,8 @@ impl CreateArguments {
                 .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
                 .collect::<Result<_>>()?,
             parent: self.parent,
+            owner: self.owner,
+            filer,
         })
     }
 }
@@ -324,6 +338,17 @@ impl Tools {
             .and_then(|directory| Worktree::discover(directory).ok())
             .and_then(|worktree| Settings::read(&worktree).ok())
             .map_or_default(|settings| settings.parts().clone())
+    }
+
+    /// The calling conversation, where the client names it.
+    fn conversation(&self, meta: &JsonObject) -> Result<Option<Handle>> {
+        Ok(match self.client {
+            Client::Codex => CodexMeta::deserialize(meta)
+                .context("Codex's thread ID isn't a UUID")?
+                .thread
+                .map(|thread| Handle::new(Client::Codex, thread)),
+            Client::Claude => self.invocation.caller.conversation(),
+        })
     }
 
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
@@ -364,9 +389,11 @@ impl Tools {
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
-                arguments
-                    .into_creation()?
-                    .create(&self.invocation, credential(), chrono::Utc::now)
+                arguments.into_creation(self.conversation(meta)?)?.create(
+                    &self.invocation,
+                    credential(),
+                    chrono::Utc::now,
+                )
             }
         }
     }

@@ -35,3 +35,6 @@ enabled = true
 
 [plugins."template@tommystandards"]
 enabled = true
+
+[plugins."tjentic@tommystandards"]
+enabled = true

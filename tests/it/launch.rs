@@ -12,7 +12,10 @@ use std::{
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
-use tj::worktree::LOCATION_VARIABLES;
+use tj::{
+    domain::{client::Client, session::Handle},
+    worktree::LOCATION_VARIABLES,
+};
 use uuid::Uuid;
 
 use super::{
@@ -757,6 +760,31 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn the_last_session_to_wait_for_an_issue_owns_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
+    let handle = |thread: &str| Handle::new(Client::Codex, thread.parse().unwrap());
+    let owner = |store: &mut tj::sqlite::Store| {
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        items[0].owner().unwrap()
+    };
+    let [first, second] = [(); 2].map(|()| Uuid::new_v4().to_string());
+
+    let registered = register(&rig, &first, "parser");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&first));
+
+    // Another session takes the issue up under a name of its own.
+    let registered = register(&rig, &second, "parser again");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&second));
 }
 
 #[test]

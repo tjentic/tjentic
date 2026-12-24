@@ -231,6 +231,26 @@ pub struct MarkedError {
     pub source: Cause,
 }
 
+/// An open item, as a listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// The item's reference and address.
+    pub item: Created,
+    /// Its title in the tracker, whoever wrote it.
+    pub title: String,
+}
+
+/// The tracker's open items could not be listed.
+#[derive(Debug, Error)]
+#[error("could not list the open items in {tracker}")]
+pub struct ListError {
+    /// The tracker's name, as messages show it.
+    pub tracker: &'static str,
+    /// What failed.
+    #[source]
+    pub source: Cause,
+}
+
 /// A work item could not be read.
 #[derive(Debug, Error)]
 pub enum ReadError {
@@ -314,6 +334,10 @@ pub trait Tracker {
     /// The open items you created whose description holds `marker`, one word of ASCII
     /// letters and digits that a caller puts there to find its item again.
     fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError>;
+
+    /// Every open item at the destination, whoever created it and however. One missed would
+    /// read as no such work, so a listing that can't be finished is an error.
+    fn open(&self) -> Result<Vec<Listed>, ListError>;
 
     /// The work item `item` as the tracker holds it, unchecked.
     fn read(&self, item: &Reference) -> Result<Saved, ReadError>;

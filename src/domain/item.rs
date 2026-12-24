@@ -1,6 +1,8 @@
 //! Work items: the same fields on every one, created once and read back, in whichever tracker a
 //! project selects.
 
+/// Which session does a filed item's work.
+pub mod assignment;
 /// A work item's description, as Markdown sections.
 pub mod description;
 /// Handing an item's work to another session.

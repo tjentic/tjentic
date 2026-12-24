@@ -1,9 +1,10 @@
 use crate::hosts::Transport;
-use std::{io, process::Stdio};
+use std::{io, path::Path, process::Stdio};
 use thiserror::Error;
 use tj::domain::{
     client::Client,
     delivery::{Failure, Notice, Receipt, Submission},
+    message::Message,
 };
 
 /// Wakes a Codex session by queueing a notice for its thread.
@@ -46,19 +47,35 @@ impl Transport for Queue {
         Err(PrepareError::Unchecked)
     }
 
+    fn can_tell(&self) -> Result<(), PrepareError> {
+        Err(PrepareError::Unchecked)
+    }
+
+    fn tell(&self, message: &Message) -> Submission<SendError> {
+        // The profile is the one this process runs with, as for the session it watches.
+        let thread = message.recipient().native_id().to_string();
+        Self::queue(&thread, message.body().as_str(), None)
+    }
+
     fn send(&self, notice: &Notice) -> Submission<SendError> {
         let owner = notice.owner();
-        let text = notice.to_string();
-        let child = std::process::Command::new("codex")
-            .args([
-                "queue",
-                "--thread",
-                &owner.thread().to_string(),
-                "--resume",
-                "--message",
-                &text,
-            ])
-            .env("CODEX_HOME", owner.profile())
+        Self::queue(
+            &owner.thread().to_string(),
+            &notice.to_string(),
+            Some(owner.profile()),
+        )
+    }
+}
+
+impl Queue {
+    /// Queue `text` for `thread` in the Codex profile `profile`, or this process's own.
+    fn queue(thread: &str, text: &str, profile: Option<&Path>) -> Submission<SendError> {
+        let mut command = std::process::Command::new("codex");
+        if let Some(profile) = profile {
+            command.env("CODEX_HOME", profile);
+        }
+        let child = command
+            .args(["queue", "--thread", thread, "--resume", "--message", text])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

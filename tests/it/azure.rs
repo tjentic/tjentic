@@ -386,6 +386,21 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .collect();
             json_reply(stream, 200, &json!({ "workItems": found }));
         }
+        ("POST", [_, "_apis", "wit", "wiql"])
+            if !seen.json()["query"]
+                .as_str()
+                .unwrap()
+                .contains("[System.Title]") =>
+        {
+            let query = seen.json()["query"].as_str().unwrap().to_owned();
+            let found: Vec<Value> = state
+                .items
+                .iter()
+                .filter(|work| !query.contains(&format!("'{}'", work.state)))
+                .map(|work| json!({ "id": work.id }))
+                .collect();
+            json_reply(stream, 200, &json!({ "workItems": found }));
+        }
         ("POST", [_, "_apis", "wit", "wiql"]) => {
             let query = seen.json()["query"].as_str().unwrap().to_owned();
             let title = literal(&query, "[System.Title] = '");
@@ -666,11 +681,10 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
     assert_clean(&h.fake);
 }
 
-#[test]
-fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
-    let mut h = Harness::new();
+/// [`key`] with `marker` in its details.
+fn marked(marker: &str) -> Item {
     let plain = key();
-    let marked = Item::new(
+    Item::new(
         plain.title().clone(),
         plain.kind(),
         plain.priority(),
@@ -680,10 +694,15 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
             plain.description().problem().clone(),
             plain.description().done_when().clone(),
             None,
-            Details::new("Found by a review.\n\nMarker: tjreview0a1b"),
+            Details::new(&format!("Found by a review.\n\nMarker: {marker}")),
         ),
-    );
-    h.submit(marked, good(None)).unwrap();
+    )
+}
+
+#[test]
+fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
+    let mut h = Harness::new();
+    h.submit(marked("tjreview0a1b"), good(None)).unwrap();
     h.create(good(None)).unwrap();
 
     let found = h.boards.open_marked("tjreview0a1b").unwrap();
@@ -710,6 +729,28 @@ fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
     );
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
+}
+
+#[test]
+fn every_open_item_is_listed_with_its_title_and_a_finished_one_is_not() {
+    let mut h = Harness::new();
+    h.create(good(None)).unwrap();
+    h.submit(marked("tjreview0a1b"), good(None)).unwrap();
+    let titles = |h: &Harness| -> Vec<(String, String)> {
+        let listed = h.boards.open().unwrap().into_iter();
+        listed
+            .map(|listed| (listed.item.reference().to_string(), listed.title))
+            .collect()
+    };
+    let title = || "Rotate the signing key".to_owned();
+
+    assert_eq!(
+        titles(&h),
+        [(h.reference(100), title()), (h.reference(101), title())]
+    );
+
+    h.fake.state().items[0].state = "Shipped";
+    assert_eq!(titles(&h), [(h.reference(101), title())]);
 }
 
 #[test]
@@ -1287,6 +1328,8 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
         "The key is old.",
         "--done-when",
         "It is rotated",
+        "--owner",
+        "none",
     ];
     // The project names a server the user has not approved: refused before anything else.
     let refused = tj(&create);

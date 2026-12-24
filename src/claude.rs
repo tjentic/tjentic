@@ -28,6 +28,7 @@ use crate::{
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{SkillNameError, TagName, TwiceError},
     },
+    escape::StrExt as _,
     folders::NotUnicodeError,
     revisions::{self, Install},
 };
@@ -332,7 +333,7 @@ impl Driver {
         let (always_on, listing) = self.skills(start)?;
         let mut hint = format!("{}\n", handoff::hint());
         if let Some(notes) = &start.notes {
-            hint = format!("{hint}\n{}\n", notes.rule());
+            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
         }
         let instructions = if always_on.is_empty() {
             hint

@@ -25,12 +25,12 @@ use super::{
 use crate::{
     domain::{
         client::{Client, Family},
-        note::Briefing,
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
         standards::{self, SkillNameError, TagName, TwiceError},
     },
+    escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
     revisions::{Skills, SkillsError},
     sqlite::worker::Worker,
@@ -453,7 +453,10 @@ impl Driver {
         instructions::fits(
             &self.program.path().as_os_str().to_owned(),
             &arguments,
-            start.notes.as_ref().map_or(0, Briefing::note_bytes),
+            start
+                .notes
+                .as_ref()
+                .map_or(0, |notes| notes.note_bytes(str::visible)),
         )?;
         Ok(Screen {
             program: self.program.path().to_path_buf(),

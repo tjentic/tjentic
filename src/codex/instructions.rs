@@ -5,7 +5,10 @@ use std::{ffi::OsString, fmt};
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{item::handoff, note::Briefing, session::Launch, standards::Skills};
+use crate::{
+    domain::{item::handoff, note::Briefing, session::Launch, standards::Skills},
+    escape::StrExt as _,
+};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
@@ -22,7 +25,7 @@ pub fn compose(
 ) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
     let hint = handoff::hint();
-    let notes = notes.map_or_default(Briefing::with_index);
+    let notes = notes.map_or_default(|notes| notes.with_index(str::visible));
     let always_on = always_on.to_string();
     [
         own.unwrap_or_default(),
@@ -168,7 +171,7 @@ mod tests {
                  things.\n</skill>",
                 launch(),
                 handoff::hint(),
-                notes.with_index()
+                notes.with_index(str::visible)
             )
         );
     }
@@ -183,7 +186,7 @@ mod tests {
                 "{LAUNCH_LABEL} {}\n\n{}\n\n{}",
                 launch(),
                 handoff::hint(),
-                notes.rule()
+                notes.rule(str::visible)
             )
         );
     }

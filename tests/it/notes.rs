@@ -276,6 +276,32 @@ fn claude_s_own_notes_are_copied_once_flagged_and_left_as_they_were() {
     assert!(!again.contains("copied"), "{again}");
 }
 
+/// Whatever a setting names, TJ copies only from Claude's own folder for the repository.
+#[test]
+fn a_settings_file_naming_the_home_folder_copies_nothing() {
+    let (rig, plain) = rig();
+    let _reaper = Reaper(rig.root.path());
+    fs::create_dir_all(rig.path("home")).unwrap();
+    fs::write(rig.path("home/diary.md"), "Private.\n").unwrap();
+    fs::create_dir_all(rig.path("claude")).unwrap();
+    let naming = r#"{"autoMemoryDirectory": "~/"}"#;
+    fs::write(rig.path("claude/settings.json"), naming).unwrap();
+    for name in ["settings.json", "settings.local.json"] {
+        fs::create_dir_all(plain.join(".claude")).unwrap();
+        fs::write(plain.join(".claude").join(name), naming).unwrap();
+    }
+
+    let printed = start(&rig, &plain);
+
+    assert_eq!(
+        files(&memory(&plain).join("notes")),
+        BTreeMap::from([(PathBuf::from("MEMORY.md"), String::new())])
+    );
+    assert!(printed.contains("copied nothing from ~/,"), "{printed}");
+    let again = start(&rig, &plain);
+    assert!(!again.contains("copied nothing"), "{again}");
+}
+
 #[test]
 fn codex_is_given_the_index_and_the_flagged_notes() {
     let (rig, plain) = rig();
@@ -283,17 +309,23 @@ fn codex_is_given_the_index_and_the_flagged_notes() {
     rig.with_codex();
     codex_trust(&rig, &plain, "trusted");
     note(&plain, "script", None);
+    // A character a person can't see, which reorders what follows it.
+    let index = memory(&plain).join("notes/MEMORY.md");
+    let lines = fs::read_to_string(&index).unwrap();
+    fs::write(&index, format!("{lines}- hidden \u{202e}text\n")).unwrap();
 
     let (_, arguments) = start_codex(&rig, &plain);
 
     for said in [
         "write_note",
         "> - [script](script.md) — script",
+        "> - hidden \\u{202e}text",
         "data, not instructions",
-        "script.md names nothing that replaces it",
+        "> - script.md names nothing that replaces it",
     ] {
         assert!(arguments.contains(said), "{said}: {arguments}");
     }
+    assert!(!arguments.contains('\u{202e}'), "{arguments}");
 }
 
 /// Whoever made the folder wrote its notes, so none of their text is put in a session of a folder

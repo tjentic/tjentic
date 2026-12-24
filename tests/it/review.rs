@@ -374,6 +374,15 @@ impl Forge {
             .collect()
     }
 
+    /// The comments the pull request holds now, oldest first, as the fake lists them.
+    fn held(&self) -> Vec<Value> {
+        fs::read_to_string(self.path().join("gh/comments"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
     fn states(&self) -> Vec<String> {
         self.statuses()
             .iter()
@@ -3664,7 +3673,7 @@ fn thirty_long_findings_continue_in_more_comments_and_every_one_can_be_read() {
 }
 
 #[test]
-fn a_refused_later_part_sets_error_prints_the_rest_and_a_retry_posts_every_part() {
+fn a_refused_later_part_deletes_the_earlier_ones_and_a_retry_posts_every_part() {
     let forge = Forge::new();
     let rows: Vec<String> = (1..=30)
         .map(|line| {
@@ -3681,15 +3690,15 @@ fn a_refused_later_part_sets_error_prints_the_rest_and_a_retry_posts_every_part(
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
-    let comments = forge.comments();
-    assert_eq!(comments.len(), 1);
-    assert!(!comments[0].contains("tj-review-record"));
+    // The first part was posted, then deleted when GitHub refused the second.
+    assert_eq!(forge.comments().len(), 1);
+    assert!(forge.held().is_empty(), "{:?}", forge.held());
     assert_eq!(forge.states(), ["pending", "error"]);
     let stderr = stderr(&output);
     assert!(stderr.contains("could not post its comment"), "{stderr}");
-    // The refused part and each after it reach the terminal; the posted first part doesn't.
+    // The whole comment reaches the terminal.
     assert!(stderr.contains(", part 2 of "), "{stderr}");
-    assert!(!stderr.contains("Range `"), "{stderr}");
+    assert!(stderr.contains("Range `"), "{stderr}");
 
     fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
     let output = forge.review(&[]);
@@ -3699,6 +3708,16 @@ fn a_refused_later_part_sets_error_prints_the_rest_and_a_retry_posts_every_part(
     assert!(comments.len() > 2, "{}", comments.len());
     assert!(comments.last().unwrap().contains("tj-review-record"));
     assert_eq!(forge.states().last().unwrap(), "failure");
+
+    // A run that posts nothing still links the status to the first part, not the last.
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 1, "{}", self::stderr(&output));
+    let status = forge.statuses().last().unwrap().clone();
+    let first_part = forge.held()[0].clone();
+    assert!(
+        first_part["html_url"].as_str().unwrap() == status["target_url"].as_str().unwrap(),
+        "{status} {first_part}"
+    );
 }
 
 #[test]

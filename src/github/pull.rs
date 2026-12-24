@@ -401,17 +401,56 @@ impl Pull {
             .map(drop)
     }
 
-    /// Post each of `pages` as a new comment, in order, returning the first. A failure carries
-    /// the text of the comment that failed and of each after it for the terminal, as
-    /// unconfirmed when the request reached GitHub, which may have posted that one all the same.
+    /// Post each of `pages` as a new comment, in order, returning the first. A comment is
+    /// posted whole or not at all: when GitHub refuses a part, TJ deletes the parts it posted
+    /// before it, so no reader meets a part whose findings a retry numbers again. The failure
+    /// carries the whole comment for the terminal, after the address of any part TJ couldn't
+    /// delete, as unconfirmed when the refused request reached GitHub, which may have posted
+    /// that part all the same.
     fn post(&self, pages: &Pages) -> Result<kept::Comment, ForgeError> {
         let texts = pages.texts();
-        let mut first = None;
-        for (index, text) in texts.iter().enumerate() {
-            let posted = self.comment(text, || texts[index..].join("\n"))?;
-            first.get_or_insert(posted);
+        let mut posted: Vec<kept::Comment> = Vec::new();
+        for text in texts {
+            let comment = self.comment(text, || {
+                let left: Vec<&str> = posted
+                    .iter()
+                    .filter(|part| self.delete(part).is_err())
+                    .map(kept::Comment::url)
+                    .collect();
+                let whole = texts.join("\n");
+                if left.is_empty() {
+                    whole
+                } else {
+                    format!(
+                        "TJ couldn't delete these parts it posted before GitHub refused the next, \
+                         so delete them yourself: {}\n\n{whole}",
+                        left.join(", ")
+                    )
+                }
+            })?;
+            posted.push(comment);
         }
-        Ok(first.expect("a comment's pages are never none"))
+        Ok(posted
+            .into_iter()
+            .next()
+            .expect("a comment's pages are never none"))
+    }
+
+    /// Delete a part of a comment TJ posted.
+    fn delete(&self, comment: &kept::Comment) -> Result<(), RequestError> {
+        let path = format!(
+            "repos/{}/issues/comments/{}",
+            self.repository(),
+            comment.id()
+        );
+        // Finishes even after a stop, so no part is left behind.
+        api(
+            &["--method", "DELETE", &path],
+            None,
+            Stop::Apart(&AtomicBool::new(false)),
+        )
+        .map_err(RequestError::Exchange)?
+        .done()
     }
 
     /// Post `body` as a new review comment. A failure carries what `kept` returns for the
@@ -508,7 +547,8 @@ impl Pull {
             |source: RequestError| ForgeError::new("read the review record", source.into());
         let mut known = HashMap::new();
         let mut skipped = 0;
-        for listed in self.comments().map_err(reading)?.into_iter().rev() {
+        let comments = self.comments().map_err(reading)?;
+        for (index, listed) in comments.iter().enumerate().rev() {
             let Some(found) = listed
                 .body
                 .as_deref()
@@ -524,7 +564,11 @@ impl Pull {
             }
             match found {
                 Ok((record, decisions)) => {
-                    let comment = kept::Comment::new(listed.id, listed.html_url);
+                    // The record's own ID, but the first part's address: a status links there.
+                    let comment = kept::Comment::new(
+                        listed.id,
+                        Listed::first_part(&comments, index).to_owned(),
+                    );
                     return Ok((
                         Some(Posted::new(record, decisions, comment).after_skipping(skipped)),
                         0,
@@ -808,6 +852,50 @@ struct Listed {
     html_url: String,
     body: Option<String>,
     user: Option<User>,
+}
+
+impl Listed {
+    /// The address of the first part of the comment whose last part is `comments[last]`, where
+    /// its heading, range and first findings are. Each part before the last ends by naming the
+    /// next, from the same author; where that chain breaks, the last part's own address.
+    fn first_part(comments: &[Self], last: usize) -> &str {
+        fn author(listed: &Listed) -> Option<&str> {
+            listed.user.as_ref().map(|user| user.login.as_str())
+        }
+        let fallback = comments[last].html_url.as_str();
+        let Some((mut part, count)) = comments[last].part() else {
+            return fallback;
+        };
+        let mut index = last;
+        while part > 1 {
+            let Some(earlier) = (0..index)
+                .rev()
+                .find(|&earlier| author(&comments[earlier]) == author(&comments[last]))
+            else {
+                return fallback;
+            };
+            let continues = format!("**Continued in part {part} of {count}, the next comment.**");
+            if !comments[earlier]
+                .body
+                .as_deref()
+                .is_some_and(|body| body.trim_end().ends_with(&continues))
+            {
+                return fallback;
+            }
+            index = earlier;
+            part -= 1;
+        }
+        comments[index].html_url.as_str()
+    }
+
+    /// Which part of a continued comment this is, and of how many, from its heading.
+    fn part(&self) -> Option<(usize, usize)> {
+        let heading = self.body.as_deref()?.lines().next()?;
+        let rest = heading.strip_prefix("## TJ review of `")?;
+        let (_, numbers) = rest.split_once("`, part ")?;
+        let (part, count) = numbers.split_once(" of ")?;
+        Some((part.parse().ok()?, count.trim().parse().ok()?))
+    }
 }
 
 /// A comment's author.

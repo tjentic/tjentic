@@ -164,6 +164,22 @@ fn main() {
             Err(_) => reply("404 Not Found", "{\"message\":\"Not Found\"}"),
         }
     }
+    if method == "DELETE" {
+        let id = path
+            .rsplit_once("/issues/comments/")
+            .map(|(_, id)| id.to_owned())
+            .unwrap_or_else(|| panic!("DELETE of {path}"));
+        let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
+        let marker = format!("{{\"id\":{id},");
+        let kept: String = all
+            .lines()
+            .filter(|line| !line.starts_with(&marker))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(folder.join("comments"), kept).unwrap();
+        log(folder, &format!("{{\"deleted\":{id}}}"));
+        reply("204 No Content", "");
+    }
     if path.ends_with("/issues/7/comments") {
         assert_eq!(fields, ["-F", "body=@-"]);
         let mut body = String::new();

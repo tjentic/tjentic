@@ -11,7 +11,7 @@
 
 - An app starts TJ's small program in place of the agent: `tj-claude`, `tj-codex` or, for Google's Antigravity, `tj-agy`. In a terminal you run `tj claude` or `tj codex`, as today.
 - One shared path works out what the conversation gets. It never asks which agent or app it has.
-- Each agent has one small part that speaks its protocol. One part covers every agent that speaks ACP.
+- Each agent has one small part that speaks its protocol. One part covers every agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
 - The app still runs the chat. TJ adds its part as the chat starts and passes the rest through.
 
 ---
@@ -91,7 +91,7 @@ moves = [
 | TJ uses T3 Code's access to open and message chats, and stands between ACP agents and T3 Code's tools | Proposed | `tj handoff` and notices then work there. A chat's access is held in memory, never saved. A closed chat is woken with T3 Code's own `t3` command. | What TJ may do in T3 Code |
 | In T3 Code, `delegate_task`, `create_threads`, `t3_thread_launch` and `t3_thread_configure` are off for agents. `schedule_task` stays. | Proposed | With the four an agent picks its own model, past the lanes. You ask for a schedule yourself. | Agents in T3 Code use `tj handoff` |
 | Generic by default: a file for one agent, app or terminal only where something can't be generic | Decided | Tommy, 20 and 24 Dec 2026 | The layout of `src/` |
-| The store starts again | Proposed | It allows only two agents today. TJ copies the old one beside it first. | Every session closes once. Links from chats to items, waiting pull request notices, undelivered messages and trust answers are made again. |
+| The store starts again | Proposed | It allows only two agents today. TJ copies the old one beside it first. | Every session closes once. Links from chats to items, waiting pull request notices and undelivered messages are made again. Trust answers are kept apart, so later changes to the store don't ask again. |
 | ACP agents get less: a plugin's skills but not its hooks, lanes only from your settings, and standards that can fade in a long chat | Proposed | ACP has no plugins, and most of these agents have no field for instructions | Antigravity has such a field, so its standards stay |
 | A start TJ can't identify is refused, such as Claude's `--continue` in an app. A first message can also fail while TJ updates, after 2 minutes in Codex or 5 in Claude; sending it again works. | Proposed | Otherwise a chat would run without your standards, and nobody would know | Rare starts in some apps |
 | Two pull requests: the file moves, then the features | Proposed | Moves alone are quick to check and stop blocking other work | Accepting this page asks for the split |
@@ -139,34 +139,38 @@ TJ reads only the messages it has to add to or answer, and passes the rest on un
 
 ### 4.1 What counts as a conversation
 
-| Agent | A conversation | Passed to the agent untouched | Refused, saying why |
-| --- | --- | --- | --- |
-| Claude Code | `stream-json` input with an ID from `--session-id` or `--resume` | `--no-session-persistence`, which T3 Code uses for titles, and its other commands, such as `--version` and the sign-in check | `stream-json` input with no ID, `--continue` or `--fork-session` |
-| Codex | `thread/start`, `thread/resume` and `thread/fork` in `codex app-server` | Its other requests and commands | A thread request TJ can't read |
-| ACP | `session/new`, `session/load`, `session/resume` and `session/fork` | Its other requests, `--version` and its sign-in | The agent's own terminal screen: TJ can't add its part there, so run the agent itself |
+TJ reads the columns from left to right, and the first that fits decides.
 
-A start in none of these columns is refused too. So no conversation runs without TJ's part unless you chose that. VS Code's Claude extension puts the path of the real `claude` first; TJ accepts it and reads the rest.
+| Agent | Passed to the agent untouched | A conversation | Refused, saying why |
+| --- | --- | --- | --- |
+| Claude Code | `--no-session-persistence`, which T3 Code uses for titles and checks; one of its own commands, such as `auth`; `--version` and `--help`; `-p` without `stream-json` input, a one-off question | `stream-json` input with an ID from `--session-id` or `--resume` | Anything else, such as `--continue`, `--fork-session` or no ID |
+| Codex | Its own commands other than `app-server`, such as `login` and `exec`; `--version` and `--help`; in `app-server`, every request that isn't about a thread's start | `thread/start`, `thread/resume` and `thread/fork` | A thread request TJ can't read |
+| ACP | `--version`, `--help` and its sign-in; every request that isn't about a session's start | `session/new`, `session/load`, `session/resume` and `session/fork` | The agent's own terminal screen: TJ can't add its part there, so run the agent itself |
+
+An app that ran its chats with `--no-session-persistence` or as one-off questions would get no standards, and the docs say so. VS Code's Claude extension puts the path of the real `claude` first; TJ accepts it and reads the rest.
 
 ### 4.2 Trust
 
-Before anything of the repository's is read, TJ checks its own record of your answer, which covers every agent. A worktree takes its repository's answer.
+Before anything of the repository's is read, TJ checks its own record of your answer, which covers every agent. A worktree takes its repository's answer. A folder outside Git is asked about and refused in the same way, by its own path.
 
-- **In a terminal,** `tj claude` and `tj codex` ask on the terminal when there is no answer yet. "No" starts the agent with nothing of the repository's, as `tj codex` does today, and Claude Code still asks its own question.
+- **In a terminal,** `tj claude` and `tj codex` ask on the terminal when there is no answer yet. "No" starts the agent with nothing of the repository's, whatever the agent's own record says: Codex is told the folder is untrusted, as today, and Claude Code starts with `--setting-sources user`, which leaves out the repository's settings and hooks. After "yes", Claude Code still asks its own question once.
 - **In an app,** the conversation is refused, and the message names `tj trust`.
 - **`tj trust`** asks on a terminal, has no option that answers for you, and refuses to run inside an agent's session. That stops accidents. It can't stop an agent that sets out to get round it, since that agent already runs commands as you.
 
-An agent's own record doesn't count: Codex 0.172.0 wrote `trusted` for a new folder without asking, when a program started a thread there with a write sandbox.
+The answers are in a file of their own beside the store, so a new store keeps them.
+
+This matters in an app: Claude Code 2.1.358, started with `stream-json` as an app does, ran an untrusted repository's hook without asking. An agent's own record doesn't count either: Codex 0.172.0 wrote `trusted` for a new folder without asking, when a program started a thread there with a write sandbox.
 
 ### 4.3 What TJ adds
 
 | | Claude Code | Codex | ACP agents |
 | --- | --- | --- | --- |
 | Speaks | `stream-json`, one process per conversation | JSON-RPC, one `codex app-server` for many | JSON-RPC, one process for one or more |
-| Standards | `appendSystemPrompt` in the first message, with `--system-prompt-snapshot off` so a resume gets the current ones, and the subagents' file `tj claude` passes | `developerInstructions` on each thread request | The agent's own field where it has one, as Antigravity does. Otherwise ahead of the first message, and each later message carries one line naming the TJ tool that returns them, because a compaction can drop the first. A message that starts with `/` is left alone, so the agent still sees its command. |
+| Standards | `appendSystemPrompt` in the first message, after the app's own text, whether the app put that in the message or in a flag; with `--system-prompt-snapshot off` so a resume gets the current ones, and the subagents' file `tj claude` passes | `developerInstructions` on each thread request | The agent's own field where it has one, as Antigravity does. Otherwise ahead of the first message, and each later message carries one line naming the TJ tool that returns them, because a compaction can drop the first. A message that starts with `/` is left alone, so the agent still sees its command. |
 | TJ's tools | Its arguments | `config` on the same requests | `mcpServers` on the session requests |
 | Plugins | Loaded by Claude | Loaded by Codex, through `config` | Their skills, listed and opened through a TJ tool. ACP has no plugins, so their hooks don't run. |
 | Memory notes | Its settings, as in `tj claude` | As in `tj codex` | With the standards, saved through TJ's tool |
-| Tools switched off | `--disallowedTools` | `config`, on both of T3 Code's servers, `t3-code` and `t3-code-direct` | TJ stands between the agent and T3 Code's tool server. It leaves the four out of lists and searches, and refuses them by name, also inside T3 Code's `tool_call`. It removes the `T3_ACP_MCP_*` variables, which let a shell reach the same tools. |
+| Tools switched off | `--disallowedTools` | `config`, on both of T3 Code's servers, `t3-code` and `t3-code-direct` | TJ stands between the agent and T3 Code's tool server. It leaves the four out of lists and searches, and refuses them by name, also inside T3 Code's `tool_call`. It removes the `T3_ACP_MCP_*` variables, which let a shell reach the same tools when the agent has none, so schedules stay through the tool server only. |
 | A plugin's new pin | Between turns, a resume in a new process with the new folders, as the [core design](../core.md#33-claude-driver) decided. `reload_plugins` would leave the old copy loaded beside the new. | A new folder beside the old one, and a resume with the new text | The skills tool gives the new version; changed standards go in with the next message |
 | A lane's model | TJ's table | TJ's table | Your `[lanes]` settings, set through the agent's `model` option. Without one, a handoff to it is refused and says so. |
 | A refusal | Its own error ends the turn | Its own error answers the request | Its own error answers the request |
@@ -183,7 +187,22 @@ Claude Code and Codex name the conversation themselves, as today. ACP doesn't, s
 
 ### 4.5 Updates and names
 
-The small program only passes messages. For each new conversation it runs the installed `tj`, which checks for an update as every start does. So a program an app keeps open for days still prepares each conversation with the current `tj`, and an update never interrupts another conversation. If an update changes how the two talk, new conversations are refused until you restart the app, and the message says so.
+The small program passes messages. For each new conversation it runs the installed `tj`, which checks for an update as every start does, prepares the conversation and exits. So a program an app keeps open for days still prepares each conversation with the current `tj`.
+
+**The small program owns its conversations,** as the long-lived `tj claude` does today. It holds each one's launch record, plugin copies and link to the runtime. They end when:
+
+| Agent | A conversation's record ends |
+| --- | --- |
+| Claude Code | With its process |
+| Codex | When the app closes the thread or its process ends |
+| ACP | On `session/close`, or when its process ends |
+
+Resuming a conversation the same program still holds keeps its record. Only one held by another program waits, as in 4.3.
+
+**An update never stops another conversation's turn,** with two limits:
+
+- If it changes how the two programs talk, new conversations are refused until you restart the app, and the message says so.
+- If it changes the store's layout, TJ's tools in chats already open fail until you reopen them, as in a terminal today. [#641](https://github.com/tjentic/tjentic/issues/641) owns that.
 
 `cargo install` places one extra program, `tj-agent`. TJ gives it a name for each agent beside `tj`: a hard link, or a copy on Windows. `tj agents` makes and refreshes the names and prints each one's path, for an app's settings. Both installers and the update run it, and so does the command a Windows refusal prints. Windows can't overwrite a program that is running, so a copy in use is renamed aside first and removed later.
 
@@ -200,7 +219,7 @@ command = ["opencode", "acp"]
 
 `tj handoff` finds where it runs and opens the chat there. In a terminal that is #635's work.
 
-In T3 Code, `T3CODE_THREAD_ID` marks the sender. The small program that runs the sender's chat holds that chat's access, so `tj handoff` asks it, over TJ's own local socket, to call `t3_thread_launch` with the folder, title, model, effort and first message. The new chat uses the sender's own agent setting, or the only one T3 Code lists for another agent; with several, the handoff is refused and names them.
+In T3 Code, the agent's own marker names the sender's conversation, as today, and `T3CODE_THREAD_ID`, which T3 Code sets for each chat, says the chat is in T3 Code. The small program that runs the sender's chat holds that chat's access, so `tj handoff` asks it, over TJ's own local socket, to call `t3_thread_launch` with the folder, title, model, effort and first message. The new chat uses the sender's own agent setting, or the only one T3 Code lists for another agent; with several, the handoff is refused and names them.
 
 **Who owns the item.** The first line carries the handoff's ID, as in the worked example. An ID works once, for a handoff still waiting. T3 Code wraps an ACP agent's first message in its own instructions, so `app/t3code.rs` finds your text inside them.
 
@@ -240,7 +259,7 @@ src/
 
   history/           saved chats: shared, claude.rs, codex.rs
   notes/             memory notes: shared, claude.rs
-  plugins/           marketplace, pinned copies, reloads: shared, claude.rs
+  plugins/           marketplace, pinned copies, reloads: shared, claude.rs, codex.rs
   review/            running a review: shared, claude.rs
 
   project/           what a repository selects
@@ -272,7 +291,10 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 | `Client`'s and `Family`'s variants, their default lanes, and the variables that name a caller | Each agent's own folder |
 | The Claude and Codex branches in `cli.rs` and in `cli/`'s `mcp.rs`, `sessions.rs`, `items.rs`, `review.rs` and `launch.rs`, `terminal/recover.rs` and `agents/prepare.rs` | Methods of each agent's `Driver` |
 | `config.rs`'s `[claude]` table, and `folders.rs`'s two profiles | Each agent's own folder |
-| Codex's trust question in `codex/driver.rs` | `agents/trust.rs`, for every agent |
+| Codex's trust question in `cli/codex.rs`, and its record in `codex/driver.rs` and `sqlite/trust.rs` | `agents/trust.rs`, for every agent |
+| `project/selection.rs`'s reading of each agent's settings files, and `Place::Codex` in `domain/plugin/replica.rs`, `revisions/copies.rs`, `ipc/` and `cli/runtime.rs` | `plugins/claude.rs` and `plugins/codex.rs`. A copy's place becomes TJ's own folder or a named agent's profile. |
+| `codex_holding` in `processes.rs` | `agents/codex/` |
+| `update.rs`'s refusals that name `claude` and `codex` | Text made from the list of agents |
 
 ---
 
@@ -320,8 +342,8 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 | Tier | Cases |
 | --- | --- |
 | Native: a fake model, the pinned Claude and Codex, and OpenCode for ACP | Done-when 1 to 4 and 6, read from the requests each agent sends, through a terminal, a stand-in for T3 Code and a plain test app. The stand-in offers both of T3 Code's Codex servers and, for ACP, its `tool_call`, its shell command and its wrapped first message. A resume after the standards changed carries only the new ones. A Claude subagent's request carries them. A moved pin leaves one copy of the plugin. |
-| Integration | Done-when 5, 7 and 9: an untrusted repository gives nothing in each agent, also when Codex's own settings trust it. `tj trust` refuses inside a session. Each refused start in 4.1 says why. Sending again after a refusal starts. Other messages pass byte for byte. Nothing but the agent writes to standard output. Stopping and resuming at once works. Nothing outlives the program. A handoff's ID gives the new chat the item, once. A notice wakes a closed chat, or waits for its next message. An ACP pull request wait belongs to its conversation. An ID with `/`, `..` or `:` stays inside TJ's folders. The names are refreshed after an update. The Windows refusal names chats in apps. |
-| A check in the suite | Done-when 10: only `agents/` and files named after an agent name one, and only `terminal/` and `app/` name a terminal or app |
+| Integration | Done-when 5, 7 and 9: an untrusted repository gives nothing in each agent, also when Codex's or Claude's own record trusts it, and after "No" in a terminal. A folder outside Git is treated the same. `tj trust` refuses inside a session. Each refused start in 4.1 says why, and one that fits two columns takes the first. Sending again after a refusal starts. Other messages pass byte for byte. Nothing but the agent writes to standard output. Stopping and resuming at once works, and so does resuming in the same program. A moved pin deletes no copy an open chat uses. An app's own instructions stay, sent either way. The `handoff` tool works in a program that holds two chats. Nothing outlives the program. A handoff's ID gives the new chat the item, once. A notice wakes a closed chat, or waits for its next message. An ACP pull request wait belongs to its conversation. An ID with `/`, `..` or `:` stays inside TJ's folders. The names are refreshed after an update. The Windows refusal names chats in apps. |
+| A check in the suite | Done-when 10: an agent is named only in its own folder under `agents/` and in files named after it, and only `terminal/` and `app/` name a terminal or app |
 | By hand, before merging | Done-when 1 to 9 in T3 Code on two linked machines, with Claude, Codex and Antigravity on Gemini, and done-when 1 for Claude in VS Code |
 
 ---
@@ -329,7 +351,7 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 ## 10. Running it
 
 1. Close every TJ session once, because an older `tj` and the new store [can't run together](https://github.com/tjentic/tjentic/issues/641).
-2. Update as usual. TJ copies the old store beside the new one and starts empty: saved chats stay, and section 1 lists what is made again.
+2. Update as usual. TJ copies the old store beside the new one and starts empty: saved chats stay, and [section 1](#1-how-it-fits-together) lists what is made again.
 3. In T3 Code, set each agent's program to the path `tj agents` prints. Do the same on each machine.
 
 **To go back,** clear those settings, revert the pull request and put the store's copy back.
@@ -338,14 +360,14 @@ These leave `cli/` for the library, so what they take from `cli` today, such as 
 
 ## 11. Delivery
 
-After [#541](https://github.com/tjentic/tjentic/pull/541), [#535](https://github.com/tjentic/tjentic/pull/535) and #635 merge, since each changes files this moves:
+After [#541](https://github.com/tjentic/tjentic/pull/541) and [#535](https://github.com/tjentic/tjentic/pull/535) merge, since each changes files this moves:
 
 | Pull request, to `main` | Holds | Passes when |
 | --- | --- | --- |
-| 1. The layout | Section 6's plain moves, with the visibility they need, and no change in behaviour | Every existing test passes with only its paths changed |
-| 2. The features, in order | The shared path, trust and the store; Claude and Codex through apps; T3 Code's file; ACP | Section 9 |
+| 1. The layout | [Section 6](#6-file-layout)'s plain moves, with the visibility they need, and no change in behaviour | Every existing test passes with only its paths changed |
+| 2. The features, in order | The shared path, trust and the store; Claude and Codex through apps; T3 Code's file; ACP | [Section 9](#9-tests) |
 
-The `tjentic` plugin's `overview` and `clients` skills then change in their own publisher. #592 stays open for the Codex features still missing, such as [reviews](https://github.com/tjentic/tjentic/issues/337).
+The `tjentic` plugin's `overview`, `clients` and `concepts` skills then change in their own publisher. #592 stays open for the Codex features still missing, such as [reviews](https://github.com/tjentic/tjentic/issues/337).
 
 ---
 
@@ -356,10 +378,15 @@ The `tjentic` plugin's `overview` and `clients` skills then change in their own 
 | Crates | One package, with one more binary target, `tj-agent` |
 | Modules | Section 6. The library holds everything but `cli/`, `main.rs` and `bin/`. What moves out of `cli` and `hosts` becomes public to the binary, and nothing else does. |
 | Wiring | `main` reads the settings, builds the list of agents and passes it to each command. That list is the only place an agent is chosen. |
+| Names | Section 6's modules supply the context: `agent::Agent`, `relay::Relay`, `app::t3code::Access` |
 | Values | `domain::agent::Agent`, a checked lowercase name, replaces the `Client` enum. `Model` replaces `Family`; each agent's part checks its own names. `NativeId` replaces the UUID in `Handle`: 1 to 200 characters, none of them control characters. Claude's and Codex's parts still require a UUID. |
+| Entities, aggregates | None added. A launch stays the root of one conversation's record, so one program holds several launches. |
+| State | A transfer keeps its states; a chat's first line is one more way to accept an offered one. A launch gains no state: it ends as 4.5 says. |
+| Behaviour | What differs per agent is a method of its `Driver`; reading and changing messages are methods of each protocol's own message types |
+| Wire types | Each protocol part and `app/t3code.rs` own theirs, and read only the fields TJ changes. The rest of a message is kept as it came. |
 | Handles and files | `agent:id` splits at the first `:`, which an agent's name can't hold. Lock files are named by a hash of the handle. |
 | Ports | `Driver` gains the agent's name, profile, caller and default lanes. Opening a chat is a port with two real adapters, `terminal` and `app::t3code`. |
-| Storage | The baseline is rewritten. All seven `host` checks go: `sessions`, `launches`, `items`, `messages`, `recipient_launches`, `pr_waits` and `reports`. So does the 36-character check on `messages.native_id`. `trusted_folders` holds one answer for every agent. |
+| Storage | The baseline is rewritten. All seven `host` checks go: `sessions`, `launches`, `items`, `messages`, `recipient_launches`, `pr_waits` and `reports`. So does the 36-character check on `messages.native_id`. `copies.codex_home` becomes an agent's name and profile. `trusted_folders` moves to a file of its own, replaced whole at each answer. |
 | Errors | One enum per protocol for a start it refuses, one for trust, and one for a chat that couldn't be opened |
 | Panics, events | None added |
 | Dependencies | ACP's messages use the official crate the [core design](../core.md) chose; T3 Code's tools use `rmcp`, which TJ has |
@@ -372,6 +399,7 @@ The `tjentic` plugin's `overview` and `clients` skills then change in their own 
 **Tested on 24 Dec 2026** with fake models:
 
 - **Claude Code 2.1.357:** plugins, tools, standards, resuming, tools switched off and the error result ([results](https://github.com/tjentic/tjentic/issues/545#issuecomment-8018813749)).
+- **Claude Code 2.1.358 and trust,** started as an app does: a repository's hook ran whether or not its own record trusted the folder, and never with `--setting-sources user`.
 - **Codex 0.172.0, sent what T3 Code sends,** both of its tool servers included: two conversations in one process each got only their own plugin and standards, kept T3 Code's text, lost the four tools, and took newer standards after a resume and a fork. Without TJ's change all four were there.
 - **OpenCode 1.19.6, as an ACP agent TJ has no code for:** a new conversation got the standards and TJ's tools, and its call to create a work item reached a stand-in for TJ.
 
@@ -380,6 +408,6 @@ The `tjentic` plugin's `overview` and `clients` skills then change in their own 
 - T3 Code or VS Code themselves, Antigravity or a Gemini model, and Windows.
 - `t3_thread_launch`, `t3_thread_send`, `t3 thread send`, and taking an item from a chat's first line.
 - For ACP: resuming, skills through a TJ tool, the reminder line, the token, finding the parent program and keeping T3 Code's tools from the agent.
-- Restarting Claude under an app when a pin moves, and joined permission lists.
+- Restarting Claude under an app when a pin moves, joined permission lists, and whether `--setting-sources user` leaves out everything else of a repository's, such as its `CLAUDE.md`.
 
 There are no open questions. TJ's code was read at `d1873d8`, and T3 Code at [`ca6bfa9`](https://github.com/pingdotgg/t3code/tree/ca6bfa9b2c9c3fd86ffe4cbfe5361d964d48a445), on 24 Dec 2026.

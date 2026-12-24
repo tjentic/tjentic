@@ -1,0 +1,101 @@
+# Requirements: lanes that TJ's code runs
+
+| Fact | Value |
+| --- | --- |
+| Status | Proposed, 24 Dec 2026 |
+| Level | Full, proposed ([blast radius](#6-blast-radius-and-level)) |
+| Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#346](https://github.com/tjentic/tjentic/issues/346). |
+| Design | Not written. It follows once these are accepted. |
+| Serves | [Vision §3, principles](../../VISION.md#3-principles): lanes, one tab for each item, and skills for judgement with TJ for the deterministic. [Vision §6](../../VISION.md#6-what-tj-never-does): no agent picks a model. |
+| Builds on | Tommy's decisions of 30 Nov 2026, [D2 and D6](../core.md#decisions-before-building), and the core design's [lanes and delegation](../core.md#35-lanes-and-delegation) |
+
+### In 30 seconds
+
+- TJ gets one command, `tj lane` for now. For a piece of work it settles two things: where the work runs (this conversation, a subagent or a new tab) and its lane, the capability it needs, which TJ turns into a model and effort.
+- The agent that has the work judges both, from the skill the repository names. TJ's code decides when that happens, puts the skill in front of the agent and acts on the answer.
+- TJ's code runs it at four moments: a session takes a work item, an item moves to its next stage, an agent asks for a subagent, and work goes to a new tab.
+- No agent names a model. In a TJ session the clients' own subagent tools are off, so TJ's is the only way to start one.
+
+---
+
+## 1. The problem
+
+- **24 Dec 2026.** One handoff gave a single session the design of #497, its build and its merge at L1. It read long issues on the most capable model and reached the usage limit before any design was written ([#703](https://github.com/tjentic/tjentic/issues/703)).
+- **19 Dec 2026.** A session on a weaker model, with a full context, was about to write a full design itself. It used an L1 subagent only when Tommy asked ([#604](https://github.com/tjentic/tjentic/issues/604)).
+- **1 Dec 2026.** A session rated a check L4, then sent it to a subagent already running at L1. Another subagent started its own reviewer from its shell, on the client's default model ([plan](../../plans/migration/PLAN.md#full-control-of-claude-and-codex)).
+- **Why.** A lane is judged once, for a whole session, by whichever agent delegates, and only if it delegates and remembers the rule. Nothing judges again when the work changes kind.
+- **Tested 24 Dec 2026.** In a TJ session each client's own subagent tool is still on, and it takes a model from the agent.
+
+Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not reliable enough. TJentic should have some sort of deterministic integration."
+
+**Who it's for:** Tommy, whose usage a wrong lane spends, and anyone who uses TJ, in any repository, with either client and any standards or none.
+
+---
+
+## 2. Goals
+
+1. **It always runs.** At each of the four moments TJ's code asks for the judgement before the work starts. Nobody has to remember it, and the work doesn't start without it.
+2. **The agent judges, from the named skill.** TJ puts the skill's text in front of the agent that has the work, at that moment. The agent answers where the work runs, its lane and why. Tommy, 24 Dec 2026: "Surely the agent does, based on the skill."
+3. **Three places.** The answer is this conversation, a subagent or a new tab. Tommy, 24 Dec 2026: related work for the same item is a subagent, and separate work, with its own delivery and its own back-and-forth with him, is a new tab.
+4. **TJ's code acts on it.** It starts the subagent or the tab on the lane's model and effort. Work that stays in the conversation on another lane moves that conversation to the lane's model and effort before its next turn, in the same tab with its history.
+5. **One stage, one judgement.** A judgement covers one stage of an item, such as its design. At the next stage, such as its build, TJ asks again, and the build stays in the item's tab.
+6. **No agent names a model,** and no agent starts a subagent or a tab except through TJ.
+7. **You can see it.** Each judgement is kept and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
+8. **It works anywhere.** Both clients, any repository. Where a repository names no skill, TJ uses its own plain description of the lanes and the three places.
+
+---
+
+## 3. Non-goals
+
+- **TJ's code, or a separate model run, judging the lane.** Considered and dropped: Tommy decided the agent judges.
+- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([open question 2](#7-open-questions)).
+- **Deciding when a design is accepted.** That moment belongs to `tj design` ([#497](https://github.com/tjentic/tjentic/issues/497)). This gives it the judgement to run there.
+- **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#5-done-when)).
+- **Which model a lane uses.** That table stays yours.
+
+---
+
+## 4. Constraints
+
+- TJ controls each client from outside and runs it unmodified. Code inside a client is the last resort, and none is planned here.
+- An item's work stays in its tab, with one owning session.
+- The lane table stays in your own settings. The repository names the skill, and TJ reads that name from the default branch, so a session can't swap its own judge.
+- It works on Linux, macOS and Windows, and in a repository with no `.tjentic/` folder.
+- What each client allows was tested on 24 Dec 2026 at the versions `clients.toml` pins, on macOS. The design states each result and what was not tested.
+
+---
+
+## 5. Done when
+
+| # | Check | Goal |
+| --- | --- | --- |
+| 1 | In a `tj claude` and a `tj codex` session, a subagent asked for through TJ runs on the judged lane's model and effort, also when its task asks for another model | 4, 6 |
+| 2 | Neither session offers the client's own subagent tool, and a call to it fails | 6 |
+| 3 | Asking TJ for a subagent, a tab or a work item without a judgement returns the named skill's text and starts nothing. The same request with a place, a lane and a reason starts it | 1, 2 |
+| 4 | With a skill named in the repository's settings, the text is that skill's at its pin. With none, or with no `.tjentic/` folder, it is TJ's own | 2, 8 |
+| 5 | Work judged for this conversation at another lane: the conversation's next turn runs on that lane's model and effort, in the same tab, with its history | 4 |
+| 6 | #703's case: a session started at L1 for a design is asked to judge the build when the design is accepted, and no turn of the build runs on L1's model | 5 |
+| 7 | #604's case: a session whose item's design is judged at a more capable lane than its own writes none of that design on its own model | 1, 4 |
+| 8 | An agent's `tj handoff` with a lane it gave without the judgement is refused. A person's still works | 1 |
+| 9 | Each judgement shows in TJ's status with its work, place, lane, model, effort and reason | 7 |
+| 10 | Each way round that a client leaves open is a work item naming the client, its version and the case that would close it | 6 |
+
+Check 6 is certain once `tj design` supplies the moment a design is accepted. Until then it holds when the agent or a person runs the command at that point.
+
+---
+
+## 6. Blast radius and level
+
+Full, proposed. It adds a command, a tool every session uses and a setting (B2). It reaches every TJ session (B4). It changes what agents may start, by switching off the clients' own subagent tools (B5). It keeps each judgement in TJ's store, so `git revert` alone doesn't undo it (B1).
+
+---
+
+## 7. Open questions
+
+- [ ] **1. The vision's sentence** (owner: Tommy). Today it says deciding when to delegate "is a goal, not yet designed". Proposed: "TJ's code decides when work is judged: when a session takes an item, at an item's next stage, at a subagent and at a new tab. The agent judges where the work runs and its lane, from the skill the repository names, and TJ acts on the answer." D2 stands.
+- [ ] **2. Work an agent does itself** (owner: Tommy). *Recommendation:* TJ counts what each turn spent and shows it, and adds no code inside a client to stop it.
+- [ ] **3. Builds on Opus** (owner: Tommy). Your table gives building an agreed design, L4, to Sonnet, and you said builds should probably be on Opus. *Recommendation:* change L4 in your own settings, not TJ's default.
+- [ ] **4. The name** (owner: Tommy). *Recommendation:* `tj lane`.
+- [ ] **5. Before `tj design`?** (owner: Tommy, who said "Probably" on 24 Dec 2026). *Recommendation:* yes. `tj design` then supplies the moment a design becomes a build.
+
+Sources, read 24 Dec 2026: the [vision](../../VISION.md), the [core design](../core.md), the [migration plan](../../plans/migration/PLAN.md), work items #703, #604, #346 and #497, Tommy's words of 24 Dec 2026 recorded on [#703](https://github.com/tjentic/tjentic/issues/703), and tests of Claude Code 2.1.332 and Codex 0.172.0 against a fake model.

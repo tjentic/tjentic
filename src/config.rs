@@ -1,5 +1,6 @@
 //! The user's own `config.toml`: where it is, its `[lanes]` table, which overrides TJ's
-//! default lanes, and its `[claude]` table, which sets how TJ starts Claude Code.
+//! default lanes, its `[claude]` table, which sets how TJ starts Claude Code, and its
+//! `[terminal]` table, which sets how a handoff opens a tab.
 //! Also how TJ reads any settings file that need not exist.
 
 use std::{
@@ -12,9 +13,12 @@ use easy_ext::ext;
 use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
-use crate::domain::{
-    client::{self, Client},
-    lane::{self, Ladder, Lane, Override, OverrideError},
+use crate::{
+    domain::{
+        client::{self, Client},
+        lane::{self, Ladder, Lane, Override, OverrideError},
+    },
+    terminal::template::{self, Template},
 };
 
 /// The user's `config.toml`, which need not exist.
@@ -222,6 +226,8 @@ struct ClaudeDocument {
     /// Another feature's table, which that feature checks.
     #[serde(default, rename = "lanes")]
     _lanes: IgnoredAny,
+    #[serde(default, rename = "terminal")]
+    _terminal: IgnoredAny,
 }
 
 /// The `[claude]` table: how TJ starts Claude Code, for `tj claude`, `tj recover` and a
@@ -233,6 +239,60 @@ pub struct Claude {
     /// such as `bypassPermissions`. Claude checks the name, so a mode a later Claude adds
     /// needs no change here. `None` keeps Claude's own default.
     pub permission_mode: Option<String>,
+}
+
+/// Why the user's `config.toml` gives no `[terminal]` settings.
+#[derive(Debug, Error)]
+pub enum TerminalError {
+    /// The file is there, or should be, and cannot be read.
+    #[error("cannot read {}", .path.display())]
+    Read {
+        /// The settings file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: ReadError,
+    },
+    /// The file is not TOML, or `[terminal]` holds a field TJ doesn't know, no `command`, or one
+    /// that isn't a list of words.
+    #[error("cannot parse {} for its [terminal] table, which holds command, a list of words; a newer TJ may know a key this one doesn't", .path.display())]
+    Parse {
+        /// The settings file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: toml::de::Error,
+    },
+    /// `command` can't open a tab.
+    #[error("invalid terminal.command in {}", .path.display())]
+    Command {
+        /// The settings file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: template::ParseError,
+    },
+}
+
+/// The file as [`File::terminal`] reads it, refusing a misspelled table as [`ClaudeDocument`]
+/// does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalDocument {
+    terminal: Option<TerminalTable>,
+    /// Other features' tables, which those features check.
+    #[serde(default, rename = "lanes")]
+    _lanes: IgnoredAny,
+    #[serde(default, rename = "claude")]
+    _claude: IgnoredAny,
+}
+
+/// The `[terminal]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalTable {
+    /// The program that opens a tab, and its arguments.
+    command: Vec<String>,
 }
 
 impl TryFrom<Document> for Ladder {
@@ -331,6 +391,45 @@ impl File {
             });
         }
         Ok(document.claude)
+    }
+}
+
+impl File {
+    /// Where the file is, or would be.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The `[terminal]` table's command, or `None` where the file or the table is missing. A
+    /// link to nothing or a file where a folder belongs is refused, as [`Self::ladder`] refuses
+    /// it.
+    pub fn terminal(&self) -> Result<Option<Template>, TerminalError> {
+        let path = || self.0.clone();
+        let Some(text) = self
+            .0
+            .read_if_present()
+            .map_err(|source| TerminalError::Read {
+                path: path(),
+                source,
+            })?
+        else {
+            return Ok(None);
+        };
+        let document: TerminalDocument =
+            toml::from_str(text.without_byte_order_mark()).map_err(|source| {
+                TerminalError::Parse {
+                    path: path(),
+                    source,
+                }
+            })?;
+        document
+            .terminal
+            .map(|table| Template::parse(table.command))
+            .transpose()
+            .map_err(|source| TerminalError::Command {
+                path: path(),
+                source,
+            })
     }
 }
 
@@ -433,6 +532,44 @@ mod tests {
         assert!(matches!(
             claude("[claude]\npermission_mode = \" \"\n"),
             Err(ClaudeError::EmptyMode { .. })
+        ));
+    }
+
+    /// The `[terminal]` command of a `config.toml` holding `text`.
+    fn terminal(text: &str) -> Result<Option<Template>, TerminalError> {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("config.toml"), text).unwrap();
+        File::new(folder.path()).terminal()
+    }
+
+    #[test]
+    fn the_terminal_table_gives_its_command_and_no_table_gives_none() {
+        let words = ["t", "{command}"].map(str::to_owned).to_vec();
+        assert_eq!(
+            terminal("[terminal]\ncommand = [\"t\", \"{command}\"]\n").unwrap(),
+            Some(Template::parse(words).unwrap())
+        );
+        assert_eq!(terminal("[claude]\n").unwrap(), None);
+    }
+
+    #[test]
+    fn a_terminal_table_that_can_t_open_a_tab_is_refused() {
+        for text in [
+            "[terminal]\n",
+            "[terminal]\ncommand = \"t {command}\"\n",
+            "[Terminal]\ncommand = [\"t\", \"{command}\"]\n",
+        ] {
+            assert!(
+                matches!(terminal(text), Err(TerminalError::Parse { .. })),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            terminal("[terminal]\ncommand = [\"t\"]\n"),
+            Err(TerminalError::Command {
+                source: template::ParseError::NoCommand,
+                ..
+            })
         ));
     }
 }

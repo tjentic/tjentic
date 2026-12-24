@@ -2,8 +2,8 @@
 //! named pipe on Windows.
 //!
 //! [`endpoint`] says where the runtime listens and where its lock is, [`listener`] is the
-//! runtime's side, [`link`] a session's and [`runtime`] how a command reaches a state folder's. Each side's first frame says which protocol it speaks
-//! and which build it is.
+//! runtime's side, [`link`] a session's and [`runtime`] how a command reaches a state folder's.
+//! Each side's first frame says which protocol it speaks and which build it is.
 
 use thiserror::Error;
 

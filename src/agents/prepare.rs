@@ -1,5 +1,6 @@
 //! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port.
+//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
+//! the claim that recipient holds on its transfer; and whether something has a session open.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -348,8 +349,9 @@ impl Opening {
         opening
     }
 
-    /// The recipient of the transfer `id`, started from `folder` but opened in the item's worktree on the lane's model
-    /// and effort with the assignment, once [`Self::resolve`] reads the offer from the store.
+    /// The recipient of the transfer `id`, started from `folder` but opened in the item's
+    /// worktree on the lane's model and effort with the assignment, once [`Self::resolve`] reads
+    /// the offer from the store.
     pub fn handoff(folder: &Path, id: TypedUuid<Transfer>) -> Self {
         Self {
             transfer: Some(id),

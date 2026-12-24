@@ -29,7 +29,7 @@ use tj::{
         Store,
         handoffs::{NewItem, Offer},
     },
-    terminal::{self, Tab, TabError, Terminal, script::Script, system::System},
+    terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
     update::{gate, program},
     worktree::Worktree,
 };
@@ -370,7 +370,7 @@ impl Handoff {
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let saved = super::recover::saved(thread, Some(client), invocation)?;
+                let saved = recover::saved(thread, Some(client), &invocation.folders)?;
                 let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)

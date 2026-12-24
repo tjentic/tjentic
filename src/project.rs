@@ -29,6 +29,7 @@ use crate::{
         forge::{Oid, Repository, RepositoryError},
         item::{FieldError, FieldName, Kind, KindError, PriorityPlace},
         plugin::Location,
+        tracker::Selection,
     },
     worktree::{self, DiscoverError, Worktree},
 };
@@ -117,6 +118,16 @@ pub enum Tracker {
     },
     /// Azure Boards.
     Azure(Box<azure::Settings>),
+}
+
+impl Tracker {
+    /// The scope its items' references are in.
+    pub fn selection(&self) -> Selection {
+        match self {
+            Self::GitHub { repository, .. } => Selection::github(repository),
+            Self::Azure(settings) => settings.selection().clone(),
+        }
+    }
 }
 
 /// What a destination is selected for.
@@ -363,6 +374,26 @@ impl Destination {
         name: Option<&str>,
         purpose: Purpose,
     ) -> Result<Self, SelectError> {
+        let (text, file) = Self::read(directory)?;
+        Self::parse(&text, file, name, purpose)
+    }
+
+    /// Every destination the project containing `directory` lists, to read.
+    pub fn all(directory: &Path) -> Result<Vec<Self>, SelectError> {
+        let (text, file) = Self::read(directory)?;
+        let document: Document = match toml::from_str(&text) {
+            Ok(document) => document,
+            Err(source) => return Err(SelectError::Syntax { file, source }),
+        };
+        document
+            .trackers
+            .into_iter()
+            .map(|(name, entry)| Self::listed(name, entry, &file))
+            .collect()
+    }
+
+    /// The selection of the project containing `directory`, and where it is.
+    fn read(directory: &Path) -> Result<(String, Location), SelectError> {
         let tree = Worktree::discover(directory).map_err(|source| SelectError::Worktree {
             directory: directory.to_path_buf(),
             source,
@@ -370,14 +401,25 @@ impl Destination {
         let path = tree.root().join(FILE);
         let read = fs::read_to_string(&path);
         let file = Location::new(path);
-        let text = match read {
-            Ok(text) => text,
+        match read {
+            Ok(text) => Ok((text, file)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(SelectError::Missing { file });
+                Err(SelectError::Missing { file })
             }
-            Err(source) => return Err(SelectError::Read { file, source }),
-        };
-        Self::parse(&text, file, name, purpose)
+            Err(source) => Err(SelectError::Read { file, source }),
+        }
+    }
+
+    /// The destination `file` lists as `name`.
+    fn listed(name: String, entry: Entry, file: &Location) -> Result<Self, SelectError> {
+        match Tracker::try_from(entry) {
+            Ok(tracker) => Ok(Self { name, tracker }),
+            Err(source) => Err(SelectError::Entry {
+                file: file.clone(),
+                name,
+                source: Box::new(source),
+            }),
+        }
     }
 
     /// Select the destination as [`Destination::select_for`] does, from the selection `worktree`'s
@@ -439,23 +481,13 @@ impl Destination {
             });
         };
         let allowed = entry.allows_creation();
-        let tracker = match Tracker::try_from(entry) {
-            Ok(tracker) => tracker,
-            Err(source) => {
-                return Err(SelectError::Entry {
-                    file,
-                    name: chosen,
-                    source: Box::new(source),
-                });
-            }
-        };
+        let selected = Self::listed(chosen, entry, &file)?;
         if !allowed && purpose == Purpose::Write {
-            return Err(SelectError::Denied { name: chosen });
+            return Err(SelectError::Denied {
+                name: selected.name,
+            });
         }
-        Ok(Self {
-            name: chosen,
-            tracker,
-        })
+        Ok(selected)
     }
 }
 

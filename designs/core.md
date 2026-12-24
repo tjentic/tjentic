@@ -166,7 +166,7 @@ The merge tool and `tj approve` had no build step. Yet step 1 replaces the merge
 | Build the merge tool first, as a command | `tj-listener merge` in a step 1b, before any driver. It closes the merge mistakes sooner, but nothing stops an agent using `gh pr merge` instead until a driver disallows it, so it is a rule to remember. |
 | Remove the grant in step 1, as written | A person merges every pull request until step 3. That breaks the principle that agents merge their own pull requests, for months. |
 
-**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` records your go-ahead in TJ, not a GitHub review, and TJ then merges each at its exact head once its checks pass. `AGENTS.md` says "TJ Agents' `tj approve`" where it rules out the old command, so the two pages agree.
+**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` records your go-ahead in TJ, not a GitHub review, and TJ then merges each at its exact head once its checks pass. It isn't TJ Agents' `tj approve`, which TJentic doesn't carry over.
 
 </details>
 
@@ -972,6 +972,7 @@ Your requirement to message a subagent directly therefore needs TJ-driven subage
 
 - `--plugin-dir` and `--append-system-prompt`, with `--system-prompt-snapshot off`, so resuming the conversation later gets the standards of that launch ✔;
 - `--mcp-config` naming `tj mcp`;
+- `--settings` naming the clone's [memory notes](memory-notes.md) as `autoMemoryDirectory`, with a rule that denies `Edit` there, since only TJ's `write_note` saves a note ✔;
 - `--disallowedTools Agent Workflow SendFeedback`;
 - permission rules that allow TJ's tools.
 
@@ -1102,6 +1103,7 @@ Two findings shape this:
 | `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
+| `write_note` | Saves a [memory note](memory-notes.md) that names the open issue or pull request replacing it. Memory stays on only as a stopgap, so each note must have an end. | Built outside the steps ([#645](https://github.com/tjentic/tjentic/issues/645)) |
 | `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. A review precondition is [still to design](#7-open-questions). | 3 (Codex), 6 (Claude) |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 3 (Codex), 6 (Claude) |
 

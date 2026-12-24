@@ -10,8 +10,10 @@ use std::{
     time::Duration,
 };
 
+use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tj::{sqlite::Store, worktree::Worktree};
 
 use super::{ISSUE, THREAD};
 
@@ -134,6 +136,7 @@ fn item() -> Value {
         "needs": ["none"],
         "problem": "Steps: sign in",
         "done_when": ["It signs in"],
+        "owner": "none",
     })
 }
 
@@ -182,7 +185,7 @@ fn both_clients_are_offered_the_same_tools() {
             .collect();
         assert_eq!(
             names,
-            ["watch_pull_request", "create_item"],
+            ["watch_pull_request", "create_item", "write_note"],
             "{arguments:?}"
         );
         assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
@@ -253,9 +256,9 @@ fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
 
         assert!(failed, "{text}");
         assert!(text.contains("this project selects no tracker"), "{text}");
-        let (failed, text) = server.call("create_item", &item_with("owner", json!("me")), None);
+        let (failed, text) = server.call("create_item", &item_with("session", json!("me")), None);
         assert!(failed, "{text}");
-        assert!(text.contains("unknown field `owner`"), "{text}");
+        assert!(text.contains("unknown field `session`"), "{text}");
     }
 }
 
@@ -361,6 +364,161 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
         std::fs::read_to_string(fixtures.join("subs-7")).unwrap(),
         "1008\n"
     );
+    // `self` is the thread Codex says calls, and there is none without it.
+    let own = item_with("owner", json!("self"));
+    let (failed, text) = server.call("create_item", &own, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("`owner` can't be `self`"), "{text}");
+    let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
+    assert!(!failed, "{text}");
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let mut unnamed = item();
+    unnamed.as_object_mut().unwrap().remove("owner");
+    let (failed, text) = server.call("create_item", &unnamed, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("nothing was created"), "{text}");
+}
+
+/// Record in Codex's scratch settings under `root` that it trusts `folder`.
+fn codex_trusts(root: &Path, folder: &Path) {
+    let folder = std::fs::canonicalize(folder).unwrap();
+    std::fs::create_dir_all(root.join("codex")).unwrap();
+    std::fs::write(
+        root.join("codex/config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            folder.display()
+        ),
+    )
+    .unwrap();
+}
+
+/// A note's file and line are written only when what replaces it is open, whichever client asks,
+/// in a repository that selects no plugin and no tracker.
+#[test]
+fn a_note_is_saved_only_with_an_open_replacement() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    repository(&project);
+    let fixtures = root.path().join("bin");
+    std::fs::create_dir_all(fixtures.join("issues")).unwrap();
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs"))
+        .arg("-o")
+        .arg(fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for (number, issue) in [
+        (1, r#"{"state":"open"}"#),
+        (2, r#"{"state":"closed","state_reason":"completed"}"#),
+        (3, r#"{"state":"closed","state_reason":"not_planned"}"#),
+    ] {
+        std::fs::write(fixtures.join(format!("issues/{number}.json")), issue).unwrap();
+    }
+    let mut path = vec![fixtures.clone()];
+    path.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(path).unwrap();
+    let notes = project.join(".git/tjentic/memory/notes");
+    let note = |name: &str, replaced_by: Option<&str>| {
+        let mut note = json!({
+            "name": name,
+            "type": "feedback",
+            "description": "Use tabs",
+            "text": "Indent with tabs.",
+        });
+        if let Some(url) = replaced_by {
+            note["replaced_by"] = json!(url);
+        }
+        note
+    };
+    // Where Codex doesn't trust the folder, nothing there is made or written.
+    let mut server =
+        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
+    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
+    let (failed, text) = server.call("write_note", &tabs, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("Codex doesn't trust"), "{text}");
+    assert!(!project.join(".git/tjentic").exists());
+    codex_trusts(root.path(), &project);
+
+    for (client, arguments, markers) in [
+        ("claude", &[][..], CLAUDE),
+        ("codex", &["--host", "codex"][..], &[][..]),
+    ] {
+        let mut server = Server::start(
+            mcp(root.path(), &project, arguments)
+                .envs(markers.iter().copied())
+                .env("PATH", &path),
+        );
+        for (replaced_by, why) in [
+            (None, "missing field `replaced_by`"),
+            (Some("the naming skill"), "is not the URL"),
+            (
+                Some("https://github.com/other/place/issues/2"),
+                "already shipped",
+            ),
+            (
+                Some("https://github.com/other/place/issues/3"),
+                "closed without shipping",
+            ),
+            (
+                Some("https://github.com/other/place/issues/4"),
+                "can't read it",
+            ),
+        ] {
+            let (failed, text) = server.call("write_note", &note(client, replaced_by), None);
+
+            assert!(failed, "{replaced_by:?}: {text}");
+            assert!(text.contains(why), "{replaced_by:?}: {text}");
+            assert!(!notes.join(format!("{client}.md")).exists());
+        }
+
+        let open = Some("https://github.com/other/place/issues/1");
+        let (failed, text) = server.call("write_note", &note(client, open), None);
+
+        assert!(!failed, "{text}");
+        let saved = std::fs::read_to_string(notes.join(format!("{client}.md"))).unwrap();
+        assert!(
+            saved.contains("  replaced_by: https://github.com/other/place/issues/1\n")
+                && saved.ends_with("Indent with tabs.\n"),
+            "{saved}"
+        );
+        let index = std::fs::read_to_string(notes.join("MEMORY.md")).unwrap();
+        assert!(
+            index.contains(&format!("- [{client}]({client}.md) — Use tabs\n")),
+            "{index}"
+        );
+    }
+
+    // GitHub can't be asked: the note is kept, and the answer says it is unchecked. The yes you
+    // gave TJ trusts the folder too.
+    std::fs::remove_file(root.path().join("codex/config.toml")).unwrap();
+    let worktree = Worktree::discover(&project).unwrap();
+    Store::open(&super::state(root.path()))
+        .unwrap()
+        .record_trust(
+            root.path().join("codex").to_str().unwrap(),
+            worktree.root().to_str().unwrap(),
+            true,
+            Utc::now(),
+        )
+        .unwrap();
+    std::fs::write(fixtures.join("signed-out"), "").unwrap();
+    let mut server =
+        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
+    let (failed, text) = server.call(
+        "write_note",
+        &note("later", Some("https://github.com/other/place/issues/9")),
+        None,
+    );
+    assert!(!failed, "{text}");
+    assert!(text.contains("couldn't check"), "{text}");
+    assert!(notes.join("later.md").exists());
 }
 
 #[test]

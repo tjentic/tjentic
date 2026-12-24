@@ -12,7 +12,10 @@ use std::{
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
-use tj::worktree::LOCATION_VARIABLES;
+use tj::{
+    domain::{client::Client, session::Handle},
+    worktree::LOCATION_VARIABLES,
+};
 use uuid::Uuid;
 
 use super::{
@@ -312,6 +315,14 @@ fn a_personal_plugin_from_another_marketplace_adds_the_always_on_skills_codex_lo
     }
 }
 
+/// Codex was given neither the plugin `notes` nor a skill of its.
+fn nothing_of_notes(rig: &Rig) {
+    let arguments = rig.codex_arguments().join("\n");
+    for absent in ["notes@", "notes:", "the rule of"] {
+        assert!(!arguments.contains(absent), "{absent}: {arguments}");
+    }
+}
+
 #[test]
 fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let rig = Rig::new();
@@ -323,7 +334,7 @@ fn a_personal_plugin_codex_does_not_load_adds_nothing() {
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]
@@ -340,7 +351,7 @@ fn a_personal_plugin_codex_does_not_load_refuses_nothing_whatever_its_cache_hold
     let output = rig.codex_command(&rig.project).output().unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!rig.codex_arguments().join("\n").contains("notes"));
+    nothing_of_notes(&rig);
 }
 
 #[test]
@@ -757,6 +768,31 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn the_last_session_to_wait_for_an_issue_owns_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
+    let handle = |thread: &str| Handle::new(Client::Codex, thread.parse().unwrap());
+    let owner = |store: &mut tj::sqlite::Store| {
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        items[0].owner().unwrap()
+    };
+    let [first, second] = [(); 2].map(|()| Uuid::new_v4().to_string());
+
+    let registered = register(&rig, &first, "parser");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&first));
+
+    // Another session takes the issue up under a name of its own.
+    let registered = register(&rig, &second, "parser again");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    assert_eq!(owner(&mut store), handle(&second));
 }
 
 #[test]

@@ -431,6 +431,34 @@ impl Pull {
         Ok(kept::Comment::new(posted.id, posted.html_url))
     }
 
+    /// `report`'s comment, ending with its record when it finished.
+    fn body(&self, report: &Report<'_>) -> Result<String, ForgeError> {
+        let tail = report
+            .round()
+            .filter(|_| report.status() != Status::Error)
+            .map(|round| Tail::new(round.ledger(), round.follows_up(), &self.hidden))
+            .transpose()
+            .map_err(|source| {
+                ForgeError::new("fit the review record in a comment", source.into())
+                    .unposted(self.draft(report))
+            })?;
+        let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
+        let reviewed = report.candidate().head();
+        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
+        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
+        if !report.is_stopped()
+            && let Some(now) = self.moved_on(reviewed)
+        {
+            body = format!(
+                "**This pull request moved on to `{}` during the review.** This review and its \
+                 status are for `{}` only: the new head needs a new review.\n\n{body}",
+                now.as_str(),
+                reviewed.as_str()
+            );
+        }
+        Ok(body)
+    }
+
     /// Every comment on the pull request, oldest first.
     fn comments(&self) -> Result<Vec<Listed>, RequestError> {
         let path = format!(
@@ -541,31 +569,8 @@ impl Forge for Pull {
         .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 
-    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
-        let tail = report
-            .round()
-            .filter(|_| report.status() != Status::Error)
-            .map(|round| Tail::new(round.ledger(), round.follows_up(), &self.hidden))
-            .transpose()
-            .map_err(|source| {
-                ForgeError::new("fit the review record in a comment", source.into())
-                    .unposted(self.draft(report))
-            })?;
-        let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
-        let reviewed = report.candidate().head();
-        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
-        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
-        if !report.is_stopped()
-            && let Some(now) = self.moved_on(reviewed)
-        {
-            body = format!(
-                "**This pull request moved on to `{}` during the review.** This review and its \
-                 status are for `{}` only: the new head needs a new review.\n\n{body}",
-                now.as_str(),
-                reviewed.as_str()
-            );
-        }
-        let comment = self.comment(&body)?;
+    fn finish(&self, report: &Report<'_>) -> Result<kept::Comment, ForgeError> {
+        let comment = self.comment(&self.body(report)?)?;
         self.set(
             report.candidate().head(),
             report.status(),
@@ -573,7 +578,24 @@ impl Forge for Pull {
             comment.url(),
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
-        Ok(comment.url().to_owned())
+        Ok(comment)
+    }
+
+    fn amend(&self, comment: &kept::Comment, report: &Report<'_>) -> Result<(), ForgeError> {
+        let path = format!(
+            "repos/{}/issues/comments/{}",
+            self.repository(),
+            comment.id()
+        );
+        api(
+            &["--method", "PATCH", &path, "-F", "body=@-"],
+            Some(&self.body(report)?),
+            Stop::Apart(&AtomicBool::new(false)),
+        )
+        .map_err(RequestError::Exchange)
+        .and_then(Response::success::<serde::de::IgnoredAny>)
+        .map(drop)
+        .map_err(|source| ForgeError::new("update the review comment", source.into()))
     }
 
     fn draft(&self, report: &Report<'_>) -> String {

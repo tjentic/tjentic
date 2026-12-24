@@ -61,6 +61,7 @@ fn creates_an_item_once_through_tjs_tool(client: Client) {
         "needs": ["none"],
         "problem": "The fixture needs an item.",
         "done_when": ["The item exists"],
+        "owner": "none",
     });
 
     let mut outcomes = Vec::new();

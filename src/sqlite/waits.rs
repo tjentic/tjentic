@@ -17,6 +17,7 @@ use super::{
     ReadError, SqliteConnectionExt, StorageError, Store, hex, lower, randomblob,
     rows::{self, Pending, Scan, WaitRow},
     schema::{self, pr_decisions, pr_waits},
+    sessions::Tables,
 };
 use crate::{
     domain::{
@@ -24,7 +25,9 @@ use crate::{
         delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
+        message::{Message, ports::PendingError},
         owner::Owner,
+        session::Handle,
         wait::{
             self, Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError,
             Wait,
@@ -60,14 +63,26 @@ pub enum BindError {
     Candidate,
 }
 
-/// An owner's pending review notices could not be claimed.
+/// What waited for a session, claimed for one delivery.
+#[derive(Debug, Default)]
+pub struct Claimed {
+    /// Each review notice with its claim.
+    pub notices: Vec<(Notice, Claim)>,
+    /// The messages.
+    pub messages: Vec<Message>,
+}
+
+/// An owner's pending review notices and messages could not be claimed.
 #[derive(Debug, Error)]
 pub enum ClaimError {
     /// The pending notices could not be read.
     #[error("cannot read the session's pending review notices")]
     Read(#[source] ReadError),
+    /// The pending messages could not be read.
+    #[error("cannot read the session's pending messages")]
+    Messages(#[source] PendingError),
     /// The claims could not be recorded.
-    #[error("cannot claim the session's pending review notices")]
+    #[error("cannot claim the session's pending review notices and messages")]
     Write(#[source] StorageError),
 }
 
@@ -462,23 +477,31 @@ impl Store {
             .write(StorageError::from, |tx| Claim::take(tx, notice))
     }
 
-    /// Claim every review notice pending for `owner`, as [`Self::begin_submission`] claims one,
-    /// in one transaction: either each is claimed or none is, so a failure leaves none of them
-    /// `dispatching`. Each notice comes with its claim; one another process claimed meanwhile
-    /// is left out.
-    pub fn claim_all(&mut self, owner: &Owner) -> Result<Vec<(Notice, Claim)>, ClaimError> {
+    /// Claim every review notice and message pending for `owner`, as [`Self::begin_submission`]
+    /// and [`Self::claim_message`] claim one, in one transaction: either each is claimed or none
+    /// is, so a failure leaves none of them claimed. One another process claimed meanwhile is
+    /// left out.
+    pub fn claim_all(&mut self, owner: &Owner) -> Result<Claimed, ClaimError> {
         let notices = self
             .notices(owner.client(), Some(owner))
             .map_err(ClaimError::Read)?;
-        if notices.is_empty() {
-            return Ok(Vec::new());
+        let messages = self
+            .pending_messages(Handle::new(owner.client(), owner.thread()))
+            .map_err(ClaimError::Messages)?;
+        if notices.is_empty() && messages.is_empty() {
+            return Ok(Claimed::default());
         }
         self.connection
             .write(StorageError::from, |tx| {
-                let mut claimed = Vec::new();
+                let mut claimed = Claimed::default();
                 for notice in notices {
                     if let Some(claim) = Claim::take(tx, &notice)? {
-                        claimed.push((notice, claim));
+                        claimed.notices.push((notice, claim));
+                    }
+                }
+                for message in messages {
+                    if Tables(tx).claim_message(&message)? {
+                        claimed.messages.push(message);
                     }
                 }
                 Ok(claimed)
@@ -487,7 +510,7 @@ impl Store {
     }
 
     /// Record only what the native adapter knows, fenced to its exclusive claim.
-    pub fn finish<E>(&mut self, claim: Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
+    pub fn finish<E>(&mut self, claim: &Claim, outcome: &Submission<E>) -> Result<(), FinishError> {
         let Claim { id, token } = claim;
         let delivery = match outcome {
             Ok(receipt) => delivery::State::Submitted(*receipt),

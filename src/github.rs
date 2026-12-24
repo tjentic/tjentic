@@ -6,6 +6,8 @@ mod api;
 pub mod issues;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
+/// The issues and pull requests that replace memory notes, in any repository.
+pub mod replacements;
 
 use std::{
     io,

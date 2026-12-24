@@ -65,7 +65,7 @@ flowchart TB
 Each hold on idle sleep belongs to the `tj` process that runs the work, so it goes with that process, however it ends.
 
 - `tj claude` reads every half second whether its Claude is `busy`, from the record Claude keeps of its process, and holds while it is.
-- An idle computer sleeps in the second its last hold goes, so holds have to overlap. A review that an agent ran asks the runtime to hold for 15 seconds before it lets go of its own, which covers the time until that agent's next turn.
+- An idle computer sleeps in the second its last hold goes, so holds have to overlap. A review that an agent ran asks the runtime to hold for 15 seconds before it lets go of its own, which covers the time until that agent's next turn. An update leaves one gap: the build it starts takes a hold of its own only once its work begins, so a computer that has long been idle can fall asleep in between, and the work begins when it wakes.
 - `tj` notices a sleep by a gap in the clock: a thread notes the time every second, and more than 10 seconds between two notes is a sleep.
 
 ### Process groups

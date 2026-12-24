@@ -321,7 +321,7 @@ impl Forge {
     }
 
     /// `tj review` with `args`, starting no runtime once it ends.
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = self.handing_over(args);
         command.arg("--no-handover");
         command
@@ -681,7 +681,7 @@ fn a_review_that_fails_while_the_computer_is_awake_does_not_start_again() {
 
 /// A system bus that accepts every connection and never answers, and how many it has accepted.
 #[cfg(target_os = "linux")]
-fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+pub(super) fn silent_bus(socket: &Path) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

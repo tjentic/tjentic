@@ -756,12 +756,14 @@ impl Opened {
             };
             match told() {
                 Ok(told) => turns.settled(told),
-                // The next look tries again, and says nothing more over Claude's screen.
-                Err(error) if !reported => {
-                    reported = true;
-                    report(&error.context("telling the session that the computer slept"));
+                Err(error) => {
+                    turns.postpone(Instant::now());
+                    // Once, since it lands on Claude's screen.
+                    if !reported {
+                        reported = true;
+                        report(&error.context("telling the session that the computer slept"));
+                    }
                 }
-                Err(_) => {}
             }
         }
     }

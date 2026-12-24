@@ -2,13 +2,19 @@ use std::time::{Duration, Instant};
 
 use super::{LONGEST_SETTLE, SETTLE};
 
-/// How long a turn may work on after a sleep before what ends it is no longer the sleep's doing.
-const RECOVERED: Duration = Duration::from_mins(10);
+/// How long a turn may work on after a sleep before what ends it is no longer the sleep's doing:
+/// a client can wait minutes for a connection the sleep cut, and then try again.
+const RECOVERED: Duration = Duration::from_mins(30);
+
+/// How long a session must have rested, since it says so before all it said is written.
+const WRITTEN: Duration = Duration::from_secs(5);
 
 /// Follows a session's turns, to say when one that the computer slept through has come to rest.
 pub struct Turns {
     /// Whether the session worked when last seen.
     worked: bool,
+    /// When the session last came to rest.
+    rested: Option<Instant>,
     /// When the computer last woke from a sleep that may have broken a turn.
     woke: Option<Instant>,
     /// How long the computer must then stay awake.
@@ -19,6 +25,7 @@ impl Default for Turns {
     fn default() -> Self {
         Self {
             worked: false,
+            rested: None,
             woke: None,
             settle: SETTLE,
         }
@@ -39,10 +46,13 @@ impl Turns {
         match working {
             None => false,
             Some(true) => {
-                self.worked = true;
-                if awake.is_some_and(|awake| awake >= RECOVERED) {
+                // A turn begun since the wake is not the one the computer slept through.
+                let begun = !self.worked && !slept;
+                if begun || awake.is_some_and(|awake| awake >= RECOVERED) {
                     self.woke = None;
                 }
+                self.worked = true;
+                self.rested = None;
                 false
             }
             Some(false) => {
@@ -50,9 +60,15 @@ impl Turns {
                     self.settle = SETTLE;
                 }
                 self.worked = false;
-                awake.is_some_and(|awake| awake >= self.settle)
+                let rested = now.duration_since(*self.rested.get_or_insert(now));
+                rested >= WRITTEN && awake.is_some_and(|awake| awake >= self.settle)
             }
         }
+    }
+
+    /// The turn that came to rest couldn't be dealt with, so it is due again after another wait.
+    pub fn postpone(&mut self, now: Instant) {
+        self.woke = Some(now);
     }
 
     /// The turn that came to rest was dealt with: the session was `told` to go on, or had no need
@@ -107,6 +123,17 @@ mod tests {
                 &[31][..],
             ),
             (
+                "a turn that gave up long after the wake",
+                &[
+                    (0, false, WORKS),
+                    (1, true, WORKS),
+                    (90, false, RESTS),
+                    (94, false, RESTS),
+                    (95, false, RESTS),
+                ],
+                &[95],
+            ),
+            (
                 "a sleep while the session rested",
                 &[(0, false, RESTS), (1, true, RESTS), (60, false, RESTS)],
                 &[],
@@ -132,10 +159,22 @@ mod tests {
                 &[
                     (0, false, WORKS),
                     (1, true, None),
-                    (40, false, None),
-                    (41, false, RESTS),
+                    (40, false, RESTS),
+                    (45, false, None),
+                    (46, false, RESTS),
                 ],
-                &[41],
+                &[46],
+            ),
+            (
+                "a turn the user started after the wake",
+                &[
+                    (0, false, WORKS),
+                    (1, true, RESTS),
+                    (10, false, WORKS),
+                    (60, false, RESTS),
+                    (100, false, RESTS),
+                ],
+                &[],
             ),
             (
                 "a second sleep in a turn the user started",
@@ -145,22 +184,39 @@ mod tests {
                     (10, false, WORKS),
                     (20, true, WORKS),
                     (60, false, RESTS),
+                    (65, false, RESTS),
                 ],
-                &[60],
+                &[65],
             ),
             (
                 "a turn that worked on for long after the sleep",
                 &[
                     (0, false, WORKS),
                     (1, true, WORKS),
-                    (601, false, WORKS),
-                    (602, false, RESTS),
+                    (1801, false, WORKS),
+                    (1802, false, RESTS),
+                    (1810, false, RESTS),
                 ],
                 &[],
             ),
         ] {
             assert_eq!(due(looks), expected, "{what}");
         }
+    }
+
+    #[test]
+    fn a_turn_that_could_not_be_dealt_with_is_due_again_after_another_wait() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut turns = Turns::default();
+        turns.look(at(0), false, WORKS);
+        turns.look(at(1), true, RESTS);
+        assert!(turns.look(at(31), false, RESTS));
+
+        turns.postpone(at(31));
+
+        assert!(!turns.look(at(32), false, RESTS));
+        assert!(turns.look(at(61), false, RESTS));
     }
 
     #[test]

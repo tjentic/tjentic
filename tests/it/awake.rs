@@ -3,27 +3,34 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, File},
     io::{BufRead as _, BufReader},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
-use zbus::blocking::{Connection, connection};
+use zbus::{
+    blocking::{Connection, connection},
+    zvariant::OwnedFd,
+};
 
 use super::{
     Reaper,
     claude::{Rig, eventually},
-    review::Forge,
+    review::{Forge, silent_bus},
 };
 
 /// GNOME's session manager, which notes each inhibitor of suspend as `+<reason>` when it comes
 /// and `-<reason>` when it goes.
 struct SessionManager {
     seen: Arc<Mutex<Vec<String>>>,
+    /// Whether it hangs once asked to end an inhibitor.
+    hangs: bool,
     reasons: HashMap<u32, String>,
 }
 
@@ -39,20 +46,35 @@ impl SessionManager {
     }
 
     fn uninhibit(&mut self, cookie: u32) {
+        if self.hangs {
+            thread::sleep(Duration::from_mins(2));
+        }
         let reason = &self.reasons[&cookie];
         self.seen.lock().unwrap().push(format!("-{reason}"));
     }
 }
 
-/// A session bus with only GNOME's session manager on it.
-struct Gnome {
-    daemon: Child,
-    address: String,
-    seen: Arc<Mutex<Vec<String>>>,
-    _served: Connection,
+/// systemd-logind, which notes each inhibitor it grants.
+struct Logind(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Logind {
+    fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> OwnedFd {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{what} {who} {why} {mode}"));
+        std::os::fd::OwnedFd::from(File::open("/dev/null").unwrap()).into()
+    }
 }
 
-impl Gnome {
+/// A bus of its own, ended with it.
+struct Bus {
+    daemon: Child,
+    address: String,
+}
+
+impl Bus {
     fn start() -> Self {
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
@@ -64,22 +86,60 @@ impl Gnome {
             .read_line(&mut address)
             .unwrap();
         let address = address.trim().to_owned();
+        Self { daemon, address }
+    }
+
+    fn serve(
+        &self,
+        name: &str,
+        path: &str,
+        service: impl zbus::object_server::Interface,
+    ) -> Connection {
+        connection::Builder::address(self.address.as_str())
+            .unwrap()
+            .name(name.to_owned())
+            .unwrap()
+            .serve_at(path.to_owned(), service)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+/// A session bus with only GNOME's session manager on it.
+struct Gnome {
+    bus: Bus,
+    seen: Arc<Mutex<Vec<String>>>,
+    _served: Connection,
+}
+
+impl Gnome {
+    fn start() -> Self {
+        Self::hanging(false)
+    }
+
+    fn hanging(hangs: bool) -> Self {
+        let bus = Bus::start();
         let seen = Arc::default();
         let manager = SessionManager {
             seen: Arc::clone(&seen),
+            hangs,
             reasons: HashMap::new(),
         };
-        let served = connection::Builder::address(address.as_str())
-            .unwrap()
-            .name("org.gnome.SessionManager")
-            .unwrap()
-            .serve_at("/org/gnome/SessionManager", manager)
-            .unwrap()
-            .build()
-            .unwrap();
+        let served = bus.serve(
+            "org.gnome.SessionManager",
+            "/org/gnome/SessionManager",
+            manager,
+        );
         Self {
-            daemon,
-            address,
+            bus,
             seen,
             _served: served,
         }
@@ -88,7 +148,7 @@ impl Gnome {
     /// `command`, on this desktop and with no logind.
     fn hosts<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         command
-            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus.address)
             .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
     }
 
@@ -99,13 +159,6 @@ impl Gnome {
             .unwrap()
             .iter()
             .position(|seen| seen == event)
-    }
-}
-
-impl Drop for Gnome {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
     }
 }
 
@@ -165,7 +218,7 @@ fn a_session_holds_sleep_off_while_it_works_and_not_while_it_rests() {
     };
 
     record("shell");
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    thread::sleep(Duration::from_secs(2));
     assert_eq!(gnome.at(HELD), None, "held at rest");
     record("busy");
     eventually("not held during a turn", || gnome.at(HELD).is_some());
@@ -177,4 +230,53 @@ fn a_session_holds_sleep_off_while_it_works_and_not_while_it_rests() {
     let ended = Command::new("kill").arg(session.id().to_string()).status();
     assert!(ended.unwrap().success());
     session.wait().unwrap();
+}
+
+#[test]
+fn a_desktop_that_never_answers_does_not_cost_the_review_its_logind_hold() {
+    let system = Bus::start();
+    let granted = Arc::default();
+    let logind = Logind(Arc::clone(&granted));
+    let _served = system.serve("org.freedesktop.login1", "/org/freedesktop/login1", logind);
+    let forge = Forge::new();
+    let socket = forge.path().join("silent-session-bus");
+    let asked = silent_bus(&socket);
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &system.address)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(
+        !said.contains("could not keep the computer awake"),
+        "{said}"
+    );
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(
+        *granted.lock().unwrap(),
+        ["idle tj tj review is running block"]
+    );
+}
+
+#[test]
+fn a_desktop_that_hangs_as_the_hold_ends_does_not_keep_the_review_from_ending() {
+    let gnome = Gnome::hanging(true);
+    let forge = Forge::new();
+    let started = Instant::now();
+
+    let output = gnome
+        .hosts(&mut forge.command(&["7", "--host", "claude"]))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(started.elapsed() < Duration::from_mins(1));
+    assert!(gnome.at("+tj review is running").is_some());
 }

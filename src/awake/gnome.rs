@@ -4,12 +4,16 @@
 // WORKAROUND(keepawake 0.6.1, https://github.com/segevfiner/keepawake-rs): it asks GNOME only by
 // keeping the screen on too. Remove this module and `zbus` once it can hold off suspend alone.
 
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
 
-use zbus::{blocking::connection, proxy};
+use zbus::{blocking::Connection, proxy};
 
-/// How long GNOME gets to answer, so that one that hangs keeps no work from starting or ending.
-pub(super) const ANSWER: Duration = Duration::from_secs(2);
+/// How long work waits for GNOME as it starts and ends.
+const ANSWER: Duration = Duration::from_secs(2);
 
 /// GNOME's flag for an inhibitor of suspend, which lets the screen still turn off.
 const SUSPEND: u32 = 4;
@@ -26,28 +30,53 @@ trait SessionManager {
     fn uninhibit(&self, cookie: u32) -> zbus::Result<()>;
 }
 
-/// GNOME kept from suspending until this is dropped. It also ends with this process, whose
-/// connection GNOME watches.
+/// GNOME kept from suspending until this is dropped, by a thread of its own, so that one that
+/// hangs holds up nothing else. The hold also ends with this process, whose connection GNOME
+/// watches.
 pub struct Suspend {
-    manager: SessionManagerProxy<'static>,
-    cookie: u32,
+    /// Dropped to end the hold.
+    release: Option<Sender<()>>,
+    /// Answers once GNOME holds, and closes when the thread has ended.
+    held: Receiver<()>,
 }
 
 impl Suspend {
-    /// Fails where no GNOME session runs.
-    pub(super) fn inhibit(reason: &str) -> zbus::Result<Self> {
-        let connection = connection::Builder::session()?
-            .method_timeout(ANSWER)
-            .build()?;
-        let manager = SessionManagerProxy::new(&connection)?;
+    /// Ask GNOME, whose answer counts whenever it comes. Without a GNOME session nothing is held.
+    pub(super) fn ask(reason: &'static str) -> Self {
+        let (release, released) = mpsc::channel();
+        let (answer, held) = mpsc::channel();
+        thread::spawn(move || {
+            let Ok((manager, cookie)) = Self::inhibit(reason) else {
+                return;
+            };
+            // Whoever asked may be gone, which `released` then says.
+            let _ = answer.send(());
+            let _ = released.recv();
+            // A failure means that GNOME, and its inhibitor, are gone.
+            let _ = manager.uninhibit(cookie);
+        });
+        Self {
+            release: Some(release),
+            held,
+        }
+    }
+
+    fn inhibit(reason: &str) -> zbus::Result<(SessionManagerProxy<'static>, u32)> {
+        let manager = SessionManagerProxy::new(&Connection::session()?)?;
         let cookie = manager.inhibit("io.github.tjentic.tj", 0, reason, SUSPEND)?;
-        Ok(Self { manager, cookie })
+        Ok((manager, cookie))
+    }
+
+    /// Wait for GNOME to hold, for as long as [`ANSWER`], and say whether it does.
+    pub(super) fn is_held(&self) -> bool {
+        self.held.recv_timeout(ANSWER).is_ok()
     }
 }
 
 impl Drop for Suspend {
     fn drop(&mut self) {
-        // A failure means that GNOME, and its inhibitor, are gone.
-        let _ = self.manager.uninhibit(self.cookie);
+        drop(self.release.take());
+        // Until the thread has let go, or GNOME takes too long to.
+        while self.held.recv_timeout(ANSWER).is_ok() {}
     }
 }

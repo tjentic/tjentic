@@ -64,22 +64,16 @@ impl Inhibitor for System {
 
 #[cfg(target_os = "linux")]
 impl Inhibitor for System {
-    type Hold = (Option<keepawake::KeepAwake>, Option<gnome::Suspend>);
+    type Hold = (Option<keepawake::KeepAwake>, gnome::Suspend);
 
-    /// Both, since GNOME suspends an idle computer without asking logind. Either is enough, and
-    /// GNOME is asked on a thread of its own, so one that never answers doesn't cost logind's.
+    /// Both, since GNOME suspends an idle computer without asking logind. Either is enough.
     fn hold(&self) -> Result<Self::Hold, HoldError> {
-        let (answer, answered) = mpsc::channel();
-        let reason = self.reason;
-        thread::spawn(move || {
-            // Nobody waits any more for a late hold, which then goes with this message.
-            let _ = answer.send(gnome::Suspend::inhibit(reason).ok());
-        });
+        let gnome = gnome::Suspend::ask(self.reason);
         let idle = self.idle();
-        let gnome = answered.recv_timeout(gnome::ANSWER).ok().flatten();
+        let held = gnome.is_held();
         match idle {
             Ok(idle) => Ok((Some(idle), gnome)),
-            Err(_) if gnome.is_some() => Ok((None, gnome)),
+            Err(_) if held => Ok((None, gnome)),
             Err(error) => Err(error),
         }
     }

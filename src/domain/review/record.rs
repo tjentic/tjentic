@@ -1254,9 +1254,8 @@ impl Record {
             };
             raised_blocking |= finding.blocks();
             let mut tracked = Tracked::raised(id, finding, checkout);
-            // One that can wait but names a settled finding gets no second item: it is that
-            // finding's item where it was filed, and the maintainer's to decide where it was
-            // waived.
+            // One that can wait but names an unfixed finding gets no second item: it is that
+            // finding's item where it was filed, and the maintainer's to decide otherwise.
             if named_unfixed && tracked.can_wait() {
                 match named_item {
                     Some(item) => tracked.file(round, item).map_err(RoundError::Transition)?,

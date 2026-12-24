@@ -48,7 +48,7 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{LockExt as _, Store, sessions::AssignError, waits::Binding},
+    sqlite::{LockExt, Store, sessions::AssignError, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -336,7 +336,7 @@ struct Trouble(Option<String>);
 impl Trouble {
     /// Whether another process kept the store locked for longer than a statement waits.
     fn is_lock(error: &anyhow::Error) -> bool {
-        error.chain().any(|cause| cause.is_store_lock())
+        error.chain().any(LockExt::is_store_lock)
     }
 
     fn report(&mut self, error: &anyhow::Error) {
@@ -594,8 +594,11 @@ impl Service {
         subscription.lock_shared()?;
         let session = Handle::new(owner.client(), owner.thread());
         let mut round = || -> Result<bool> {
-            Ok(deliver(db, adapter, Some(owner), once)? && once
-                || tell(db, adapter, session, once)? && once)
+            let given = deliver(db, adapter, Some(owner), once)?;
+            if once && given {
+                return Ok(true);
+            }
+            Ok(tell(db, adapter, session, once)? && once)
         };
         let mut trouble = Trouble::default();
         loop {

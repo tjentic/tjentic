@@ -7,7 +7,11 @@
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
 //! each comment, `refuse-comments-from`, which holds N and makes it refuse each comment once the
-//! pull request has N, `garble-comments`, which makes it post each comment but reply in a form TJ
+//! pull request has N, `lose-comments-from`, which holds N and makes it fail each comment with
+//! a `502` and post nothing once the pull request has N, `garble-comments-from`, which holds N
+//! and makes it post each comment but reply in a form TJ can't read once the pull request has
+//! N, `refuse-deletes`, which makes it refuse to delete a comment, `unlisted-after-post`, which
+//! holds N and makes it fail to list the comments once more than N have been posted, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues. Each
@@ -144,6 +148,16 @@ fn main() {
                 .to_owned()
         };
         assert_eq!(field("per_page"), "100");
+        let posts = fs::read_to_string(folder.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"comment\""))
+            .count();
+        if fs::read_to_string(folder.join("unlisted-after-post"))
+            .is_ok_and(|after| posts > after.trim().parse::<usize>().unwrap())
+        {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
         let page: usize = field("page").parse().unwrap();
         let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
         let listed: Vec<&str> = all.lines().skip((page - 1) * 100).take(100).collect();
@@ -165,6 +179,9 @@ fn main() {
         }
     }
     if method == "DELETE" {
+        if folder.join("refuse-deletes").exists() {
+            reply("403 Forbidden", "{\"message\":\"Must have admin rights\"}");
+        }
         let id = path
             .rsplit_once("/issues/comments/")
             .map(|(_, id)| id.to_owned())
@@ -188,9 +205,16 @@ fn main() {
             .unwrap_or_default()
             .lines()
             .count();
-        let refused_from = fs::read_to_string(folder.join("refuse-comments-from"))
-            .ok()
-            .map(|from| from.trim().parse::<usize>().unwrap());
+        let from = |name: &str| {
+            fs::read_to_string(folder.join(name))
+                .ok()
+                .map(|from| from.trim().parse::<usize>().unwrap())
+        };
+        let refused_from = from("refuse-comments-from");
+        if from("lose-comments-from").is_some_and(|from| held >= from) {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
+        let garbled = from("garble-comments-from").is_some_and(|from| held >= from);
         if folder.join("refuse-comments").exists() || refused_from.is_some_and(|from| held >= from)
         {
             reply(
@@ -214,7 +238,7 @@ fn main() {
             quote(&body)
         )
         .unwrap();
-        if folder.join("garble-comments").exists() {
+        if garbled || folder.join("garble-comments").exists() {
             reply("201 Created", "not JSON");
         }
         reply(

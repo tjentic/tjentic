@@ -2665,6 +2665,8 @@ fn a_comment_github_may_have_posted_is_not_called_unposted() {
     let forge = Forge::new();
     forge.answer("findings.json", &findings(&[DEFECT]));
     fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+    // So TJ can't check whether the comment is there.
+    fs::write(forge.path().join("gh/unlisted-after-post"), "0").unwrap();
 
     let output = forge.review(&[]);
 
@@ -2683,6 +2685,12 @@ fn a_decision_comment_github_may_have_posted_is_not_called_unposted() {
     assert_eq!(code(&forge.review(&[])), 1);
     forge.tick("Waive R1-1");
     fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+    // So TJ can't check whether the comment is there.
+    fs::write(
+        forge.path().join("gh/unlisted-after-post"),
+        forge.comments().len().to_string(),
+    )
+    .unwrap();
 
     let output = forge.review(&[]);
 
@@ -3708,15 +3716,89 @@ fn a_refused_later_part_deletes_the_earlier_ones_and_a_retry_posts_every_part() 
     assert!(comments.len() > 2, "{}", comments.len());
     assert!(comments.last().unwrap().contains("tj-review-record"));
     assert_eq!(forge.states().last().unwrap(), "failure");
+}
 
-    // A run that posts nothing still links the status to the first part, not the last.
+/// A forge whose review finds 30 long blocking findings, so its comment takes several parts.
+fn long_findings() -> Forge {
+    let forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+    forge
+}
+
+#[test]
+fn a_run_that_posts_nothing_links_the_status_to_the_first_part() {
+    let forge = long_findings();
+    assert_eq!(code(&forge.review(&[])), 1);
+    assert!(forge.held().len() > 1, "{:?}", forge.held().len());
+
     let output = forge.review(&[]);
-    assert_eq!(code(&output), 1, "{}", self::stderr(&output));
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
     let status = forge.statuses().last().unwrap().clone();
-    let first_part = forge.held()[0].clone();
+    assert_eq!(
+        status["target_url"],
+        forge.held()[0]["html_url"],
+        "{status}"
+    );
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_but_posted_counts_as_posted() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/garble-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let held = forge.held();
+    assert!(held.len() > 1, "{}", held.len());
     assert!(
-        first_part["html_url"].as_str().unwrap() == status["target_url"].as_str().unwrap(),
-        "{status} {first_part}"
+        held.last().unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .contains("tj-review-record")
+    );
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_and_not_posted_deletes_the_earlier_ones() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/lose-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(forge.held().is_empty(), "{:?}", forge.held());
+    assert_eq!(forge.states(), ["pending", "error"]);
+    assert!(stderr(&output).contains("Range `"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_part_tj_cannot_delete_is_named_in_the_terminal() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let held = forge.held();
+    assert_eq!(held.len(), 1);
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("so delete them yourself")
+            && stderr.contains(held[0]["html_url"].as_str().unwrap()),
+        "{stderr}"
     );
 }
 

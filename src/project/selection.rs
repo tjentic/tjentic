@@ -108,9 +108,9 @@ pub enum ParseError {
     Json(#[source] serde_json::Error),
     /// The personal layer holds a table that only the user's own settings may.
     #[error(
-        "the [claude] table belongs in config.toml in your TJ settings folder, for all your projects, not in a clone's"
+        "the [{0}] table belongs in config.toml in your TJ settings folder, for all your projects, not in a clone's"
     )]
-    UserTable,
+    UserTable(&'static str),
     /// Codex's or TJ's settings are not TOML with the expected plugins.
     #[error("invalid TOML settings")]
     Toml(#[source] Box<toml::de::Error>),
@@ -188,6 +188,8 @@ struct Personal {
     plugins: BTreeSet<String>,
     /// How TJ starts Claude Code, which only the user's own `config.toml` sets.
     claude: Option<IgnoredAny>,
+    /// Which terminal a handoff opens, which only that file sets too.
+    terminal: Option<IgnoredAny>,
 }
 
 impl ClaudeSettings {
@@ -229,8 +231,10 @@ impl Personal {
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
         let personal =
             toml::from_str::<Self>(text).map_err(|source| ParseError::Toml(Box::new(source)))?;
-        if personal.claude.is_some() {
-            return Err(ParseError::UserTable);
+        for (table, set) in [("claude", personal.claude), ("terminal", personal.terminal)] {
+            if set.is_some() {
+                return Err(ParseError::UserTable(table));
+            }
         }
         Ok(personal.plugins)
     }

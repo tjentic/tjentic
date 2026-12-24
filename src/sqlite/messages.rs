@@ -5,16 +5,16 @@ use diesel::{
     delete,
     dsl::{exists, not, select},
     insert_into,
-    sqlite::{Sqlite, SqliteConnection},
+    sqlite::Sqlite,
     update,
 };
-use easy_ext::ext;
 use newtype_uuid::TypedUuid;
 use uuid::Uuid;
 
 use super::{
     ReadError, SqliteConnectionExt, Store,
     schema::{messages, receipts},
+    sessions::Tables,
     worker::Worker,
 };
 use crate::domain::{
@@ -74,21 +74,20 @@ impl<'a> From<&'a Message> for NewMessage<'a> {
     }
 }
 
-/// Storing a message in a transaction the caller holds.
-#[ext(SendExt)]
-pub(super) impl SqliteConnection {
-    /// Store `message`. The same message again stores nothing new.
-    fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
+impl Tables<'_> {
+    /// Store `message` in the transaction the caller holds. The same message again stores nothing
+    /// new.
+    pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         insert_into(messages::table)
             .values(NewMessage::from(message))
             .on_conflict(messages::id)
             .do_nothing()
-            .execute(self)
+            .execute(self.0)
             .map_err(|e| SendError::Unavailable(Box::new(e)))?;
         let stored = messages::table
             .filter(messages::id.eq(message.id().to_string()))
             .select(MessageRow::as_select())
-            .get_result(self)
+            .get_result(self.0)
             .map_err(|e| SendError::Unavailable(Box::new(e)))?;
         let stored = Message::try_from(stored).map_err(|e| SendError::Unavailable(Box::new(e)))?;
         if stored.matches(message) {
@@ -103,7 +102,7 @@ impl Store {
     pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         self.connection.write(
             |e| SendError::Unavailable(Box::new(e)),
-            |tx| tx.send_message(message),
+            |tx| Tables(tx).send_message(message),
         )
     }
 

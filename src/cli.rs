@@ -48,7 +48,7 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{LockExt, Store, sessions::AssignError, waits::Binding},
+    sqlite::{StorageError, Store, sessions::AssignError, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -336,7 +336,7 @@ struct Trouble(Option<String>);
 impl Trouble {
     /// Whether another process kept the store locked for longer than a statement waits.
     fn is_lock(error: &anyhow::Error) -> bool {
-        error.chain().any(LockExt::is_store_lock)
+        error.chain().any(StorageError::is_lock)
     }
 
     fn report(&mut self, error: &anyhow::Error) {

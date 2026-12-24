@@ -19,7 +19,6 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    messages::SendExt as _,
     schema::{
         launches, session_links, session_resumes, sessions, tracker_references, worktree_claims,
     },
@@ -702,7 +701,7 @@ impl Store {
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
                 match assignment.message() {
-                    Some(message) => tables.0.send_message(message).map_err(AssignError::Tell),
+                    Some(message) => tables.send_message(message).map_err(AssignError::Tell),
                     None => Ok(()),
                 }
             },

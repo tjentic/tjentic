@@ -120,16 +120,14 @@ impl From<DieselError> for StorageError {
     }
 }
 
-/// What a failure's cause says about the store's lock.
-#[ext(LockExt)]
-pub impl dyn Error + 'static {
-    /// Whether this is `SQLite` reporting that another connection still held the store locked when
-    /// the wait for it ran out, so the same work can succeed later. Diesel gives the condition no
-    /// kind of its own, only `SQLite`'s text.
-    fn is_store_lock(&self) -> bool {
-        let error = match self.downcast_ref::<ConnectionError>() {
+impl StorageError {
+    /// Whether `cause`, from a failure's chain, is `SQLite` reporting that another connection still
+    /// held the store locked when the wait for it ran out, so the same work can succeed later.
+    /// Diesel gives the condition no kind of its own, only `SQLite`'s text.
+    pub fn is_lock(cause: &(dyn Error + 'static)) -> bool {
+        let error = match cause.downcast_ref::<ConnectionError>() {
             Some(ConnectionError::CouldntSetupConfiguration(error)) => Some(error),
-            _ => self.downcast_ref::<DieselError>(),
+            _ => cause.downcast_ref::<DieselError>(),
         };
         matches!(
             error,

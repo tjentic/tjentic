@@ -3,6 +3,8 @@
 /// Claude's record of its own installs, which holds the personal layer's plugins of other
 /// marketplaces.
 mod installs;
+/// Claude's memory notes, its own and TJ's.
+pub mod memory;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
 
@@ -26,6 +28,8 @@ use crate::{
         session::{Conversation, Handle, Screen, Start, ports},
         standards::{SkillNameError, TagName, TwiceError},
     },
+    escape::StrExt as _,
+    folders::NotUnicodeError,
     revisions::{self, Install},
 };
 use installs::Installs;
@@ -67,6 +71,9 @@ pub enum StartError {
         /// Why.
         source: io::Error,
     },
+    /// The memory notes' folder can't be named in Claude's settings.
+    #[error("cannot give Claude the memory notes")]
+    Notes(#[source] NotUnicodeError),
     /// A settings file that enables plugins couldn't be read.
     #[error("cannot read {}", .path.display())]
     Settings {
@@ -160,6 +167,7 @@ impl Driver {
     /// It also gives Claude's skill list room for `listing` characters with every description,
     /// as [`listing_fraction`] says, on top of the share those files give it, or Claude's
     /// default where none does, which the skills TJ doesn't read keep, as without TJ.
+    /// And it gives Claude the memory notes, as [`memory::add`] says.
     fn settings(&self, start: &Start, listing: usize) -> Result<Value, StartError> {
         // The folder's own, and those of each folder above it up to its repository's root.
         let project = start
@@ -197,6 +205,9 @@ impl Driver {
             }
         }
         let mut settings = json!({ "enabledPlugins": off });
+        if let Some(notes) = &start.notes {
+            memory::add(&mut settings, notes).map_err(StartError::Notes)?;
+        }
         // With no skill to make room for, Claude's own share stands.
         if listing > 0 {
             let share =
@@ -320,7 +331,10 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let hint = format!("{}\n", handoff::hint());
+        let mut hint = format!("{}\n", handoff::hint());
+        if let Some(notes) = &start.notes {
+            hint = format!("{hint}\n{}\n", notes.rule(str::visible));
+        }
         let instructions = if always_on.is_empty() {
             hint
         } else {
@@ -390,6 +404,14 @@ struct SettingsFile(PathBuf);
 impl SettingsFile {
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
     fn read(&self) -> Result<Value, StartError> {
+        self.value().map_err(|source| StartError::Settings {
+            path: self.0.clone(),
+            source,
+        })
+    }
+
+    /// Its settings, as [`Self::read`] gives them.
+    fn value(&self) -> io::Result<Value> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
             Err(error)
@@ -400,12 +422,7 @@ impl SettingsFile {
             {
                 return Ok(Value::Null);
             }
-            Err(source) => {
-                return Err(StartError::Settings {
-                    path: self.0.clone(),
-                    source,
-                });
-            }
+            Err(error) => return Err(error),
         };
         // Claude refuses settings it can't read, and so starts without what they enable.
         Ok(serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null))
@@ -420,6 +437,7 @@ mod tests {
     use crate::domain::{
         client::{Effort, Family},
         lane::Setting,
+        note::Briefing,
         plugin::{
             Name, Pin, Revision,
             replica::{Generation, Replica},
@@ -468,6 +486,11 @@ mod tests {
                 always_on: Skills::new([]),
                 listing: 12_000,
                 personal: Vec::new(),
+                notes: Some(Briefing {
+                    root: self.path("memory"),
+                    notes: self.path("memory/notes"),
+                    ..Briefing::default()
+                }),
                 setting: None,
                 title: None,
                 prompt: None,
@@ -571,6 +594,11 @@ mod tests {
                 // Claude's default 1%, and room for the 12,000 characters the start's skills
                 // take in a 200,000-token window.
                 "skillListingBudgetFraction": 0.025,
+                "autoMemoryDirectory": rig.path("memory/notes"),
+                "permissions": {
+                    "deny": [format!("Edit({})", memory::pattern(&rig.path("memory").to_string_lossy()))],
+                    "allow": ["mcp__tj__write_note"],
+                },
             })
         );
         let tools: Value = serde_json::from_str(after(&arguments, "--mcp-config")).unwrap();
@@ -581,6 +609,7 @@ mod tests {
         let instructions =
             fs::read_to_string(after(&arguments, "--append-system-prompt-file")).unwrap();
         assert!(instructions.starts_with("tj handoff"), "{instructions}");
+        assert!(instructions.contains("write_note"), "{instructions}");
         assert!(arguments.contains(&"--disallowedTools=SendFeedback".to_owned()));
         assert!(
             !arguments

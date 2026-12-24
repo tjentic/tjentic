@@ -12,6 +12,7 @@ pub mod id;
 pub mod item;
 pub mod lane;
 pub mod message;
+pub mod note;
 /// The native session responsible for an item.
 pub mod owner;
 /// A repository's parts, and the parts a work item affects and needs.

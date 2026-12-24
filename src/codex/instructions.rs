@@ -1,27 +1,43 @@
 //! The developer instructions TJ gives a Codex thread, and whether they fit on the command line.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, fmt};
 
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{item::handoff, session::Launch, standards::Skills};
+use crate::{
+    domain::{item::handoff, note::Briefing, session::Launch, standards::Skills},
+    escape::StrExt as _,
+};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, TJ's hint about handing work off, then the selected always-on
-/// skills, each part apart by a blank line.
-pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Skills) -> String {
+/// then the launch's label, TJ's hint about handing work off, the memory `notes` with their
+/// index, which Codex doesn't load, then the selected always-on skills, each part apart by a
+/// blank line.
+pub fn compose(
+    own: Option<&str>,
+    launch: TypedUuid<Launch>,
+    notes: Option<&Briefing>,
+    always_on: &Skills,
+) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
     let hint = handoff::hint();
+    let notes = notes.map_or_default(|notes| notes.with_index(str::visible));
     let always_on = always_on.to_string();
-    [own.unwrap_or_default(), &label, &hint, always_on.trim_end()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    [
+        own.unwrap_or_default(),
+        &label,
+        &hint,
+        &notes,
+        always_on.trim_end(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 /// A command line too long for the system to start.
@@ -29,24 +45,48 @@ pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Skills)
 pub enum TooLongError {
     /// One argument is longer than Linux takes.
     #[error(
-        "an argument to Codex is {length} bytes, and the system takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
+        "an argument to Codex is {length} bytes, and the system takes at most {limit}: {remedy}"
     )]
     Argument {
         /// Its length.
         length: usize,
         /// The most the system takes.
         limit: usize,
+        /// What would make it fit.
+        remedy: Remedy,
     },
     /// The whole command line is longer than Windows takes.
     #[error(
-        "Codex's command line is {length} characters, and Windows takes at most {limit}: mark fewer skills always-on or shorten your developer instructions"
+        "Codex's command line is {length} characters, and Windows takes at most {limit}: {remedy}"
     )]
     Line {
         /// Its length.
         length: usize,
         /// The most Windows takes.
         limit: usize,
+        /// What would make it fit.
+        remedy: Remedy,
     },
+}
+
+/// What the user can cut to make Codex's command line fit, by the bytes of it the memory notes
+/// give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remedy {
+    notes: usize,
+}
+
+impl fmt::Display for Remedy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.notes {
+            0 => f.write_str("mark fewer skills always-on or shorten your developer instructions"),
+            notes => write!(
+                f,
+                "mark fewer skills always-on, shorten your developer instructions, or trim this \
+                 repository's memory notes, which are {notes} bytes of it"
+            ),
+        }
+    }
 }
 
 /// The longest argument Linux takes, `MAX_ARG_STRLEN`, less its terminating NUL.
@@ -56,7 +96,8 @@ const LINE_LIMIT: usize = 32_766;
 
 /// Whether `program` with `arguments` can be started: on Unix each argument within Linux's
 /// limit, and on Windows the whole line, as the standard library quotes it, within Windows'.
-pub fn fits(program: &OsString, arguments: &[OsString]) -> Result<(), TooLongError> {
+/// `notes` is how many bytes of the developer instructions the memory notes give.
+pub fn fits(program: &OsString, arguments: &[OsString], notes: usize) -> Result<(), TooLongError> {
     if cfg!(windows) {
         let length: usize = std::iter::once(program)
             .chain(arguments)
@@ -66,16 +107,24 @@ pub fn fits(program: &OsString, arguments: &[OsString]) -> Result<(), TooLongErr
             return Err(TooLongError::Line {
                 length,
                 limit: LINE_LIMIT,
+                remedy: Remedy { notes },
             });
         }
-    } else if let Some(length) = arguments
+    } else if let Some(argument) = arguments
         .iter()
-        .map(|argument| argument.as_encoded_bytes().len())
-        .find(|length| *length > ARGUMENT_LIMIT)
+        .map(|argument| argument.as_encoded_bytes())
+        .find(|argument| argument.len() > ARGUMENT_LIMIT)
     {
+        // Only the developer instructions hold the notes.
+        let notes = if argument.starts_with(b"developer_instructions=") {
+            notes
+        } else {
+            0
+        };
         return Err(TooLongError::Argument {
-            length,
+            length: argument.len(),
             limit: ARGUMENT_LIMIT,
+            remedy: Remedy { notes },
         });
     }
     Ok(())
@@ -100,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_the_handoff_hint_and_the_always_on_skills() {
+    fn the_user_s_own_text_comes_first_then_the_label_the_hint_the_notes_and_the_skills() {
         let conventions = Skills::new([Skill::new(
             Name::parse("example").unwrap(),
             "naming".to_owned(),
@@ -108,35 +157,57 @@ mod tests {
         )
         .unwrap()]);
 
-        let text = compose(Some("Mine."), launch(), &conventions);
+        let notes = Briefing {
+            index: "- [tabs](tabs.md) — Use tabs".to_owned(),
+            ..Briefing::default()
+        };
+
+        let text = compose(Some("Mine."), launch(), Some(&notes), &conventions);
 
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n<skill name=\"example:naming\">\nName \
                  things.\n</skill>",
                 launch(),
-                handoff::hint()
+                handoff::hint(),
+                notes.with_index(str::visible)
             )
         );
     }
 
     #[test]
     fn missing_parts_leave_no_blank_lines() {
+        let notes = Briefing::default();
+
         assert_eq!(
-            compose(Some(""), launch(), &Skills::new([])),
-            format!("{LAUNCH_LABEL} {}\n\n{}", launch(), handoff::hint())
+            compose(Some(""), launch(), Some(&notes), &Skills::new([])),
+            format!(
+                "{LAUNCH_LABEL} {}\n\n{}\n\n{}",
+                launch(),
+                handoff::hint(),
+                notes.rule(str::visible)
+            )
         );
     }
 
     #[test]
-    fn an_argument_past_the_system_s_limit_does_not_fit() {
+    fn a_command_line_past_the_system_s_limit_names_the_notes_when_they_are_in_it() {
         let program = OsString::from("codex");
-        let long = OsString::from("x".repeat(128 * 1024));
+        let long = OsString::from(format!("developer_instructions={}", "x".repeat(128 * 1024)));
 
-        let fitted = fits(&program, &[long]);
+        let refused = |notes| {
+            fits(&program, std::slice::from_ref(&long), notes)
+                .unwrap_err()
+                .to_string()
+        };
 
-        assert!(fitted.is_err());
-        assert!(fits(&program, &[OsString::from("short")]).is_ok());
+        assert!(refused(0).ends_with("shorten your developer instructions"));
+        assert!(
+            refused(900).ends_with("memory notes, which are 900 bytes of it"),
+            "{}",
+            refused(900)
+        );
+        assert!(fits(&program, &[OsString::from("short")], 900).is_ok());
     }
 }

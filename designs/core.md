@@ -972,6 +972,7 @@ Your requirement to message a subagent directly therefore needs TJ-driven subage
 
 - `--plugin-dir` and `--append-system-prompt`, with `--system-prompt-snapshot off`, so resuming the conversation later gets the standards of that launch ✔;
 - `--mcp-config` naming `tj mcp`;
+- `--settings` naming the clone's [memory notes](memory-notes.md) as `autoMemoryDirectory`, with a rule that denies `Edit` there, since only TJ's `write_note` saves a note ✔;
 - `--disallowedTools Agent Workflow SendFeedback`;
 - permission rules that allow TJ's tools.
 
@@ -1102,6 +1103,7 @@ Two findings shape this:
 | `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
+| `write_note` | Saves a [memory note](memory-notes.md) that names the open issue or pull request replacing it. Memory stays on only as a stopgap, so each note must have an end. | Built outside the steps ([#645](https://github.com/tjentic/tjentic/issues/645)) |
 | `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. A review precondition is [still to design](#7-open-questions). | 3 (Codex), 6 (Claude) |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 3 (Codex), 6 (Claude) |
 

@@ -5,7 +5,9 @@ mod items;
 mod lanes;
 mod launch;
 mod mcp;
+mod notes;
 mod plugins;
+mod presence;
 mod recover;
 mod report;
 mod review;
@@ -29,13 +31,13 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, Write as _},
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tj::{
     domain::{
@@ -282,7 +284,7 @@ fn deliver<T: Transport>(
                 continue;
             };
             let submission = adapter.send(&notice);
-            outlast_lock(|| Ok(db.finish(&claim, &submission)?))?;
+            outlast_lock(None, || Ok(db.finish(&claim, &submission)?))?;
             match submission {
                 Ok(_) => {
                     delivered = true;
@@ -323,7 +325,7 @@ fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) 
             continue;
         }
         let submission = adapter.tell(&message);
-        outlast_lock(|| Ok(db.finish_message(&message, &submission)?))?;
+        outlast_lock(None, || Ok(db.finish_message(&message, &submission)?))?;
         submission.with_context(|| format!("message {} for {session}", message.id()))?;
         told = true;
         if once {
@@ -334,14 +336,23 @@ fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) 
 }
 
 /// Run `attempt` until no other process keeps the store locked for longer than a statement waits,
-/// saying once that it waits. Anything else it fails with is its failure.
-fn outlast_lock<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+/// or until `limit` has passed, saying once that it waits. Anything else it fails with, or a lock
+/// that outlasts the limit, is its failure.
+fn outlast_lock<T>(limit: Option<Duration>, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
     let mut reported = false;
     loop {
         match attempt() {
-            Err(error) if error.chain().any(StorageError::is_lock) => {
+            Err(error)
+                if error.chain().any(StorageError::is_lock)
+                    && limit.is_none_or(|limit| started.elapsed() < limit) =>
+            {
                 if !reported {
-                    eprintln!("tj waits for the store, which another process holds: {error:#}");
+                    // The terminal may have closed, which is no reason to stop waiting.
+                    let _ = writeln!(
+                        io::stderr(),
+                        "tj waits for the store, which another process holds: {error:#}"
+                    );
                     reported = true;
                 }
                 thread::sleep(Duration::from_secs(1));
@@ -593,7 +604,7 @@ impl Service {
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
-        while !outlast_lock(&mut round)? {
+        while !outlast_lock(None, &mut round)? {
             thread::sleep(Duration::from_secs(1));
         }
         Ok(())
@@ -760,7 +771,7 @@ impl Service {
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
         let mut db = match command {
-            Workflow::Watch { .. } => outlast_lock(|| Ok(Store::open(&self.state)?))?,
+            Workflow::Watch { .. } => outlast_lock(None, || Ok(Store::open(&self.state)?))?,
             _ => Store::open(&self.state)?,
         };
         match command {

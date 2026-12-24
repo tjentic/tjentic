@@ -5,13 +5,13 @@ use std::{
     fs,
     io::{BufRead as _, BufReader, Read},
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
 };
 
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use diesel::connection::SimpleConnection as _;
 use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
@@ -130,6 +130,9 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     assert!(error.contains(&owner.to_string()), "{error}");
     assert!(error.contains("Fix review faults"), "{error}");
     assert!(!error.contains(away), "{error}");
+    // Its own row says how to name it.
+    let own = error.lines().find(|line| line.contains("Build priority"));
+    assert!(own.unwrap().starts_with("self "), "{error}");
     let unknown = "claude:019a0000-0000-7000-8000-0000000000b1";
     let error = failure(&file(&project, &["--owner", unknown]));
     assert!(error.contains("no record of session"), "{error}");
@@ -149,11 +152,12 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
     // It runs without a watch, so the filer passes it on.
     let told = filed["told"].as_str().unwrap();
     assert!(told.contains("without `tj watch`"), "{told}");
-    // Repeating the request, from a shell too, tells the owner nothing more.
+    // Repeating the request, from a shell too, sends the owner nothing more, and says how it will
+    // hear of the item until it has.
     let by_hand = [&FIELDS[..], &["--owner", &named]].concat();
     let by_hand = json(&project.run(&by_hand));
     assert_eq!(by_hand["outcome"], "recorded");
-    assert_eq!(by_hand["told"], json!(null));
+    assert_eq!(by_hand["told"], told);
     // Nor does one that names no owner say it has none.
     assert_eq!(json(&file(&project, &["--owner", "none"]))["owner"], named);
     assert_eq!(
@@ -178,7 +182,8 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
     }
     assert_eq!(waiting(&project, owner), 0);
     // Told once, it isn't told again by a repeat.
-    json(&file(&project, &["--owner", &named]));
+    let repeated = json(&file(&project, &["--owner", &named]));
+    assert_eq!(repeated["told"], json!(null));
     assert_eq!(waiting(&project, owner), 0);
     // An owned item doesn't move to another session.
     let error = failure(&file(&project, &["--owner", "self"]));
@@ -273,6 +278,10 @@ fn a_filer_is_told_that_a_running_codex_session_hears_of_it_later() {
         told.contains("can't reach a running Codex session"),
         "{told}"
     );
+    assert_eq!(waiting(&project, codex), 1);
+    // The answer may have been lost, so a repeat says it too while the message waits.
+    let repeated = json(&file(&project, &["--owner", &codex.to_string()]));
+    assert_eq!(repeated["told"], told);
     assert_eq!(waiting(&project, codex), 1);
 }
 
@@ -382,8 +391,134 @@ fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
 
     let error = failure(&file(&project, &[]));
 
-    let row = error.lines().find(|line| line.contains("Merge five"));
-    assert!(row.unwrap().contains("a new Codex session"), "{error}");
+    let row = |text: &str| {
+        let line = text.lines().find(|line| line.contains("Merge five"));
+        line.unwrap().to_owned()
+    };
+    assert!(row(&error).contains("a new Codex session"), "{error}");
+    // The test stands in for its `tj`, so what it runs as a Codex thread is that session.
+    let own = project
+        .command(&FIELDS)
+        .env("CODEX_THREAD_ID", sessions::CODEX)
+        .output()
+        .unwrap();
+    let error = failure(&own);
+    // It may be that session, or a subagent of it, which would own the item only for a moment.
+    assert!(row(&error).contains("session this runs in"), "{error}");
+    let own = error.lines().find(|line| line.starts_with("self "));
+    assert!(own.unwrap().contains("running"), "{error}");
+}
+
+/// A process ended with the test.
+struct Screen(Child);
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // It may have ended already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
+    // No other test's stand-in for Codex names either.
+    const ENDED: &str = "019a0000-0000-7000-8000-0000000000c7";
+    const THREAD: &str = "019a0000-0000-7000-8000-0000000000c8";
+    let (project, _) = project();
+    let folder = project.root.path().join("checkout");
+    let bench = Bench::new();
+    let screen = |arguments: &[&str]| {
+        let child = Command::new(&bench.fixture)
+            .arg("wait")
+            .args(arguments)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        Screen(child)
+    };
+    let row = |thread: &str| {
+        let error = failure(&file(&project, &[]));
+        let line = error.lines().find(|line| line.contains(thread));
+        line.map(str::to_owned)
+    };
+    // A screen that opened another session first, in another folder.
+    let _screen = screen(&["019a0000-0000-7000-8000-0000000000c9"]);
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    // No Codex that runs now ran when the first was recorded, and that screen did for the second.
+    for (thread, recorded) in [
+        (ENDED, DateTime::from_timestamp(1_000_000_000, 0).unwrap()),
+        (THREAD, Utc::now() + TimeDelta::seconds(5)),
+    ] {
+        store
+            .register_discovered(
+                Handle::new(Client::Codex, thread.parse().unwrap()),
+                &folder,
+                recorded,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(row(ENDED), None);
+    assert!(row(THREAD).unwrap().contains("unknown"));
+    let _named = screen(&[ENDED]);
+    assert!(row(ENDED).unwrap().contains("outside TJ"));
+    let owner = format!("codex:{ENDED}");
+    let filed = json(&file(&project, &["--owner", &owner]));
+    let told = filed["told"].as_str().unwrap();
+    assert!(told.contains("tell the user now"), "{told}");
+    let listed = String::from_utf8(project.run(&["list"]).stdout).unwrap();
+    assert!(listed.contains("outside TJ"), "{listed}");
+    // The session that asks runs, whatever else TJ can see of it.
+    let listed = project
+        .command(&["list"])
+        .env("CODEX_THREAD_ID", ENDED)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains("running"), "{listed}");
+}
+
+#[test]
+fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
+    let (project, owner) = project();
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let give = |session: Handle| {
+        let named = session.to_string();
+        json(&project.run(&[&FIELDS[..], &["--owner", &named]].concat()))
+    };
+    let review = |session: Handle| {
+        let unlinked = super::tj(project.root.path())
+            .args(["sessions", "link", "--role", "reviewer", "--session"])
+            .args([&session.to_string(), "--item"])
+            .arg("https://github.com/paper/widget/issues/1")
+            .output()
+            .unwrap();
+        assert!(unlinked.status.success());
+    };
+    let first = give(owner);
+
+    review(owner);
+    // It isn't told of an item it no longer owns.
+    assert_eq!(waiting(&project, owner), 0);
+    let again = give(filer);
+
+    assert_eq!(again["request"], first["request"]);
+    assert_eq!(again["owner"], filer.to_string());
+    assert_eq!(waiting(&project, filer), 1);
+    assert_eq!(project.calls(POST), 1);
+    // One that had it, heard of it and lost it is told when it has it again.
+    let watched = super::tj(project.root.path())
+        .args(["watch", "--once"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", FILER)
+        .output()
+        .unwrap();
+    assert!(watched.status.success());
+    assert_eq!(waiting(&project, filer), 0);
+    review(filer);
+    assert!(give(filer)["told"].is_string());
+    assert_eq!(waiting(&project, filer), 1);
 }
 
 #[test]
@@ -482,33 +617,37 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
 }
 
 #[test]
-fn a_work_item_s_address_on_an_azure_devops_server_is_the_tracker_s_own_item() {
-    let selection = "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\n\
-                     project = \"Web App\"\nurl = \"http://tfs.example/contoso\"\n\
-                     create = \"allow\"\n\n[trackers.boards.types]\nBug = \"Bug\"\n";
-    let project = Project::new(Some(selection));
+fn an_address_is_read_by_every_tracker_the_project_lists_and_any_other_is_kept() {
+    // No default, and the server is one of two.
+    let trackers = format!(
+        "{SELECTION}\n[trackers.boards]\nprovider = \"azure-devops\"\n\
+         organization = \"contoso\"\nproject = \"Web App\"\n\
+         url = \"http://tfs.example/contoso\"\ncreate = \"allow\"\n\n\
+         [trackers.boards.types]\nBug = \"Bug\"\n"
+    );
+    let project = Project::new(Some(&trackers));
     let root = project.root.path();
     let folder = root.join("checkout");
     let owner = running(&super::state(root), Client::Claude, OWNER, &folder, "Keys");
+    let link = |item: &str| {
+        super::tj(root)
+            .args(["sessions", "link", "--session", &owner.to_string()])
+            .args(["--item", item])
+            .current_dir(&folder)
+            .output()
+            .unwrap()
+    };
+    let linked = |item: &str| {
+        let output = link(item);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+        String::from_utf8(output.stdout).unwrap()
+    };
 
-    let linked = super::tj(root)
-        .args([
-            "sessions",
-            "link",
-            "--session",
-            &owner.to_string(),
-            "--item",
-        ])
-        .arg("http://tfs.example/contoso/Web%20App/_workitems/edit/42")
-        .current_dir(&folder)
-        .output()
-        .unwrap();
-
-    assert!(
-        linked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&linked.stderr)
-    );
-    let said = String::from_utf8(linked.stdout).unwrap();
+    let said = linked("http://tfs.example/contoso/Web%20App/_workitems/edit/42");
     assert!(said.contains("azure-devops:"), "{said}");
+    let said = linked("https://tracker.example/browse/APP-12");
+    assert!(said.contains("url:https:"), "{said}");
+    let error = failure(&link("42"));
+    assert!(error.contains("give the item's address"), "{error}");
 }

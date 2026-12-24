@@ -31,6 +31,8 @@ mod mcp;
 mod messages;
 #[cfg(test)]
 mod native;
+#[cfg(all(test, unix))]
+mod notes;
 #[cfg(test)]
 mod owners;
 #[cfg(test)]

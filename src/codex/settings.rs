@@ -327,6 +327,7 @@ mod tests {
             Some("sha256:ab")
         );
         assert_eq!(settings["features.hooks"].as_bool(), Some(true));
+        assert_eq!(settings["features.memories"].as_bool(), Some(false));
     }
 
     #[test]

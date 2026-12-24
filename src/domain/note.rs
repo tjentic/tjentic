@@ -169,7 +169,7 @@ pub struct Note {
 
 /// What a note says can't be saved.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum NoteError {
+pub enum ContentError {
     /// The description, which is the note's line in the index, is empty or longer than a line.
     #[error("a note's description is one line of text")]
     Description,
@@ -186,13 +186,13 @@ impl Note {
         description: &str,
         text: &str,
         replacement: Replacement,
-    ) -> Result<Self, NoteError> {
+    ) -> Result<Self, ContentError> {
         let (description, text) = (description.trim(), text.trim());
         if description.is_empty() || description.chars().any(char::is_control) {
-            return Err(NoteError::Description);
+            return Err(ContentError::Description);
         }
         if text.is_empty() {
-            return Err(NoteError::Text);
+            return Err(ContentError::Text);
         }
         Ok(Self {
             name,
@@ -257,7 +257,7 @@ pub struct Held {
 pub enum Fault {
     /// It has no replacement TJ can ask about.
     #[error(transparent)]
-    Unnamed(#[from] UnnamedError),
+    Unnamed(UnnamedError),
     /// Its replacement closed without shipping.
     #[error("is to be replaced by {0}, which closed without shipping")]
     Dropped(Replacement),
@@ -469,8 +469,8 @@ mod tests {
                 Replacement::parse("https://github.com/paper/widget/issues/7").unwrap(),
             )
         };
-        assert_eq!(note("one\ntwo", "text"), Err(NoteError::Description));
-        assert_eq!(note("one", " \n"), Err(NoteError::Text));
+        assert_eq!(note("one\ntwo", "text"), Err(ContentError::Description));
+        assert_eq!(note("one", " \n"), Err(ContentError::Text));
         assert!(note(" one ", "text").is_ok());
     }
 

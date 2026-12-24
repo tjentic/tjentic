@@ -42,6 +42,6 @@ TJ's sessions work only on a terminal and only in Claude Code and Codex. An app 
 7. When TJ can't start a conversation, the app shows why.
 8. A second linked machine shows a T3 Code conversation while it runs.
 9. A repository you haven't trusted gives a conversation none of its plugins or standards, in any agent or app. In an app the conversation doesn't start, and says how to trust it.
-10. No code outside an agent's own files names that agent.
+10. No code outside an agent's own files names that agent, apart from the one list of agents.
 
 There are no open questions.

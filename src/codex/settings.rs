@@ -92,6 +92,9 @@ impl Loading {
             // On whatever the user's settings say, for TJ's launch only (Tommy, 4 Dec 2026).
             ("features.plugins".to_owned(), Value::Boolean(true)),
             ("features.hooks".to_owned(), Value::Boolean(true)),
+            // A background model writes Codex's own memories, with nothing to say what replaces
+            // one, so a session gets TJ's notes alone.
+            ("features.memories".to_owned(), Value::Boolean(false)),
         ];
         if let Some((folder, trust)) = &self.trust {
             let mut level = Table::new();

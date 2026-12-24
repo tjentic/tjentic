@@ -144,10 +144,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            own(profile.path(), Path::new("/a")).unwrap(),
-            Some(named)
-        );
+        assert_eq!(own(profile.path(), Path::new("/a")).unwrap(), Some(named));
     }
 
     #[cfg(unix)]

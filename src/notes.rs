@@ -15,7 +15,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    domain::note::{Briefing, Checked, Held, INDEX, Note, REPLACED_BY, Replacement, UnnamedError, ports},
+    domain::note::{
+        Briefing, Checked, Held, INDEX, Note, REPLACED_BY, Replacement, UnnamedError, ports,
+    },
     folders::PathExt as _,
     worktree::{GitError, Worktree},
 };
@@ -197,9 +199,7 @@ impl Folder {
     fn place(&self, file: &Path, at: DateTime<Utc>) -> Result<PathBuf, FileError> {
         let day = self.root.join("archive").join(at.date_naive().to_string());
         let folder = file.parent().map_or(day.clone(), |parent| day.join(parent));
-        folder
-            .create_private()
-            .map_err(FileError::write(&folder))?;
+        folder.create_private().map_err(FileError::write(&folder))?;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
         let mut place = folder.join(format!("{stem}.md"));
         let mut number = 2;
@@ -282,7 +282,12 @@ impl str {
         }
         let named = lines
             .take_while(|line| *line != "---")
-            .find_map(|line| line.trim().strip_prefix(REPLACED_BY)?.trim_start().strip_prefix(':'))
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix(REPLACED_BY)?
+                    .trim_start()
+                    .strip_prefix(':')
+            })
             .map(|value| value.trim().trim_matches(['"', '\'']))
             .filter(|value| !value.is_empty())
             .ok_or(UnnamedError::Missing)?;
@@ -405,7 +410,9 @@ mod tests {
     fn a_replacement_is_read_whatever_else_the_frontmatter_holds() {
         for text in [
             format!("---\nname: a\nreplaced_by: {ISSUE}\n---\nbody"),
-            format!("---\r\ndescription: one: two: [\r\nmetadata:\r\n  replaced_by: \"{ISSUE}\"\r\n---\r\n"),
+            format!(
+                "---\r\ndescription: one: two: [\r\nmetadata:\r\n  replaced_by: \"{ISSUE}\"\r\n---\r\n"
+            ),
         ] {
             assert_eq!(text.replacement(), Ok(Replacement::parse(ISSUE).unwrap()));
         }

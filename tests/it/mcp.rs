@@ -425,7 +425,10 @@ fn a_note_is_saved_only_with_an_open_replacement() {
                 Some("https://github.com/other/place/issues/3"),
                 "closed without shipping",
             ),
-            (Some("https://github.com/other/place/issues/4"), "can't read it"),
+            (
+                Some("https://github.com/other/place/issues/4"),
+                "can't read it",
+            ),
         ] {
             let (failed, text) = server.call("write_note", &note(client, replaced_by), None);
 
@@ -453,9 +456,8 @@ fn a_note_is_saved_only_with_an_open_replacement() {
 
     // GitHub can't be asked: the note is kept, and the answer says it is unchecked.
     std::fs::write(fixtures.join("signed-out"), "").unwrap();
-    let mut server = Server::start(
-        mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path),
-    );
+    let mut server =
+        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
     let (failed, text) = server.call(
         "write_note",
         &note("later", Some("https://github.com/other/place/issues/9")),

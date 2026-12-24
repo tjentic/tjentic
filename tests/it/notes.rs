@@ -47,7 +47,10 @@ fn rig() -> (Rig, PathBuf) {
 
 fn repository(folder: &Path) {
     git(folder, &["init", "--quiet"]);
-    git(folder, &["commit", "--quiet", "--allow-empty", "-m", "Start"]);
+    git(
+        folder,
+        &["commit", "--quiet", "--allow-empty", "-m", "Start"],
+    );
 }
 
 /// Have GitHub answer `state` for the issue or pull request `number` of `repository`.
@@ -58,8 +61,7 @@ fn answers(rig: &Rig, repository: &str, number: u32, state: &str) {
 }
 
 const OPEN: &str = r#"{"state":"open"}"#;
-const MERGED: &str =
-    r#"{"state":"closed","pull_request":{"merged_at":"2026-12-24T09:00:00Z"}}"#;
+const MERGED: &str = r#"{"state":"closed","pull_request":{"merged_at":"2026-12-24T09:00:00Z"}}"#;
 const NOT_PLANNED: &str = r#"{"state":"closed","state_reason":"not_planned"}"#;
 
 fn memory(repository: &Path) -> PathBuf {
@@ -118,9 +120,21 @@ fn a_note_whose_replacement_shipped_elsewhere_is_archived_before_the_client_star
     answers(&rig, "other/place", 5, MERGED);
     answers(&rig, "other/place", 6, OPEN);
     answers(&rig, "other/place", 7, NOT_PLANNED);
-    note(&plain, "shipped", Some("https://github.com/other/place/pull/5"));
-    note(&plain, "open", Some("https://github.com/other/place/issues/6"));
-    note(&plain, "dropped", Some("https://github.com/other/place/issues/7"));
+    note(
+        &plain,
+        "shipped",
+        Some("https://github.com/other/place/pull/5"),
+    );
+    note(
+        &plain,
+        "open",
+        Some("https://github.com/other/place/issues/6"),
+    );
+    note(
+        &plain,
+        "dropped",
+        Some("https://github.com/other/place/issues/7"),
+    );
     note(&plain, "script", None);
     let before = files(&memory(&plain).join("notes"));
 
@@ -156,7 +170,11 @@ fn an_unreachable_github_flags_every_note_and_moves_none() {
     let (rig, plain) = rig();
     let _reaper = Reaper(rig.root.path());
     answers(&rig, "other/place", 5, MERGED);
-    note(&plain, "shipped", Some("https://github.com/other/place/pull/5"));
+    note(
+        &plain,
+        "shipped",
+        Some("https://github.com/other/place/pull/5"),
+    );
     fs::write(rig.path("offline"), "").unwrap();
     let before = files(&memory(&plain).join("notes"));
 
@@ -187,8 +205,7 @@ fn worktrees_of_a_clone_share_notes_and_two_repositories_do_not() {
     repository(&other);
     let folder = |from: &Path| {
         start(&rig, from);
-        let settings: Value =
-            serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
+        let settings: Value = serde_json::from_str(after(&rig.arguments(), "--settings")).unwrap();
         settings["autoMemoryDirectory"].as_str().unwrap().to_owned()
     };
 

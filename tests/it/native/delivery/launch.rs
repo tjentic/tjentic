@@ -317,7 +317,10 @@ fn claude_loads_the_memory_notes_but_cannot_write_them_even_when_it_asks_for_not
     let file = notes.join("kept.md");
     let new = notes.join("new.md");
     for (tool, arguments) in [
-        ("Write", serde_json::json!({"file_path": new, "content": "new"})),
+        (
+            "Write",
+            serde_json::json!({"file_path": new, "content": "new"}),
+        ),
         (
             "Edit",
             serde_json::json!({"file_path": file, "old_string": "The kept", "new_string": "A"}),

@@ -40,7 +40,7 @@
 - A closed issue doesn't prove the skill covers the note, so the note is archived and not deleted.
 - `claude` started without TJ keeps its own folder: it sees no note TJ saved, and TJ doesn't see what it saves after the copy.
 - A replacement in Azure Boards isn't supported yet: name a GitHub issue or pull request.
-- A subagent with its own `memory:` folder writes there, outside these notes.
+- A subagent with its own `memory:` folder writes there, outside these notes. Where you turned Claude's memory off, it loads none.
 
 ## Tests
 

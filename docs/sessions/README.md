@@ -35,6 +35,19 @@ permission_mode = "bypassPermissions"
 
 The first time Claude Code opens in `bypassPermissions` it asks you to accept that mode, and remembers your answer in its profile. TJ doesn't answer for you: accept it once in the first session.
 
+## Memory notes
+
+A memory note is a correction or fact the agent saves for later sessions. In a TJ session it is temporary: it names the GitHub issue or pull request that will make it needless, such as a change to a skill, and goes once that ships. TJ does this in every repository, for both clients.
+
+- **Saving one.** The agent calls TJ's `write_note` tool. It refuses a note that names no replacement, or one that is closed or that your `gh` sign-in can't read. If GitHub can't be reached it saves the note and says so. Claude's own tools can't change the notes.
+- **At each start**, TJ asks GitHub about every replacement, for at most 10 seconds. A note whose pull request merged, or whose issue closed as completed, moves to the archive, and TJ says which. A note that names nothing, or whose replacement closed without shipping or can't be read, stays and is listed for you and the agent.
+- **Where they are.** `tjentic/memory/notes/` in the clone's Git folder, shared by its worktrees, with the archive beside it in `archive/<date>/`. TJ never deletes a note. To bring one back, move its file into `notes/` and add its line to `MEMORY.md`; to drop one, delete both yourself.
+- **Your existing notes.** The first start in a clone copies the notes Claude kept for that repository and leaves the originals alone. `claude` started without TJ keeps using the originals.
+- **Codex** gets the notes' index in its instructions, at most 200 lines or 8 KiB of it.
+- **Turned off.** If you turned Claude's memory off, it loads no notes.
+
+A script can still write to the folder; the next start lists what it left. The replacement can't yet be an Azure Boards item. [The design](../../designs/memory-notes.md) gives the reasons.
+
 ## Session names
 
 A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task). A Claude recipient gets that exact name for its session: Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. TJ doesn't yet name a Codex recipient's thread, and `tj recover` doesn't give a resumed session its recorded name again ([#447](https://github.com/tjentic/tjentic/issues/447)).

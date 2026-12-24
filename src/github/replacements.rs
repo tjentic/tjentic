@@ -125,7 +125,10 @@ mod tests {
     fn only_a_merge_or_a_completed_issue_ships() {
         for (answer, expected) in [
             (r#"{"state":"open","state_reason":null}"#, Progress::Open),
-            (r#"{"state":"open","state_reason":"reopened"}"#, Progress::Open),
+            (
+                r#"{"state":"open","state_reason":"reopened"}"#,
+                Progress::Open,
+            ),
             (
                 r#"{"state":"closed","state_reason":"completed"}"#,
                 Progress::Shipped,

@@ -69,7 +69,10 @@ pub fn check<N: Notes>(
 ) -> Result<Checked, N::Error> {
     let held = notes.list()?;
     let mut asked: Vec<Replacement> = Vec::new();
-    for replacement in held.iter().filter_map(|note| note.replacement.as_ref().ok()) {
+    for replacement in held
+        .iter()
+        .filter_map(|note| note.replacement.as_ref().ok())
+    {
         if !asked.contains(replacement) {
             asked.push(replacement.clone());
         }

@@ -443,7 +443,12 @@ mod tests {
         ] {
             assert_eq!(Replacement::parse(url).unwrap().to_string(), url);
         }
-        for text in ["", "#7", "the naming skill", "https://github.com/paper/widget"] {
+        for text in [
+            "",
+            "#7",
+            "the naming skill",
+            "https://github.com/paper/widget",
+        ] {
             assert_eq!(
                 Replacement::parse(text),
                 Err(ReplacementError(text.to_owned()))
@@ -480,7 +485,10 @@ mod tests {
 
         let wide = briefing(format!("- one\n{}\n- three\n", "x".repeat(Briefing::BYTES)));
         let wide = wide.with_index();
-        assert!(wide.contains("- one") && !wide.contains("- three"), "{wide}");
+        assert!(
+            wide.contains("- one") && !wide.contains("- three"),
+            "{wide}"
+        );
     }
 
     #[test]

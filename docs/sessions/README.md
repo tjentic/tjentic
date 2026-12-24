@@ -39,16 +39,17 @@ The first time Claude Code opens in `bypassPermissions` it asks you to accept th
 
 A memory note is a correction or fact the agent saves for later sessions. In a TJ session it is temporary: it names the GitHub issue or pull request that will make it needless, such as a change to a skill, and goes once that ships. TJ does this in every repository, for both clients.
 
-- **Saving one.** The agent calls TJ's `write_note` tool, with a description of one line and at most 200 characters. It refuses a note that names no replacement, or one that is closed or that your `gh` sign-in can't read. If GitHub can't be reached it saves the note and says so. Claude's own tools can't change the notes.
+- **Saving one.** The agent calls TJ's `write_note` tool, with a description of one line and at most 200 characters. It refuses a note that names no replacement, or one that is closed or that your `gh` sign-in can't read. If GitHub can't be reached it saves the note and says so. A character in the description that a person couldn't see is saved as its code, such as `\u{202e}`. Claude's own tools can't change the notes.
 - **At each start**, TJ asks GitHub about every replacement, for at most 10 seconds. A note whose pull request merged, or whose issue closed as completed, moves to the archive, and TJ says which.
 - **What stays is listed** for you and the agent: a note that names nothing, one whose replacement closed without shipping or can't be read, and one TJ couldn't move. When time runs out, the next start begins at another note.
 - **Where they are.** `tjentic/memory/notes/` in the clone's Git folder, shared by its worktrees, with the archive beside it in `archive/<date>/`. TJ never deletes a note. To bring one back, move its file into `notes/` and add its line to `MEMORY.md`; to drop one, delete both yourself.
-- **Your existing notes.** The first start in a clone copies the notes Claude kept for that repository and leaves the originals alone. `claude` started without TJ keeps using the originals.
-- **Which folder is copied.** The one `autoMemoryDirectory` names in Claude's managed, local, project or user settings, in that order, or else Claude's own folder for the repository. A repository's own settings count only once Claude records that you trust it.
+- **Your existing notes.** The first start in a clone copies the Markdown files of the notes Claude kept for that repository and leaves the originals alone. `claude` started without TJ keeps using the originals.
+- **Which folder is copied.** Only Claude's own default folder for the repository, `projects/<repository>/memory` in its profile, following no link. Where your Claude settings name another with `autoMemoryDirectory`, TJ copies nothing from it and says so once, naming it, so you can move those notes yourself.
 - **Codex** gets the notes' index in its instructions, quoted and called saved notes rather than instructions, at most 200 lines or 8 KiB of it.
+- **What the check found** is quoted the same way in both clients' instructions. In quoted text, a character a person couldn't see is shown as its code.
 - **Codex's own memories are off** in TJ sessions (`features.memories=false`), whatever your settings say. This is TJ's default, not yet the maintainer's decision. `codex` started without TJ keeps your setting.
-- **A folder Codex doesn't trust** gives a session none of its notes, and TJ checks none of them.
-- **When something fails**, the session still starts, without what TJ couldn't read, and TJ says what failed. `write_note` fails with its reason.
+- **A folder Codex doesn't trust** gives a session none of its notes, TJ checks none of them, and `write_note` saves nothing there.
+- **When something fails**, the session still starts, without what TJ couldn't read, and TJ says what failed. `write_note` fails with its reason. `tj claude` itself stops on Claude settings it can't read.
 - **Turned off.** If you turned Claude's memory off, it loads no notes.
 
 Current limits:
@@ -56,7 +57,7 @@ Current limits:
 - A script can write to the folder; the next start lists what it left.
 - The replacement can't yet be an Azure Boards item.
 - Where managed settings set `autoMemoryDirectory`, Claude keeps its notes in that folder, not TJ's.
-- Managed settings delivered other than as files aren't read for the copy.
+- TJ reads only your own Claude settings for a folder they name, so it says nothing of one that managed settings or a repository's name.
 
 Why it works this way:
 

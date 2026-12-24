@@ -78,7 +78,7 @@ A session process starts each child in a process group of its own on Unix, an in
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj selection`, `tj claude`, `tj codex`, `tj handoff`, `tj review` |
 | The clone's Git folder, or TJ's state folder for a folder outside Git | `tjentic/memory/`, or `memory/<key>/`: the memory notes and their index in `notes/`, and those that left in `archive/<date>/` | `tj claude`, `tj codex`, `tj handoff`'s recipient, `tj recover`, `tj mcp`; Claude and Codex read the notes |
 | `reviews/` in TJ's cache folder (`~/.cache/tjentic`, or `%LOCALAPPDATA%\tjentic\cache` on Windows) | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj review` |
-| Each client's own profile | The installed plugins, where a session takes the always-on skills of a personal plugin from another marketplace, the saved conversations recovery reads, and, until a clone's memory notes are made, Claude's settings, its own notes and its record of the folders you trust | The client, `tj claude`, `tj codex`, `tj recover`, `tj mcp` |
+| Each client's own profile | The installed plugins, where a session takes the always-on skills of a personal plugin from another marketplace, the saved conversations recovery reads, Codex's record of the folders it trusts, and, until a clone's memory notes are made, Claude's user settings and its own notes | The client, `tj claude`, `tj codex`, `tj recover`, `tj mcp` |
 
 A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 

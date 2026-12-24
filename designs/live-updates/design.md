@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 22 Dec 2026 |
-| Requirements | [Requirements](requirements.md), accepted 22 Dec 2026 |
-| Item | [#54](https://github.com/tjentic/tjentic/issues/54) and [#55](https://github.com/tjentic/tjentic/issues/55), core steps 4a and 4b |
-| Principle | Every plugin a publisher merges reaches every running and every new session within about 2 minutes, from one shared copy on the machine, and nothing you typed is lost |
+| Status | Proposed, 22 Dec 2026; [following an update of `tj`](#8-following-an-update-of-tj) proposed 24 Dec 2026 |
+| Requirements | [Requirements](requirements.md), accepted 22 Dec 2026; goal 7 and its done-when lines proposed 24 Dec 2026 |
+| Item | [#54](https://github.com/tjentic/tjentic/issues/54) and [#55](https://github.com/tjentic/tjentic/issues/55), core steps 4a and 4b; [#641](https://github.com/tjentic/tjentic/issues/641) |
+| Principle | Every plugin a publisher merges reaches every running and every new session within about 2 minutes, from one shared copy on the machine, and nothing you typed is lost. An update of `tj` reaches them too: no session is closed for it, none holds it back and none loses a record |
 
 ### In 30 seconds
 
@@ -13,6 +13,7 @@
 - GitHub tells TJ's notifier, and the notifier tells each machine's `tj runtime` over the one connection it keeps open. While nothing changes, nothing is asked.
 - The runtime fetches each new copy once. `tj claude` types `/reload-plugins --force` into Claude's screen when Claude is idle and its box is empty, and its gateway adds changed always-on skills to the next request.
 - New sessions start on the newest copies; a running Codex session updates at its next launch until core step 3.
+- An update of `tj` itself reaches running sessions too. The new build builds its store beside the old one, takes every record and closes the old one to writes, and each running session restarts its own `tj` processes in place when Claude is idle.
 
 ## 1. How it fits together
 
@@ -98,6 +99,9 @@ moves = [
 | 5 | Pin pull requests merge on CI alone, one per publisher, where the marketplace grants it and requires a check; Renovate stops moving these pins | Merge authority | Yes. A required check proves each pin moves forward on its publisher's default branch |
 | 6 | TJ runs a notifier on Cloudflare, with a third App that only receives pushes, installed on the marketplace and its publishers | A service and its secrets | Yes. The no-service choice is a workaround on GitHub's Event Streams preview ([§4](#4-being-told-of-a-move)) |
 | 7 | Running Codex sessions update at their next launch until core step 3 builds the relay | A gap in the principle | Yes |
+| 8 | Running sessions follow an update of `tj` by themselves: each restarts its own `tj` processes in place when Claude is idle, with Claude, your draft and the tab untouched | What runs in your tabs | Yes. On Unix; a Windows install doesn't update while a `tj` runs |
+| 9 | A changed store is built beside the old one and takes every record. The old one is closed to writes, not emptied, which ends the reset that started each new baseline empty | Your data, and the reset you allowed while the schema is in development | Yes: carry every table. Built first, in its own pull request, because [#641](https://github.com/tjentic/tjentic/issues/641) blocks every store command today |
+| 10 | A session that can't follow keeps its conversation, is refused store work with a message and shows in `tj sessions`; TJ never ends it. That is every session open when this ships, and `tj codex` until core step 3 | A gap in the principle | Yes. You restart each when it suits you |
 
 **What being told costs**, per machine:
 
@@ -213,7 +217,61 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 
 ---
 
-## 8. What could go wrong
+## 8. Following an update of `tj`
+
+`tj` updates itself before it starts a session or a review ([install and self-update](../rust-only/design.md#27-install-and-self-update)), and the runtime retires when its program is replaced ([core](../core.md#starting-and-stopping-the-runtime)). This section adds what the store and the open sessions do then.
+
+Today every session holds the store's lock for its whole life. A build with a changed store can't open it until all of them exit, and then starts it empty ([when the store is reset](../../docs/sessions/README.md#when-the-store-is-reset), [#641](https://github.com/tjentic/tjentic/issues/641)).
+
+**An example.** `tj review` in one tab updates `tj` while three sessions run.
+
+1. **14:00:00, `tj review` finds `tj` behind**, rebuilds it and starts again as the new build, whose store has a new table.
+   - It reaches the runtime, which finds its program replaced, tells its sessions and exits.
+2. **14:00:01, the new build finds no store of its own** and builds `store-20261224000000.sqlite3` beside `store-20261220000000.sqlite3`.
+   - One transaction **seals** the old store, so it refuses every later write, and **carries** every row across. The review goes on: nothing waited for a session.
+3. **Each session follows.**
+   - **Session A, idle:** `tj claude` writes down what only it holds, its **hand-over**, the new `tj` checks it, and `tj claude` **restarts in place** as the new build: the same process in the same tab. Claude and the draft in its box are untouched.
+   - **Session B, mid-turn:** it follows when the turn ends. A wait its agent registers meanwhile lands in the new store, because `tj mcp` restarts in place before the call.
+   - **Session C, a `tj codex` session:** it can't follow until core step 3. It keeps its conversation, and `tj sessions` shows:
+
+     ```text
+     codex 7c1e9a52  build 4e312943, can't follow since 14:00: tj codex can't restart in place yet. Restart it: tj recover 7c1e9a52
+     ```
+4. **The old store stays**, sealed, as the copy of what the old build held.
+
+**The store.**
+
+| Part | Design | Why |
+| --- | --- | --- |
+| One file for each schema | The store is `store-<version>.sqlite3` in TJ's state folder, named for the newest migration its build embeds. A build opens only the file of its own version, and a file's tables never change once it is built. `store.sqlite3`, the store of every build before this design, counts as the oldest | No process meets a schema it wasn't built for, whatever it keeps open |
+| No lock for life | Having the store open takes no lock. Only a `tj` that must build its store takes `store.build.lock`, while it builds; another `tj` starting then waits for it, up to 10 seconds, and finds the store built | The lock every session held for its life is what kept a new build out. A `tj` now waits only for another builder, never for a session |
+| Built beside the old one | A `tj` with no store of its version reaches the runtime first, so an older build's runtime retires; a runtime that finds its store sealed retires too. It then opens its new file with the newest older store, if there is one, attached, and one transaction over both files builds the schema, seals the old store and carries its rows. Both files use SQLite's rollback journal, so SQLite commits the two as one | The transaction waits only for a write in progress, up to 10 seconds. No write falls between the seal and the copy. A builder stopped halfway leaves the old store in use, unsealed, and the new file empty (tested, with a builder killed mid-transaction) |
+| Every row is carried | Each table is copied by column name, with its `AUTOINCREMENT` counter; a column only the new schema has takes its default, and foreign keys are checked at the commit. Where the new schema lacks a table or column of the old one, or needs a rename, a split or a tighter rule, the change ships a `carry.sql` beside its migration, which runs in the same transaction in place of the copy of the tables it names. A row that won't load, or a lacking table or column that `carry.sql` doesn't cover, fails the build: the new `tj` refuses the store, naming the table, and the old store stays in use | Sessions' item links, waits, handoffs, messages, holds and copies are rows like any other, and a store that started empty is how they were lost. Nothing is dropped unless a change says so |
+| The seal | The old store gets, on every table, triggers that refuse each insert, update and delete with "this store was replaced by store-<version>.sqlite3 for a newer build of tj: run the command again, or restart this session". A `sealed` table in it names its successor and the time. Reads still work | SQLite enforces it, not the process, so it holds for a build that knows nothing of it, the sessions open today included (tested: a connection opened before the seal is refused at its next write, and a refused write leaves no journal) |
+| Holds and copies | The rows of `copies`, `copy_files` and `loaded` are carried like the rest, so the new runtime's sweep still vouches for every folder a running session loads, by the process and start time that hold it | These are the rows the lifelong lock protected ([plugins at their pins](../rust-only/design.md#24-plugins-at-their-pins)) |
+| An older build afterwards | A build whose own store is sealed, or that finds a store newer than its own, refuses it, naming the newer version, as a build refuses a newer store today. No build builds from a newer store | A rollback can't split the records between two stores |
+| Old stores | A sealed store is the copy of what its build held, so the reset's own `.bak` copy goes. The copy an update takes before it builds stays as it is. The `tj` that builds a store then removes sealed ones beyond the three newest, but never `store.sqlite3`, which a build from before this design would make again, empty. Removing a sealed store that a process still has open harms nothing, since its writes were refused already | No pile of old stores, and a copy from before each update for the rollback |
+
+**The sessions.** A session's long-lived `tj` processes are `tj claude`, `tj pty` and its leader, and the two Claude starts, `tj watch` and `tj mcp`. `tj recover` with a session opens one as `tj claude` does. This part is for Unix; the last rows say what Windows and `tj codex` do.
+
+| Part | Design | Why |
+| --- | --- | --- |
+| Told | Every command that checks for an update then reaches the running runtime, as a launch does today. An older build's runtime retires and tells each session, which also notices when its link to the runtime closes. On that, and before each store job, a long-lived `tj` checks whether the file at its program's path is still the one it started from, by file identity, as the runtime does. A write the seal refuses means the same | The runtime notifies sessions, as for a pin move. A process that missed the message still finds out before it next touches the store |
+| When | `tj claude` follows when Claude's record says `idle`, no model request is passing through the gateway, no typed reload is under way and its own store job, if one runs, has finished. A draft, a dialog or a waiting prompt doesn't hold it back | Nothing is typed and the screen isn't touched, so only work in flight matters. A busy session follows when its turn ends |
+| The hand-over | `tj claude` writes `handover.json` in the session's folder, readable by you alone. It holds a format number and what neither the store nor that folder holds: the launch and its `tj pty` child, the descriptors of its channel to `tj pty` and of the gateway's listening socket, the gateway's address and upstream, your saved terminal settings, and the screen model as `vt100`'s `state_formatted` writes it | The new build reads everything else where it already is: the slots in the folder, and the process groups, the update state and `applied_rules` in the store |
+| Checked first | Holding the install's update lock, the old process runs the installed program as `tj adopt --check <file>`. That reads the hand-over as the real start would and exits 0 only if it can take every part. On anything else the session stays on its build and removes the file | Replacing a process can't be undone, so the new build says yes before the old one lets go, and no update lands between the answer and the jump |
+| In place | The thread that started the session's children clears close-on-exec on the handed-over descriptors, through `nix`'s safe calls, and replaces the process with `tj adopt <file>` by `exec`. The process ID, its start time, the terminal and its children stay. The signals that end a session are blocked across the jump and handled once `tj adopt` is ready. `tj adopt` removes the file, opens its own store, building it if it is the first, reaches the runtime, sends `Follow` and `Hold` again and records in `updates` that the session runs this build | The shell, `tj pty`, Claude and the holds all still see the same process. Linux signals a child when the thread that started it exits, and `exec` ends every other thread (tested: the child survived only when its starting thread made the call) |
+| The gateway across the jump | Its listening socket is handed over, so a request that arrives during the jump waits in the socket's queue for the new process. The gateway answers every request with `Connection: close`, so Claude keeps no idle connection for the jump to break | No request is lost or cut |
+| After the jump | A `tj adopt` that can't open its store or reach the runtime still copies keys and output and forwards model requests unchanged, and shows as unable to follow | Your conversation outlives TJ's own trouble |
+| `tj pty` and its leader | They open no store and speak only to `tj claude`, over a channel with a number of its own. A new `tj claude` that speaks their number leaves them running. One that doesn't asks each to restart in place the same way, keeping the pseudo-terminal's descriptor | They only copy bytes, so most updates leave them alone |
+| `tj watch` and `tj mcp` | Each opens the store for one job at a time and checks its program before each. Replaced, it restarts in place between jobs, with its pipes to the client and `tj watch`'s subscription lock kept. `tj mcp` waits until no call is running and its reader holds no unread byte, hands over the client's `initialize`, starts through `rmcp`'s `serve_directly`, which skips the handshake, and tells the client its tool list changed | The client started them, so nothing else can replace them, and they do the session's store work |
+| `tj codex` | Until core step 3 it can't follow. Its records are carried, its `tj mcp` follows as above, and the session shows as waiting for a restart. The relay of core step 3 brings its hand-over | Nothing in `tj codex` owns Codex's connection yet: the gap of decision 7 |
+| Windows | The store is built beside the old one there too. No session follows, because nothing updates there while a `tj` runs: a Windows install is updated by hand once every `tj` is closed ([install and self-update](../rust-only/design.md#27-install-and-self-update)) | Windows can't replace a running program |
+| A session that can't follow | TJ never ends it, and it keeps its conversation. The seal refuses its own store writes, and a notice for it waits in the new store. The new runtime finds it: a launch the store holds as running whose process is alive, and which greeted the runtime as another build or never greeted it. The runtime records the session, its build and the reason in `updates`, with one `Report`, and `tj sessions` shows it with the `tj recover` that restarts it. The cases: a session whose build can't restart in place, as every build before delivery step F, a hand-over the new build refused, and `tj codex` until core step 3 | It is never silent and never in the way, and you restart it when it suits you |
+
+---
+
+## 9. What could go wrong
 
 | Risk | What is done |
 | --- | --- |
@@ -232,11 +290,19 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | The gateway fails | It is in `tj claude`, so it fails only with its own session; Claude's own retries apply |
 | `tj claude` and `tj pty` are killed at once | Nothing of TJ is left to restore your terminal; `reset` does |
 | Kitty's keyboard protocol | TJ types plain text, which every keyboard mode reads the same; a native case runs in kitty |
-| Windows | ConPTY is untested; the Windows native cases in §9 must pass before release |
+| Windows | ConPTY is untested; the Windows native cases in §10 must pass before release |
+| A `tj` is stopped while it builds its store | The transaction over both files rolls back: the old store stays in use, unsealed, and the next `tj` builds again |
+| A row won't load into the new schema | The build fails whole and the new `tj` refuses the store, naming the table. The old store and its sessions carry on, and CI carries a full store of the previous schema on every schema change, so it fails there first |
+| A process of an older build writes after the seal | SQLite refuses the write with the seal's message, whichever build the process is, so nothing it writes reaches either store |
+| The new build can't take a session's hand-over | `tj adopt --check` says so before the old process lets go. The session stays on its build and shows why |
+| The new build fails after the jump | It still copies keys and output and forwards requests. If it dies, `tj pty` restores your terminal as for any death of `tj claude`, and `tj recover` reopens the conversation |
+| A session from before this design reads its sealed store for notices | Its notices wait in the new store until it is restarted, and `tj sessions` shows it can't follow |
+| Sessions that can't follow pile up | Each shows with its reason, and none holds back an update or a store command |
+| A development build opens your real store | It builds its own beside yours and seals yours, so your installed `tj` refuses it until the [rollback](#11-running-it). Scratch folders stay the rule ([verify a contribution](../../AGENTS.md#verify-a-contribution)) |
 
 ---
 
-## 9. Tests
+## 10. Tests
 
 "Native, terminal" runs `tj claude` inside a pseudo-terminal the test owns: `tmux` on Unix, ConPTY through `portable-pty` on Windows. Both run in CI.
 
@@ -270,62 +336,82 @@ Tested with Codex 0.172.0: about a second; the draft, and a prompt typed during 
 | A project that names a plugin the marketplace doesn't list fails to launch, and a reload naming it fails, each naming the plugin and the file | 8 | Integration, real files |
 | Codex: the relay switch keeps the draft and a prompt typed during it; hooks run after a pin changes them; a thread mid-turn finishes on the old folder, which stays until no `loaded` row names it; after `/compact` and an automatic compaction the first request carries the new conventions and none of the old | 9 | Native, terminal, in core step 3 |
 | Two projects declaring different marketplaces each follow their own | 10 | Integration, fake notifier |
+| With a process of the previous schema's build holding its store open, a `tj` with a new schema runs a store command at once. The older process's next write fails with the seal's message, and neither store holds it | 11 | Integration, real SQLite, two processes |
+| The same with `store.sqlite3` and its lock held shared, as every build before this design holds it for a session's life | 11 | Integration, real SQLite, two processes |
+| A `tj` killed while it builds leaves the old store taking writes, and the next `tj` builds the new one. Two that start at once build one store | 11 | Integration, real SQLite, real processes |
+| A store of the previous schema with a row in every table is carried whole, its `AUTOINCREMENT` counters included. A copy a running process holds is still on disk after the new runtime's sweep | 12 | Integration, real SQLite and files, from a checked-in store of the previous schema |
+| A row that won't load, and a table or column the new schema lacks that `carry.sql` doesn't cover, each fail the build, name the table and leave the old store unsealed | 12 | Integration, real SQLite |
+| An idle `tj claude` restarts in place within 10 seconds of its program being replaced. Its process ID is the same, Claude and `tj pty` still run, the draft in the box is unchanged and the next model request passes the gateway | 13 | Native, terminal |
+| A mid-turn session restarts in place when its turn ends, and no streamed answer is cut | 13 | Native, terminal |
+| `tj mcp` restarts in place between calls: a call in flight finishes first, and the next one writes to the new store with no second `initialize`. `tj watch` prints a notice recorded after the update | 13 | Native, stand-in model |
+| A hand-over the new build refuses leaves the session on its build, typing and forwarding as before, and `tj sessions` shows it with the reason | 14 | Native, terminal |
+| A session of a build that can't restart in place, and a `tj codex` session, each keep their conversation. Their own store writes fail with the seal's message, and `tj sessions` shows each with the `tj recover` that restarts it | 14 | Native, both clients |
+| A build that finds its own store sealed, or a newer one beside it, refuses the store and names the newer version | 14 | Integration, real SQLite |
 
 ---
 
-## 10. Running it
+## 11. Running it
 
 1. **You** run the real sign-in check in [PR #614](https://github.com/tjentic/tjentic/pull/614)'s description. If it fails, this design comes back to you.
 2. **You** create the dispatch and pins Apps and install them on the marketplace; you put the dispatch key in each publisher's `dispatch` environment and the pins key in the marketplace's `pins` environment.
 3. **You** create the notifier App and the Cloudflare Worker in your account, and install the App on the marketplace and its publishers.
 4. **You** bind the marketplace's required CI checks to GitHub Actions, leaving `review` unbound, and limit its `pins` environment to the default branch; once a pull request that ran the `pins` check has merged, you add `pins` to the required checks.
 5. An agent merges the marketplace's workflow and `pins` check, each publisher's caller, and the notifier, then ships `tj`.
+6. Nobody does anything for the store or the open sessions. The first `tj` with delivery step S builds its store beside `store.sqlite3` and seals that. The sessions open then were started before `tj` could restart in place, so `tj sessions` lists them as unable to follow, and you restart each when it suits you.
 
 **Rollback:** disable the marketplace's `pins` workflow and turn Renovate back on; a `tj` release from before this change runs Claude as today.
 
+An earlier build refuses a store newer than its own. To go back to one, install it pinned, move the newer `store-<version>.sqlite3` aside, and put the copy the update took before it built in place of the earlier build's store, as [keep TJentic current](../../docs/sessions/README.md#keep-tjentic-current) says today. What was recorded after that copy is lost.
+
 ---
 
-## 11. Delivery
+## 12. Delivery
 
 | Step | Repository | Holds | Needs |
 | --- | --- | --- | --- |
+| S | tjentic, its own pull request, first | The store of [§8](#8-following-an-update-of-tj): one file for each schema, the carry, the seal, no lock for life, and sessions that can't follow shown, with the cases of done-when 11, 12 and 14 that need no restart in place, and the docs' store pages. It closes [#641](https://github.com/tjentic/tjentic/issues/641), which blocks every store command today. Until F, a running session can't follow an update that changes the store, and says so | Nothing |
 | A | tjentic, one pull request | `tj pins move`, `tj pins check`, being told, the pseudo-terminal, the gateway and their cases; `core.md` already rewritten here | [#535](https://github.com/tjentic/tjentic/pull/535) merged; your steps 1 to 4 for the live cases |
 | B | marketplace | The `pins` workflow and check, `.tjentic/config.toml`, Renovate no longer moving its pins | A released |
 | C | each publisher | The caller workflow | B |
 | D | notifier, a new repository | The Worker and its redelivery workflow; its language, Rust through `workers-rs` or TypeScript, compared at build | Your step 3 |
 | E | tjentic | The Codex switch | Core step 3 |
+| F | tjentic, in A's pull request | The restart in place of [§8](#8-following-an-update-of-tj): `tj adopt` and the hand-overs, first for `tj watch` and `tj mcp`, then for `tj claude` and `tj pty`, with the cases of done-when 13 and 14 | S; A's pseudo-terminal and gateway, which `tj claude` hands over |
 
 ---
 
-## 12. Rust checklist
+## 13. Rust checklist
 
 | Item | Answer |
 | --- | --- |
 | Crates | One package, `tj`, unchanged |
-| Modules | New: `pty` (the pseudo-terminal and held keys), `pty::screen` (the input box from the screen model), `pty::leader` (Unix job control), `gateway` (forwarding and adding skills), `notifier` (the connection to TJ's notifier), `claude::record` (Claude's `sessions/<pid>.json`), `claude::reload` (the gate, typing and confirming), `marketplace::pins` and `cli::pins`. Changed: `ipc::wire`, `cli::runtime`, `claude`, `revisions`, `sqlite` |
-| Visibility | Everything `pub(crate)`; `cli` exposes only the `pins` and hidden `pty` subcommands |
-| Wiring | `main` reads the clock and folders as today. `tj claude` starts the gateway's thread and the `tj pty` child; the runtime builds one `notifier::Feed` |
-| Names | `pty::Pty`, `pty::screen::Input`, `notifier::Feed`, `claude::record::Status`, `claude::reload::Gate`, `gateway::Gateway`, `domain::plugin::Move`, `domain::plugin::Slot` |
-| Values | `domain::plugin::Move`: a marketplace, its commit and the pins that changed, from `Move::between(old, new)`, which can't fail. `Slot`: a slot's name and the copy it points at |
-| Entities | `domain::standards::Applied`, a conversation's appended text and each change added since, keyed by its `session::Handle` and rebuilt by `Applied::restore`; `domain::plugin::Update`, a session's update state, keyed the same way |
+| Modules | New: `pty` (the pseudo-terminal and held keys), `pty::screen` (the input box from the screen model), `pty::leader` (Unix job control), `gateway` (forwarding and adding skills), `notifier` (the connection to TJ's notifier), `claude::record` (Claude's `sessions/<pid>.json`), `claude::reload` (the gate, typing and confirming), `marketplace::pins` and `cli::pins`. Changed: `ipc::wire`, `cli::runtime`, `claude`, `revisions`, `sqlite`. For [§8](#8-following-an-update-of-tj), new: `sqlite::carry` (finding the store an older build left, carrying its rows and sealing it), `handover` (the file a restarting process writes and its successor reads) and `cli::adopt`. `update::program` takes the file-identity check that `cli::runtime` holds today. Changed too: `ipc::link`, `cli::launch`, `cli::mcp` and `cli`'s `watch` |
+| Visibility | Everything `pub(crate)`; `cli` exposes only the `pins` subcommands and the hidden `pty` and `adopt` |
+| Wiring | `main` reads the clock and folders as today. `tj claude` starts the gateway's thread and the `tj pty` child; the runtime builds one `notifier::Feed`. `tj adopt` builds a session's parts around the descriptors its hand-over names, in place of starting them |
+| Names | `pty::Pty`, `pty::screen::Input`, `notifier::Feed`, `claude::record::Status`, `claude::reload::Gate`, `gateway::Gateway`, `domain::plugin::Move`, `domain::plugin::Slot`, `sqlite::carry::Predecessor`, `sqlite::carry::Seal`, `handover::Handover`, `update::program::Program`, `domain::session::Following` |
+| Values | `domain::plugin::Move`: a marketplace, its commit and the pins that changed, from `Move::between(old, new)`, which can't fail. `Slot`: a slot's name and the copy it points at. `Seal`: a sealed store's successor and the time, read from its `sealed` table |
+| Entities | `domain::standards::Applied`, a conversation's appended text and each change added since, keyed by its `session::Handle` and rebuilt by `Applied::restore`; `domain::plugin::Update`, a session's update state, keyed the same way; `domain::session::Following`, how far a session has followed an update of `tj`, keyed the same way |
 | Aggregates | `Update` is the root of a session's update: its state changes only through its methods. `Applied` holds its texts by value |
-| State | `Update`'s state: `Current`, `Waiting { commit, reason }`, `Typed { at }`, `Failed { reason }`; transitions `moved`, `typed`, `confirmed` and `failed` return results |
-| Behaviour | The gate is a method on `Gate`; the box test on `Input`; adding skills on `gateway::Request` |
+| State | `Update`'s state: `Current`, `Waiting { commit, reason }`, `Typed { at }`, `Failed { reason }`; transitions `moved`, `typed`, `confirmed` and `failed` return results. `Following`'s state: `Current`, `Waiting { build }`, `Unable { build, reason }`; transitions `replaced`, `restarted` and `refused` return results |
+| Behaviour | The gate is a method on `Gate`; the box test on `Input`; adding skills on `gateway::Request`; the carry and the seal on `Predecessor`; whether this program was replaced on `Program`; writing and taking a hand-over on `Handover` |
 | Events | None raised into a store; the runtime sends `Moved` over the socket |
-| Ports | `domain::plugin::ports::Feed`, the boundary of being told a marketplace moved, with `notifier::Feed` and a fake in tests. Claude's record and conversation file are files read directly, tested with real files |
-| Wire types | `ipc::wire` frames `Follow`, `Moved`, `Release`; the gateway reads a request as a map of `RawValue` and rewrites only `messages`; `claude::record::Wire` converts to `Status` |
-| Storage | Diesel and SQLite. The development baseline gains `applied_rules` and `updates`, and the `marketplace` table becomes one row per marketplace. One transaction per write; a missing row is `None`, a busy store is unavailable and retried as today; `Applied::restore` and `Update::restore` rebuild through their live checks |
-| Errors | `FeedError`, `MoveError` (pins), `PtyError`, `ReloadError`, `GatewayError`, each with only its outcomes; lower errors cross as a named variant with `#[source]` |
+| Ports | `domain::plugin::ports::Feed`, the boundary of being told a marketplace moved, with `notifier::Feed` and a fake in tests. Claude's record and conversation file are files read directly, tested with real files, as the hand-over is; [§8](#8-following-an-update-of-tj) adds no port, and its store cases run on real SQLite |
+| Wire types | `ipc::wire` frames `Follow`, `Moved`, `Release`; the gateway reads a request as a map of `RawValue` and rewrites only `messages`; `claude::record::Wire` converts to `Status`; `handover::Wire`, JSON with a format number, converts to `Handover`, and an unknown number is refused |
+| Storage | Diesel and SQLite. The development baseline gains `applied_rules` and `updates`, and the `marketplace` table becomes one row per marketplace. One transaction per write; a missing row is `None`, a busy store is unavailable and retried as today; `Applied::restore` and `Update::restore` rebuild through their live checks. For [§8](#8-following-an-update-of-tj), the store is `store-<version>.sqlite3`, and `Lease` and the shared lock go. Building it is one transaction over the new file and the attached older store. `updates` also keeps each session's build and why it can't follow, restored by `Following::restore`. A write the seal refuses is an outcome of its own, so a caller follows the update where it would have reported a failure |
+| Errors | `FeedError`, `MoveError` (pins), `PtyError`, `ReloadError`, `GatewayError`, each with only its outcomes; lower errors cross as a named variant with `#[source]`. For [§8](#8-following-an-update-of-tj): `CarryError` (a row that won't load, or a lacking table or column nothing covers, each naming the table), `HandoverError` (an unknown format, a missing part, a closed descriptor) and `AdoptError`. `OpenError::InUse` goes, since no opener waits for another process's lock; `OpenError::Building` is a builder that outlasts the wait, and `StorageError::Sealed` a write the seal refused |
 | Panics | None new |
-| Dependencies | Read from crates.io on 23 Dec 2026, as latest release, date and direct dependents. Pseudo-terminal: `portable-pty` 0.9.0, Feb 2025, 891, chosen as the only one for both platforms, its `unsafe` kept out of `tj`, which forbids it; `pty-process` 0.5.4, 57, is Unix only. Screen model: `vt100` 0.18.1, Oct 2026, 462, chosen over `alacritty_terminal` 0.26.0 (110) and `termwiz` 0.23.3 (51), both whole terminals. Gateway server: `hyper` 1.13.1, Dec 2026, 6,778, chosen over `axum` 0.8.9 (12,289), whose routing the gateway doesn't need, and `tiny_http` 0.12.0, 2022. Client: `reqwest` 0.13.5, Sep 2026, 35,714, which step 4a already plans, over `ureq` 3.6.0, which can't stream on tokio. WebSocket: `tokio-tungstenite` 0.30.0, Jul 2026, 4,490, chosen over `fastwebsockets` 0.10.0 (64) and `async-tungstenite` 0.35.0 (232) |
-| Tests | [§9](#9-tests); unit tests for the gate, `Input`, the request rewrite and `Move`; the rest in `tests/it` |
+| Dependencies | Read from crates.io on 23 Dec 2026, as latest release, date and direct dependents. Pseudo-terminal: `portable-pty` 0.9.0, Feb 2025, 891, chosen as the only one for both platforms, its `unsafe` kept out of `tj`, which forbids it; `pty-process` 0.5.4, 57, is Unix only. Screen model: `vt100` 0.18.1, Oct 2026, 462, chosen over `alacritty_terminal` 0.26.0 (110) and `termwiz` 0.23.3 (51), both whole terminals. Gateway server: `hyper` 1.13.1, Dec 2026, 6,778, chosen over `axum` 0.8.9 (12,289), whose routing the gateway doesn't need, and `tiny_http` 0.12.0, 2022. Client: `reqwest` 0.13.5, Sep 2026, 35,714, which step 4a already plans, over `ureq` 3.6.0, which can't stream on tokio. WebSocket: `tokio-tungstenite` 0.30.0, Jul 2026, 4,490, chosen over `fastwebsockets` 0.10.0 (64) and `async-tungstenite` 0.35.0 (232). [§8](#8-following-an-update-of-tj) adds none: `nix` 0.32, `rmcp` 3.16.0 and `file-id` are already dependencies, and `nix` gains its `fs` feature for close-on-exec |
+| Tests | [§10](#10-tests); unit tests for the gate, `Input`, the request rewrite, `Move`, `Following`'s transitions and the hand-over's format; the rest in `tests/it` |
 | Toolchain | Unchanged; no `unsafe` in `tj` |
 
 ---
 
-## 13. Open questions
+## 14. Open questions
 
 - [ ] Your real sign-in check passes (owner: Tommy)
 - [ ] Kitty, Windows ConPTY and spare slots behave as tested on Linux (owner: the builder of step A)
+- [ ] `tj claude` restarts in place under a real Claude, with its channel to `tj pty`, the gateway's socket and the screen handed over (owner: the builder of step F)
+- [ ] Claude lists `tj mcp`'s tools again when told the list changed, and `serve_directly` serves it with no second handshake (owner: the builder of step F)
 
 Not verified: Windows, the gateway against the real API, the publishing path end to end, the notifier's delivery time, GitHub's redelivery API, and Claude loading a plugin through a re-pointed spare slot. Code read at `f495708c`, 22 Dec 2026.
+
+For [§8](#8-following-an-update-of-tj), not verified: the restart in place end to end, and `tj mcp`'s restart under Claude. Tested on 24 Dec 2026 with SQLite 3.54.1 on Linux 7.3.6: the seal and the carry in one transaction over two files, a builder killed halfway, and a child outliving its parent's `exec`. `vt100` 0.18.1 and `rmcp` 3.16.0 were read for `state_formatted` and `serve_directly`. Store and launch code read on `main` at `ed58633e`, 24 Dec 2026.

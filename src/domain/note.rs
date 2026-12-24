@@ -473,7 +473,7 @@ fn breaks_a_line(character: char) -> bool {
 }
 
 /// Text of the notes' own, on its way into a session.
-#[ext]
+#[ext(StrExt)]
 impl str {
     /// This text on one line, cut to at most `limit` bytes, with a mark where it was cut.
     fn one_line(&self, limit: usize) -> String {

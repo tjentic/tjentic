@@ -193,7 +193,9 @@ enum Action {
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
     ///
-    /// Only the [lanes] table of tjentic/config.toml in your settings folder is read.
+    /// Only the [lanes] table of tjentic/config.toml in your settings folder is read here. Its
+    /// [claude] table, which sets the permission mode TJ opens Claude Code in, is read by
+    /// `tj claude`, `tj recover` and a handoff's recipient.
     Lanes,
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.
@@ -804,11 +806,13 @@ fn claude(
     api: &plugins::GitHubApi,
 ) -> Result<ExitCode> {
     let make = |_, _| {
+        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
         Ok(tj::claude::Driver::locate(
             &runtime::Upgrade::installed()?,
             invocation.folders.claude()?,
             invocation.folders.cache()?,
-        )?)
+        )?
+        .with_permission_mode(settings.permission_mode))
     };
     launch::open(make, opening, "claude", invocation, api)
 }

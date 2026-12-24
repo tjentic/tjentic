@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
     domain::{
@@ -37,7 +37,7 @@ use tj::{
         standards::Skills,
     },
     github,
-    history::claude::Profile as ClaudeProfile,
+    history::{self, claude::Profile as ClaudeProfile},
     ipc::link::{Copies, Link},
     marketplace::remote::Followed,
     processes::{
@@ -346,16 +346,14 @@ pub(super) fn open<D: Driver>(
         transfer: opening.transfer,
         held: RefCell::new(held),
         _claim: claim,
-        // A new Claude conversation exists once Claude records it; any other is already saved.
-        recorded_in: (D::CLIENT == Client::Claude
-            && matches!(opening.conversation, Conversation::New))
-        .then(|| {
-            invocation
-                .folders
-                .claude()
-                .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
-        })
-        .transpose()?,
+        recorded_in: (D::CLIENT == Client::Claude)
+            .then(|| {
+                invocation
+                    .folders
+                    .claude()
+                    .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
+            })
+            .transpose()?,
     };
     let ran = opened.run(
         &runtime,
@@ -381,8 +379,36 @@ pub(super) fn open<D: Driver>(
     ran
 }
 
-/// How often a handoff's recipient looks for its new conversation in the client's history.
+/// How often a handoff's recipient looks for its conversation's record in the client's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
+
+/// How far a file's time may lag the clock: Linux stamps files with the kernel's last tick.
+const CLOCK_TICK: TimeDelta = TimeDelta::milliseconds(10);
+
+/// Claude's history of a handoff recipient's conversation, before Claude starts.
+#[derive(Debug, Clone, Copy)]
+enum Before {
+    /// When the conversation last changed, or `None` for a new one. Compared only with itself,
+    /// since a network file system may stamp files from another clock.
+    Read(Option<DateTime<Utc>>),
+    /// It couldn't be read, at this time.
+    Unreadable(DateTime<Utc>),
+}
+
+impl Before {
+    /// What `profile` holds of `handle`'s conversation now.
+    fn read(profile: &ClaudeProfile, handle: Handle) -> Self {
+        match profile.find(handle.native_id()) {
+            Ok(found) => Self::Read(found.map(|conversation| conversation.updated_at())),
+            // A read that keeps failing is reported once Claude runs.
+            Err(_) => Self::Unreadable(Utc::now() - CLOCK_TICK),
+        }
+    }
+}
+
+/// How many of those looks in a row may fail before the recipient takes the item without them.
+/// Claude can remove a file as TJ reads it, so one failure means nothing.
+const UNREADABLE_POLLS: u32 = 20;
 
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
@@ -396,8 +422,8 @@ struct Opened {
     held: RefCell<Vec<Claim>>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
-    /// The Claude profile a new Claude conversation must be recorded in before its recipient
-    /// takes the item; `None` for a conversation that is already saved.
+    /// The Claude profile a Claude recipient's conversation must be recorded in before it takes
+    /// the item; `None` for a client TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
 }
 
@@ -543,10 +569,66 @@ impl Opened {
         }
     }
 
-    /// Whether the client has recorded `handle`'s conversation. One TJ reads no history for is
-    /// already saved.
-    fn is_recorded(profile: Option<&ClaudeProfile>, handle: Handle) -> bool {
-        profile.is_none_or(|profile| matches!(profile.find(handle.native_id()), Ok(Some(_))))
+    /// Whether Claude has recorded anything of `handle`'s conversation in `profile` since
+    /// `before`.
+    fn recorded_since(
+        profile: &ClaudeProfile,
+        handle: Handle,
+        before: Before,
+    ) -> Result<bool, history::claude::ReadError> {
+        let conversation = profile.find(handle.native_id())?;
+        Ok(conversation.is_some_and(|conversation| {
+            let updated = conversation.updated_at();
+            match before {
+                Before::Read(earlier) => earlier != Some(updated),
+                Before::Unreadable(started) => updated >= started,
+            }
+        }))
+    }
+
+    /// Have the recipient `handle` take transfer `id`'s item once Claude records something of its
+    /// conversation in `profile` after `before`: a new one appears, and one it resumes changes.
+    /// A Claude that ends first, as when it refuses an argument or the user declines what it
+    /// asks, leaves the offer waiting. A history that stays unreadable can't show that, so while
+    /// Claude runs on the recipient takes the item, rather than do work nobody sees it owns.
+    /// `stopped` is set once Claude has exited.
+    fn take_once_recorded(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        id: TypedUuid<Transfer>,
+        handle: Handle,
+        profile: &ClaudeProfile,
+        before: Before,
+        stopped: &AtomicBool,
+    ) {
+        let mut unreadable = 0;
+        loop {
+            // Read before the check, so a conversation recorded as the client exits is still
+            // taken.
+            let last = stopped.load(Ordering::Acquire);
+            match Self::recorded_since(profile, handle, before) {
+                Ok(true) => return Self::take(runtime, worker, id, handle),
+                Ok(false) => unreadable = 0,
+                Err(error) => {
+                    unreadable += 1;
+                    let error = anyhow::Error::new(error);
+                    if last {
+                        report(&error.context(format!(
+                            "TJ can't tell whether the recipient started, so transfer {id} is still offered; check what it did before you retry or cancel it"
+                        )));
+                    } else if unreadable == UNREADABLE_POLLS {
+                        report(&error.context(
+                            "cannot read Claude's history, so the recipient takes the item without it",
+                        ));
+                        return Self::take(runtime, worker, id, handle);
+                    }
+                }
+            }
+            if last {
+                return;
+            }
+            std::thread::sleep(RECORDED_POLL);
+        }
     }
 
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
@@ -576,19 +658,15 @@ impl Opened {
         if endings.asked() {
             return Ok(ExitCode::from(ENDED));
         }
+        let recipient = self.transfer.zip(conversation);
+        let taking = recipient.zip(self.recorded_in.as_ref());
+        let taking = taking
+            .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
-        let recorded_in = self.recorded_in.as_ref();
-        // A handoff's recipient takes the item once its conversation is recorded, which an
-        // already saved one is at once. A client that ends first leaves the offer waiting.
-        let taking = match (self.transfer, conversation) {
-            (Some(id), Some(handle)) if Self::is_recorded(recorded_in, handle) => {
-                Self::take(runtime, &self.worker, id, handle);
-                None
-            }
-            (Some(id), Some(handle)) => Some((id, handle)),
-            _ => None,
-        };
+        if let (Some((id, handle)), None) = (recipient, &taking) {
+            Self::take(runtime, &self.worker, id, handle);
+        }
         let group = child.group();
         let recorded = runtime.block_on(
             self.worker
@@ -599,23 +677,10 @@ impl Opened {
         }
         let stopped = AtomicBool::new(false);
         let waited = std::thread::scope(|scope| {
-            if let Some((id, handle)) = taking {
-                let worker = &self.worker;
-                let stopped = &stopped;
+            if let Some((id, handle, profile, before)) = taking {
+                let (worker, stopped) = (&self.worker, &stopped);
                 scope.spawn(move || {
-                    loop {
-                        // Read before the check, so a conversation recorded as the client exits
-                        // is still taken.
-                        let last = stopped.load(Ordering::Acquire);
-                        if Self::is_recorded(recorded_in, handle) {
-                            Self::take(runtime, worker, id, handle);
-                            return;
-                        }
-                        if last {
-                            return;
-                        }
-                        std::thread::sleep(RECORDED_POLL);
-                    }
+                    Self::take_once_recorded(runtime, worker, id, handle, profile, before, stopped);
                 });
             }
             let waited = child.wait_unless(endings);

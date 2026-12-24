@@ -31,7 +31,8 @@ pub(super) const EXIT: i32 = 7;
 /// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
 /// TJ's instructions to `instructions` and its subagents' to `subagents`, all in the folder named
 /// by its own location's
-/// parent. A new conversation it records in Claude's history, as Claude does, unless
+/// parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
+/// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
@@ -50,12 +51,14 @@ for argument in "$@"; do
     next=
     if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
     if [ "$argument" = --append-subagent-system-prompt-file ]; then next=subagents; fi
-    if [ "$argument" = --session-id ]; then next=session; fi
+    if [ "$argument" = --session-id ] || [ "$argument" = --resume ]; then next=session; fi
 done
 if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
     mkdir -p "$CLAUDE_CONFIG_DIR/projects/stand-in"
+    file="$(ls "$CLAUDE_CONFIG_DIR"/projects/*/"$session.jsonl" 2> /dev/null || true)"
+    file="${file:-$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl}"
     printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
-        "$session" "$PWD" > "$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl"
+        "$session" "$PWD" >> "$file"
 fi
 if [ -n "$STAND_IN_WAIT" ]; then
     printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
@@ -712,6 +715,151 @@ fn a_recipient_whose_claude_records_no_conversation_leaves_the_offer_waiting() {
     assert_eq!(status["transfers"][0]["state"], "offered");
 }
 
+/// Claude's history can't be read, as when it holds two transcripts of one conversation.
+#[test]
+fn a_recipient_whose_history_cannot_be_read_takes_the_item_only_while_claude_runs() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let saved = |folder: &str| {
+        let path = rig.path(&format!("claude/projects/{folder}/{recipient}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = serde_json::json!(
+            {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+        );
+        fs::write(path, format!("{record}\n")).unwrap();
+    };
+    saved("one");
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    let transfer = receipt["transfer"].as_str().unwrap().to_owned();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    saved("two");
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command
+            .args(["--handoff", &transfer])
+            .env("STAND_IN_NO_RECORD", "1");
+        command
+    };
+
+    let exited = launch().output().unwrap();
+
+    let said = String::from_utf8_lossy(&exited.stderr);
+    assert!(said.contains("is still offered"), "{said}");
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    let mut running = launch().env("STAND_IN_WAIT", "1").spawn().unwrap();
+    eventually("the recipient never took the item", || {
+        rig.status("Task")["owner"] == recipient.as_str()
+    });
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
+/// A profile on a network drive can take its files' times from a clock ahead of this one.
+#[test]
+fn a_saved_conversation_dated_ahead_does_not_count_as_the_recipient_starting() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let recipient = Uuid::new_v4().to_string();
+    let path = rig.path(&format!("claude/projects/one/{recipient}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = serde_json::json!(
+        {"type": "user", "sessionId": recipient, "cwd": rig.project, "message": {"content": "hi"}}
+    );
+    fs::write(&path, format!("{record}\n")).unwrap();
+    let ahead = std::time::SystemTime::now() + Duration::from_hours(1);
+    fs::File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    let offered = rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[
+            "Task", "--title", "A task", "--to", &recipient, "--lane", "L4", "--reason", "r",
+        ],
+    );
+    assert!(
+        offered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&offered.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    fs::create_dir_all(rig.path("home")).unwrap();
+    let launch = || {
+        let mut command = rig.command(&rig.path("home"), None);
+        command.args(["--handoff", receipt["transfer"].as_str().unwrap()]);
+        command
+    };
+
+    launch().env("STAND_IN_NO_RECORD", "1").output().unwrap();
+    assert_eq!(rig.status("Task")["transfers"][0]["state"], "offered");
+
+    // Claude's next record is dated by this clock, so earlier than the last.
+    launch().output().unwrap();
+    assert_eq!(rig.status("Task")["owner"], recipient.as_str());
+}
+
+#[test]
+fn a_clone_s_settings_cannot_set_the_permission_mode() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let clone = rig.project.join(".git/tjentic");
+    fs::create_dir_all(&clone).unwrap();
+    fs::write(
+        clone.join("config.toml"),
+        "[claude]\npermission_mode = \"plan\"\n",
+    )
+    .unwrap();
+
+    let ran = rig.command(&rig.project, None).output().unwrap();
+
+    assert_ne!(ran.status.code(), Some(EXIT));
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(said.contains("your TJ settings folder"), "{said}");
+}
+
+#[test]
+fn claude_opens_in_the_permission_mode_the_config_sets() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[claude]\npermission_mode = \"plan\"\n",
+    )
+    .unwrap();
+
+    let ran = rig.command(&rig.project, None).output().unwrap();
+
+    assert_eq!(
+        ran.status.code(),
+        Some(EXIT),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        rig.arguments()
+            .contains(&"--permission-mode=plan".to_owned()),
+        "{:?}",
+        rig.arguments()
+    );
+}
+
 #[test]
 fn a_named_recipient_resumes_in_its_own_folder_of_this_worktree_and_no_other() {
     let rig = Rig::new();
@@ -771,6 +919,18 @@ fn a_named_recipient_resumes_in_its_own_folder_of_this_worktree_and_no_other() {
     let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
     let transfer = receipt["transfer"].as_str().unwrap().to_owned();
     fs::create_dir_all(rig.path("home")).unwrap();
+
+    // Claude refuses the permission mode and exits, having recorded nothing more.
+    let refused = rig
+        .command(&rig.path("home"), None)
+        .args(["--handoff", &transfer])
+        .env("STAND_IN_NO_RECORD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(EXIT));
+    let status = rig.status("Review the lexer change");
+    assert_eq!(status["owner"], Value::Null);
+    assert_eq!(status["transfers"][0]["state"], "offered");
 
     let ran = rig
         .command(&rig.path("home"), None)

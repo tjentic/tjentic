@@ -2,6 +2,7 @@
 
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use thiserror::Error;
+use uuid::Uuid;
 
 use super::{Created, Request, Title};
 use crate::domain::{
@@ -61,8 +62,9 @@ pub struct Assignment {
 
 impl Assignment {
     /// Give the item `created`, which `request` filed as `title`, to `owner`. The owner is told,
-    /// unless it is `filer`, the session that filed it. The message is named after the request,
-    /// so repeating the request never tells the owner twice.
+    /// unless it is `filer`, the session that filed it. The message is named after the request
+    /// and the owner, so repeating the request never tells one owner twice, and another session
+    /// the item goes to later is told too.
     pub fn filed(
         request: TypedUuid<Request>,
         created: &Created,
@@ -85,7 +87,7 @@ impl Assignment {
                 title.as_str()
             );
             Message::new(
-                TypedUuid::from_untyped_uuid(request.into_untyped_uuid()),
+                Self::message_id(request, owner),
                 owner,
                 Body::new(text).expect("the text is never blank"),
             )
@@ -95,6 +97,14 @@ impl Assignment {
             owner,
             message,
         }
+    }
+
+    /// The ID of the message that tells `owner` it has the item `request` filed.
+    pub(crate) fn message_id(request: TypedUuid<Request>, owner: Handle) -> TypedUuid<Message> {
+        TypedUuid::from_untyped_uuid(Uuid::new_v5(
+            &request.into_untyped_uuid(),
+            owner.to_string().as_bytes(),
+        ))
     }
 
     /// The item.
@@ -115,14 +125,16 @@ impl Assignment {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     const OWNER: &str = "claude:019a0000-0000-7000-8000-000000000001";
     const FILER: &str = "codex:019a0000-0000-7000-8000-000000000002";
 
     fn assignment(filer: Option<&str>) -> Assignment {
+        given_to(OWNER, filer)
+    }
+
+    fn given_to(owner: &str, filer: Option<&str>) -> Assignment {
         Assignment::filed(
             TypedUuid::from_untyped_uuid(Uuid::from_u128(7)),
             &Created::new(
@@ -130,7 +142,7 @@ mod tests {
                 Some("https://github.com/paper/widget/issues/8".to_owned()),
             ),
             &Title::parse("Fix the login").unwrap(),
-            Handle::parse(OWNER).unwrap(),
+            Handle::parse(owner).unwrap(),
             filer.map(|filer| Handle::parse(filer).unwrap()),
         )
     }
@@ -148,10 +160,9 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_is_told_what_was_filed_and_by_whom_under_the_requests_own_id() {
+    fn an_owner_is_told_what_was_filed_and_by_whom() {
         let told = assignment(Some(FILER));
         let message = told.message().unwrap();
-        assert_eq!(message.id().into_untyped_uuid(), Uuid::from_u128(7));
         assert_eq!(message.recipient(), Handle::parse(OWNER).unwrap());
         let text = message.body().as_str();
         for part in [
@@ -162,6 +173,14 @@ mod tests {
             assert!(text.contains(part), "{text}");
         }
         assert!(assignment(None).message().is_some());
+    }
+
+    #[test]
+    fn a_request_tells_each_owner_once_whoever_repeats_it() {
+        let id = |told: Assignment| told.message().unwrap().id();
+        let first = id(assignment(Some(FILER)));
+        assert_eq!(id(assignment(None)), first);
+        assert_ne!(id(given_to(FILER, None)), first);
     }
 
     #[test]

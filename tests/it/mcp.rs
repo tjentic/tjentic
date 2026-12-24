@@ -10,8 +10,10 @@ use std::{
     time::Duration,
 };
 
+use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tj::{sqlite::Store, worktree::Worktree};
 
 use super::{ISSUE, THREAD};
 
@@ -378,6 +380,20 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("nothing was created"), "{text}");
 }
 
+/// Record in Codex's scratch settings under `root` that it trusts `folder`.
+fn codex_trusts(root: &Path, folder: &Path) {
+    let folder = std::fs::canonicalize(folder).unwrap();
+    std::fs::create_dir_all(root.join("codex")).unwrap();
+    std::fs::write(
+        root.join("codex/config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            folder.display()
+        ),
+    )
+    .unwrap();
+}
+
 /// A note's file and line are written only when what replaces it is open, whichever client asks,
 /// in a repository that selects no plugin and no tracker.
 #[test]
@@ -420,6 +436,16 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         }
         note
     };
+    // Where Codex doesn't trust the folder, nothing there is made or written.
+    let mut server =
+        Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));
+    let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
+    let (failed, text) = server.call("write_note", &tabs, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("Codex doesn't trust"), "{text}");
+    assert!(!project.join(".git/tjentic").exists());
+    codex_trusts(root.path(), &project);
+
     for (client, arguments, markers) in [
         ("claude", &[][..], CLAUDE),
         ("codex", &["--host", "codex"][..], &[][..]),
@@ -469,7 +495,19 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
     }
 
-    // GitHub can't be asked: the note is kept, and the answer says it is unchecked.
+    // GitHub can't be asked: the note is kept, and the answer says it is unchecked. The yes you
+    // gave TJ trusts the folder too.
+    std::fs::remove_file(root.path().join("codex/config.toml")).unwrap();
+    let worktree = Worktree::discover(&project).unwrap();
+    Store::open(&super::state(root.path()))
+        .unwrap()
+        .record_trust(
+            root.path().join("codex").to_str().unwrap(),
+            worktree.root().to_str().unwrap(),
+            true,
+            Utc::now(),
+        )
+        .unwrap();
     std::fs::write(fixtures.join("signed-out"), "").unwrap();
     let mut server =
         Server::start(mcp(root.path(), &project, &["--host", "codex"]).env("PATH", &path));

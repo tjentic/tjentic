@@ -23,6 +23,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
+    codex::driver::Driver,
     domain::{
         client::Client,
         item::{FieldName, Kind, Request},
@@ -468,6 +469,17 @@ impl Tools {
                 let arguments: NoteArguments = tool.decode(arguments)?;
                 let note = arguments.into_note()?;
                 let directory = self.invocation.directory()?;
+                // Claude starts no session in a folder you don't trust, so only Codex's is asked.
+                if self.client == Client::Codex {
+                    let mut store = Store::open(self.invocation.folders.state()?)?;
+                    let home = self.invocation.folders.codex()?;
+                    if !Driver::trusts(home, &mut store, directory)? {
+                        bail!(
+                            "Codex doesn't trust this folder, so TJ copies and saves no memory \
+                             note here: start `tj codex` here again and answer yes to trust it"
+                        );
+                    }
+                }
                 let worktree = Worktree::discover_if_in_git(directory)?;
                 let notes = notes::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
                 // Nothing stops this read early but its own time limit.

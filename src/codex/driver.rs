@@ -33,7 +33,7 @@ use crate::{
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
     revisions::{Skills, SkillsError},
-    sqlite::worker::Worker,
+    sqlite::{Store, worker::Worker},
     worktree::{GitError, Worktree},
 };
 
@@ -207,6 +207,19 @@ impl Driver {
             .flatten()
             .collect();
         Ok((root, candidates))
+    }
+
+    /// Whether the profile `home` trusts `folder`, without asking: Codex's own settings do, or
+    /// the user told TJ to, as [`Port::admits`] takes them.
+    pub fn trusts(home: &Path, store: &mut Store, folder: &Path) -> Result<bool, AdmitError> {
+        let (asked, candidates) = Self::places(folder)?;
+        if trust::recorded(home, &candidates)? == Some(Trust::Trusted) {
+            return Ok(true);
+        }
+        let answer = store
+            .trust(home.text()?, asked.text()?)
+            .map_err(|error| AdmitError::Store(Box::new(error)))?;
+        Ok(answer == Some(true))
     }
 
     /// The answer the user last gave TJ for `place` in the profile `profile`.

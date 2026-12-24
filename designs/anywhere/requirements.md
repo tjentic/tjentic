@@ -33,12 +33,12 @@ TJ's sessions work only on a terminal and only in Claude Code and Codex. An app 
 ## 3. Done when
 
 1. In a terminal, in T3 Code and in a test app TJ has no code for, a new and a resumed conversation in Claude Code and Codex get the project's plugins at their pins, TJ's tools and the always-on standards, and keep the app's own instructions. In the two apps, so does one in an agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
-2. From a T3 Code conversation in each agent, TJ creates a work item, waits for a pull request and delivers its notice.
+2. From a T3 Code conversation in each agent, TJ creates a work item, waits for a pull request and delivers its notice. A chat T3 Code has closed is woken for it where the `t3` command is installed, and otherwise gets it with its next message.
 3. Two projects with different plugins, open at once in one app, each get their own.
 4. An app's other uses of the agent, such as its sign-in check, version check and thread titles, work as before.
 5. `tj handoff` is the same command everywhere. From T3 Code it opens a chat there, and that chat owns the item. From a terminal it opens as [#635](https://github.com/tjentic/tjentic/pull/635) does. Both use the lane's model and effort.
-6. In T3 Code no agent is offered the tools that start another agent or change a model.
+6. In T3 Code no agent can use the tools that start another agent at once or change a model. Schedules, which you ask for yourself, stay.
 7. When TJ can't start a conversation, the app shows why.
 8. A second linked machine shows a T3 Code conversation while it runs.
-9. A repository you haven't trusted gives a conversation none of its plugins or standards, in any agent or app.
+9. A repository you haven't trusted gives a conversation none of its plugins or standards, in any agent or app. In an app the conversation doesn't start, and says how to trust it.
 10. No code outside an agent's own files names that agent.

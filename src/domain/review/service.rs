@@ -66,11 +66,17 @@ pub struct Ports<'a, F, P, C, B> {
     pub backlog: &'a B,
 }
 
-/// Apply the decisions ticked in `posted`'s comment to its record, filing each finding ticked
-/// to follow up in `backlog`.
+/// Apply the decisions ticked in `posted`'s comment to its record, filing in `backlog` each
+/// finding ticked to follow up and, where TJ can file, each that
+/// [can wait](super::record::Tracked::can_wait).
 pub fn decide(backlog: &impl Backlog, posted: Posted) -> Ledger {
+    let posted = if posted.has_waiting() && backlog.files() {
+        posted.ticking_waiting()
+    } else {
+        posted
+    };
     Ledger::decided(posted, |tracked, comment, origin| {
-        backlog.follow_up(tracked, Some(comment), Some(origin))
+        backlog.follow_up(tracked, comment, origin)
     })
 }
 
@@ -82,8 +88,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 
 /// Review `candidate` as the next round of `ledger`'s record: set `pending`, run the built-in
 /// pass and the second pass in the checkout, checking it after each, merge the answer into the
-/// record, file the findings outside the change and those the reviewer says can wait, then post
-/// the comment, with the record at its end, and the final status.
+/// record, file the findings outside the change, then post the comment, with the record at its
+/// end, and the final status.
 ///
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
@@ -129,18 +135,9 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         }
         if let Ok((_, _, Some(progress))) = &mut passed {
             ledger.tick_late(newest, Some(progress), |tracked, comment, origin| {
-                backlog.follow_up(tracked, Some(comment), Some(origin))
+                backlog.follow_up(tracked, comment, origin)
             });
         }
-    }
-    // Last, so a box ticked while the review ran settles its finding first. A review that
-    // can't post its record, or didn't read all of the change, files nothing here.
-    if newest.is_ok()
-        && matches!(passed, Ok((_, _, Some(_))))
-        && ledger.has_waiting()
-        && backlog.files()
-    {
-        ledger.file_waiting(|tracked, origin| backlog.follow_up(tracked, None, origin));
     }
     let follows_up = passed.is_ok() && follows_up(backlog, &ledger);
     let cause = match &passed {
@@ -189,6 +186,20 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     }
 }
 
+/// The record the review of `candidate` just posted, when it holds a finding that
+/// [can wait](super::record::Tracked::can_wait) and `backlog` can file it. TJ files it only now,
+/// from the posted record, so a run that stops halfway leaves a record from which the next one
+/// finds the same item. When GitHub can't be read, the next run files it.
+pub fn waiting(
+    forge: &impl Forge,
+    backlog: &impl Backlog,
+    candidate: &Candidate,
+) -> Option<Posted> {
+    let posted = forge.record().ok()??;
+    (posted.record().head() == candidate.head() && posted.has_waiting() && backlog.files())
+        .then_some(posted)
+}
+
 /// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
 /// `ledger`'s record: one that waits for a decision, or finds nothing new since the record.
 /// When another review posted a newer record first, that record's status stands instead.
@@ -219,7 +230,7 @@ pub fn conclude(
         ControlFlow::Break(concluded) => return Ok(concluded),
         ControlFlow::Continue(Some(newest)) => {
             ledger.tick_late(&newest, None, |tracked, comment, origin| {
-                backlog.follow_up(tracked, Some(comment), Some(origin))
+                backlog.follow_up(tracked, comment, origin)
             });
         }
         ControlFlow::Continue(None) => {}
@@ -548,12 +559,7 @@ mod tests {
             true
         }
 
-        fn follow_up(
-            &self,
-            tracked: &Tracked,
-            _: Option<&Comment>,
-            _: Option<u64>,
-        ) -> Result<Filed, FileError> {
+        fn follow_up(&self, tracked: &Tracked, _: &Comment, _: u64) -> Result<Filed, FileError> {
             let mut filed = self.filed.borrow_mut();
             filed.push(tracked.id().to_string());
             Ok(Filed::new(format!("#{}", filed.len()), None))

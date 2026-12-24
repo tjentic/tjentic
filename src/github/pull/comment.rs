@@ -194,13 +194,13 @@ impl<'a> Comment<'a> {
                 return row;
             };
             // TJ's own text, so a filed item's address may link.
-            if let Some(filed) = self.followed_up(finding) {
-                return format!("{row} filed as {} |", filed.place());
-            }
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() && tracks && finding.tracked().is_none() => {
                     format!("{row} not tracked: on lines this round didn't change |")
+                }
+                None if self.files_next(finding) => {
+                    format!("{row} can wait: TJ files it after this comment |")
                 }
                 None if finding.in_change() => format!("{row} fix in this PR |"),
                 None => {
@@ -232,9 +232,15 @@ impl<'a> Comment<'a> {
         rows
     }
 
-    /// The item the record holds `finding` as filed as, once this round tracked it.
-    fn followed_up(&self, finding: &Finding) -> Option<&'a Filed> {
-        self.0.round()?.record().find(finding.tracked()?)?.filed()
+    /// Whether TJ files `finding` once this comment is posted, as one that can wait.
+    fn files_next(&self, finding: &Finding) -> bool {
+        self.0.round().is_some_and(|round| {
+            round.follows_up()
+                && finding
+                    .tracked()
+                    .and_then(|id| round.record().find(id))
+                    .is_some_and(Tracked::can_wait)
+        })
     }
 
     /// The header, then the procedure and the plugins the review ran with, which every run's
@@ -421,7 +427,7 @@ impl<'a> Comment<'a> {
         if !others.is_empty() {
             let advice = if others
                 .iter()
-                .any(|finding| finding.in_change() && self.followed_up(finding).is_none())
+                .any(|finding| finding.in_change() && !self.files_next(finding))
             {
                 " Fix each marked for this PR before merging; the next review at the new head \
                  confirms it."
@@ -602,7 +608,7 @@ impl Shown<'_> {
         lines
     }
 
-    /// The decisions ticked and applied since the last record, and what TJ filed.
+    /// The decisions applied since the last record, and what TJ filed.
     fn applied(&self) -> Vec<String> {
         let decided = self.0.decisions_applied();
         let mut said = Vec::new();

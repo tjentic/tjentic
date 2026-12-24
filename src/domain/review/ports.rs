@@ -164,15 +164,14 @@ pub trait Backlog {
     fn files(&self) -> bool;
 
     /// File `tracked` as its own item, or link the one filed for it already: one the
-    /// maintainer ticked to file in `comment`, one outside the change that TJ couldn't file
-    /// before, or one that [can wait](Tracked::can_wait), which no comment holds a tick for.
-    /// `origin`, the comment holding its record's first round, tells its ID apart from the same
-    /// ID in a record that was lost; a first review has none yet.
+    /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
+    /// before. `origin`, the comment holding its record's first round, tells its ID apart
+    /// from the same ID in a record that was lost.
     fn follow_up(
         &self,
         tracked: &Tracked,
-        comment: Option<&Comment>,
-        origin: Option<u64>,
+        comment: &Comment,
+        origin: u64,
     ) -> Result<Filed, FileError>;
 }
 

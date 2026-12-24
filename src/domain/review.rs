@@ -402,11 +402,13 @@ impl Finding {
         )
     }
 
-    /// Whether the reviewer recommends `action` for it.
-    pub(crate) fn recommends(&self, action: Action) -> bool {
-        self.recommendation
-            .as_ref()
-            .is_some_and(|recommendation| recommendation.action() == action)
+    /// Whether the reviewer recommends filing it and names the part its work item needs.
+    pub(crate) fn wants_item(&self) -> bool {
+        self.part.is_some()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action() == Action::File)
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -1340,9 +1342,7 @@ impl fmt::Display for Report<'_> {
                     .open()
                     .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
                     .count();
-                let (outside, unfiled) = findings.followed_up();
-                let filed = outside + round.ledger().decisions_applied().filed().len();
-                match (fix, (filed, unfiled)) {
+                match (fix, findings.followed_up()) {
                     (0, (0, 0)) => Ok(()),
                     (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
                     (fix, (filed, unfiled)) => write!(

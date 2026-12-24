@@ -287,7 +287,7 @@ impl Review {
             checkout.root(),
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
-            interrupted,
+            Arc::clone(&interrupted),
         )
         .listing(listed);
         let passes = Claude::new(
@@ -308,10 +308,25 @@ impl Review {
             &standards,
             ledger,
         );
+        let finished = concluded
+            .as_ref()
+            .is_ok_and(|concluded| concluded.status != Status::Error);
         let failed = concluded
             .as_ref()
             .is_ok_and(|concluded| concluded.status == Status::Failure);
-        let code = report(concluded, Some(&backlog), &pull, candidate.head());
+        let mut code = report(concluded, Some(&backlog), &pull, candidate.head());
+        // A stop while TJ files leaves the review as posted, and the next run files the rest.
+        if finished
+            && !interrupted.load(Ordering::SeqCst)
+            && let Some(posted) = service::waiting(&pull, &backlog, &candidate)
+        {
+            let mut ledger = service::decide(&backlog, posted);
+            if !interrupted.load(Ordering::SeqCst) {
+                let concluded =
+                    service::conclude(&pull, &backlog, Settled::Recount, &mut ledger, &candidate);
+                code = report(concluded, Some(&backlog), &pull, candidate.head());
+            }
+        }
         if failed {
             // A closed output can't change how the review ended.
             let _ = writeln!(
@@ -693,8 +708,7 @@ fn report<R: tj::domain::item::ports::Requests>(
         for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
-                "tj review filed no more findings outside the change, ticked to file or that can \
-                 wait: {}",
+                "tj review filed no more findings outside the change or ticked to file: {}",
                 stop.for_terminal()
             );
         }
@@ -706,8 +720,7 @@ fn report<R: tj::domain::item::ports::Requests>(
         if concluded.is_err() && !places.is_empty() {
             let _ = writeln!(
                 stderr,
-                "tj review filed or linked, for findings outside the change, ticked to file or \
-                 that can wait: {}",
+                "tj review filed or linked, for findings outside the change or ticked to file: {}",
                 places.join(", ").for_terminal()
             );
         }

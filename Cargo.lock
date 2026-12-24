@@ -1702,6 +1702,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "normalize-path"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e857aae9abb198222e6111f38464b2c4e2466b5d55f80f5334ced249148d5e1"
+
+[[package]]
 name = "ntapi"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2657,6 +2663,7 @@ dependencies = [
  "libsqlite3-sys",
  "newtype-uuid",
  "nix 0.32.0",
+ "normalize-path",
  "percent-encoding",
  "petgraph",
  "process-wrap",

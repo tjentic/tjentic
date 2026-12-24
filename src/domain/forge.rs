@@ -49,6 +49,18 @@ impl Repository {
         Self::parse(name.strip_suffix(".git").unwrap_or(name))
     }
 
+    /// Parse the repository a clone's remote `url` names, in any form Git takes: HTTPS, SSH or
+    /// `git@host:owner/name`. It is the last two parts of the path, whatever the host.
+    pub(crate) fn parse_remote(url: &str) -> Result<Self, RepositoryError> {
+        let path = url.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let mut parts = path.rsplit(['/', ':']);
+        let (Some(name), Some(owner)) = (parts.next(), parts.next()) else {
+            return Err(RepositoryError(url.to_owned()));
+        };
+        Self::parse(&format!("{owner}/{name}"))
+    }
+
     /// The user or organization that owns it.
     pub fn owner(&self) -> &str {
         &self.owner
@@ -356,6 +368,23 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_remote_names_its_repository_in_every_form_git_takes() {
+        for url in [
+            "https://github.com/paper/widget.git",
+            "https://user@github.com/paper/widget/",
+            "ssh://git@github.com/paper/widget.git",
+            "git@github.com:paper/widget.git",
+        ] {
+            assert_eq!(
+                Repository::parse_remote(url).unwrap().to_string(),
+                "paper/widget",
+                "{url}"
+            );
+        }
+        assert!(Repository::parse_remote("widget").is_err());
     }
 
     #[test]

@@ -158,7 +158,7 @@ TJ reads only the messages it has to add to or answer, and passes the rest on un
 | A folder Codex isn't trusted in | Refused, with the command that trusts it | Asking on the terminal: there may be none. Starting without the standards: nobody would know. |
 | An update found when Codex's first conversation starts | TJ updates, starts Codex again and repeats the app's opening message | Checking when the process starts: every sign-in check would wait for a build |
 
-**File structure.** Generic by default. An agent, app or terminal gets a file of its own only for what can't be done generically. This is the whole of `src/` once the change is built:
+**File structure.** Generic by default. An agent, app or terminal gets a file of its own only for what can't be done generically. Rust pairs each folder with a file of the same name that lists what is in it, such as `agents.rs` for `agents/`; the folder holds the code. This is the whole of `src/` once the change is built:
 
 ```text
 src/
@@ -166,14 +166,17 @@ src/
   cli/               one small file per command: reads its arguments, prints the result
   domain/            the rules, with no files or network: items, lanes, sessions, reviews, plugins
 
-  agents.rs          what every chat gets, whichever agent it is
+  agents.rs          only lists the files in agents/
   agents/
+    prepare.rs       shared: works out the plugins, standards, tools and lane a chat gets
+    relay.rs         shared: passes messages between the app and the agent
+    notices.rs       shared: gives a running chat its messages and notices
     claude/          starts Claude Code and speaks its protocol
     codex/           starts Codex and speaks its protocol
     acp/             the same for every agent that speaks ACP
       antigravity.rs only what Antigravity does differently
 
-  terminal.rs        opens a session in any terminal
+  terminal.rs        picks the terminal and opens a session in it
   terminal/
     script.rs, system.rs, template.rs    any terminal, on each system, or your own command
     tmux.rs, kitty.rs, ghostty.rs        only how each opens a tab beside yours
@@ -196,7 +199,8 @@ src/
 | --- | --- |
 | `claude.rs`, `claude/monitor.rs`, `hosts/claude/` | `agents/claude/` |
 | `codex.rs`, `codex/`, `hosts/codex/` | `agents/codex/` |
-| `hosts.rs`, and the shared part of `cli/launch.rs` | `agents.rs` |
+| The shared part of `cli/launch.rs` | `agents/prepare.rs` |
+| `hosts.rs` | `agents/notices.rs` |
 | `claude/memory.rs` | `notes/claude.rs` |
 | `claude/installs.rs`, `marketplace`, `revisions` | `plugins/` |
 | `headless` | `review/` |

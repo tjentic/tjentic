@@ -120,6 +120,25 @@ impl From<DieselError> for StorageError {
     }
 }
 
+/// What a failure's cause says about the store's lock.
+#[ext(LockExt)]
+pub impl dyn Error + 'static {
+    /// Whether this is `SQLite` reporting that another connection still held the store locked when
+    /// the wait for it ran out, so the same work can succeed later. Diesel gives the condition no
+    /// kind of its own, only `SQLite`'s text.
+    fn is_store_lock(&self) -> bool {
+        let error = match self.downcast_ref::<ConnectionError>() {
+            Some(ConnectionError::CouldntSetupConfiguration(error)) => Some(error),
+            _ => self.downcast_ref::<DieselError>(),
+        };
+        matches!(
+            error,
+            Some(DieselError::DatabaseError(_, information))
+                if information.message() == "database is locked"
+        )
+    }
+}
+
 impl From<ConnectionError> for StorageError {
     fn from(error: ConnectionError) -> Self {
         Self::Database(Box::new(error))

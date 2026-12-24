@@ -48,7 +48,7 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{Store, sessions::AssignError, waits::Binding},
+    sqlite::{LockExt as _, Store, sessions::AssignError, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -329,6 +329,25 @@ fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) 
     Ok(told)
 }
 
+/// The locked store a watch waits for, reported once for as long as its failure stays the same.
+#[derive(Default)]
+struct Trouble(Option<String>);
+
+impl Trouble {
+    /// Whether another process kept the store locked for longer than a statement waits.
+    fn is_lock(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| cause.is_store_lock())
+    }
+
+    fn report(&mut self, error: &anyhow::Error) {
+        let text = format!("{error:#}");
+        if self.0.as_ref() != Some(&text) {
+            eprintln!("tj watch tries again: {text}");
+            self.0 = Some(text);
+        }
+    }
+}
+
 /// What the runtime tells its poller thread.
 enum Signal {
     /// Read the waits now: a session connected, and may have registered one.
@@ -552,6 +571,18 @@ impl Service {
         }
     }
 
+    /// Open the store for a watch, which waits for as long as another process holds it locked.
+    fn open_for_watch(&self) -> Result<Store> {
+        let mut trouble = Trouble::default();
+        loop {
+            match Store::open(&self.state).map_err(anyhow::Error::from) {
+                Err(error) if Trouble::is_lock(&error) => trouble.report(&error),
+                opened => return opened,
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
     fn watch<T: Transport>(
         &self,
         db: &mut Store,
@@ -562,12 +593,19 @@ impl Service {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
         let session = Handle::new(owner.client(), owner.thread());
+        let mut round = || -> Result<bool> {
+            Ok(deliver(db, adapter, Some(owner), once)? && once
+                || tell(db, adapter, session, once)? && once)
+        };
+        let mut trouble = Trouble::default();
         loop {
-            if deliver(db, adapter, Some(owner), once)? && once {
-                return Ok(());
-            }
-            if tell(db, adapter, session, once)? && once {
-                return Ok(());
+            match round() {
+                Ok(true) => return Ok(()),
+                Ok(false) => trouble = Trouble::default(),
+                // A session whose watch ends hears of nothing more. Any other failure, such as an
+                // output nobody reads any more, does end it.
+                Err(error) if Trouble::is_lock(&error) => trouble.report(&error),
+                Err(error) => return Err(error),
             }
             thread::sleep(Duration::from_secs(1));
         }
@@ -729,7 +767,10 @@ impl Service {
             }
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
-        let mut db = Store::open(&self.state)?;
+        let mut db = match command {
+            Workflow::Watch { .. } => self.open_for_watch()?,
+            _ => Store::open(&self.state)?,
+        };
         match command {
             Workflow::Init => Ok(()),
             Workflow::Ensure => reached,
@@ -758,7 +799,9 @@ impl Service {
             Workflow::Watch { owner, once } => {
                 let owner = owner.owner(invocation)?;
                 // Only the runtime polls the waits whose notices this prints.
+                // The runtime can't start while the store is locked, which it no longer is.
                 reached
+                    .or_else(|_| self.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
                     Client::Claude => self.watch(&mut db, &Monitor, &owner, once),

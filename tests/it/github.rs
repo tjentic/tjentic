@@ -798,7 +798,9 @@ fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details(
     // It marks no need, so it needs none.
     assert!(!error.contains("--needs"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
-    let mut args = without("--title");
+    // An edit takes the same fields, and no owner.
+    let mut args = without("--owner");
+    args.drain(1..3);
     args[0] = "edit";
     args.insert(1, "#5");
 

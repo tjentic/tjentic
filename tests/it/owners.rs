@@ -1,9 +1,17 @@
 //! Who owns a filed item: TJ asks before it files one, tells the session that owns it, and
 //! lists the open items no session owns.
 
-use std::{path::Path, process::Output};
+use std::{
+    io::{BufRead as _, BufReader, Read},
+    path::Path,
+    process::{Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use chrono::Utc;
+use diesel::connection::SimpleConnection as _;
 use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
 use tj::{
@@ -161,6 +169,63 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
         error.contains(&format!("is owned by session {named}")),
         "{error}"
     );
+}
+
+#[test]
+fn a_watch_waits_out_a_locked_store_at_its_start_and_later() {
+    let (project, owner) = project();
+    let root = project.root.path();
+    let _reaper = Reaper(root);
+    let named = owner.to_string();
+    json(&file(&project, &["--owner", &named]));
+    assert!(super::tj(root).arg("ensure").status().unwrap().success());
+    let mut lock = super::sql(&super::state(root));
+    lock.batch_execute("PRAGMA busy_timeout=20000; BEGIN EXCLUSIVE")
+        .unwrap();
+    let mut watch = super::tj(root)
+        .arg("watch")
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", OWNER)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (sender, lines) = mpsc::channel();
+    let errors = watch.stderr.take().unwrap();
+    let events = watch.stdout.take().unwrap();
+    let outputs: [Box<dyn Read + Send>; 2] = [Box::new(errors), Box::new(events)];
+    for output in outputs {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let lines = BufReader::new(output).lines();
+            lines
+                .map_while(Result::ok)
+                .try_for_each(|line| sender.send(line))
+        });
+    }
+    let next = || lines.recv_timeout(Duration::from_secs(40)).unwrap();
+
+    let at_start = next();
+    lock.batch_execute("COMMIT").unwrap();
+    let first = next();
+    lock.batch_execute("BEGIN EXCLUSIVE").unwrap();
+    let later = next();
+    lock.batch_execute("COMMIT").unwrap();
+    let request = "019a0000-0000-7000-8000-0000000000d1";
+    json(&file(
+        &project,
+        &["--owner", &named, "--request-id", request],
+    ));
+    let second = next();
+
+    for waited in [at_start, later] {
+        assert!(waited.contains("tj watch tries again"), "{waited}");
+        assert!(waited.contains("database is locked"), "{waited}");
+    }
+    assert!(first.contains("issues/1"), "{first}");
+    assert!(second.contains("issues/2"), "{second}");
+    watch.kill().unwrap();
+    watch.wait().unwrap();
 }
 
 #[test]

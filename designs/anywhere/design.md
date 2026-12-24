@@ -436,6 +436,7 @@ The `tjentic` plugin's `overview`, `clients` and `concepts` skills then change i
 - **Claude Code 2.1.358 and trust,** started as an app does: a repository's hook ran whether or not its own record trusted the folder. So did a title request, `-p` with `--no-session-persistence`. Servers in a parent folder's `.mcp.json` ran too. With `--setting-sources user` the repository's hook, tool server, skills and agents were all left out.
 - **Codex 0.172.0, sent what T3 Code sends,** both of its tool servers included: two conversations in one process each got only their own plugin and standards, kept T3 Code's text, lost the four tools, and took newer standards after a resume and a fork. Without TJ's change all four were there.
 - **OpenCode 1.19.6, as an ACP agent TJ has no code for:** a new conversation got the standards and TJ's tools, and its call to create a work item reached a stand-in for TJ. It ran a folder's own `opencode.json` server without asking.
+- **Started in an empty folder,** OpenCode and `codex app-server` ran none of a project's servers until a chat named the project, and that chat then opened there. `codex exec` started in one with `--skip-git-repo-check`.
 
 **Not tested:**
 
@@ -443,6 +444,5 @@ The `tjentic` plugin's `overview`, `clients` and `concepts` skills then change i
 - `t3_thread_launch`, `t3_thread_send`, `t3 thread send`, and taking an item from a chat's first line.
 - For ACP: resuming, skills through a TJ tool, the reminder line, the token, finding the parent program and keeping T3 Code's tools from the agent.
 - Restarting Claude under an app when a pin moves and joined permission lists.
-- An ACP agent or Codex started in TJ's empty folder while its chats name their own.
 
 There are no open questions. TJ's code was read at `d1873d8`, and T3 Code at [`ca6bfa9`](https://github.com/pingdotgg/t3code/tree/ca6bfa9b2c9c3fd86ffe4cbfe5361d964d48a445), on 24 Dec 2026.

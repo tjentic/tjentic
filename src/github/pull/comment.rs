@@ -846,7 +846,8 @@ impl fmt::Display for Note<'_> {
         if !record.handover() {
             lines.extend(shown.open());
         }
-        lines.push(format!("**{settlement}.**"));
+        let said = settlement.description(|file| self.1.path(file).inline());
+        lines.push(format!("**{said}.**"));
         let lines = Body(lines).within(LIMIT - self.2.len());
         for line in lines {
             writeln!(f, "{}", line.respell())?;

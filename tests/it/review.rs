@@ -3814,6 +3814,45 @@ fn after_the_cap_any_other_push_waits_and_names_the_blockers_it_leaves() {
 }
 
 #[test]
+fn a_waiting_blocker_s_file_name_is_inert_in_the_comment_and_escaped_elsewhere() {
+    let mut forge = Forge::new();
+    // Spelled as the reviewer's JSON spells them: a line break and U+202E.
+    forge.answer(
+        "findings.json",
+        &findings(&[
+            &found("pkg/__init__.py", 1, "HIGH", "change", false),
+            &found(r"a\nb\u202ec.rs", 1, "HIGH", "change", false),
+        ]),
+    );
+    assert_eq!(code(&forge.review(&[])), 1);
+    // Round 2 fixes neither and raises another, so the pull request waits for fixes.
+    forge.publish(&[("app.txt", "x = 1\n")]);
+    forge.verdicts(
+        &[("R1-1", false), ("R1-2", false)],
+        &[&found("packages/@scope/x.ts", 1, "HIGH", "change", false)],
+    );
+    assert_eq!(code(&forge.review(&[])), 1);
+
+    assert_eq!(
+        forge.wait(),
+        r"Waiting for fixes after round 2: still to change R1-1 in pkg/__init__.py, R1-2 in a\nb\u{202e}c.rs, R2-1 in packages/@scope/x.ts"
+    );
+    forge.tick("Waive R2-1");
+    let output = forge.review(&[]);
+
+    let said = r"Waiting for fixes after round 2: still to change R1-1 in pkg/__init__.py, R1-2 in a\nb\u{202e}c.rs";
+    assert_eq!(forge.said(), said);
+    assert!(stdout(&output).contains(said), "{}", stdout(&output));
+    let note = forge.comments()[2].clone();
+    assert!(
+        note.contains(
+            r"**Waiting for fixes after round 2: still to change R1-1 in ` pkg/__init__.py `, R1-2 in ` a\nb\u{202e}c.rs `.**"
+        ),
+        "{note}"
+    );
+}
+
+#[test]
 fn a_review_that_never_settles_needs_a_person_after_each_three_more_failing_rounds() {
     let mut forge = Forge::new();
     forge.fail(3);

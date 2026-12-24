@@ -1759,18 +1759,17 @@ impl<'a> Settlement<'a> {
             self.ledger.record.status()
         }
     }
-}
 
-/// The status's description.
-impl fmt::Display for Settlement<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// The status's description, with `show` writing the file of each blocker it names as still
+    /// to change. The pull request names those files, so none reaches any text unless its
+    /// caller says how it is made safe there.
+    pub(crate) fn description(&self, show: impl Fn(&str) -> String) -> String {
         let record = &self.ledger.record;
         let round = record.round;
         let blocking = record.blockers().count();
         match record.awaited() {
             Some(Awaited::Decision) => {
-                return write!(
-                    f,
+                return format!(
                     "Waiting for a decision on {} after round {round}",
                     Counted(blocking, "blocking finding")
                 );
@@ -1784,13 +1783,13 @@ impl fmt::Display for Settlement<'_> {
                 let left: Vec<String> = left
                     .iter()
                     .map(|tracked| {
-                        format!("{} in {}", tracked.id, tracked.wording.location().file())
+                        let file = show(tracked.wording.location().file());
+                        format!("{} in {file}", tracked.id)
                     })
                     .collect();
                 // Boxes ticked during the run may have settled each one left alone.
                 if !left.is_empty() {
-                    return write!(
-                        f,
+                    return format!(
                         "Waiting for fixes after round {round}: still to change {}",
                         left.join(", ")
                     );
@@ -1799,8 +1798,7 @@ impl fmt::Display for Settlement<'_> {
             None => {}
         }
         if self.unreviewed() {
-            return write!(
-                f,
+            return format!(
                 "Decisions applied after round {round}: what changed since isn't reviewed yet, \
                  so run tj review again"
             );
@@ -1811,9 +1809,8 @@ impl fmt::Display for Settlement<'_> {
             Settled::Wait | Settled::Again => "Already reviewed",
         };
         match blocking {
-            0 => write!(f, "{lead}: no blocking findings after round {round}"),
-            _ => write!(
-                f,
+            0 => format!("{lead}: no blocking findings after round {round}"),
+            _ => format!(
                 "{lead}: {} open after round {round}",
                 Counted(blocking, "blocking finding")
             ),
@@ -2938,14 +2935,14 @@ mod tests {
         assert_eq!(settlement.status(), Status::Failure);
         assert!(!settlement.posts());
         assert_eq!(
-            settlement.to_string(),
+            settlement.description(str::to_owned),
             "Waiting for fixes after round 3: still to change R3-1 in c.rs"
         );
         let mut six = handed_over();
         fail_until(&mut six, 6);
         let decision = Ledger::kept(Posted::new(six, Decisions::default(), comment.clone()));
         assert_eq!(
-            Settlement::new(Settled::Wait, &decision, &pushed, true).to_string(),
+            Settlement::new(Settled::Wait, &decision, &pushed, true).description(str::to_owned),
             "Waiting for a decision on 1 blocking finding after round 6"
         );
         let waived = Ledger::decided(
@@ -2956,7 +2953,7 @@ mod tests {
         assert_eq!(recount.status(), Status::Success);
         assert!(recount.posts());
         assert_eq!(
-            recount.to_string(),
+            recount.description(str::to_owned),
             "Decisions applied: no blocking findings after round 3"
         );
         // Ticks that clear the last blocker never pass what no reviewer read: a head pushed
@@ -2967,7 +2964,7 @@ mod tests {
             let unread = Settlement::new(Settled::Recount, &waived, moved, true);
             assert_eq!(unread.status(), Status::Failure, "{moved:?}");
             assert_eq!(
-                unread.to_string(),
+                unread.description(str::to_owned),
                 "Decisions applied after round 3: what changed since isn't reviewed yet, so run \
                  tj review again"
             );

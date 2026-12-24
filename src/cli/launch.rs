@@ -24,6 +24,7 @@ use tj::{
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
+        message::Message,
         owner::Owner,
         plugin::{
             Selection,
@@ -121,37 +122,52 @@ impl Opening {
         })
     }
 
-    /// Claim the review notices waiting for the Codex thread this opening resumes in `client`, and
-    /// add them to its first prompt. TJ can't yet wake a Codex thread, so a Codex session's notices
-    /// wait until it is next opened through TJ. Claude's sessions receive theirs through `tj watch`.
+    /// Claim the review notices and messages waiting for the Codex thread this opening resumes in
+    /// `client`, and add them to its first prompt. TJ can't yet wake a Codex thread, so what is
+    /// for a Codex session waits until it is next opened through TJ. Claude's sessions receive
+    /// theirs through `tj watch`.
     fn hold_notices(
         &mut self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         invocation: &Invocation,
         client: Client,
-    ) -> Result<Vec<Claim>> {
+    ) -> Result<Held> {
         let (Client::Codex, Conversation::Resume(handle)) = (client, self.conversation) else {
-            return Ok(Vec::new());
+            return Ok(Held::default());
         };
         let owner = Owner::new(
             Client::Codex,
             invocation.folders.codex()?.to_path_buf(),
             handle.native_id(),
         )?;
-        let (texts, claims): (Vec<String>, Vec<Claim>) = runtime
+        let (mut texts, notices): (Vec<String>, Vec<Claim>) = runtime
             .block_on(worker.run(move |store| store.claim_all(&owner)))??
             .into_iter()
             .map(|(notice, claim)| (notice.to_string(), claim))
             .unzip();
+        let messages = runtime.block_on(worker.run(move |store| -> Result<Vec<Message>> {
+            let mut claimed = Vec::new();
+            for message in store.pending_messages(handle)? {
+                if store.claim_message(&message)? {
+                    claimed.push(message);
+                }
+            }
+            Ok(claimed)
+        }))??;
+        texts.extend(
+            messages
+                .iter()
+                .map(|message| message.body().as_str().to_owned()),
+        );
         if !texts.is_empty() {
-            let notices = texts.join("\n\n");
+            let held = texts.join("\n\n");
             self.prompt = Some(match self.prompt.take() {
-                Some(first) => format!("{first}\n\n{notices}"),
-                None => notices,
+                Some(first) => format!("{first}\n\n{held}"),
+                None => held,
             });
         }
-        Ok(claims)
+        Ok(Held { notices, messages })
     }
 
     /// For a handoff's recipient, the conversation, folder, title, lane and first prompt its
@@ -379,6 +395,14 @@ pub(super) fn open<D: Driver>(
     ran
 }
 
+/// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
+/// records what became of it.
+#[derive(Default)]
+struct Held {
+    notices: Vec<Claim>,
+    messages: Vec<Message>,
+}
+
 /// How often a handoff's recipient looks for its conversation's record in the client's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
 
@@ -417,9 +441,9 @@ struct Opened {
     worker: Arc<Worker>,
     /// The handoff whose item becomes the conversation's once the conversation is known.
     transfer: Option<TypedUuid<Transfer>>,
-    /// The review notices claimed for a resumed Codex session's first prompt, until what became
-    /// of them is recorded.
-    held: RefCell<Vec<Claim>>,
+    /// The review notices and messages claimed for a resumed Codex session's first prompt, until
+    /// what became of them is recorded.
+    held: RefCell<Held>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
     /// The Claude profile a Claude recipient's conversation must be recorded in before it takes
@@ -526,25 +550,31 @@ impl Opened {
         }
     }
 
-    /// Record what became of the held review notices: `prompted` once the client has started
-    /// with them, or pending again when it never started.
+    /// Record what became of the held review notices and messages: given to the session once the
+    /// client has started with them, or pending again when it never started.
     fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
-        let claims = self.held.take();
-        if claims.is_empty() {
+        let Held { notices, messages } = self.held.take();
+        if notices.is_empty() && messages.is_empty() {
             return;
         }
-        let finished = runtime.block_on(self.worker.run(move |store| {
-            claims.into_iter().try_for_each(|claim| {
-                let outcome: Submission<NotStarted> = if started {
-                    Ok(Receipt::Prompted)
-                } else {
-                    Err(Undelivered::Unsubmitted(NotStarted))
-                };
-                store.finish(claim, &outcome)
-            })
+        let outcome = move || -> Submission<NotStarted> {
+            if started {
+                Ok(Receipt::Prompted)
+            } else {
+                Err(Undelivered::Unsubmitted(NotStarted))
+            }
+        };
+        let finished = runtime.block_on(self.worker.run(move |store| -> Result<()> {
+            for claim in notices {
+                store.finish(claim, &outcome())?;
+            }
+            for message in messages {
+                store.finish_message(&message, &outcome())?;
+            }
+            Ok(())
         }));
         if let Err(error) = settled(finished) {
-            report(&error.context("recording what became of the held review notices"));
+            report(&error.context("recording what became of the held review notices and messages"));
         }
     }
 

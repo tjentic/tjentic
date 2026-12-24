@@ -19,8 +19,8 @@ use crate::domain::{
     item::{
         Created, Destination, Item, Kind, Mark, Placement, PriorityPlace, Revision, Saved,
         ports::{
-            Cause, CheckError, EditError, FindError, LinkError, MarkedError, NotCreated,
-            PriorityFieldError, ReadError, SendError, Tracker,
+            Cause, CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+            NotCreated, PriorityFieldError, ReadError, SendError, Tracker,
         },
     },
     part::Parts,
@@ -543,6 +543,32 @@ impl Tracker for Issues {
             }
         }
         Ok(found)
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        let failed = |source| ListError {
+            tracker: TRACKER,
+            source,
+        };
+        let mut open = Vec::new();
+        // GitHub lists pull requests among a repository's issues. Oldest first, so an issue
+        // opened while the pages are read only adds to the last one.
+        let query = ["state=open", "sort=created", "direction=asc"];
+        for issues in api::pages::<Returned>(&self.path(), &query, self.stop.as_deref().into()) {
+            let issues = issues.map_err(|error| failed(error.into()))?;
+            for issue in issues
+                .into_iter()
+                .filter(|issue| issue.pull_request.is_none())
+            {
+                open.push(Listed {
+                    item: issue
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                    title: issue.title,
+                });
+            }
+        }
+        Ok(open)
     }
 
     fn read(&self, item: &Reference) -> Result<Saved, ReadError> {

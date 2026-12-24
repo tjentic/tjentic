@@ -19,7 +19,9 @@ use tj::{
         Conversation, claude,
         codex::{AppServer, ServerError},
     },
+    processes::Table as ProcessTable,
     sqlite::{Store, sessions::LinkedItem},
+    worktree::Worktree,
 };
 use uuid::Uuid;
 
@@ -206,6 +208,80 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     };
     println!("{}", output.for_terminal());
     Ok(())
+}
+
+/// Whether a recorded session's `tj` runs, as an item's owner is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Presence {
+    /// Its `tj` runs.
+    Running,
+    /// Nothing runs it: it ended, its `tj` died, or TJ never opened it.
+    Closed,
+}
+
+impl Presence {
+    /// Whether `session` runs, by the process table.
+    pub(super) fn of(session: &session::Session) -> Result<Self> {
+        let running = *session.state() == session::State::Active
+            && match session.wrapper() {
+                Some(wrapper) => wrapper.is_running(&ProcessTable)?,
+                None => false,
+            };
+        Ok(if running { Self::Running } else { Self::Closed })
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title
+/// is left out, since reading one starts Codex.
+pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
+    if let Some(title) = session.title() {
+        return title.as_str().to_owned();
+    }
+    if session.id().client() == Client::Codex {
+        return String::new();
+    }
+    // A name only helps to recognise the session, so one that can't be read is left out.
+    Profiles::new(folders)
+        .find(session.id())
+        .ok()
+        .flatten()
+        .map_or_default(|conversation| conversation.title().to_owned())
+}
+
+/// The sessions running in `worktree`'s repository, in any of its worktrees, a session to a row.
+pub(super) fn running(store: &mut Store, worktree: &Worktree, folders: &Folders) -> Result<String> {
+    let here = worktree.main_root()?;
+    let mut table = Table::new();
+    for session in store.sessions()? {
+        if Presence::of(&session)? != Presence::Running {
+            continue;
+        }
+        // A session's worktree may be gone, and then it is in no repository.
+        let elsewhere = Worktree::discover(session.worktree().unwrap_or(session.cwd()))
+            .ok()
+            .and_then(|tree| tree.main_root().ok())
+            .is_none_or(|root| root != here);
+        if elsewhere {
+            continue;
+        }
+        table.add_row([
+            session.id().to_string(),
+            name(&session, folders),
+            session.cwd().display().to_string(),
+        ]);
+    }
+    Ok(if table.is_empty() {
+        "no recorded session runs in this repository".to_owned()
+    } else {
+        table.aligned()
+    })
 }
 
 /// A time as TJ prints it, to the second in UTC.

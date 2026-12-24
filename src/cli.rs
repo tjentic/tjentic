@@ -40,13 +40,15 @@ use tj::{
     domain::{
         client::Client,
         forge::IssueRef,
+        item::assignment::Assignment,
         owner::Owner,
         session::{Caller, Handle},
+        tracker::Reference,
         wait::{Candidate, ItemName},
     },
     folders::Folders,
     github,
-    sqlite::{Store, waits::Binding},
+    sqlite::{Store, sessions::AssignError, waits::Binding},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -248,12 +250,12 @@ enum Workflow {
         #[arg(long)]
         issue: String,
     },
-    /// Print a session's review notices as lines of JSON as they arrive: the calling session's,
-    /// or the one a shell names.
+    /// Print a session's review notices, and the items filed for it, as lines of JSON as they
+    /// arrive: the calling session's, or the one a shell names.
     Watch {
         #[command(flatten)]
         owner: Address,
-        /// Return after the first notice.
+        /// Return after the first notice or message.
         #[arg(long)]
         once: bool,
     },
@@ -305,6 +307,26 @@ fn deliver<T: Transport>(
         }
     }
     Ok(delivered)
+}
+
+/// Give `session` each message waiting for it, and say whether it was given any; only the first
+/// when `once`. Nothing is claimed where `adapter` can't reach a running session.
+fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) -> Result<bool> {
+    let mut told = false;
+    for message in db.pending_messages(session)? {
+        adapter.can_tell()?;
+        if !db.claim_message(&message)? {
+            continue;
+        }
+        let submission = adapter.tell(&message);
+        db.finish_message(&message, &submission)?;
+        submission.with_context(|| format!("message {} for {session}", message.id()))?;
+        told = true;
+        if once {
+            break;
+        }
+    }
+    Ok(told)
 }
 
 /// What the runtime tells its poller thread.
@@ -539,8 +561,12 @@ impl Service {
     ) -> Result<()> {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
+        let session = Handle::new(owner.client(), owner.thread());
         loop {
             if deliver(db, adapter, Some(owner), once)? && once {
+                return Ok(());
+            }
+            if tell(db, adapter, session, once)? && once {
                 return Ok(());
             }
             thread::sleep(Duration::from_secs(1));
@@ -594,6 +620,18 @@ impl Service {
         })
     }
 
+    /// Record that `owner`, which waits to finish `issue`, owns it, unless another session does
+    /// already.
+    fn own(&self, db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
+        let session = Handle::new(owner.client(), owner.thread());
+        let item = Reference::parse(&issue.to_string(), None)?;
+        db.register_discovered(session, directory, chrono::Utc::now())?;
+        match db.assign(&Assignment::kept(item, session), chrono::Utc::now()) {
+            Ok(()) | Err(AssignError::Owned { .. }) => Ok(()),
+            Err(error) => Err(error).context("recording who owns the item"),
+        }
+    }
+
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
     /// `from_shell` says no session's client called, so the session can't see where the wait is.
@@ -621,6 +659,7 @@ impl Service {
         })?;
         wait.observe(&links)?;
         db.save(&mut wait)?;
+        self.own(db, owner, &issue, directory)?;
         if db.has_closeout(&wait)? {
             return Ok(format!(
                 "Local closeout recorded for {item} at {}.",

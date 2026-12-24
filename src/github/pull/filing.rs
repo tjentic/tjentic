@@ -995,7 +995,8 @@ mod tests {
         item::{
             Created, Destination, Revision, Saved,
             ports::{
-                CheckError, EditError, FindError, LinkError, MarkedError, ReadError, SendError,
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                ReadError, SendError,
             },
             tests::{holding, parts},
         },
@@ -1111,6 +1112,10 @@ mod tests {
                 .collect())
         }
 
+        fn open(&self) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists open items")
+        }
+
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
             Ok(())
         }
@@ -1177,6 +1182,10 @@ mod tests {
 
         fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
             Ok(Vec::new())
+        }
+
+        fn open(&self) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists open items")
         }
 
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {

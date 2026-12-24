@@ -194,6 +194,9 @@ impl<'a> Comment<'a> {
                 return row;
             };
             // TJ's own text, so a filed item's address may link.
+            if let Some(filed) = self.followed_up(finding) {
+                return format!("{row} filed as {} |", filed.place());
+            }
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() && tracks && finding.tracked().is_none() => {
@@ -227,6 +230,11 @@ impl<'a> Comment<'a> {
             }
         }));
         rows
+    }
+
+    /// The item the record holds `finding` as filed as, once this round tracked it.
+    fn followed_up(&self, finding: &Finding) -> Option<&'a Filed> {
+        self.0.round()?.record().find(finding.tracked()?)?.filed()
     }
 
     /// The header, then the procedure and the plugins the review ran with, which every run's
@@ -411,7 +419,10 @@ impl<'a> Comment<'a> {
             lines.extend(self.table(&blocking, None));
         }
         if !others.is_empty() {
-            let advice = if others.iter().any(|finding| finding.in_change()) {
+            let advice = if others
+                .iter()
+                .any(|finding| finding.in_change() && self.followed_up(finding).is_none())
+            {
                 " Fix each marked for this PR before merging; the next review at the new head \
                  confirms it."
             } else {
@@ -591,16 +602,13 @@ impl Shown<'_> {
         lines
     }
 
-    /// The decisions ticked and applied since the last record.
+    /// The decisions ticked and applied since the last record, and what TJ filed.
     fn applied(&self) -> Vec<String> {
         let decided = self.0.decisions_applied();
         let mut said = Vec::new();
         if !decided.waived().is_empty() {
             let ids: Vec<String> = decided.waived().iter().map(ToString::to_string).collect();
             said.push(format!("waived {}", ids.join(", ")));
-        }
-        for (id, item) in decided.filed() {
-            said.push(format!("filed {id} as {}", item.place()));
         }
         if decided.another_round() {
             said.push("allowed another round".to_owned());
@@ -611,6 +619,14 @@ impl Shown<'_> {
                 format!("Decisions applied: {}.", said.join("; ")),
                 String::new(),
             ]);
+        }
+        if !decided.filed().is_empty() {
+            let filed: Vec<String> = decided
+                .filed()
+                .iter()
+                .map(|(id, item)| format!("{id} as {}", item.place()))
+                .collect();
+            lines.extend([format!("Filed: {}.", filed.join("; ")), String::new()]);
         }
         for (id, why) in decided.unfileable() {
             lines.extend([

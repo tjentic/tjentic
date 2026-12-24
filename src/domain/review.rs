@@ -1333,7 +1333,9 @@ impl fmt::Display for Report<'_> {
                     .open()
                     .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
                     .count();
-                match (fix, findings.followed_up()) {
+                let (outside, unfiled) = findings.followed_up();
+                let filed = outside + round.ledger().decisions_applied().filed().len();
+                match (fix, (filed, unfiled)) {
                     (0, (0, 0)) => Ok(()),
                     (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
                     (fix, (filed, unfiled)) => write!(

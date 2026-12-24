@@ -308,7 +308,19 @@ impl Review {
             &standards,
             ledger,
         );
+        let failed = concluded
+            .as_ref()
+            .is_ok_and(|concluded| concluded.status == Status::Failure);
         let code = report(concluded, Some(&backlog), &pull, candidate.head());
+        if failed {
+            // A closed output can't change how the review ended.
+            let _ = writeln!(
+                std::io::stdout(),
+                "Before the next tj review, run your client's built-in review of {}..HEAD, your \
+                 fixes alone, and fix what it finds: a new blocker in a fix costs another round.",
+                &candidate.head().as_str()[..12]
+            );
+        }
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -681,7 +693,8 @@ fn report<R: tj::domain::item::ports::Requests>(
         for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
-                "tj review filed no more findings outside the change or ticked to file: {}",
+                "tj review filed no more findings outside the change, ticked to file or that can \
+                 wait: {}",
                 stop.for_terminal()
             );
         }
@@ -693,7 +706,8 @@ fn report<R: tj::domain::item::ports::Requests>(
         if concluded.is_err() && !places.is_empty() {
             let _ = writeln!(
                 stderr,
-                "tj review filed or linked, for findings outside the change or ticked to file: {}",
+                "tj review filed or linked, for findings outside the change, ticked to file or \
+                 that can wait: {}",
                 places.join(", ").for_terminal()
             );
         }

@@ -35,6 +35,22 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     selects, plus those the pull request adds, read from TJ's own copies at the marketplace's pins; \
     the comment names a selected plugin of another marketplace as not reviewed against.";
 
+/// How the reviewer rates a finding, since a `CRITICAL` or `HIGH` one blocks the merge.
+const RATING: &str = "Rate its severity by how likely it is in real use and what it does then, \
+    whatever the built-in reviewer rated it:\n\
+    - CRITICAL: an immediately exploitable security, data-loss or catastrophic availability \
+    defect.\n\
+    - HIGH: a likely correctness, security or boundary failure with material impact, or an \
+    unaccepted departure from an accepted design.\n\
+    - MEDIUM: a concrete defect with limited impact, or one that needs an unusual setup or input, \
+    or several unlikely events at once.\n\
+    - LOW: a concrete problem with small impact.\n\
+    CRITICAL and HIGH block the merge, so say in the consequence who meets the failure and how. \
+    An attacker picks the unlikely input, so rate a security defect by what an attacker can do, \
+    not by how often it happens by chance. You can't run code: a failure that turns on how a \
+    program or platform behaves, which nothing you read confirms, is MEDIUM at most, and \
+    \"gaps\" says what would confirm it. A new finding you would recommend filing isn't HIGH.";
+
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
 /// and each subject's procedure.
 #[derive(Debug, Clone, Copy)]
@@ -362,7 +378,8 @@ impl fmt::Display for Brief<'_> {
             )?;
         }
         write!(f, "{}", Parts(self.standards.parts()))?;
-        f.write_str(
+        write!(
+            f,
             "\n\nVerify each built-in finding against the code, and apply each convention to \
              the changed behaviour. Return every finding that remains, other than an earlier \
              finding that is open, waived or filed: the maintainer decided each waived or filed \
@@ -373,8 +390,7 @@ impl fmt::Display for Brief<'_> {
              Set \"convention\" to the name in the tag of the convention a finding breaks, or \
              null when it breaks none of them; TJ counts a standards finding that names none as \
              a preference. \
-             Rate its severity CRITICAL, HIGH, MEDIUM or LOW; a built-in finding rated \
-             important that you keep is at least HIGH. Set \"scope\" to \"change\" when the \
+             \n\n{RATING}\n\nSet \"scope\" to \"change\" when the \
              pull request's change brings the problem or makes it worse, and to \"outside\" \
              when it was there before and the change doesn't worsen it. Set \"exposes\" to \
              true when the finding could expose a secret, credential or private file. Every \
@@ -388,11 +404,13 @@ impl fmt::Display for Brief<'_> {
              full, for any reason; leave it empty only when you read them all. Set \"reopens\" \
              to the ID of an earlier finding that was fixed and has come back, or that was \
              waived or filed and a later change made worse, with new evidence, and otherwise \
-             to null: never raise a settled finding again without naming it. With no earlier finding open, \"verdicts\" is {}. Give each finding, and each verdict that says not fixed, a \
+             to null: never raise a settled finding again without naming it. With no earlier finding open, \"verdicts\" is {{}}. Give each finding, and each verdict that says not fixed, a \
              \"recommendation\" for the maintainer, should it still be open when TJ hands \
              the pull request over: \"fix\", saying how, \"waive\", saying why merging \
              with it is safe, or \"file\", saying why it can wait for a tracker item; never \
-             \"file\" for a finding that could expose something. A verdict that says fixed \
+             \"file\" for a finding that could expose something. TJ files a finding in the change \
+             that you recommend filing, unless it blocks, without asking anyone, so recommend \
+             \"file\" only for one worth an item of its own. A verdict that says fixed \
              recommends nothing: null. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
              review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
@@ -432,6 +450,18 @@ mod tests {
 
     fn first() -> Record {
         Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate())
+    }
+
+    /// #611 and #635 blocked on rare cases because an important built-in finding had to be HIGH.
+    #[test]
+    fn the_brief_rates_by_likelihood_whatever_the_built_in_reviewer_rated() {
+        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
+        let (candidate, change, record) = (candidate(), Change::new(Vec::new()), first());
+        let text = Brief::new(&candidate, &change, "", &standards, &record).to_string();
+
+        assert!(text.contains(RATING), "{text}");
+        assert!(!text.contains("important"), "{text}");
+        assert!(text.contains("\"verdicts\" is {}."), "{text}");
     }
 
     #[test]

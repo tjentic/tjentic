@@ -703,8 +703,10 @@ impl<R: Requests> Filing<'_, R> {
     /// comment, links the item instead of filing another. IDs that restart after a lost record
     /// never match it, and neither does an ID a round after a fallback to an earlier record of
     /// the same chain gives another finding.
-    fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
+    fn ticked_marker(&self, tracked: &Tracked, origin: Option<u64>) -> String {
         let wording = tracked.wording();
+        // A first review has no comment yet, and no comment's ID is 0.
+        let origin = origin.unwrap_or_default();
         let subject = format!(
             "{}#{}\n{origin}\n{}\n{}\n{}",
             self.pull.repository(),
@@ -719,13 +721,13 @@ impl<R: Requests> Filing<'_, R> {
         )
     }
 
-    /// The item for `tracked`, which the maintainer ticked to file in `comment`, or which TJ
-    /// found outside the change and files again, naming the `earlier` item TJ filed for it,
-    /// which its search no longer finds open.
+    /// The item for `tracked`, which the maintainer ticked to file in `comment`, which TJ
+    /// found outside the change and files again, or which can wait, naming the `earlier` item
+    /// TJ filed for it, which its search no longer finds open.
     fn ticked_item(
         &self,
         tracked: &Tracked,
-        comment: &Comment,
+        comment: Option<&Comment>,
         marker: &str,
         earlier: Option<&str>,
     ) -> Result<Item, FileError> {
@@ -762,22 +764,27 @@ impl<R: Requests> Filing<'_, R> {
             });
         let earlier = earlier
             .map_or_else(String::new, |earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
-        let why = if tracked.effect().in_change() {
-            format!(
-                "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
-                 fixed here rather than in the pull request.",
-                tracked.id(),
+        let id = tracked.id();
+        let review = match comment {
+            Some(comment) => format!(
+                "TJ's review of {} ({})",
                 self.pull.reference(),
                 comment.url()
+            ),
+            None => format!("TJ's review of {}", self.pull.reference()),
+        };
+        let why = if tracked.can_wait() {
+            format!(
+                "{review} found {id}, which doesn't block the merge, and recommends filing it, so \
+                 it is fixed here rather than in the pull request."
+            )
+        } else if tracked.effect().in_change() {
+            format!(
+                "The maintainer ticked \"File {id}\" on {review}, so this finding is fixed here \
+                 rather than in the pull request."
             )
         } else {
-            format!(
-                "TJ's review of {} ({}) found {} outside the pull request's change, so it is \
-                 fixed here.",
-                self.pull.reference(),
-                comment.url(),
-                tracked.id()
-            )
+            format!("{review} found {id} outside the pull request's change, so it is fixed here.")
         };
         let details = format!(
             "{why}\n\n\
@@ -887,8 +894,8 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     fn follow_up(
         &self,
         tracked: &Tracked,
-        comment: &Comment,
-        origin: u64,
+        comment: Option<&Comment>,
+        origin: Option<u64>,
     ) -> Result<Filed, FileError> {
         // Its own item, which describes it, wherever it is.
         let marker = self.ticked_marker(tracked, origin);
@@ -1220,7 +1227,7 @@ mod tests {
         );
         let comment = Comment::new(9, "https://github.com/o/r/pull/7#issuecomment-9".to_owned());
         assert!(matches!(
-            filing.follow_up(&tracked, &comment, 1),
+            filing.follow_up(&tracked, Some(&comment), Some(1)),
             Err(FileError::Unfileable(_))
         ));
         assert!(created.borrow().is_empty());
@@ -1230,7 +1237,7 @@ mod tests {
             Severity::High,
             Some(review()),
         )));
-        filing.follow_up(&rated, &comment, 1).unwrap();
+        filing.follow_up(&rated, Some(&comment), Some(1)).unwrap();
         assert_eq!(created.borrow()[0].priority(), Priority::P1);
         assert_eq!(created.borrow()[0].kind(), ItemKind::Bug);
     }
@@ -1633,8 +1640,8 @@ mod tests {
         let older = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
         let newer = Comment::new(2, "https://github.com/o/r/pull/7#issuecomment-2".to_owned());
 
-        let first = filing.follow_up(&tracked, &older, 1).unwrap();
-        let second = filing.follow_up(&tracked, &newer, 1).unwrap();
+        let first = filing.follow_up(&tracked, Some(&older), Some(1)).unwrap();
+        let second = filing.follow_up(&tracked, Some(&newer), Some(1)).unwrap();
 
         assert_eq!(created.borrow().len(), 1);
         assert_eq!(first.place(), second.place());
@@ -1669,8 +1676,8 @@ mod tests {
         .rated(Some(rated()));
         let comment = Comment::new(9, "https://github.com/o/r/pull/7#issuecomment-9".to_owned());
 
-        let lost = filing.follow_up(&tracked, &comment, 1).unwrap();
-        let restarted = filing.follow_up(&tracked, &comment, 9).unwrap();
+        let lost = filing.follow_up(&tracked, Some(&comment), Some(1)).unwrap();
+        let restarted = filing.follow_up(&tracked, Some(&comment), Some(9)).unwrap();
 
         assert_eq!(created.borrow().len(), 2);
         assert_ne!(lost.place(), restarted.place());
@@ -1709,13 +1716,13 @@ mod tests {
 
         // The same chain's origin: the round after the fallback gives R2-1 to another finding.
         let old = filing
-            .follow_up(&tracked("a.rs", "Wrong."), &comment, 1)
+            .follow_up(&tracked("a.rs", "Wrong."), Some(&comment), Some(1))
             .unwrap();
         let reused = filing
-            .follow_up(&tracked("b.rs", "Leaks."), &comment, 1)
+            .follow_up(&tracked("b.rs", "Leaks."), Some(&comment), Some(1))
             .unwrap();
         let again = filing
-            .follow_up(&tracked("a.rs", "Wrong."), &comment, 1)
+            .follow_up(&tracked("a.rs", "Wrong."), Some(&comment), Some(1))
             .unwrap();
 
         assert_eq!(created.borrow().len(), 2);
@@ -1766,7 +1773,7 @@ mod tests {
         .rated(Some(rated()));
         let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
 
-        let own = filing.follow_up(&tracked, &comment, 1).unwrap();
+        let own = filing.follow_up(&tracked, Some(&comment), Some(1)).unwrap();
 
         assert_eq!(created.borrow().len(), 2);
         assert_ne!(own.place(), first.place());

@@ -70,7 +70,7 @@ pub struct Ports<'a, F, P, C, B> {
 /// to follow up in `backlog`.
 pub fn decide(backlog: &impl Backlog, posted: Posted) -> Ledger {
     Ledger::decided(posted, |tracked, comment, origin| {
-        backlog.follow_up(tracked, comment, origin)
+        backlog.follow_up(tracked, Some(comment), Some(origin))
     })
 }
 
@@ -82,8 +82,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 
 /// Review `candidate` as the next round of `ledger`'s record: set `pending`, run the built-in
 /// pass and the second pass in the checkout, checking it after each, merge the answer into the
-/// record, file the findings outside the change, then post the comment, with the record at its
-/// end, and the final status.
+/// record, file the findings outside the change and those the reviewer says can wait, then post
+/// the comment, with the record at its end, and the final status.
 ///
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
@@ -129,9 +129,18 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         }
         if let Ok((_, _, Some(progress))) = &mut passed {
             ledger.tick_late(newest, Some(progress), |tracked, comment, origin| {
-                backlog.follow_up(tracked, comment, origin)
+                backlog.follow_up(tracked, Some(comment), Some(origin))
             });
         }
+    }
+    // Last, so a box ticked while the review ran settles its finding first. A review that
+    // can't post its record, or didn't read all of the change, files nothing here.
+    if newest.is_ok()
+        && matches!(passed, Ok((_, _, Some(_))))
+        && ledger.has_waiting()
+        && backlog.files()
+    {
+        ledger.file_waiting(|tracked, origin| backlog.follow_up(tracked, None, origin));
     }
     let follows_up = passed.is_ok() && follows_up(backlog, &ledger);
     let cause = match &passed {
@@ -210,7 +219,7 @@ pub fn conclude(
         ControlFlow::Break(concluded) => return Ok(concluded),
         ControlFlow::Continue(Some(newest)) => {
             ledger.tick_late(&newest, None, |tracked, comment, origin| {
-                backlog.follow_up(tracked, comment, origin)
+                backlog.follow_up(tracked, Some(comment), Some(origin))
             });
         }
         ControlFlow::Continue(None) => {}
@@ -539,7 +548,12 @@ mod tests {
             true
         }
 
-        fn follow_up(&self, tracked: &Tracked, _: &Comment, _: u64) -> Result<Filed, FileError> {
+        fn follow_up(
+            &self,
+            tracked: &Tracked,
+            _: Option<&Comment>,
+            _: Option<u64>,
+        ) -> Result<Filed, FileError> {
             let mut filed = self.filed.borrow_mut();
             filed.push(tracked.id().to_string());
             Ok(Filed::new(format!("#{}", filed.len()), None))

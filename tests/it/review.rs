@@ -1348,6 +1348,101 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
     );
 }
 
+/// `findings`, each recommended to be filed rather than fixed.
+fn can_wait(findings: &str) -> String {
+    findings.replace(
+        r#"{"action":"fix","reason":"Fix it."}"#,
+        r#"{"action":"file","reason":"It is rare."}"#,
+    )
+}
+
+#[test]
+fn a_small_finding_the_reviewer_recommends_filing_is_filed_with_no_box_to_tick() {
+    let mut forge = Forge::with_parts();
+    forge.answer(
+        "findings.json",
+        &can_wait(&rated(&[("MEDIUM", "change", false)])),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains("recommends filing it"), "{body}");
+    assert!(body.contains("- Finding: ` MEDIUM change"), "{body}");
+    assert_eq!(issue["issue_field_values"][0]["value"], "P2");
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains(&format!(
+            "| filed as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+    assert!(!comment.contains("fix in this PR"), "{comment}");
+
+    // The record holds it as filed, so the next round asks for no verdict on it and files
+    // nothing more.
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.verdicts(&[], &[]);
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+}
+
+#[test]
+fn an_earlier_small_finding_is_filed_once_a_verdict_says_it_can_wait() {
+    let mut forge = Forge::with_parts();
+    forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.comments().pop().unwrap();
+    assert!(
+        comment.contains(&format!(
+            "Filed: R1-1 as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+}
+
+#[test]
+fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_a_person() {
+    for (severity, exposes) in [("CRITICAL", false), ("HIGH", false), ("LOW", true)] {
+        let forge = Forge::with_parts();
+        forge.answer(
+            "findings.json",
+            &can_wait(&rated(&[(severity, "change", exposes)])),
+        );
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 1, "{severity}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "failure"], "{severity}");
+        assert_eq!(forge.issues(), Vec::<Value>::new(), "{severity}");
+        let comment = forge.comments().pop().unwrap();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        // The author is told to check the fix before it costs another round.
+        assert!(
+            stdout(&output).contains(&format!("built-in review of {}..HEAD", &forge.head[..12])),
+            "{}",
+            stdout(&output)
+        );
+    }
+}
+
 #[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
@@ -1465,7 +1560,7 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     assert_eq!(forge.passes(), passes, "no reviewer ran");
     assert_eq!(forge.issues().len(), 1);
     let note = forge.comments().last().unwrap().clone();
-    assert!(note.contains("filed R1-2 as"), "{note}");
+    assert!(note.contains("Filed: R1-2 as "), "{note}");
 }
 
 #[test]
@@ -3472,7 +3567,10 @@ fn a_partial_waive_offers_fresh_boxes_for_the_rest_and_filing_follows_a_tick() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let note = forge.comments()[1].clone();
-    assert!(note.contains("waived R1-1; filed R1-2 as "), "{note}");
+    assert!(
+        note.contains("Decisions applied: waived R1-1.") && note.contains("Filed: R1-2 as "),
+        "{note}"
+    );
     let issues = forge.issues();
     assert_eq!(issues.len(), 1, "{issues:?}");
     let body = issues[0]["body"].as_str().unwrap();

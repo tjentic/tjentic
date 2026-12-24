@@ -300,7 +300,8 @@ impl Effect {
 }
 
 /// Where a tracked finding stands. Only a later review's verdict fixes one, only new evidence
-/// reopens a fixed one, and only the maintainer waives one or has it filed.
+/// reopens a fixed one, and only the maintainer waives one. The maintainer has one filed, or TJ
+/// files one that [can wait](Tracked::can_wait).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Standing {
     /// Not settled.
@@ -315,7 +316,7 @@ pub enum Standing {
         /// The round whose handover settled it.
         round: u32,
     },
-    /// Filed as `item` at the handover after `round`, to file.
+    /// Filed as `item` after `round`, at a handover or because it can wait.
     Filed {
         /// The round whose handover settled it.
         round: u32,
@@ -460,6 +461,29 @@ impl Tracked {
         self.rating
             .as_ref()
             .is_some_and(|rating| rating.part().is_some())
+    }
+
+    /// Whether TJ files it without a decision: the reviewer recommends filing it, it is open in
+    /// the change, its record holds what its work item needs, and it neither blocks nor could
+    /// expose something. One that blocks waits for the maintainer, whatever is recommended.
+    pub(crate) fn can_wait(&self) -> bool {
+        self.is_open()
+            && self.effect.in_change
+            && !self.effect.blocks
+            && !self.effect.exposes
+            && self.is_fileable()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action == Action::File)
+    }
+
+    /// The item it was filed as.
+    pub(crate) fn filed(&self) -> Option<&Filed> {
+        match &self.standing {
+            Standing::Filed { item, .. } => Some(item),
+            Standing::Open | Standing::Fixed { .. } | Standing::Waived { .. } => None,
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -1488,6 +1512,33 @@ impl Ledger {
         }
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
+    }
+
+    /// Whether a finding [can wait](Tracked::can_wait) for TJ to file it, unless filing already
+    /// stopped in this run.
+    pub(crate) fn has_waiting(&self) -> bool {
+        self.decided.unfiled.is_none() && self.record.open().any(Tracked::can_wait)
+    }
+
+    /// File each finding that [can wait](Tracked::can_wait) with `follow_up`, as if it had been
+    /// ticked to file, so nobody has to tick it.
+    pub(crate) fn file_waiting(
+        &mut self,
+        mut follow_up: impl FnMut(&Tracked, Option<u64>) -> Result<Filed, FileError>,
+    ) {
+        let waiting = self
+            .record
+            .open()
+            .filter(|tracked| tracked.can_wait())
+            .map(Tracked::id)
+            .collect();
+        let origin = self.record.origin;
+        let decided = self
+            .record
+            .apply(&Decisions::new(false, Vec::new(), waiting), |tracked| {
+                follow_up(tracked, origin)
+            });
+        self.decided.add(decided);
     }
 
     /// The record.

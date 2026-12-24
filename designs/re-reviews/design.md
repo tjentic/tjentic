@@ -21,11 +21,11 @@ These come first, not last, so each is defined before it's used.
 
 - **Round:** one review that ran a reviewer. Round 1 reads the whole pull request; later rounds are re-reviews.
 - **Finding:** one problem a reviewer reports. A **tracked** finding gets an ID and is kept across rounds: `R2-1` is the first of round 2.
-- **Blocker:** a finding that keeps the `review` status at `failure`. As today, one the built-in reviewer rates important, or one that could expose a secret.
+- **Blocker:** a finding that keeps the `review` status at `failure`. One rated `CRITICAL` or `HIGH`, or one that could expose a secret, as the [review gate](../review-gate/design.md#3-decisions) decides (D16).
 - **Small finding:** one that doesn't block.
 - **Open:** not yet fixed, waived or filed.
 - **Waive:** the maintainer says a finding doesn't need fixing. It stops counting.
-- **File:** TJ turns the finding into an item in the repository's tracker. It stops counting here and is fixed there.
+- **File:** TJ turns the finding into an item in the repository's tracker. It stops counting here and is fixed there. TJ files a small finding the reviewer recommends filing without asking; the maintainer ticks to file any other.
 - **Verdict:** a reviewer's answer, for one open finding, of whether it's fixed, with its evidence.
 - **Record:** TJ's list of tracked findings and their standing, hidden at the end of its comment.
 - **The last reviewed commit:** the newest commit whose own changes a round has read.
@@ -227,7 +227,7 @@ What each state looks like, and what you do:
 | Finding | Tracked | Blocks |
 | --- | --- | --- |
 | A blocker anywhere in the pull request | Yes | Yes |
-| A small finding on lines this round read | Yes | No |
+| A small finding on lines this round read | Yes. One the reviewer recommends filing is filed in the same run, with no box to tick, and so is an earlier one once a verdict recommends it (Tommy, 24 Dec 2026, [#627](https://github.com/tjentic/tjentic/issues/627)) | No |
 | A small finding elsewhere in the pull request | No: shown, folded away | No |
 | A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, and filed when someone ticks it | No |
 
@@ -243,7 +243,8 @@ What each state looks like, and what you do:
 ### 4.4 The status
 
 - `failure` while a blocker is open, otherwise `success`.
-- A small finding still open doesn't fail the status, so an agent can merge with one. It stays on the comment with its boxes.
+- A small finding still open doesn't fail the status, so an agent can merge with one. It stays on the comment with its boxes, unless TJ filed it.
+- After a failing round, `tj review` tells the author to run the client's built-in review on the fixes alone before the next round, since most of #611's later blockers were in code added to fix the round before. TJ can't tell whether the author did ([#627](https://github.com/tjentic/tjentic/issues/627)).
 
 ### 4.5 The cap and the handover
 
@@ -427,7 +428,7 @@ stateDiagram-v2
     Open --> Fixed: a later round's verdict
     Fixed --> Open: reopened with new evidence
     Open --> Waived: the maintainer ticks waive
-    Open --> Filed: the maintainer ticks file, and filing succeeds
+    Open --> Filed: the maintainer ticks file, or it is small and the reviewer recommends filing, and filing succeeds
 ```
 
 </details>
@@ -447,7 +448,7 @@ stateDiagram-v2
 | Behaviour | `Record::apply` (ticks), `Record::next`, `Record::merge` (a round's answer), `Record::carry`, `Record::handover` |
 | Events | None: the record is state passed from comment to comment |
 | State | `Standing`, as the diagram in [the reviewer's answer](#10-for-the-builder). Any other move is a `TransitionError` |
-| Ports | `Forge` gains `record`, read again just before posting to catch a newer record or late ticks, and `draft`, which renders a comment for the terminal when it can't be posted. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one ticked finding as its own item, with a marker from the pull request, the record's `origin` and the finding's ID |
+| Ports | `Forge` gains `record`, read again just before posting to catch a newer record or late ticks, and `draft`, which renders a comment for the terminal when it can't be posted. `Passes::judge` and `Passes::native` take the range and the tracked findings. `Backlog` gains `follow_up`, filing one ticked finding as its own item, with a marker from the pull request, the record's `origin` and the finding's ID, place and summary. A small finding filed without a tick goes the same way, from `Ledger::file_waiting`, with no comment and, in round 1, no `origin` |
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
 | Errors | `FindingIdError` and `CapError`: invalid values, refused on parse. `RestoreError`: a record that fails `restore`, so it's skipped. `TransitionError`: a move the state diagram forbids, ending the round in `error`. `RoundError`: a verdict missing or extra, ending the round in `error` with no record. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error`. A failed filing leaves the finding open and is reported, not an error |
 | Crates compared | The record uses `serde_json`, already a dependency. For the hunks: `unidiff` 0.4.1 (released 18 Jul 2026, 11 dependents) and `patch` 0.7.0 (last released 28 Dec 2022, 18 dependents) each parse whole diffs, read on crates.io 5 Dec 2026. TJ reads only the `@@` headers of one path at a time, so a line parser of about 30 lines is enough, and `patch` is unmaintained |

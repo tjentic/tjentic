@@ -36,7 +36,7 @@
 
 ## 3. Non-goals
 
-- What blocks: an important finding or one that could expose a secret does, as today.
+- What blocks: the [review gate](../review-gate/design.md#3-decisions) decides that (D16).
 - Review skills that decide what blocks, the author disputing a finding, and reviewing someone else's pull request without posting as you. [#308](https://github.com/tjentic/tjentic/issues/308) holds them.
 - Accepting a pull request with `tj approve` ([#192](https://github.com/tjentic/tjentic/issues/192)).
 

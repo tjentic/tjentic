@@ -395,7 +395,7 @@ fn both_clients_save_a_memory_note_with_tj_s_tool_and_load_it_at_the_next_start(
     let gh = profile.bin().join("gh");
     fs::write(
         &gh,
-        "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\n{\"state\":\"open\"}'\n",
+        "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\nContent-Type: application/json\\n\\n{\"state\":\"open\"}'\n",
     )
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
@@ -413,13 +413,14 @@ fn both_clients_save_a_memory_note_with_tj_s_tool_and_load_it_at_the_next_start(
     let saved = model.call_tj("write_note", note("claude"));
     launch(&profile, &github, &project);
     let answer = model.output(&saved).expect("Claude's answer to the call");
-    assert!(answer.contains("Saved"), "{answer}");
+    let open = |answer: &str| answer.contains("Saved") && !answer.contains("couldn't check");
+    assert!(open(&answer), "{answer}");
 
     let asked = model.requests().len();
     let saved = model.call_tj("write_note", note("codex"));
     launch_codex(&profile, &github, &project);
     let answer = model.output(&saved).expect("Codex's answer to the call");
-    assert!(answer.contains("Saved"), "{answer}");
+    assert!(open(&answer), "{answer}");
     let loaded = model.requests()[asked..]
         .iter()
         .any(|request| occurrences(request, "the line claude left") >= 1);

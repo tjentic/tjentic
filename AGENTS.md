@@ -4,7 +4,7 @@ Read the [vision](VISION.md) first. It says what TJentic is, who it's for, who o
 
 ## Principles
 
-The vision's [principles](VISION.md#3-principles) govern every change. The rules below stay here only until TJ's code or a skill holds them, as [#511](https://github.com/tjentic/tjentic/issues/511) tracks. Add no new rule to this file: a step with one right result goes in TJ's code or CI, and a judgement in a skill.
+The vision's [principles](VISION.md#3-principles) govern every change. The rules below stay here only until TJ's code or a skill holds them. Add no new rule to this file: a step with one right result goes in TJ's code or CI, a judgement only about developing TJentic in the `tjentic` plugin of [tjentic/standards](https://github.com/tjentic/standards), and any other judgement in the publisher that owns its subject.
 
 - **Never work around a client.** When a client offers TJentic no way to control something, record the gap in the [plan](plans/migration/PLAN.md) instead of reaching into the client through hooks or other workarounds.
 - **An agent's mistake that TJentic could prevent is a TJentic gap.** Examples: a wrong lane, a skipped standard, a stale plugin. The fix is TJentic preventing it, not a note or memory entry asking agents to behave, and not a report to the client's vendor. Add the failure as an acceptance case to the [plan](plans/migration/PLAN.md) step that gives TJentic that control.

@@ -33,7 +33,7 @@ TJentic replaces TJ Agents. It keeps TJ Agents' research, incidents, tests and w
 
 ## 2. The experience
 
-You open a terminal in a repository and run `tj claude` or `tj codex`. That is the only thing you start by hand.
+You start an agent in a repository, wherever you like to work: with `tj claude` or `tj codex` in a terminal, or from an app or editor that starts TJ's program in place of the client's. That is the only thing you start by hand.
 
 | You never have to | Because TJ |
 | --- | --- |
@@ -62,6 +62,7 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | --- | --- | --- |
 | TJ controls the clients itself, through interfaces it owns, never through hooks or other workarounds | TJ Agents' hooks and inherited variables broke on cache cleanup, a client upgrade, hook trust and a removed hook | Tommy, 29 Nov 2026 |
 | Full control over both clients: sessions start with `tj claude` and `tj codex` | Claude's interactive terminal accepts no outside control, so TJ drives Claude programmatically and draws the conversation itself | Tommy, 29 Nov 2026 |
+| TJ works anywhere a client can be started: any terminal, app or editor. Its behaviour is the same in each, and only the part that opens a new tab or thread knows which one it is in. | TJ wraps and extends the clients; it isn't a terminal tool. Behaviour tied to one terminal is lost everywhere else, as handoffs are outside Kitty ([#505](https://github.com/tjentic/tjentic/issues/505)). | Tommy, 24 Dec 2026 |
 | A mistake TJ could prevent is a TJ gap. The fix is TJ preventing it, recorded as an acceptance case in the plan. | A note or memory entry only asks an agent to behave, and the next agent doesn't. The client's vendor can't fix TJ's gap. | Tommy, 29 Nov 2026 |
 | Nothing is kept current by hand | Lane rules merged in a standards publisher reached no session, because nobody moved the pin | Tommy, 29 Nov 2026 |
 | TJ requires the agent's lane and reason for each delegation, chooses the model and effort and shows the lane. Deciding when to delegate is a goal, not yet designed, and its design comes before the Codex delegation step. | A lane must never depend on an agent remembering a rule. A main conversation read files across several repositories itself and filled its context. | Tommy, 29 Nov 2026; settled 30 Nov 2026 ([D2](designs/core.md#decisions-before-building), [D6](designs/core.md#decisions-before-building)) |

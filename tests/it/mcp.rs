@@ -362,6 +362,20 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
         std::fs::read_to_string(fixtures.join("subs-7")).unwrap(),
         "1008\n"
     );
+    // `self` is the thread Codex says calls, and there is none without it.
+    let own = item_with("owner", json!("self"));
+    let (failed, text) = server.call("create_item", &own, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("`owner` can't be `self`"), "{text}");
+    let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
+    assert!(!failed, "{text}");
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let mut unnamed = item();
+    unnamed.as_object_mut().unwrap().remove("owner");
+    let (failed, text) = server.call("create_item", &unnamed, None);
+    assert!(failed, "{text}");
+    assert!(text.contains("nothing was created"), "{text}");
 }
 
 #[test]

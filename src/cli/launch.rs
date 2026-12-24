@@ -49,7 +49,11 @@ use tj::{
     },
     project::selection::Checkout,
     revisions::Tree,
-    sqlite::{Store, waits::Claim, worker::Worker},
+    sqlite::{
+        Store,
+        waits::{Claim, Claimed},
+        worker::Worker,
+    },
     worktree::{LOCATION_VARIABLES, Worktree},
 };
 
@@ -141,20 +145,12 @@ impl Opening {
             invocation.folders.codex()?.to_path_buf(),
             handle.native_id(),
         )?;
-        let (mut texts, notices): (Vec<String>, Vec<Claim>) = runtime
-            .block_on(worker.run(move |store| store.claim_all(&owner)))??
+        let Claimed { notices, messages } =
+            runtime.block_on(worker.run(move |store| store.claim_all(&owner)))??;
+        let (mut texts, notices): (Vec<String>, Vec<Claim>) = notices
             .into_iter()
             .map(|(notice, claim)| (notice.to_string(), claim))
             .unzip();
-        let messages = runtime.block_on(worker.run(move |store| -> Result<Vec<Message>> {
-            let mut claimed = Vec::new();
-            for message in store.pending_messages(handle)? {
-                if store.claim_message(&message)? {
-                    claimed.push(message);
-                }
-            }
-            Ok(claimed)
-        }))??;
         texts.extend(
             messages
                 .iter()
@@ -564,20 +560,27 @@ impl Opened {
                 Err(Undelivered::Unsubmitted(NotStarted))
             }
         };
-        let finished = runtime
-            .block_on(self.worker.run(move |store| -> Result<()> {
-                for claim in notices {
-                    store.finish(claim, &outcome())?;
+        // Each on its own, so one that can't be recorded keeps none of the others claimed.
+        let failed = runtime.block_on(self.worker.run(move |store| {
+            let notices: Vec<_> = notices
+                .iter()
+                .filter_map(|claim| store.finish(claim, &outcome()).err())
+                .map(anyhow::Error::from)
+                .collect();
+            let messages = messages
+                .iter()
+                .filter_map(|message| store.finish_message(message, &outcome()).err())
+                .map(anyhow::Error::from);
+            notices.into_iter().chain(messages).collect::<Vec<_>>()
+        }));
+        let what = "recording what became of the held review notices and messages";
+        match failed {
+            Ok(failed) => {
+                for error in failed {
+                    report(&error.context(what));
                 }
-                for message in messages {
-                    store.finish_message(&message, &outcome())?;
-                }
-                Ok(())
-            }))
-            .map_err(anyhow::Error::from)
-            .flatten();
-        if let Err(error) = finished {
-            report(&error.context("recording what became of the held review notices and messages"));
+            }
+            Err(error) => report(&anyhow::Error::from(error).context(what)),
         }
     }
 

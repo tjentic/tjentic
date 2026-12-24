@@ -5,6 +5,7 @@ use diesel::{
     delete,
     dsl::{exists, not, select},
     insert_into,
+    result::Error as DieselError,
     sqlite::Sqlite,
     update,
 };
@@ -96,6 +97,20 @@ impl Tables<'_> {
             Err(SendError::Conflict { id: message.id() })
         }
     }
+
+    /// Claim `message` for one delivery, before anything contacts its session. Returns whether
+    /// this caller has it: a message with any receipt is never given to its session again.
+    pub(super) fn claim_message(&mut self, message: &Message) -> Result<bool, DieselError> {
+        insert_into(receipts::table)
+            .values((
+                receipts::message.eq(message.id().to_string()),
+                receipts::state.eq(Receipt::Claimed.as_str()),
+            ))
+            .on_conflict(receipts::message)
+            .do_nothing()
+            .execute(self.0)
+            .map(|rows| rows == 1)
+    }
 }
 
 impl Store {
@@ -109,15 +124,8 @@ impl Store {
     /// Claim `message` for one delivery, before anything contacts its session. Returns whether
     /// this caller has it: a message with any receipt is never given to its session again.
     pub fn claim_message(&mut self, message: &Message) -> Result<bool, RecordReceiptError> {
-        insert_into(receipts::table)
-            .values((
-                receipts::message.eq(message.id().to_string()),
-                receipts::state.eq(Receipt::Claimed.as_str()),
-            ))
-            .on_conflict(receipts::message)
-            .do_nothing()
-            .execute(&mut self.connection)
-            .map(|rows| rows == 1)
+        Tables(&mut self.connection)
+            .claim_message(message)
             .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
     }
 

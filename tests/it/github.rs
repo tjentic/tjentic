@@ -181,7 +181,7 @@ impl Project {
         .unwrap();
     }
 
-    fn once(&self, kind: &str, mode: &str) {
+    pub(super) fn once(&self, kind: &str, mode: &str) {
         fs::write(self.fixture().join(format!("once-{kind}")), mode).unwrap();
     }
 }

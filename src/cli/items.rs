@@ -28,6 +28,7 @@ use tj::{
             ports::{CheckError, Listed, Requests, Tracker},
             service::{CreateError, Outcome, Resolution, ResolveError},
         },
+        owner::Owner,
         part::{Needs, Part, Parts},
         priority::Priority,
         session::Handle,
@@ -35,14 +36,14 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
-    github::issues::Issues,
+    github::{self, issues::Issues},
     project::{self, Purpose, design, parts::Settings},
     sqlite::Store,
     worktree::Worktree,
 };
 
 use super::{
-    Invocation, TableExt as _,
+    Invocation, Service, TableExt as _,
     sessions::{self, Presence},
 };
 
@@ -845,19 +846,30 @@ impl Recipient {
         }
         let Some(session) = store.session(handle)? else {
             bail!(
-                "nothing was created: TJ has no record of session {handle}. Running in this \
-                 repository:\n{}",
+                "nothing was created: TJ has no record of session {handle}. It records a new Codex \
+                 session only once that closes. Running in this repository:\n{}",
                 sessions::running(store, worktree, folders)?
             );
         };
-        let told = match (handle.client(), Presence::of(&session)?) {
-            (Client::Claude, Presence::Running) => "TJ shows it in the running session",
-            (Client::Codex, Presence::Running) => {
-                "TJ can't reach a running Codex session yet: it is told when next opened with tj \
-                 recover, so tell the user now"
-            }
-            (_, Presence::Closed) => {
-                "the session is closed: it is told when next opened with tj recover"
+        let told = if watched(handle, folders)? {
+            "TJ shows it in the running session"
+        } else {
+            match (handle.client(), Presence::of(&session)?) {
+                (Client::Claude, Presence::Running) => {
+                    "the session runs without `tj watch`, so it is told only once that runs or it \
+                     is next opened with tj recover: tell the user now"
+                }
+                (Client::Codex, Presence::Running) => {
+                    "TJ can't reach a running Codex session yet: it is told when next opened with \
+                     tj recover, so tell the user now"
+                }
+                (_, Presence::Unknown) => {
+                    "TJ can't tell whether the session runs: it is told when next opened with tj \
+                     recover, so tell the user now"
+                }
+                (_, Presence::Closed) => {
+                    "the session is closed: it is told when next opened with tj recover"
+                }
             }
         };
         Ok(Some(Self {
@@ -865,6 +877,51 @@ impl Recipient {
             told: Some(told),
         }))
     }
+
+    /// Give this session the item `request` created, unless it has it already. Returns how it
+    /// hears of the item, `None` when there is nothing to tell it.
+    fn take(
+        &self,
+        store: &mut Store,
+        request: &Request,
+        filer: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<&'static str>> {
+        let Some(created) = request.progress().item() else {
+            return Ok(None);
+        };
+        let title = request.item().title();
+        let assignment =
+            assignment::Assignment::filed(request.id(), created, title, self.handle, filer);
+        let given = store.assign(&assignment, now).with_context(|| {
+            format!(
+                "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
+                 request, which creates no second item",
+                created.reference(),
+                self.handle
+            )
+        })?;
+        Ok(self.told.filter(|_| given))
+    }
+}
+
+/// Whether a `tj watch` runs for the Claude session `handle`, on the caller's own Claude profile.
+fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
+    if handle.client() != Client::Claude {
+        return Ok(false);
+    }
+    let Ok(profile) = folders.claude() else {
+        return Ok(false);
+    };
+    let service = Service {
+        state: folders.state()?.to_path_buf(),
+        github: github::Client,
+    };
+    Ok(service.subscribed(&Owner::new(
+        Client::Claude,
+        profile.to_path_buf(),
+        handle.native_id(),
+    )?)?)
 }
 
 impl Creation {
@@ -905,48 +962,52 @@ impl Creation {
             &invocation.folders,
         )?;
         let now = clock();
+        let submitted = item.submit(
+            &mut store,
+            place.tracker.as_ref(),
+            &place.parts,
+            placement,
+            request_id,
+            clock,
+        );
+        // An item that couldn't be finished exists all the same, so its owner gets it first.
+        let mut given = None;
+        if let (Err(CreateError::Finish { request, .. }), Some(recipient)) =
+            (&submitted, &recipient)
+            && let Some(request) = store.request(*request)?
+        {
+            given = recipient
+                .take(&mut store, &request, filer, now)?
+                .map(|told| format!(" {} has the item: {told}.", recipient.handle));
+        }
         let Outcome {
             request,
             source,
             lacks,
-        } = item
-            .submit(
-                &mut store,
-                place.tracker.as_ref(),
-                &place.parts,
-                placement,
-                request_id,
-                clock,
-            )
+        } = submitted
             // The error, its causes, then what the caller can do.
             .map_err(|error| match error.hint() {
-                Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+                Some(hint) => anyhow::anyhow!(
+                    "{}. {hint}{}",
+                    error.to_string_full(),
+                    given.unwrap_or_default()
+                ),
                 None => error.into(),
             })?;
-        if let (Some(recipient), Some(created)) = (&recipient, request.progress().item()) {
-            let title = request.item().title();
-            let assignment = assignment::Assignment::filed(
-                request.id(),
-                created,
-                title,
-                recipient.handle,
-                filer,
-            );
-            store.assign(&assignment, now).with_context(|| {
-                format!(
-                    "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
-                     request, which creates no second item",
-                    created.reference(),
-                    recipient.handle
-                )
-            })?;
-        }
+        let told = match &recipient {
+            Some(recipient) => recipient.take(&mut store, &request, filer, now)?,
+            None => None,
+        };
+        // Whoever owns it now: a repeat with no owner leaves the one it has.
+        let owner = match request.progress().item() {
+            Some(created) => owned(&mut store)?.remove(created.reference()),
+            None => None,
+        };
         Ok(Printed {
-            owner: Some(recipient.as_ref().map_or_else(
-                || Assignee::NOBODY.to_owned(),
-                |recipient| recipient.handle.to_string(),
-            )),
-            told: recipient.and_then(|recipient| recipient.told),
+            owner: Some(
+                owner.map_or_else(|| Assignee::NOBODY.to_owned(), |owner| owner.to_string()),
+            ),
+            told,
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
             next: (!lacks.is_empty()).then(|| Gap::ADVICE.to_owned()),
@@ -957,14 +1018,19 @@ impl Creation {
     }
 }
 
-/// The `open` items, each with the session that owns it, or only those none owns when
-/// `unowned`, an item to a row, and how many of all have no owner.
-fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) -> Result<String> {
-    let owned: HashMap<Reference, Handle> = store
+/// The session that owns each item one does.
+fn owned(store: &mut Store) -> Result<HashMap<Reference, Handle>> {
+    Ok(store
         .items()?
         .into_iter()
         .filter_map(|linked| linked.owner().map(|owner| (linked.item, owner)))
-        .collect();
+        .collect())
+}
+
+/// The `open` items, each with the session that owns it, or only those none owns when
+/// `unowned`, an item to a row, and how many of all have no owner.
+fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) -> Result<String> {
+    let owned = owned(store)?;
     let mut table = Table::new();
     table.set_header(["item", "title", "owner", "state", "session"]);
     let mut without = 0;

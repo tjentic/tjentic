@@ -2,9 +2,10 @@
 //! lists the open items no session owns.
 
 use std::{
+    fs,
     io::{BufRead as _, BufReader, Read},
     path::Path,
-    process::{Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -17,7 +18,9 @@ use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Client,
+        item::{Created, assignment::Assignment},
         session::{Handle, Launch, Placement, Title, Wrapper},
+        tracker::Reference,
     },
     processes::Table,
     sqlite::Store,
@@ -26,6 +29,7 @@ use tj::{
 use super::{
     Reaper,
     github::{Project, SELECTION, failure, json},
+    sessions::{self, Bench},
 };
 
 const FILER: &str = "019a0000-0000-7000-8000-0000000000f1";
@@ -55,6 +59,12 @@ const FIELDS: [&str; 15] = [
 /// stands in for its `tj`.
 fn running(state: &Path, client: Client, id: &str, folder: &Path, title: &str) -> Handle {
     let handle = Handle::new(client, id.parse().unwrap());
+    launched(state, client, Some(handle), folder, title);
+    handle
+}
+
+/// As [`running`], for a launch whose `session` may not be known yet.
+fn launched(state: &Path, client: Client, session: Option<Handle>, folder: &Path, title: &str) {
     let placement = Placement {
         client,
         cwd: folder.to_path_buf(),
@@ -70,9 +80,8 @@ fn running(state: &Path, client: Client, id: &str, folder: &Path, title: &str) -
     let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
     Store::open(state)
         .unwrap()
-        .open_launch(launch, Some(handle), &Table, Utc::now())
+        .open_launch(launch, session, &Table, Utc::now())
         .unwrap();
-    handle
 }
 
 /// File the item for `owner` from the Claude session [`FILER`].
@@ -137,8 +146,16 @@ fn an_item_filed_for_a_running_session_reaches_it_once() {
     let filed = json(&file(&project, &["--owner", &named]));
 
     assert_eq!(filed["owner"], named);
-    assert_eq!(filed["told"], "TJ shows it in the running session");
-    // Repeating the request tells the owner nothing more.
+    // It runs without a watch, so the filer passes it on.
+    let told = filed["told"].as_str().unwrap();
+    assert!(told.contains("without `tj watch`"), "{told}");
+    // Repeating the request, from a shell too, tells the owner nothing more.
+    let by_hand = [&FIELDS[..], &["--owner", &named]].concat();
+    let by_hand = json(&project.run(&by_hand));
+    assert_eq!(by_hand["outcome"], "recorded");
+    assert_eq!(by_hand["told"], json!(null));
+    // Nor does one that names no owner say it has none.
+    assert_eq!(json(&file(&project, &["--owner", "none"]))["owner"], named);
     assert_eq!(
         json(&file(&project, &["--owner", &named]))["outcome"],
         "recorded"
@@ -212,18 +229,19 @@ fn a_watch_waits_out_a_locked_store_at_its_start_and_later() {
     let later = next();
     lock.batch_execute("COMMIT").unwrap();
     let request = "019a0000-0000-7000-8000-0000000000d1";
-    json(&file(
+    let filed = json(&file(
         &project,
         &["--owner", &named, "--request-id", request],
     ));
     let second = next();
 
     for waited in [at_start, later] {
-        assert!(waited.contains("tj watch tries again"), "{waited}");
+        assert!(waited.contains("tj waits for the store"), "{waited}");
         assert!(waited.contains("database is locked"), "{waited}");
     }
     assert!(first.contains("issues/1"), "{first}");
     assert!(second.contains("issues/2"), "{second}");
+    assert_eq!(filed["told"], "TJ shows it in the running session");
     watch.kill().unwrap();
     watch.wait().unwrap();
 }
@@ -263,7 +281,9 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
     let (project, owner) = project();
     json(&file(&project, &["--owner", &owner.to_string()]));
     // Filed outside TJ, as with `gh issue create`.
-    project.seed(7);
+    for number in 7..10 {
+        project.seed(number);
+    }
     let list = |arguments: &[&str]| {
         let output = project.run(arguments);
         assert!(
@@ -287,11 +307,208 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
     let row = all.lines().find(|line| line.starts_with("#7 ")).unwrap();
     assert!(row.contains("Parent") && row.contains("none"), "{all}");
     assert!(
-        all.contains("2 open, 1 with no owner on this machine"),
+        all.contains("4 open, 3 with no owner on this machine"),
         "{all}"
     );
 
+    // Two issues to a page, each page starting after the last issue read.
+    assert_eq!(project.calls("GET graphql "), 2);
+
     let unowned = list(&["list", "--unowned"]);
-    assert!(unowned.contains("#7 "), "{unowned}");
+    assert!(
+        unowned.contains("#7 ") && unowned.contains("#9 "),
+        "{unowned}"
+    );
     assert!(!unowned.contains("Review never settles"), "{unowned}");
+}
+
+#[test]
+fn giving_an_item_to_a_session_takes_it_from_the_one_that_had_it() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    let item = "https://github.com/paper/widget/issues/1";
+    let filer = format!("claude:{FILER}");
+    let sessions = |arguments: &[&str]| {
+        let output = super::tj(project.root.path())
+            .arg("sessions")
+            .args(arguments)
+            .current_dir(project.root.path().join("checkout"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    sessions(&["link", "--session", &filer, "--item", item]);
+
+    let listed = String::from_utf8(project.run(&["list"]).stdout).unwrap();
+    assert!(listed.contains(&filer), "{listed}");
+    assert!(!listed.contains(OWNER), "{listed}");
+    // The project's tracker reads a bare number too.
+    let linked = sessions(&["linked", "--item", "#1"]);
+    let role = |session: &str| {
+        let line = linked.lines().find(|line| line.contains(session)).unwrap();
+        line.contains("former-owner")
+    };
+    assert!(role(OWNER) && !role(FILER), "{linked}");
+}
+
+#[test]
+fn an_item_that_could_not_be_finished_still_reaches_its_owner() {
+    let (project, owner) = project();
+    project.seed(7);
+    project.once("link", "fail");
+    let filing = ["--owner", &owner.to_string(), "--parent", "#7"];
+
+    let error = failure(&file(&project, &filing));
+
+    assert!(error.contains("widget:8"), "{error}");
+    assert!(error.contains(&format!("{owner} has the item")), "{error}");
+    assert_eq!(waiting(&project, owner), 1);
+    assert_eq!(json(&file(&project, &filing))["owner"], owner.to_string());
+    assert_eq!(waiting(&project, owner), 1);
+}
+
+#[test]
+fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
+    let (project, _) = project();
+    let state = super::state(project.root.path());
+    let folder = project.root.path().join("checkout");
+    launched(&state, Client::Codex, None, &folder, "Merge five");
+
+    let error = failure(&file(&project, &[]));
+
+    let row = error.lines().find(|line| line.contains("Merge five"));
+    assert!(row.unwrap().contains("a new Codex session"), "{error}");
+}
+
+#[test]
+fn sessions_of_another_bare_repository_are_not_offered() {
+    let (project, _) = project();
+    let root = project.root.path();
+    let git = |arguments: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    };
+    let state = super::state(root);
+    let mut sessions = Vec::new();
+    for (name, session) in [
+        ("here", "019a0000-0000-7000-8000-0000000000e1"),
+        ("there", "019a0000-0000-7000-8000-0000000000e2"),
+    ] {
+        let (seed, bare, tree) = (
+            format!("{name}-seed"),
+            format!("{name}.git"),
+            format!("{name}-tree"),
+        );
+        git(&["init", "-q", "-b", "main", &seed]);
+        for file in ["tracker.toml", "config.toml"] {
+            let folder = root.join(&seed).join(".tjentic");
+            fs::create_dir_all(&folder).unwrap();
+            fs::copy(root.join("checkout/.tjentic").join(file), folder.join(file)).unwrap();
+        }
+        git(&["-C", &seed, "add", "."]);
+        git(&["-C", &seed, "commit", "-q", "-m", "start"]);
+        git(&["clone", "-q", "--bare", &seed, &bare]);
+        git(&[
+            "-C",
+            &bare,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work",
+            &format!("../{tree}"),
+        ]);
+        running(&state, Client::Claude, session, &root.join(&tree), name);
+        sessions.push(session);
+    }
+
+    let refused = project
+        .command(&FIELDS)
+        .current_dir(root.join("here-tree"))
+        .output()
+        .unwrap();
+
+    let error = failure(&refused);
+    assert!(error.contains(sessions[0]), "{error}");
+    assert!(!error.contains(sessions[1]), "{error}");
+}
+
+#[test]
+fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
+    let bench = Bench::new();
+    let work = bench.path("work");
+    fs::create_dir(&work).unwrap();
+    bench.thread(sessions::CODEX, &work, "Fix the parser", 1_800_000_000);
+    let codex = Handle::new(Client::Codex, sessions::CODEX.parse().unwrap());
+    let created = Created::new(
+        Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap(),
+        None,
+    );
+    let title = tj::domain::item::Title::parse("Review never settles").unwrap();
+    let assignment = Assignment::filed(TypedUuid::new_v4(), &created, &title, codex, None);
+    let mut store = bench.store();
+    store.register_discovered(codex, &work, Utc::now()).unwrap();
+    store.assign(&assignment, Utc::now()).unwrap();
+
+    let opened = bench.resume(sessions::CODEX);
+
+    assert!(
+        opened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let arguments = fs::read_to_string(bench.path("codex-args")).unwrap();
+    assert!(arguments.contains("Review never settles"), "{arguments}");
+    assert!(store.pending_messages(codex).unwrap().is_empty());
+    assert_eq!(
+        bench.count("SELECT count(*) FROM receipts WHERE state='delivered'"),
+        1
+    );
+}
+
+#[test]
+fn a_work_item_s_address_on_an_azure_devops_server_is_the_tracker_s_own_item() {
+    let selection = "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\n\
+                     project = \"Web App\"\nurl = \"http://tfs.example/contoso\"\n\
+                     create = \"allow\"\n\n[trackers.boards.types]\nBug = \"Bug\"\n";
+    let project = Project::new(Some(selection));
+    let root = project.root.path();
+    let folder = root.join("checkout");
+    let owner = running(&super::state(root), Client::Claude, OWNER, &folder, "Keys");
+
+    let linked = super::tj(root)
+        .args([
+            "sessions",
+            "link",
+            "--session",
+            &owner.to_string(),
+            "--item",
+        ])
+        .arg("http://tfs.example/contoso/Web%20App/_workitems/edit/42")
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let said = String::from_utf8(linked.stdout).unwrap();
+    assert!(said.contains("azure-devops:"), "{said}");
 }

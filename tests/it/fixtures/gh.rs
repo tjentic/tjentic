@@ -158,6 +158,44 @@ fn main() {
         .find_map(|p| p.strip_prefix("page="))
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
+        // The open issues, two to a page, which starts after the issue the cursor names.
+        (_, ["graphql"]) if params.iter().any(|p| p.contains("issues(states:OPEN")) => {
+            let after = params
+                .iter()
+                .find_map(|p| p.strip_prefix("after="))
+                .map_or(0, |cursor| cursor.parse().unwrap());
+            let mut open: Vec<(u64, Json)> = issues(directory)
+                .into_iter()
+                .map(|(number, issue)| (number, Json::parse(&issue)))
+                .filter(|(number, issue)| {
+                    *number > after
+                        && issue.get("state").and_then(Json::as_str) != Some("closed")
+                })
+                .collect();
+            open.sort_by_key(|(number, _)| *number);
+            let more = open.len() > 2;
+            open.truncate(2);
+            let cursor = open.last().map_or("null".to_owned(), |(n, _)| format!("\"{n}\""));
+            let nodes: Vec<String> = open
+                .iter()
+                .map(|(number, issue)| {
+                    let field = |name| issue.get(name).unwrap().clone();
+                    object([
+                        ("number", Json::Number(number.to_string())),
+                        ("title", field("title")),
+                        ("url", field("html_url")),
+                    ])
+                    .to_string()
+                })
+                .collect();
+            respond(
+                "200 OK",
+                &format!(
+                    r#"{{"data":{{"repository":{{"issues":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{more},"endCursor":{cursor}}}}}}}}}}}"#,
+                    nodes.join(",")
+                ),
+            )
+        }
         (_, ["graphql"]) => {
             print!("{}", fs::read_to_string(directory.join("forge.json")).unwrap());
             process::exit(0)

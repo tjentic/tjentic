@@ -97,15 +97,6 @@ impl Assignment {
         }
     }
 
-    /// Record that `owner` already does the work of `item`, which tells it nothing.
-    pub fn kept(item: Reference, owner: Handle) -> Self {
-        Self {
-            item,
-            owner,
-            message: None,
-        }
-    }
-
     /// The item.
     pub fn item(&self) -> &Reference {
         &self.item

@@ -11,7 +11,7 @@ use tj::{
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::Reference,
+        tracker::{Provider, Reference},
     },
     escape::StrExt,
     folders::Folders,
@@ -20,6 +20,7 @@ use tj::{
         codex::{AppServer, ServerError},
     },
     processes::Table as ProcessTable,
+    project::{Destination, Purpose, SelectError},
     sqlite::{Store, sessions::LinkedItem},
     worktree::Worktree,
 };
@@ -174,7 +175,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
             }
-            let item = Reference::parse(&text, None)?;
+            let item = reference(&text, invocation)?;
             let role = Role::parse(&role)?;
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
@@ -188,7 +189,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Items => items(&store.items()?),
         Command::Linked { item: text } => {
-            let reference = Reference::parse(&text, None)?;
+            let reference = reference(&text, invocation)?;
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
@@ -210,30 +211,55 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
+/// The item `text` names, read as the tracker the current folder's project selects spells it, so
+/// it is the same reference the tracker's own items have. Where no project selects one, the text
+/// says it all.
+fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
+    let plain = Reference::parse(text, None);
+    let Ok(directory) = invocation.directory() else {
+        return Ok(plain?);
+    };
+    match Destination::select_for(directory, None, Purpose::Read) {
+        Ok(selected) => Ok(Reference::parse(text, Some(&selected.tracker.selection()))?),
+        Err(SelectError::Worktree { .. } | SelectError::Missing { .. }) => Ok(plain?),
+        Err(error) => match plain {
+            // Another tracker's own address, which the unusable selection doesn't change.
+            Ok(item) if item.provider().as_str() != Provider::URL => Ok(item),
+            _ => Err(error.into()),
+        },
+    }
+}
+
 /// Whether a recorded session's `tj` runs, as an item's owner is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presence {
     /// Its `tj` runs.
     Running,
-    /// Nothing runs it: it ended, its `tj` died, or TJ never opened it.
+    /// Nothing runs it: it ended, or its `tj` died.
     Closed,
+    /// No `tj` is recorded for it, so TJ can't tell: a new Codex session until its screen exits,
+    /// or a session opened outside TJ.
+    Unknown,
 }
 
 impl Presence {
     /// Whether `session` runs, by the process table.
     pub(super) fn of(session: &session::Session) -> Result<Self> {
-        let running = *session.state() == session::State::Active
-            && match session.wrapper() {
-                Some(wrapper) => wrapper.is_running(&ProcessTable)?,
-                None => false,
-            };
-        Ok(if running { Self::Running } else { Self::Closed })
+        if *session.state() != session::State::Active {
+            return Ok(Self::Closed);
+        }
+        Ok(match session.wrapper() {
+            None => Self::Unknown,
+            Some(wrapper) if wrapper.is_running(&ProcessTable)? => Self::Running,
+            Some(_) => Self::Closed,
+        })
     }
 
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Closed => "closed",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -255,26 +281,49 @@ pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
         .map_or_default(|conversation| conversation.title().to_owned())
 }
 
-/// The sessions running in `worktree`'s repository, in any of its worktrees, a session to a row.
+/// The sessions that run, or may run, in `worktree`'s repository, in any of its worktrees, a
+/// session to a row. A new Codex session has no name to give an item to until its screen exits,
+/// which its row says.
 pub(super) fn running(store: &mut Store, worktree: &Worktree, folders: &Folders) -> Result<String> {
-    let here = worktree.main_root()?;
+    let here = worktree.common_dir()?;
+    // A session's folder may be gone, and then it is in no repository.
+    let is_here = |folder: &Path| {
+        Worktree::discover(folder)
+            .ok()
+            .and_then(|tree| tree.common_dir().ok())
+            .is_some_and(|common| common == here)
+    };
     let mut table = Table::new();
     for session in store.sessions()? {
-        if Presence::of(&session)? != Presence::Running {
-            continue;
-        }
-        // A session's worktree may be gone, and then it is in no repository.
-        let elsewhere = Worktree::discover(session.worktree().unwrap_or(session.cwd()))
-            .ok()
-            .and_then(|tree| tree.main_root().ok())
-            .is_none_or(|root| root != here);
-        if elsewhere {
+        let presence = Presence::of(&session)?;
+        if presence == Presence::Closed || !is_here(session.worktree().unwrap_or(session.cwd())) {
             continue;
         }
         table.add_row([
             session.id().to_string(),
+            presence.as_str().to_owned(),
             name(&session, folders),
             session.cwd().display().to_string(),
+        ]);
+    }
+    for launch in store.unnamed_launches()? {
+        let placement = launch.placement();
+        if !launch.wrapper().is_running(&ProcessTable)?
+            || !is_here(placement.worktree.as_deref().unwrap_or(&placement.cwd))
+        {
+            continue;
+        }
+        table.add_row([
+            format!(
+                "a new {} session, which TJ can't name until it closes: use `none` and tell the user",
+                placement.client.product()
+            ),
+            Presence::Running.as_str().to_owned(),
+            placement
+                .title
+                .as_ref()
+                .map_or_default(|title| title.as_str().to_owned()),
+            placement.cwd.display().to_string(),
         ]);
     }
     Ok(if table.is_empty() {

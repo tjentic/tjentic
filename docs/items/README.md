@@ -83,7 +83,7 @@ In a `tj claude` or `tj codex` session, ask the agent to create the item. It use
 
 ## Say who owns an item
 
-TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions running in the repository, so you can pick one.
+TJ files an item only once you say which session does its work. Without `--owner` (tool field `owner`) it creates nothing and lists the sessions that run, or may run, in the repository, so you can pick one. TJ can't name a new Codex session until it closes, so its row says to use `none` and tell the user.
 
 | Owner | What TJ does |
 | --- | --- |
@@ -93,11 +93,11 @@ TJ files an item only once you say which session does its work. Without `--owner
 
 When another session is told depends on its client:
 
-- **A running Claude session** gets the message in its conversation, through `tj watch`.
+- **A running Claude session** gets the message in its conversation, through `tj watch`. When no watch runs for it, the result of filing says to tell the user.
 - **A running Codex session** can't be reached yet. It is told when you next open it with `tj recover`, and the result of filing says so.
 - **A closed session** is told when you next open it with `tj recover`.
 
-Repeating a request never tells the owner twice, and never gives an owned item to another session.
+Repeating a request, from any session or a shell, never tells the owner twice, and never gives an owned item to another session. An item that was created but couldn't be finished, such as one whose parent couldn't be linked, still goes to its owner.
 
 ## List open items and their owners
 
@@ -106,9 +106,9 @@ tj item list             # every open item
 tj item list --unowned   # only those no session owns
 ```
 
-The list is read from the tracker, so it includes items filed outside TJ, such as with `gh issue create`. On Azure Boards it holds the work item types your tracker's `types` names. Each row shows the item, its title, its owner's name, whether the owner is `running` or `closed`, and the owner's session.
+The list is read from the tracker, so it includes items filed outside TJ, such as with `gh issue create`. On Azure Boards it holds the work item types your tracker's `types` names. Each row shows the item, its title, its owner's name, whether the owner is `running`, `closed` or `unknown`, and the owner's session. `unknown` is a session TJ has no `tj` process recorded for: a new Codex session until it closes, or one opened outside TJ.
 
-Owners are recorded on this machine only. A session becomes an item's owner when the item is filed for it, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. A handed-off item, and one `tj review` files, shows no owner until one of those happens.
+Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. A handed-off item, and one `tj review` files, shows no owner until one of those happens.
 
 ## Where the fields are kept
 

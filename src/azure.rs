@@ -208,6 +208,11 @@ impl Settings {
         })
     }
 
+    /// The tracker scope its work items are referenced in.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
     /// The organization's base address. A server other than Azure DevOps Services must be
     /// `approved`, which is read only then.
     fn collection(

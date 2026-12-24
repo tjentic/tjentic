@@ -650,7 +650,7 @@ impl Service {
         if !holder.started(owner.thread())? {
             return Ok(());
         }
-        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let items = sessions::offered(&offer, &item);
         let now = chrono::Utc::now();
         db.register_discovered(recipient, item.worktree(), now)?;
         db.accept_transfer(offer.id(), recipient, &items, now)

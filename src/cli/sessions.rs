@@ -10,6 +10,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
     domain::{
         client::Client,
+        item::handoff::{Transfer, Work},
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
         tracker::{ParseError, Provider, Reference, Selection},
     },
@@ -262,11 +263,23 @@ pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>
     }
 }
 
-/// The item of any tracker whose address is all of `text`, in the project of `directory`. Only a
-/// link says whether it is an item: the address of a page is written the same way.
+/// The tracker items that `transfer` offers of `item`: those its name is made of, or the one item
+/// of another tracker that it is, when it was offered as an item. None when the name can't be told.
+pub(super) fn offered(transfer: &Transfer, item: &Work) -> Vec<Reference> {
+    let items = items_named(item.name(), item.worktree()).unwrap_or_default();
+    if items.is_empty() && transfer.is_of_an_item(item) {
+        return item_at(item.name(), item.worktree()).into_iter().collect();
+    }
+    items
+}
+
+/// The item of any tracker that all of `text` is, as an address or `provider:scope:id`, in the
+/// project of `directory`. A page's address is written the same way, so this is only for text
+/// that is given as an item.
 pub(super) fn item_at(text: &str, directory: &Path) -> Option<Reference> {
     let text = text.trim();
-    (text.contains("://") && !text.contains(char::is_whitespace))
+    let whole = !text.contains(char::is_whitespace);
+    (whole && (text.contains("://") || text.matches(':').count() >= 2))
         .then(|| reference(text, Some(directory)).ok())
         .flatten()
 }

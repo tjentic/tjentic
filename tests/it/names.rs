@@ -106,6 +106,11 @@ fn recipient(rig: &Rig, transfer: &str) -> Command {
 
 /// `tj recover session`, from a plain shell.
 fn recover(rig: &Rig, session: &str) -> Output {
+    recovering(rig, session).output().unwrap()
+}
+
+/// The command [`recover`] runs.
+fn recovering(rig: &Rig, session: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     scratch(&mut command, rig.root.path());
     let path = std::env::var_os("PATH").unwrap();
@@ -120,9 +125,8 @@ fn recover(rig: &Rig, session: &str) -> Output {
         .current_dir(&rig.project)
         .env("PATH", std::env::join_paths(path).unwrap())
         .env("HOME", rig.path("home"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
 }
 
 /// The name the stand-in client was last given.
@@ -460,7 +464,68 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
     assert!(!offered.status.success());
     let said = String::from_utf8_lossy(&offered.stderr);
     assert!(said.contains("KEY-3"), "{said}");
-    transfer(&hand_off(&rig, "https://tracker.example/browse/KEY-4"));
+    let two = hand_off(
+        &rig,
+        &format!("{address} https://tracker.example/browse/KEY-4"),
+    );
+    let said = String::from_utf8_lossy(&two.stderr);
+    assert!(said.contains("give it alone"), "{said}");
+
+    // The recipient owns one that no session has, and its tab says so.
+    let free = "https://tracker.example/browse/KEY-4";
+    let transfer = transfer(&hand_off(&rig, free));
+    recipient(&rig, &transfer).output().unwrap();
+    assert_eq!(named(&rig).as_deref(), Some("KEY-4 Comment split"));
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    assert_eq!(
+        store
+            .item_owner(&Reference::parse(free, None).unwrap())
+            .unwrap(),
+        Some(Handle::new(Client::Claude, session.parse().unwrap()))
+    );
+}
+
+#[test]
+fn a_page_given_as_a_task_is_no_item() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let page = "https://tracker.example/browse/KEY-3";
+    let neighbour_item = Reference::parse(page, None).unwrap();
+    neighbour(&rig, &neighbour_item);
+
+    transfer(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[page, "--title", "Read it", "--lane", "L4", "--reason", "r"],
+    ));
+}
+
+#[test]
+fn a_recovered_session_says_what_its_work_is_once_the_session_that_named_the_tab_leaves() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let offered = transfer(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &["Task", "--title", "A task", "--lane", "L4", "--reason", "r"],
+    ));
+    recipient(&rig, &offered).output().unwrap();
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    neighbour(&rig, &issue(7));
+    kitty(&rig, "* Fix the parser");
+    fs::write(rig.path("tab"), "#7 Fix the parser").unwrap();
+    fs::remove_file(rig.path("pid")).ok();
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
+
+    let running = in_kitty(&mut recovering(&rig, &session)).spawn().unwrap();
+    eventually("the client never started", || rig.path("pid").exists());
+    another_look();
+    assert!(called("#7 Fix the parser"));
+    // The other session ends, and releases the name it took from its client.
+    fs::write(rig.path("tab"), "").unwrap();
+
+    eventually("the tab never said what the work is", || called("A task"));
+    close(&rig, running);
+    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
 }
 
 #[test]

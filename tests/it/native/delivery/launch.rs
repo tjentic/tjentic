@@ -385,6 +385,56 @@ fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {
 
 #[test]
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn both_clients_save_a_memory_note_with_tj_s_tool_and_load_it_at_the_next_start() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = GitHub::start();
+    github.marketplace(MARKETPLACE, &[]);
+    let project = profile.project("project", &[]);
+    // A `gh` for which every issue is open.
+    let gh = profile.bin().join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\n\\n{\"state\":\"open\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let note = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "type": "feedback",
+            "description": format!("the line {name} left"),
+            "text": "Indent with tabs.",
+            "replaced_by": "https://github.com/other/place/issues/1",
+        })
+    };
+
+    // In print mode Claude refuses a tool it would have to ask about.
+    let saved = model.call_tj("write_note", note("claude"));
+    launch(&profile, &github, &project);
+    let answer = model.output(&saved).expect("Claude's answer to the call");
+    assert!(answer.contains("Saved"), "{answer}");
+
+    let asked = model.requests().len();
+    let saved = model.call_tj("write_note", note("codex"));
+    launch_codex(&profile, &github, &project);
+    let answer = model.output(&saved).expect("Codex's answer to the call");
+    assert!(answer.contains("Saved"), "{answer}");
+    let loaded = model.requests()[asked..]
+        .iter()
+        .any(|request| occurrences(request, "the line claude left") >= 1);
+    assert!(loaded, "Codex wasn't given the index");
+
+    let asked = model.requests().len();
+    launch(&profile, &github, &project);
+    let loaded = model.requests()[asked..]
+        .iter()
+        .any(|request| occurrences(request, "the line codex left") >= 1);
+    assert!(loaded, "Claude didn't load the index");
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_codex_child_thread_lists_the_selected_skills_and_starts_with_the_always_on_text() {
     let model = Model::start();
     let profile = Profile::new(&model);

@@ -408,6 +408,7 @@ impl Driver {
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
+            &start.notes,
             &Self::always_on(start, &listed)?,
         );
         let screen = Settings {

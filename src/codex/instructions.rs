@@ -5,23 +5,36 @@ use std::ffi::OsString;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use crate::domain::{item::handoff, session::Launch, standards::Skills};
+use crate::domain::{item::handoff, note::Briefing, session::Launch, standards::Skills};
 
 /// What names a launch in its thread's instructions, followed by the launch's ID.
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, TJ's hint about handing work off, then the selected always-on
-/// skills, each part apart by a blank line.
-pub fn compose(own: Option<&str>, launch: TypedUuid<Launch>, always_on: &Skills) -> String {
+/// then the launch's label, TJ's hint about handing work off, the memory `notes` with their
+/// index, which Codex doesn't load, then the selected always-on skills, each part apart by a
+/// blank line.
+pub fn compose(
+    own: Option<&str>,
+    launch: TypedUuid<Launch>,
+    notes: &Briefing,
+    always_on: &Skills,
+) -> String {
     let label = format!("{LAUNCH_LABEL} {launch}");
     let hint = handoff::hint();
+    let notes = notes.with_index();
     let always_on = always_on.to_string();
-    [own.unwrap_or_default(), &label, &hint, always_on.trim_end()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    [
+        own.unwrap_or_default(),
+        &label,
+        &hint,
+        &notes,
+        always_on.trim_end(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 /// A command line too long for the system to start.
@@ -100,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_own_text_comes_first_then_the_label_the_handoff_hint_and_the_always_on_skills() {
+    fn the_user_s_own_text_comes_first_then_the_label_the_hint_the_notes_and_the_skills() {
         let conventions = Skills::new([Skill::new(
             Name::parse("example").unwrap(),
             "naming".to_owned(),
@@ -108,24 +121,37 @@ mod tests {
         )
         .unwrap()]);
 
-        let text = compose(Some("Mine."), launch(), &conventions);
+        let notes = Briefing {
+            index: "- [tabs](tabs.md) — Use tabs".to_owned(),
+            ..Briefing::default()
+        };
+
+        let text = compose(Some("Mine."), launch(), &notes, &conventions);
 
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n<skill name=\"example:naming\">\nName \
                  things.\n</skill>",
                 launch(),
-                handoff::hint()
+                handoff::hint(),
+                notes.with_index()
             )
         );
     }
 
     #[test]
     fn missing_parts_leave_no_blank_lines() {
+        let notes = Briefing::default();
+
         assert_eq!(
-            compose(Some(""), launch(), &Skills::new([])),
-            format!("{LAUNCH_LABEL} {}\n\n{}", launch(), handoff::hint())
+            compose(Some(""), launch(), &notes, &Skills::new([])),
+            format!(
+                "{LAUNCH_LABEL} {}\n\n{}\n\n{}",
+                launch(),
+                handoff::hint(),
+                notes.rule()
+            )
         );
     }
 

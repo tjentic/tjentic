@@ -295,6 +295,61 @@ fn a_claude_subagent_lists_the_selected_skills_and_starts_with_the_always_on_tex
     }
 }
 
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn claude_loads_the_memory_notes_but_cannot_write_them_even_when_it_asks_for_nothing() {
+    // `launch_with` allows Bash and the case bypasses permissions, so only TJ's rule refuses.
+    let bypass = "--dangerously-skip-permissions";
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let github = GitHub::start();
+    github.marketplace(MARKETPLACE, &[]);
+    // A name whose brackets and braces a permission pattern wouldn't match as they are.
+    let project = profile.project("pro[je]ct {a,b}", &[]);
+    let notes = fs::canonicalize(&project)
+        .unwrap()
+        .join(".git/tjentic/memory/notes");
+    fs::create_dir_all(&notes).unwrap();
+    let kept = "---\nname: kept\nmetadata:\n  replaced_by: \n---\nThe kept note.\n";
+    let index = "- [kept](kept.md) — the kept line\n";
+    fs::write(notes.join("kept.md"), kept).unwrap();
+    fs::write(notes.join("MEMORY.md"), index).unwrap();
+    let file = notes.join("kept.md");
+    let new = notes.join("new.md");
+    for (tool, arguments) in [
+        ("Write", serde_json::json!({"file_path": new, "content": "new"})),
+        (
+            "Edit",
+            serde_json::json!({"file_path": file, "old_string": "The kept", "new_string": "A"}),
+        ),
+        (
+            "Bash",
+            serde_json::json!({"command": format!("echo new > '{}'", new.display()), "description": "Write"}),
+        ),
+    ] {
+        let call = model.call_claude(tool, arguments);
+
+        launch_with(&profile, &github, &project, bypass);
+
+        let answer = model.output(&call).expect("an answer to the call");
+        assert!(answer.contains("denied"), "{tool}: {answer}");
+        assert!(!new.exists(), "{tool} wrote a note");
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept, "{tool}");
+        let request = model.request_with(PROMPT).expect("the prompt's request");
+        assert_eq!(
+            occurrences(&request, "the kept line"),
+            1,
+            "the index: {request:#}"
+        );
+    }
+    let read = model.call_claude("Read", serde_json::json!({"file_path": file}));
+
+    launch_with(&profile, &github, &project, bypass);
+
+    let answer = model.output(&read).expect("an answer to the read");
+    assert!(answer.contains("The kept note."), "{answer}");
+}
+
 /// `tj codex` in `folder` for `profile`, with plugins from `github`, through a wrapper that runs
 /// the real `codex` in print mode with TJ's arguments, and passes TJ's own app-servers through.
 fn launch_codex(profile: &Profile, github: &GitHub, folder: &Path) {

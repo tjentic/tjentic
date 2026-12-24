@@ -1,9 +1,12 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register` or `tj item create`, for the calling session, from the folder the client started
-//! it in.
+//! register` or `tj item create`, or saves a memory note, for the calling session, from the
+//! folder the client started it in.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -23,10 +26,12 @@ use tj::{
     domain::{
         client::Client,
         item::{FieldName, Kind, Request},
+        note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
         session::Caller,
     },
+    github::replacements::Replacements,
     project::parts::Settings,
     sqlite::Store,
     worktree::Worktree,
@@ -36,7 +41,7 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
-    tokio,
+    notes, tokio,
 };
 
 /// `tj mcp`'s arguments.
@@ -102,6 +107,13 @@ const CREATE: &str = "Create one tracker item when the user asks for a new issue
                       same request returns its recorded result. If a write was interrupted, the \
                       tool reports how to check its outcome before retrying.";
 
+/// `write_note`'s description.
+const NOTE: &str = "Save or update a memory note for later sessions in this repository, in place \
+                    of writing to the memory folder. A note is temporary: it stands in for a \
+                    change to a skill, an instruction file or code, and names the open GitHub \
+                    issue or pull request, in any repository, that will make it. TJ keeps the \
+                    index and moves the note out once that ships.";
+
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -109,6 +121,8 @@ enum Name {
     Watch,
     /// Create a tracker item.
     Create,
+    /// Save a memory note.
+    Note,
 }
 
 impl Name {
@@ -118,13 +132,14 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 2] = [Self::Watch, Self::Create];
+    const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
+            Self::Note => "write_note",
         }
     }
 
@@ -235,6 +250,35 @@ impl Name {
                     "additionalProperties": false,
                 }),
             ),
+            Self::Note => (
+                NOTE,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "description": "The note's file name, without .md. An existing \
+                                            note's name replaces that note.",
+                        },
+                        "type": {"type": "string", "enum": note::Kind::ALL.map(note::Kind::as_str)},
+                        "description": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "One line for the index, which says when the note \
+                                            matters",
+                        },
+                        "text": {"type": "string", "minLength": 1, "description": "The note"},
+                        "replaced_by": {
+                            "type": "string",
+                            "description": "The URL of the open GitHub issue or pull request \
+                                            that makes the note needless once it ships",
+                        },
+                    },
+                    "required": ["name", "type", "description", "text", "replaced_by"],
+                    "additionalProperties": false,
+                }),
+            ),
         };
         Tool::new(self.as_str(), description, Arc::new(schema))
     }
@@ -269,6 +313,30 @@ struct CreateArguments {
     #[serde(default)]
     fields: BTreeMap<String, String>,
     parent: Option<String>,
+}
+
+/// `write_note`'s arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteArguments {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    description: String,
+    text: String,
+    replaced_by: String,
+}
+
+impl NoteArguments {
+    fn into_note(self) -> Result<Note> {
+        Ok(Note::new(
+            note::Name::parse(&self.name)?,
+            note::Kind::parse(&self.kind)?,
+            &self.description,
+            &self.text,
+            Replacement::parse(&self.replaced_by)?,
+        )?)
+    }
 }
 
 /// What Codex says of its session in a request's `_meta`.
@@ -367,6 +435,32 @@ impl Tools {
                 arguments
                     .into_creation()?
                     .create(&self.invocation, credential(), chrono::Utc::now)
+            }
+            Name::Note => {
+                let arguments: NoteArguments = tool.decode(arguments)?;
+                let note = arguments.into_note()?;
+                let directory = self.invocation.directory()?;
+                let worktree = Worktree::discover_if_in_git(directory)?;
+                let notes = notes::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                // Nothing stops this read early but its own time limit.
+                let written = note::service::write(
+                    &notes,
+                    &Replacements::new(&AtomicBool::new(false)),
+                    &note,
+                    chrono::Utc::now(),
+                )?;
+                let saved = format!(
+                    "Saved {} until {} ships.",
+                    written.file.display(),
+                    note.replacement()
+                );
+                Ok(match written.unchecked {
+                    None => saved,
+                    Some(reason) => format!(
+                        "{saved} TJ couldn't check that it is open, and asks again when the next \
+                         session starts: {reason}"
+                    ),
+                })
             }
         }
     }

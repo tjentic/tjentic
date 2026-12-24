@@ -4,6 +4,7 @@ mod items;
 mod lanes;
 mod launch;
 mod mcp;
+mod notes;
 mod plugins;
 mod recover;
 mod report;

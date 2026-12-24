@@ -374,6 +374,14 @@ impl Forge {
             .collect()
     }
 
+    /// TJ's newest comment as GitHub shows it now, with any edit since it was posted.
+    fn shown(&self) -> String {
+        self.lines("gh/comments").pop().unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     fn states(&self) -> Vec<String> {
         self.statuses()
             .iter()
@@ -1348,6 +1356,250 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
     );
 }
 
+/// `findings`, each recommended to be filed rather than fixed.
+fn can_wait(findings: &str) -> String {
+    findings.replace(
+        r#"{"action":"fix","reason":"Fix it."}"#,
+        r#"{"action":"file","reason":"It is rare."}"#,
+    )
+}
+
+#[test]
+fn a_small_finding_the_reviewer_recommends_filing_is_filed_with_no_box_to_tick() {
+    let mut forge = Forge::with_parts();
+    forge.answer(
+        "findings.json",
+        &can_wait(&rated(&[("MEDIUM", "change", false)])),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains("recommends filing it"), "{body}");
+    assert!(body.contains("- Finding: ` MEDIUM change"), "{body}");
+    assert_eq!(issue["issue_field_values"][0]["value"], "P2");
+    let comment = forge.shown();
+    assert!(
+        comment.contains(&format!(
+            "| filed as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+    assert!(!comment.contains("fix in this PR"), "{comment}");
+    assert_eq!(forge.comments().len(), 1, "it updates the comment");
+    assert!(
+        forge.statuses().last().unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .contains("0 to fix in this PR, 0 filed, 1 to file"),
+        "{:?}",
+        forge.statuses()
+    );
+
+    // The record holds it as filed, so the next round asks for no verdict on it and files
+    // nothing more.
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.verdicts(&[], &[]);
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+}
+
+#[test]
+fn an_earlier_small_finding_is_filed_once_a_verdict_says_it_can_wait() {
+    let mut forge = Forge::with_parts();
+    forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(
+        comment.contains(&format!(
+            "Filed: R1-1 as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{comment}"
+    );
+    assert!(!comment.contains("- [ ]"), "{comment}");
+}
+
+#[test]
+fn a_later_round_files_what_can_wait_on_lines_it_did_not_read() {
+    let mut forge = Forge::with_parts();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(
+        &[],
+        &[&in_app(&found("app.txt", 1, "MEDIUM", "change", false))],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(comment.contains("Filed: R2-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_names_a_settled_one_gets_no_item_nobody_asked_for() {
+    for (first, tick) in [
+        (in_waiting("file"), None),
+        (in_waiting("fix"), Some("Waive R1-1")),
+    ] {
+        let mut forge = Forge::with_parts();
+        forge.verdicts(&[], &[&in_app(&first)]);
+        assert_eq!(code(&forge.review(&[])), 0);
+        let filed = forge.issues().len();
+        if let Some(tick) = tick {
+            forge.tick(tick);
+        }
+        forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+        let again = in_waiting("file").replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
+        forge.verdicts(&[], &[&in_app(&again)]);
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert_eq!(forge.issues().len(), filed);
+        let comment = forge.shown();
+        assert!(comment.contains("- [ ] Waive R2-1"), "{comment}");
+    }
+}
+
+/// A small finding in the change that the reviewer recommends to `action`.
+fn in_waiting(action: &str) -> String {
+    found("app.txt", 1, "LOW", "change", false)
+        .replace(r#""action":"file""#, &format!(r#""action":"{action}""#))
+}
+
+#[test]
+fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
+    let mut forge = Forge::with_parts();
+    // A summary that names a local folder, which the comment hides, still finds its item.
+    let small = in_app(&in_waiting("file")).replace("LOW on", "{cwd} on");
+    forge.verdicts(&[], &[&small]);
+    let refuse = forge.path().join("gh/refuse-comments");
+    fs::write(&refuse, "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(
+        forge.issues(),
+        Vec::<Value>::new(),
+        "no comment holds it yet"
+    );
+    fs::remove_file(&refuse).unwrap();
+    let refuse = forge.path().join("gh/refuse-edits");
+    fs::write(&refuse, "").unwrap();
+
+    let output = forge.review(&[]);
+
+    // The review stands as posted, whatever happens to the edit that names the item.
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("may not say what TJ filed"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("that can wait: https://github.com/"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.states().last().unwrap(), "success");
+    assert_eq!(forge.issues().len(), 1);
+    assert!(forge.shown().contains("- [ ] File R1-1"));
+
+    fs::remove_file(&refuse).unwrap();
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(comment.contains("Filed: R1-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_can_wait_on_unread_lines_stays_folded_away_where_nothing_can_be_filed() {
+    let mut forge = Forge::with_parts();
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(&[], &[&in_app(&in_waiting("file"))]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = forge.shown();
+    assert!(comment.contains("not tracked"), "{comment}");
+    assert!(!comment.contains("R2-1"), "{comment}");
+}
+
+#[test]
+fn a_finding_that_can_wait_stays_open_with_its_boxes_when_it_cannot_be_filed() {
+    let small = found("app.txt", 1, "LOW", "change", false);
+    let refused = Forge::with_parts();
+    refused.verdicts(&[], &[&in_app(&small)]);
+    fs::write(refused.path().join("gh/refuse-issues"), "").unwrap();
+    let partless = Forge::new();
+    partless.verdicts(&[], &[&small]);
+
+    for (forge, said) in [
+        (refused, Some("Not filed, so still open: R1-1.")),
+        (partless, None),
+    ] {
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        let comment = forge.shown();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        if let Some(said) = said {
+            assert!(comment.contains(said), "{comment}");
+        }
+    }
+}
+
+#[test]
+fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_a_person() {
+    for (severity, exposes) in [("CRITICAL", false), ("HIGH", false), ("LOW", true)] {
+        let forge = Forge::with_parts();
+        forge.answer(
+            "findings.json",
+            &can_wait(&rated(&[(severity, "change", exposes)])),
+        );
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 1, "{severity}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "failure"], "{severity}");
+        assert_eq!(forge.issues(), Vec::<Value>::new(), "{severity}");
+        let comment = forge.comments().pop().unwrap();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        // The author is told to check the fix before it costs another round.
+        assert!(
+            stdout(&output).contains(&format!("built-in review of {}..HEAD", &forge.head[..12])),
+            "{}",
+            stdout(&output)
+        );
+    }
+}
+
 #[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
@@ -1465,7 +1717,7 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     assert_eq!(forge.passes(), passes, "no reviewer ran");
     assert_eq!(forge.issues().len(), 1);
     let note = forge.comments().last().unwrap().clone();
-    assert!(note.contains("filed R1-2 as"), "{note}");
+    assert!(note.contains("Filed: R1-2 as "), "{note}");
 }
 
 #[test]
@@ -3226,7 +3478,9 @@ fn a_push_that_only_fixes_a_finding_settles_it_by_its_id() {
     forge.publish(&[("app.txt", "x = 1\n")]);
     forge.verdicts(
         &[("R1-1", true)],
-        &[&in_app(&found("feature.txt", 1, "LOW", "change", false))],
+        &[&in_app(
+            &in_waiting("fix").replace("app.txt", "feature.txt"),
+        )],
     );
 
     let output = forge.review(&[]);
@@ -3472,7 +3726,10 @@ fn a_partial_waive_offers_fresh_boxes_for_the_rest_and_filing_follows_a_tick() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let note = forge.comments()[1].clone();
-    assert!(note.contains("waived R1-1; filed R1-2 as "), "{note}");
+    assert!(
+        note.contains("Decisions applied: waived R1-1.") && note.contains("Filed: R1-2 as "),
+        "{note}"
+    );
     let issues = forge.issues();
     assert_eq!(issues.len(), 1, "{issues:?}");
     let body = issues[0]["body"].as_str().unwrap();

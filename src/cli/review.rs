@@ -308,7 +308,19 @@ impl Review {
             &standards,
             ledger,
         );
+        let failed = concluded
+            .as_ref()
+            .is_ok_and(|concluded| concluded.status == Status::Failure);
         let code = report(concluded, Some(&backlog), &pull, candidate.head());
+        if failed {
+            // A closed output can't change how the review ended.
+            let _ = writeln!(
+                std::io::stdout(),
+                "Before the next tj review, run your client's built-in review of {}..HEAD, your \
+                 fixes alone, and fix what it finds: a new blocker in a fix costs another round.",
+                &candidate.head().as_str()[..12]
+            );
+        }
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -681,7 +693,8 @@ fn report<R: tj::domain::item::ports::Requests>(
         for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
-                "tj review filed no more findings outside the change or ticked to file: {}",
+                "tj review filed no more findings outside the change, ticked to file or that can \
+                 wait: {}",
                 stop.for_terminal()
             );
         }
@@ -690,10 +703,15 @@ fn report<R: tj::domain::item::ports::Requests>(
             let _ = writeln!(stderr, "tj review: {}", note.for_terminal());
         }
         let places = backlog.places();
-        if concluded.is_err() && !places.is_empty() {
+        // The comment names them otherwise.
+        let unsaid = concluded
+            .as_ref()
+            .map_or(true, |concluded| concluded.stale.is_some());
+        if unsaid && !places.is_empty() {
             let _ = writeln!(
                 stderr,
-                "tj review filed or linked, for findings outside the change or ticked to file: {}",
+                "tj review filed or linked, for findings outside the change, ticked to file or that \
+                 can wait: {}",
                 places.join(", ").for_terminal()
             );
         }
@@ -729,6 +747,13 @@ fn report<R: tj::domain::item::ports::Requests>(
             return ExitCode::from(Status::Error.exit_code());
         }
     };
+    if let Some(why) = &concluded.stale {
+        let _ = writeln!(
+            stderr,
+            "tj review's comment may not say what TJ filed after posting it: {}",
+            why.for_terminal()
+        );
+    }
     drop(stderr);
     // The status is set, so the exit code is its; a closed output can't change that.
     let mut stdout = std::io::stdout().lock();

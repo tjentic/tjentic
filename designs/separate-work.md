@@ -24,6 +24,16 @@ The session of 23 and 24 Dec 2026 knew the rule and still did separate work in i
 - **The rules are pure code** in `domain::drift`: a `Course` holds the session's repository, its branches and its counts, and `observe` takes each `Step` and returns the notices. A change is `git commit`, `push`, a new branch or worktree, or `gh pr create`. Which repository a command addresses comes from its folder, `git -C`, `cd`, `gh --repo`, `gh api repos/…` and the paths it names. After a notice, the next one about another repository waits for ten more such commands or a delegation.
 - **Why a notice, not a refusal.** Claude's own screen offers no veto without a hook. Its settings can't tell the main conversation from a subagent, and its block on writes outside the folder covers file tools only: the real session made 214 of 236 calls through the shell and none through a file tool. So the refusal waits for TJ's Claude driver (core steps 6, 7 and 9), which applies the same rules before a call runs. Codex waits for step 3: TJ sees nothing of a live Codex turn today.
 
+## Rust checklist
+
+- **Modules:** `domain::drift` owns the rules, and `domain::drift::reading` how a shell command is read. `history::claude::recording` reads a conversation as Claude records it. `worktree::clones` finds the clone that holds a path. `cli::drift` is the command.
+- **Types:** `drift::Course` is the state, fed a `Step` whose `Action` is a tool call or a token count, and returns each `Notice`, which may carry a `Change`. `drift::Repository` is a clone with its names on GitHub. None has an invariant to check, so none has a fallible constructor.
+- **Ports:** `drift::ports::Repositories` stands for Git and the file system. `worktree::Clones` implements it, and unit tests use one held in memory.
+- **Wire types:** `recording` owns the transcript's entry types and turns each into a `Step` at the edge. No domain type derives serde.
+- **Errors:** opening and reading a transcript return `history::claude::ReadError`. A line that isn't a whole, valid entry is skipped.
+- **Dependencies:** `normalize-path` resolves `..` in a path that may not exist: `std`'s equivalent is unstable, and `path-clean` was last released in 2023. `shlex`, already a dependency, splits a command into words.
+- **Unchanged:** one crate, no storage, no entity or event, and no toolchain change.
+
 ## Measured, 24 Dec 2026
 
 | Real session | Tool calls | Notices | Reading |

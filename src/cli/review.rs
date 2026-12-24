@@ -693,7 +693,8 @@ fn report<R: tj::domain::item::ports::Requests>(
         for stop in backlog.stops() {
             let _ = writeln!(
                 stderr,
-                "tj review filed no more findings outside the change or ticked to file: {}",
+                "tj review filed no more findings outside the change, ticked to file or that can \
+                 wait: {}",
                 stop.for_terminal()
             );
         }
@@ -702,10 +703,15 @@ fn report<R: tj::domain::item::ports::Requests>(
             let _ = writeln!(stderr, "tj review: {}", note.for_terminal());
         }
         let places = backlog.places();
-        if concluded.is_err() && !places.is_empty() {
+        // The comment names them otherwise.
+        let unsaid = concluded
+            .as_ref()
+            .map_or(true, |concluded| concluded.stale.is_some());
+        if unsaid && !places.is_empty() {
             let _ = writeln!(
                 stderr,
-                "tj review filed or linked, for findings outside the change or ticked to file: {}",
+                "tj review filed or linked, for findings outside the change, ticked to file or that \
+                 can wait: {}",
                 places.join(", ").for_terminal()
             );
         }

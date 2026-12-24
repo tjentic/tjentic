@@ -459,17 +459,6 @@ impl Pull {
         Ok(body)
     }
 
-    /// Set `report`'s status, linked to its `comment`.
-    fn conclude(&self, report: &Report<'_>, comment: &kept::Comment) -> Result<(), ForgeError> {
-        self.set(
-            report.candidate().head(),
-            report.status(),
-            &report.to_string(),
-            comment.url(),
-        )
-        .map_err(|source| ForgeError::new("set the review status", source.into()))
-    }
-
     /// Every comment on the pull request, oldest first.
     fn comments(&self) -> Result<Vec<Listed>, RequestError> {
         let path = format!(
@@ -582,7 +571,13 @@ impl Forge for Pull {
 
     fn finish(&self, report: &Report<'_>) -> Result<kept::Comment, ForgeError> {
         let comment = self.comment(&self.body(report)?)?;
-        self.conclude(report, &comment)?;
+        self.set(
+            report.candidate().head(),
+            report.status(),
+            &report.to_string(),
+            comment.url(),
+        )
+        .map_err(|source| ForgeError::new("set the review status", source.into()))?;
         Ok(comment)
     }
 
@@ -599,8 +594,8 @@ impl Forge for Pull {
         )
         .map_err(RequestError::Exchange)
         .and_then(Response::success::<serde::de::IgnoredAny>)
-        .map_err(|source| ForgeError::new("update the review comment", source.into()))?;
-        self.conclude(report, comment)
+        .map(drop)
+        .map_err(|source| ForgeError::new("update the review comment", source.into()))
     }
 
     fn draft(&self, report: &Report<'_>) -> String {

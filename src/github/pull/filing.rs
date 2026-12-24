@@ -702,7 +702,8 @@ impl<R: Requests> Filing<'_, R> {
     /// whichever comment it was ticked in. A rerun after a failure, or a tick on a newer
     /// comment, links the item instead of filing another. IDs that restart after a lost record
     /// never match it, and neither does an ID a round after a fallback to an earlier record of
-    /// the same chain gives another finding.
+    /// the same chain gives another finding. Local folders are hidden first, as the comment
+    /// hides them, so the finding a comment gives back has the marker it was filed with.
     fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
         let wording = tracked.wording();
         let subject = format!(
@@ -710,8 +711,8 @@ impl<R: Requests> Filing<'_, R> {
             self.pull.repository(),
             self.pull.reference().number(),
             tracked.id(),
-            wording.location(),
-            wording.summary(),
+            self.pull.hidden.apply(&wording.location().to_string()),
+            self.pull.hidden.apply(wording.summary()),
         );
         format!(
             "{MARK}{}",

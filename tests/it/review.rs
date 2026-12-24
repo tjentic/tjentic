@@ -1394,7 +1394,7 @@ fn a_small_finding_the_reviewer_recommends_filing_is_filed_with_no_box_to_tick()
         forge.statuses().last().unwrap()["description"]
             .as_str()
             .unwrap()
-            .contains("1 filed"),
+            .contains("0 to fix in this PR, 0 filed, 1 to file"),
         "{:?}",
         forge.statuses()
     );
@@ -1488,7 +1488,8 @@ fn in_waiting(action: &str) -> String {
 #[test]
 fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
     let mut forge = Forge::with_parts();
-    let small = in_app(&in_waiting("file"));
+    // A summary that names a local folder, which the comment hides, still finds its item.
+    let small = in_app(&in_waiting("file")).replace("LOW on", "{cwd} on");
     forge.verdicts(&[], &[&small]);
     let refuse = forge.path().join("gh/refuse-comments");
     fs::write(&refuse, "").unwrap();
@@ -1508,6 +1509,11 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(
         stderr(&output).contains("may not say what TJ filed"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("that can wait: https://github.com/"),
         "{}",
         stderr(&output)
     );

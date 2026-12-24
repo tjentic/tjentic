@@ -1338,20 +1338,29 @@ impl fmt::Display for Report<'_> {
                 write!(f, "No blocking findings in {range}")?;
                 // What the author has to fix is what the record holds open in the change,
                 // whichever round found it.
-                let fix = record
+                let open = record
                     .open()
                     .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
                     .count();
+                let waiting = if round.follows_up() {
+                    round.ledger().waiting().count()
+                } else {
+                    0
+                };
+                let fix = open - waiting;
                 let (outside, unfiled) = findings.followed_up();
                 let filed = outside + round.ledger().decisions_applied().filed().len();
-                match (fix, (filed, unfiled)) {
-                    (0, (0, 0)) => Ok(()),
-                    (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
-                    (fix, (filed, unfiled)) => write!(
-                        f,
-                        ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
-                    ),
+                if fix + waiting + filed + unfiled > 0 {
+                    write!(f, ": {fix} to fix in this PR, {filed} filed")?;
                 }
+                // TJ files these from the comment this names, and leaves the status as set.
+                if waiting > 0 {
+                    write!(f, ", {waiting} to file")?;
+                }
+                if unfiled > 0 {
+                    write!(f, ", {unfiled} not filed")?;
+                }
+                Ok(())
             }
         }
     }

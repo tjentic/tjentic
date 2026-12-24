@@ -291,8 +291,9 @@ pub trait Forge {
     /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
 
-    /// Bring `comment`, which [`Forge::finish`] just posted, and the status's description up to
-    /// `report`, once TJ filed findings from the record the comment holds.
+    /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
+    /// findings from the record it holds. The status stays as set, since another review may have
+    /// set the head's since.
     fn amend(&self, comment: &Comment, report: &Report<'_>) -> Result<(), ForgeError>;
 
     /// The report's comment as the terminal shows it when it can't be posted: its findings,

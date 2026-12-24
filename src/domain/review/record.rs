@@ -1277,13 +1277,13 @@ impl Record {
     }
 
     /// Track each of `findings` that would be lost otherwise, open and not blocking: one outside
-    /// the change that this round couldn't file, which a tick files, and, where TJ `files`, one
-    /// in the change on lines this round didn't review that the reviewer recommends filing. Its
-    /// path is read as [`Record::merge`] reads one.
+    /// the change that this round couldn't file, which a tick files, and one in the change on
+    /// lines this round didn't review that the reviewer recommends filing, where TJ `files`,
+    /// which is asked only for such a one. Its path is read as [`Record::merge`] reads one.
     pub(crate) fn keep_unfiled(
         &mut self,
         findings: &mut Findings,
-        files: bool,
+        files: impl Fn() -> bool,
         checkout: &[String],
     ) {
         let Some(round) = NonZeroU32::new(self.round) else {
@@ -1296,7 +1296,7 @@ impl Record {
             .count();
         for finding in &mut findings.kept {
             let lost = if finding.in_change() {
-                files && finding.wants_item()
+                finding.wants_item() && files()
             } else {
                 finding.filed().is_none()
             };
@@ -1527,19 +1527,22 @@ impl Ledger {
         self.ticked = newest.decisions().clone();
     }
 
-    /// File with `follow_up` each finding that [can wait](Tracked::can_wait) in the record, which
-    /// `comment` now holds, as if it had been ticked there.
+    /// The findings that [can wait](Tracked::can_wait) for TJ to file: none once an item
+    /// couldn't be filed, since the tracker would refuse these too.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &Tracked> {
+        self.record
+            .open()
+            .filter(|tracked| self.decided.unfiled.is_none() && tracked.can_wait())
+    }
+
+    /// File with `follow_up` each finding [waiting](Self::waiting) in the record, which `comment`
+    /// now holds, as if it had been ticked there.
     pub(crate) fn file_waiting(
         &mut self,
         comment: &Comment,
         mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
     ) {
-        let waiting = self
-            .record
-            .open()
-            .filter(|tracked| tracked.can_wait())
-            .map(Tracked::id)
-            .collect();
+        let waiting = self.waiting().map(Tracked::id).collect();
         let origin = *self.record.origin.get_or_insert(comment.id());
         let decided = self
             .record
@@ -2132,7 +2135,7 @@ mod tests {
         record.merge(&candidate('b'), &mut findings, &[]).unwrap();
         findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
 
-        record.keep_unfiled(&mut findings, false, &[]);
+        record.keep_unfiled(&mut findings, || false, &[]);
 
         assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
         assert_eq!(findings.kept[1].tracked, None);

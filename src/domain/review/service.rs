@@ -6,7 +6,7 @@ use thiserror::Error;
 use super::{
     Candidate, Change, Findings, Held, Outcome, Report, Round, Standards, Status,
     ports::{Backlog, Checkout, Forge, ForgeError, Passes, Stage, Unfinished},
-    record::{Ledger, Posted, Progress, Record, Settled, Settlement, Tracked},
+    record::{Ledger, Posted, Progress, Record, Settled, Settlement},
 };
 
 /// The review's result could not be put on the pull request.
@@ -185,7 +185,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
             };
             if let Ok((_, _, Some(progress))) = &passed
                 && follows_up
-                && ledger.record().open().any(Tracked::can_wait)
+                && ledger.waiting().next().is_some()
             {
                 ledger.file_waiting(&comment, |tracked, comment, origin| {
                     backlog.follow_up(tracked, comment, origin)
@@ -355,7 +355,7 @@ fn run(
         |subject| backlog.file(candidate, subject),
     );
     // Whatever isn't filed yet is kept in the record, open, until it is filed or waived.
-    record.keep_unfiled(&mut findings, backlog.files(), &checkout.folder());
+    record.keep_unfiled(&mut findings, || backlog.files(), &checkout.folder());
     Ok((native, findings, Some(progress)))
 }
 

@@ -194,7 +194,9 @@ impl Bench {
     }
 
     pub(crate) fn thread(&self, id: &str, cwd: &Path, name: &str, updated: i64) -> Value {
-        let thread = json!({"id": id, "cwd": cwd, "name": name, "updatedAt": updated});
+        let thread = json!({
+            "id": id, "cwd": cwd, "name": name, "createdAt": updated, "updatedAt": updated
+        });
         fs::write(
             self.path(&format!("find-{id}.json")),
             json!({"data": [thread]}).to_string(),

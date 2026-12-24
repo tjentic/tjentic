@@ -18,13 +18,16 @@ use newtype_uuid::TypedUuid;
 use tj::{
     domain::{
         item::{
-            Created, Destination, Draft, FieldName, Progress, Request, Title,
+            Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Revision,
+            Saved, Step, Title,
             ports::{
-                CheckError, FindError, LinkError, MarkedError, NotCreated, Requests, SendError,
-                Tracker,
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                NotCreated, ReadError as ItemReadError, Requests, SendError, Tracker,
             },
-            service::{self, CreateError, Resolution, Source, Unresolved},
+            service::{self, CreateError, FinishError, Outcome, Resolution, Source, Unresolved},
         },
+        part::Parts,
+        priority::Priority,
         tracker::{Reference, Selection},
     },
     sqlite::{ReadError, Store},
@@ -52,8 +55,7 @@ enum Reply {
 }
 
 struct Remote {
-    title: String,
-    description: String,
+    item: Item,
     created_at: DateTime<Utc>,
 }
 
@@ -69,8 +71,15 @@ struct Board {
     /// When set, each create reports that it started and waits to be released.
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     now: Mutex<Option<DateTime<Utc>>>,
-    /// When set, the tracker cannot be asked to confirm a draft.
+    /// When set, the tracker cannot be asked to confirm a work item.
     unreachable: std::sync::atomic::AtomicBool,
+    /// When set, the tracker drops a new item's labels, until they are written again.
+    drops: std::sync::atomic::AtomicBool,
+    /// When set, someone has removed each item's `needs:` labels.
+    unneeded: std::sync::atomic::AtomicBool,
+    /// When set, someone has given each item a type that is none of TJ's.
+    retyped: std::sync::atomic::AtomicBool,
+    edits: AtomicUsize,
 }
 
 impl Board {
@@ -78,11 +87,10 @@ impl Board {
         self.items.lock().unwrap().len()
     }
 
-    fn add(&self, title: &str, description: &str, created_at: DateTime<Utc>) -> Reference {
+    fn add(&self, item: &Item, created_at: DateTime<Utc>) -> Reference {
         let mut items = self.items.lock().unwrap();
         items.push(Remote {
-            title: title.to_owned(),
-            description: description.to_owned(),
+            item: item.clone(),
             created_at,
         });
         Reference::new("github", SCOPE, &items.len().to_string()).unwrap()
@@ -115,14 +123,14 @@ impl Tracker for Fake {
         &self.destination
     }
 
-    fn check(&self, draft: &Draft) -> Result<(), CheckError> {
+    fn check(&self, _: &Item, placement: &Placement) -> Result<(), CheckError> {
         if self.board.unreachable.load(Ordering::SeqCst) {
             return Err(CheckError::Unconfirmed {
                 tracker: "Fake",
                 source: "unreachable".into(),
             });
         }
-        if draft.fields().is_empty() {
+        if placement.fields().is_empty() {
             Ok(())
         } else {
             Err(CheckError::Undeclared {
@@ -132,7 +140,7 @@ impl Tracker for Fake {
         }
     }
 
-    fn create(&self, draft: &Draft) -> Result<Created, SendError> {
+    fn create(&self, item: &Item, _: &Placement) -> Result<Created, SendError> {
         if let Some((started, release)) = &*self.board.gate.lock().unwrap() {
             started.send(()).unwrap();
             release.recv().unwrap();
@@ -155,14 +163,11 @@ impl Tracker for Fake {
                 None,
             )),
             Some(Reply::LoseAfterCreating) => {
-                self.board
-                    .add(draft.title().as_str(), draft.description(), now);
+                self.board.add(item, now);
                 Err(lost("connection reset"))
             }
             None => {
-                let reference = self
-                    .board
-                    .add(draft.title().as_str(), draft.description(), now);
+                let reference = self.board.add(item, now);
                 Ok(Self::created(
                     reference.native_id().as_str().parse().unwrap(),
                 ))
@@ -170,7 +175,7 @@ impl Tracker for Fake {
         }
     }
 
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+    fn find(&self, wanted: &Item, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
         Ok(self
             .board
             .items
@@ -178,10 +183,10 @@ impl Tracker for Fake {
             .unwrap()
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                item.created_at >= since
-                    && item.title == draft.title().as_str()
-                    && item.description == draft.description()
+            .filter(|(_, remote)| {
+                remote.created_at >= since
+                    && remote.item.title() == wanted.title()
+                    && remote.item.description() == wanted.description()
             })
             .map(|(index, _)| Self::created(index + 1))
             .collect())
@@ -189,6 +194,46 @@ impl Tracker for Fake {
 
     fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
         Ok(Vec::new())
+    }
+
+    fn read(&self, item: &Reference) -> Result<Saved, ItemReadError> {
+        let number: usize = item.native_id().as_str().parse().unwrap();
+        let items = self.board.items.lock().unwrap();
+        let remote = items
+            .get(number - 1)
+            .ok_or_else(|| ItemReadError::NotFound {
+                tracker: "Fake",
+                item: item.clone(),
+            })?;
+        let mut saved = super::holding(&remote.item, Self::created(number));
+        if self.board.drops.load(Ordering::SeqCst) {
+            saved.labels.clear();
+        }
+        if self.board.unneeded.load(Ordering::SeqCst) {
+            saved.labels.retain(|label| !label.starts_with("needs:"));
+        }
+        if self.board.retyped.load(Ordering::SeqCst) {
+            saved.kind = Some(Err("Epic".to_owned()));
+        }
+        Ok(saved)
+    }
+
+    fn edit(
+        &self,
+        item: &Reference,
+        to: &Item,
+        _: &Parts,
+        _: Option<Revision>,
+    ) -> Result<(), EditError> {
+        let number: usize = item.native_id().as_str().parse().unwrap();
+        self.board.items.lock().unwrap()[number - 1].item = to.clone();
+        self.board.drops.store(false, Ordering::SeqCst);
+        self.board.edits.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        unreachable!("no case here lists open items")
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -210,14 +255,25 @@ impl Tracker for Fake {
     }
 }
 
-fn draft(title: &str, parent: Option<&str>) -> Draft {
-    Draft::new(
-        Title::parse(title).unwrap(),
-        "Steps to reproduce",
-        [],
-        parent.map(|text| Reference::parse(text, None).unwrap()),
-    )
-    .unwrap()
+fn work(title: &str) -> Item {
+    super::work(title, Kind::Bug)
+}
+
+/// A placement under `parent`, with no declared fields.
+fn under(parent: Option<&str>) -> Placement {
+    Placement::new([], parent.map(|text| Reference::parse(text, None).unwrap())).unwrap()
+}
+
+/// Submit the work item called `title` under `parent`.
+fn submit<T: Tracker>(
+    store: &mut Store,
+    tracker: &T,
+    title: &str,
+    parent: Option<&str>,
+    key: Option<TypedUuid<Request>>,
+    clock: impl Fn() -> DateTime<Utc>,
+) -> Result<Outcome, CreateError> {
+    work(title).submit(store, tracker, &super::parts(), under(parent), key, clock)
 }
 
 fn open(state: &Path) -> Store {
@@ -229,23 +285,9 @@ fn an_item_is_created_once_and_repeating_the_request_returns_it() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let fake = Fake::new(&board);
-    let first = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(0),
-    )
-    .unwrap();
+    let first = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
     assert_eq!(first.source, Source::Created);
-    let again = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(9),
-    )
-    .unwrap();
+    let again = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(9)).unwrap();
     assert_eq!(again.source, Source::Recorded);
     assert_eq!(again.request.id(), first.request.id());
     assert_eq!(again.request.progress(), first.request.progress());
@@ -268,10 +310,11 @@ fn separate_request_ids_can_create_identical_items_and_retry_each_independently(
     ];
     for (expected, time) in [(Source::Created, 0), (Source::Recorded, 1)] {
         for (index, key) in keys.into_iter().enumerate() {
-            let outcome = service::create(
+            let outcome = submit(
                 &mut open(state.path()),
                 &fake,
-                draft("Fix", None),
+                "Fix",
+                None,
                 Some(key),
                 || at(time),
             )
@@ -289,17 +332,18 @@ fn separate_request_ids_can_create_identical_items_and_retry_each_independently(
 }
 
 #[test]
-fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() {
+fn a_request_id_cannot_be_reused_for_a_changed_item_or_another_tracker_scope() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let original = Fake::new(&board);
     let key = "c90c449c-5005-485d-877b-b2afdace5335"
         .parse::<TypedUuid<Request>>()
         .unwrap();
-    service::create(
+    submit(
         &mut open(state.path()),
         &original,
-        draft("Fix", None),
+        "Fix",
+        None,
         Some(key),
         || at(0),
     )
@@ -314,10 +358,11 @@ fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() 
         ),
     };
     for (tracker, title) in [(&original, "Different title"), (&other, "Fix")] {
-        let error = service::create(
+        let error = submit(
             &mut open(state.path()),
             tracker,
-            draft(title, None),
+            title,
+            None,
             Some(key),
             || at(1),
         )
@@ -330,24 +375,30 @@ fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() 
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
     assert_eq!(other_board.creates.load(Ordering::SeqCst), 0);
     let stored = open(state.path()).request(key).unwrap().unwrap();
-    assert_eq!(stored.draft(), &draft("Fix", None));
+    assert_eq!(stored.item(), &work("Fix"));
+    assert_eq!(stored.placement(), &under(None));
     assert_eq!(stored.destination(), original.destination());
 }
 
 #[test]
-fn a_draft_the_destination_rejects_records_nothing() {
+fn an_item_the_destination_rejects_records_nothing() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
-    let fields = Draft::new(
-        Title::parse("Fix").unwrap(),
-        "",
+    let fields = Placement::new(
         [(FieldName::parse("area").unwrap(), "web".to_owned())],
         None,
     )
     .unwrap();
     let mut store = open(state.path());
     assert!(matches!(
-        service::create(&mut store, &Fake::new(&board), fields, None, || at(0)),
+        work("Fix").submit(
+            &mut store,
+            &Fake::new(&board),
+            &super::parts(),
+            fields,
+            None,
+            || at(0)
+        ),
         Err(CreateError::Check(_))
     ));
     assert_eq!(store.open_requests().unwrap().len(), 0);
@@ -360,14 +411,7 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
     let board = Arc::new(Board::default());
     board.replies.lock().unwrap().push_back(Reply::Deny);
     let fake = Fake::new(&board);
-    let error = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(0),
-    )
-    .unwrap_err();
+    let error = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap_err();
     assert!(
         matches!(
             &error,
@@ -384,14 +428,7 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
         Progress::Requested { refusal: Some(_) }
     ));
     assert_eq!(board.remote_count(), 0);
-    let created = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(1),
-    )
-    .unwrap();
+    let created = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.remote_count(), 1);
 }
@@ -407,7 +444,7 @@ fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
         .push_back(Reply::LoseAfterCreating);
     let fake = Fake::new(&board);
     let mut store = open(state.path());
-    let error = service::create(&mut store, &fake, draft("Fix", None), None, || at(0)).unwrap_err();
+    let error = submit(&mut store, &fake, "Fix", None, None, || at(0)).unwrap_err();
     let CreateError::Unresolved {
         request,
         unresolved: Unresolved { candidates, .. },
@@ -418,7 +455,7 @@ fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
     assert_eq!(candidates, [Fake::created(1)]);
     assert_eq!(store.open_requests().unwrap().len(), 1);
     service::resolve(&mut store, request, Resolution::Created(Fake::created(1))).unwrap();
-    let outcome = service::create(&mut store, &fake, draft("Fix", None), None, || at(1)).unwrap();
+    let outcome = submit(&mut store, &fake, "Fix", None, None, || at(1)).unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(outcome.request.progress().item(), Some(&Fake::created(1)));
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
@@ -436,13 +473,9 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
         .push_back(Reply::LoseWithoutCreating);
     let fake = Fake::new(&board);
     for minutes in [0, 2, 60] {
-        let error = service::create(
-            &mut open(state.path()),
-            &fake,
-            draft("Fix", None),
-            None,
-            || at(minutes),
-        )
+        let error = submit(&mut open(state.path()), &fake, "Fix", None, None, || {
+            at(minutes)
+        })
         .unwrap_err();
         assert!(
             matches!(error, CreateError::Unresolved {unresolved: Unresolved { attempted, ref candidates, .. }, ..} if attempted == at(0) && candidates.is_empty()),
@@ -454,7 +487,7 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
     let mut store = open(state.path());
     let request = store.open_requests().unwrap().pop().unwrap();
     service::resolve(&mut store, request.id(), Resolution::Absent).unwrap();
-    let created = service::create(&mut store, &fake, draft("Fix", None), None, || at(61)).unwrap();
+    let created = submit(&mut store, &fake, "Fix", None, None, || at(61)).unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
     assert_eq!(board.remote_count(), 1);
@@ -469,17 +502,19 @@ fn stopped_at(
     board: &Board,
 ) -> Request {
     let fake = Fake::new(&Arc::new(Board::default()));
-    let draft = draft(title, parent);
-    let id = Request::id_for(fake.destination(), &draft);
-    let mut request = Request::new(id, fake.destination().clone(), draft, at(0));
+    let (item, placement) = (work(title), under(parent));
+    let id = Request::id_for(fake.destination(), &item, &placement);
+    let mut request = Request::new(id, fake.destination().clone(), item, placement, at(0));
     if step != "recorded" {
-        request.step(at(0));
+        let Step::Send(_) = request.step(at(0)) else {
+            panic!("a new request starts an attempt");
+        };
     }
     if matches!(step, "sent" | "created" | "linked") {
-        let reference = board.add(title, "Steps to reproduce", at(0));
+        let reference = board.add(&work(title), at(0));
         if matches!(step, "created" | "linked") {
             request
-                .created(Created::new(reference.clone(), None))
+                .created_item(Created::new(reference.clone(), None))
                 .unwrap();
         }
         if step == "linked" {
@@ -504,10 +539,11 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
         let fake = Fake::new(&board);
         // Only the operator knows whether the interrupted attempt reached the tracker.
         if matches!(step, "attempted" | "sent") {
-            let error = service::create(
+            let error = submit(
                 &mut open(state.path()),
                 &fake,
-                draft("Fix", Some(PARENT)),
+                "Fix",
+                Some(PARENT),
                 None,
                 || at(30),
             )
@@ -524,10 +560,11 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
             };
             service::resolve(&mut open(state.path()), stopped.id(), resolution).unwrap();
         }
-        let outcome = service::create(
+        let outcome = submit(
             &mut open(state.path()),
             &fake,
-            draft("Fix", Some(PARENT)),
+            "Fix",
+            Some(PARENT),
             None,
             || at(31),
         )
@@ -559,20 +596,28 @@ fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
     let board = Arc::new(Board::default());
     *board.failing_links.lock().unwrap() = 1;
     let fake = Fake::new(&board);
-    let error = service::create(
+    let error = submit(
         &mut open(state.path()),
         &fake,
-        draft("Fix", Some(PARENT)),
+        "Fix",
+        Some(PARENT),
         None,
         || at(0),
     )
     .unwrap_err();
-    assert!(matches!(error, CreateError::Link { .. }), "{error}");
+    assert!(
+        matches!(
+            &error,
+            CreateError::Finish { source, .. } if matches!(**source, FinishError::Link(_))
+        ),
+        "{error}"
+    );
     assert!(error.to_string().contains(&format!("github:{SCOPE}:1")));
-    let outcome = service::create(
+    let outcome = submit(
         &mut open(state.path()),
         &fake,
-        draft("Fix", Some(PARENT)),
+        "Fix",
+        Some(PARENT),
         None,
         || at(1),
     )
@@ -593,10 +638,11 @@ fn concurrent_callers_of_the_same_request_create_one_item() {
     let caller = |board: Arc<Board>| {
         let state = state.path().to_path_buf();
         thread::spawn(move || {
-            service::create(
+            submit(
                 &mut Store::open(&state).unwrap(),
                 &Fake::new(&board),
-                draft("Fix", None),
+                "Fix",
+                None,
                 None,
                 || at(0),
             )
@@ -624,17 +670,10 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
-    board.add("Fix", "Steps to reproduce", at(0));
-    let chosen = board.add("Fix", "Steps to reproduce", at(0));
+    board.add(&work("Fix"), at(0));
+    let chosen = board.add(&work("Fix"), at(0));
     let fake = Fake::new(&board);
-    let error = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(1),
-    )
-    .unwrap_err();
+    let error = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap_err();
     let CreateError::Unresolved {
         request: id,
         unresolved: Unresolved { candidates, .. },
@@ -656,14 +695,7 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
     )
     .unwrap();
     assert_eq!(resolved.progress().item().unwrap().reference(), &chosen);
-    let outcome = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(2),
-    )
-    .unwrap();
+    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(2)).unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(board.creates.load(Ordering::SeqCst), 0);
     // The chosen item belongs to this request alone.
@@ -685,24 +717,11 @@ fn an_inspected_absence_allows_the_request_to_be_sent_again() {
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
     let fake = Fake::new(&board);
     assert!(matches!(
-        service::create(
-            &mut open(state.path()),
-            &fake,
-            draft("Fix", None),
-            None,
-            || at(1)
-        ),
+        submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)),
         Err(CreateError::Unresolved { .. })
     ));
     service::resolve(&mut open(state.path()), request.id(), Resolution::Absent).unwrap();
-    let outcome = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(1),
-    )
-    .unwrap();
+    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap();
     assert_eq!(outcome.source, Source::Created);
     assert_eq!(board.remote_count(), 1);
     // Only an attempt with an unknown outcome can be declared absent.
@@ -715,23 +734,13 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
     let board = Arc::new(Board::default());
     let fake = Fake::new(&board);
     // A different request created an identical-looking item.
-    let other = Draft::new(
-        Title::parse("Fix").unwrap(),
-        "Steps to reproduce",
-        [],
-        Some(Reference::parse("github:github.com/paper/widget:5", None).unwrap()),
-    )
+    let parent = Some("github:github.com/paper/widget:5");
+    submit(&mut open(state.path()), &fake, "Fix", parent, None, || {
+        at(0)
+    })
     .unwrap();
-    service::create(&mut open(state.path()), &fake, other, None, || at(0)).unwrap();
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
-    let error = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(1),
-    )
-    .unwrap_err();
+    let error = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap_err();
     assert!(
         matches!(
             error,
@@ -759,15 +768,7 @@ fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
     let board = Arc::new(Board::default());
     board.replies.lock().unwrap().push_back(Reply::Deny);
     let fake = Fake::new(&board);
-    let create = |title: &str| {
-        service::create(
-            &mut open(state.path()),
-            &fake,
-            draft(title, None),
-            None,
-            || at(0),
-        )
-    };
+    let create = |title: &str| submit(&mut open(state.path()), &fake, title, None, None, || at(0));
     assert!(matches!(
         create("Refused"),
         Err(CreateError::NotCreated { .. })
@@ -785,19 +786,224 @@ fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
 }
 
 #[test]
+fn a_field_the_tracker_dropped_is_written_again_before_the_request_completes() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    board.drops.store(true, Ordering::SeqCst);
+    let fake = Fake::new(&board);
+    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    assert_eq!(board.edits.load(Ordering::SeqCst), 1);
+    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_field_someone_removed_before_a_retry_is_not_put_back() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // A teammate removes its labels before the retry, which reads as the tracker dropping them.
+    board.drops.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    assert_eq!(board.links.lock().unwrap().len(), 1);
+    // It names each mark it lacks, for `tj item edit` to add, its needs included, though no
+    // `needs:` mark reads as needing nothing.
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["affects:review", "needs:ci"]);
+}
+
+#[test]
+fn a_retry_names_a_needed_part_someone_removed_though_the_item_reads_complete() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // Without its `needs:ci` label, the item reads as needing nothing, which is complete.
+    board.unneeded.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["needs:ci"]);
+}
+
+#[test]
+fn an_item_someone_changed_before_a_retry_is_left_as_it_is_and_still_linked() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    board.drops.store(true, Ordering::SeqCst);
+    let fake = Fake::new(&board);
+    // The tracker drops its labels, the edit restores them, and then the link fails.
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // Someone retitles it and the tracker drops its labels again before the retry.
+    {
+        let mut items = board.items.lock().unwrap();
+        let changed = &mut items[0].item;
+        *changed = Item::new(
+            Title::parse("Fix the login").unwrap(),
+            changed.kind(),
+            changed.priority(),
+            changed.affects().clone(),
+            changed.needs().clone(),
+            changed.description().clone(),
+        );
+    }
+    board.drops.store(true, Ordering::SeqCst);
+
+    let outcome = submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    // Only the first attempt's edit: TJ never writes over what someone changed.
+    assert_eq!(board.edits.load(Ordering::SeqCst), 1);
+    // A changed title alone still leaves the same work item, so the marks it lost are named.
+    let lacks: Vec<String> = outcome.lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["affects:review", "needs:ci"]);
+    assert_eq!(
+        board.items.lock().unwrap()[0].item.title().as_str(),
+        "Fix the login"
+    );
+    assert_eq!(board.links.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_priority_someone_changed_before_a_retry_is_kept() {
+    const PARENT: &str = "github:github.com/paper/widget:100";
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    *board.failing_links.lock().unwrap() = 1;
+    let fake = Fake::new(&board);
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    // A teammate raises it to P1, and the tracker drops its labels before the retry.
+    {
+        let mut items = board.items.lock().unwrap();
+        let triaged = &mut items[0].item;
+        *triaged = Item::new(
+            triaged.title().clone(),
+            triaged.kind(),
+            Priority::P1,
+            triaged.affects().clone(),
+            triaged.needs().clone(),
+            triaged.description().clone(),
+        );
+    }
+    board.drops.store(true, Ordering::SeqCst);
+
+    submit(
+        &mut open(state.path()),
+        &fake,
+        "Fix",
+        Some(PARENT),
+        None,
+        || at(1),
+    )
+    .unwrap();
+
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+    assert_eq!(board.items.lock().unwrap()[0].item.priority(), Priority::P1);
+    assert_eq!(board.links.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_type_someone_set_that_is_none_of_tj_s_is_left_as_it_is() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    board.drops.store(true, Ordering::SeqCst);
+    board.retyped.store(true, Ordering::SeqCst);
+    let fake = Fake::new(&board);
+
+    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
+
+    assert!(matches!(
+        outcome.request.progress(),
+        Progress::Complete { .. }
+    ));
+    assert_eq!(board.edits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn an_item_reported_outside_the_scope_leaves_the_request_to_be_resolved() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     board.replies.lock().unwrap().push_back(Reply::Elsewhere);
     let fake = Fake::new(&board);
-    let error = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(0),
-    )
-    .unwrap_err();
+    let error = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap_err();
     let CreateError::Scope { request, source } = &error else {
         panic!("expected an item outside the scope, got {error}");
     };
@@ -816,14 +1022,7 @@ fn a_stored_request_whose_item_is_outside_its_scope_is_unreadable() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let fake = Fake::new(&board);
-    let created = service::create(
-        &mut open(state.path()),
-        &fake,
-        draft("Fix", None),
-        None,
-        || at(0),
-    )
-    .unwrap();
+    let created = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
     sql_query(
         "UPDATE tracker_references SET scope = 'github.com/paper/other' \
          WHERE id = (SELECT reference FROM item_requests)",

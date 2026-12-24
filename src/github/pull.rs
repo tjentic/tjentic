@@ -27,9 +27,10 @@ use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
         item::ports::Requests,
+        part::Parts,
         review::{
             Base, Candidate, Report, Reviewer, Status,
-            ports::{Forge, ForgeError},
+            ports::{Cause, Forge, ForgeError},
             record::{self as kept, Posted, Settlement},
         },
     },
@@ -248,19 +249,21 @@ impl Pull {
         self
     }
 
-    /// Where the review files its findings outside the change: `target`, recording each
+    /// Where the review files its findings outside the change, each work item affecting one of
+    /// the base branch's `parts`: `target`, recording each
     /// request in `requests`, without which it files nothing, so a retry never files it twice,
     /// holding the file `lock` while it searches and files and reading the time from `clock`,
     /// until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
+        parts: Parts,
         target: filing::Target,
         requests: Option<R>,
         lock: PathBuf,
         clock: fn() -> DateTime<Utc>,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
-        filing::Filing::new(self, target, requests, lock, clock, interrupted)
+        filing::Filing::new(self, parts, target, requests, lock, clock, interrupted)
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than
@@ -459,10 +462,11 @@ impl Pull {
                 )
             }));
         }
-        Ok(posted
-            .into_iter()
-            .next()
-            .expect("a comment's pages are never none"))
+        // The last part's ID, which holds the record, as a later run reads it, but the first
+        // part's address: a status links there.
+        let first = posted.first().expect("a comment's pages are never none");
+        let last = posted.last().expect("a comment's pages are never none");
+        Ok(kept::Comment::new(last.id(), first.url().to_owned()))
     }
 
     /// Post `body` as a new review comment.
@@ -508,6 +512,35 @@ impl Pull {
         )
         .map_err(RequestError::Exchange)?
         .done()
+    }
+
+    /// `report`'s comment, as many parts as it needs, the last ending with its record when it
+    /// finished.
+    fn pages(&self, report: &Report<'_>) -> Result<Pages, ForgeError> {
+        let tail = report
+            .round()
+            .filter(|_| report.status() != Status::Error)
+            .map(|round| Tail::new(round.ledger(), round.follows_up(), &self.hidden))
+            .transpose()
+            .map_err(|source| {
+                ForgeError::new("fit the review record in a comment", source.into())
+                    .unposted(self.draft(report))
+            })?;
+        let mut pages = Comment::new(*report, &self.hidden, tail.as_ref()).pages();
+        let reviewed = report.candidate().head();
+        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
+        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
+        if !report.is_stopped()
+            && let Some(now) = self.moved_on(reviewed)
+        {
+            pages = pages.lead(&format!(
+                "**This pull request moved on to `{}` during the review.** This review and its \
+                 status are for `{}` only: the new head needs a new review.\n\n",
+                now.as_str(),
+                reviewed.as_str()
+            ));
+        }
+        Ok(pages)
     }
 
     /// Every comment on the pull request, oldest first.
@@ -625,31 +658,8 @@ impl Forge for Pull {
         .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 
-    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
-        let tail = report
-            .round()
-            .filter(|_| report.status() != Status::Error)
-            .map(|round| Tail::new(round.ledger(), round.follows_up(), &self.hidden))
-            .transpose()
-            .map_err(|source| {
-                ForgeError::new("fit the review record in a comment", source.into())
-                    .unposted(self.draft(report))
-            })?;
-        let mut pages = Comment::new(*report, &self.hidden, tail.as_ref()).pages();
-        let reviewed = report.candidate().head();
-        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
-        // After a stop the comment comes first, since TJ may be killed before GitHub answers.
-        if !report.is_stopped()
-            && let Some(now) = self.moved_on(reviewed)
-        {
-            pages = pages.lead(&format!(
-                "**This pull request moved on to `{}` during the review.** This review and its \
-                 status are for `{}` only: the new head needs a new review.\n\n",
-                now.as_str(),
-                reviewed.as_str()
-            ));
-        }
-        let comment = self.post(&pages)?;
+    fn finish(&self, report: &Report<'_>) -> Result<kept::Comment, ForgeError> {
+        let comment = self.post(&self.pages(report)?)?;
         self.set(
             report.candidate().head(),
             report.status(),
@@ -657,7 +667,44 @@ impl Forge for Pull {
             comment.url(),
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
-        Ok(comment.url().to_owned())
+        Ok(comment)
+    }
+
+    fn amend(&self, comment: &kept::Comment, report: &Report<'_>) -> Result<(), ForgeError> {
+        let failed = |source: Cause| ForgeError::new("update the review comment", source);
+        let pages = self.pages(report)?;
+        let comments = self.comments().map_err(|source| failed(source.into()))?;
+        let last = comments
+            .iter()
+            .position(|listed| listed.id == comment.id())
+            .ok_or_else(|| failed(AmendError::Gone.into()))?;
+        let parts = Listed::parts(&comments, last);
+        let texts = pages.texts();
+        if texts.len() != parts.len() {
+            return Err(failed(
+                AmendError::Parts {
+                    posted: parts.len(),
+                    needed: texts.len(),
+                }
+                .into(),
+            ));
+        }
+        for (&index, text) in parts.iter().zip(texts) {
+            let listed = &comments[index];
+            if listed.body.as_deref().map(str::trim_end) == Some(text.trim_end()) {
+                continue;
+            }
+            let path = format!("repos/{}/issues/comments/{}", self.repository(), listed.id);
+            api(
+                &["--method", "PATCH", &path, "-F", "body=@-"],
+                Some(text),
+                Stop::Apart(&AtomicBool::new(false)),
+            )
+            .map_err(RequestError::Exchange)
+            .and_then(Response::success::<serde::de::IgnoredAny>)
+            .map_err(|source| failed(source.into()))?;
+        }
+        Ok(())
     }
 
     fn draft(&self, report: &Report<'_>) -> String {
@@ -696,7 +743,7 @@ impl Forge for Pull {
         self.set(
             settlement.head(),
             settlement.status(),
-            &settlement.to_string(),
+            &settlement.description(|file| self.hidden.path(file)),
             &url,
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
@@ -870,6 +917,17 @@ struct Created {
     html_url: String,
 }
 
+/// Why TJ couldn't bring a comment it posted up to date.
+#[derive(Debug, Error)]
+enum AmendError {
+    /// The comment is no longer on the pull request.
+    #[error("the review comment is gone")]
+    Gone,
+    /// The update needs another number of parts than TJ posted, so it can't edit them in place.
+    #[error("the update needs {needed} comments, but TJ posted {posted}")]
+    Parts { posted: usize, needed: usize },
+}
+
 /// A comment as GitHub lists it.
 #[derive(Deserialize)]
 struct Listed {
@@ -881,23 +939,29 @@ struct Listed {
 
 impl Listed {
     /// The address of the first part of the comment whose last part is `comments[last]`, where
-    /// its heading, range and first findings are. Each part before the last ends by naming the
-    /// next, from the same author; where that chain breaks, the last part's own address.
+    /// its heading, range and first findings are.
     fn first_part(comments: &[Self], last: usize) -> &str {
+        comments[Self::parts(comments, last)[0]].html_url.as_str()
+    }
+
+    /// The index of each part of the comment whose last part is `comments[last]`, first to
+    /// last. Each part before the last ends by naming the next, from the same author; where
+    /// that chain breaks, only the last part.
+    fn parts(comments: &[Self], last: usize) -> Vec<usize> {
         fn author(listed: &Listed) -> Option<&str> {
             listed.user.as_ref().map(|user| user.login.as_str())
         }
-        let fallback = comments[last].html_url.as_str();
         let Some((mut part, count)) = comments[last].part() else {
-            return fallback;
+            return vec![last];
         };
+        let mut parts = vec![last];
         let mut index = last;
         while part > 1 {
             let Some(earlier) = (0..index)
                 .rev()
                 .find(|&earlier| author(&comments[earlier]) == author(&comments[last]))
             else {
-                return fallback;
+                return vec![last];
             };
             let continues = format!("**Continued in part {part} of {count}, the next comment.**");
             if !comments[earlier]
@@ -905,12 +969,14 @@ impl Listed {
                 .as_deref()
                 .is_some_and(|body| body.trim_end().ends_with(&continues))
             {
-                return fallback;
+                return vec![last];
             }
+            parts.push(earlier);
             index = earlier;
             part -= 1;
         }
-        comments[index].html_url.as_str()
+        parts.reverse();
+        parts
     }
 
     /// Which part of a continued comment this is, and of how many, from its heading.

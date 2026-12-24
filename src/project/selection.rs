@@ -106,6 +106,11 @@ pub enum ParseError {
     /// Claude's settings are not JSON with an `enabledPlugins` table.
     #[error("invalid Claude settings")]
     Json(#[source] serde_json::Error),
+    /// The personal layer holds a table that only the user's own settings may.
+    #[error(
+        "the [claude] table belongs in config.toml in your TJ settings folder, for all your projects, not in a clone's"
+    )]
+    UserTable,
     /// Codex's or TJ's settings are not TOML with the expected plugins.
     #[error("invalid TOML settings")]
     Toml(#[source] Box<toml::de::Error>),
@@ -181,6 +186,8 @@ struct CodexPlugin {
 struct Personal {
     #[serde(default)]
     plugins: BTreeSet<String>,
+    /// How TJ starts Claude Code, which only the user's own `config.toml` sets.
+    claude: Option<IgnoredAny>,
 }
 
 impl ClaudeSettings {
@@ -220,9 +227,12 @@ impl CodexSettings {
 
 impl Personal {
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
-        Ok(toml::from_str::<Self>(text)
-            .map_err(|source| ParseError::Toml(Box::new(source)))?
-            .plugins)
+        let personal =
+            toml::from_str::<Self>(text).map_err(|source| ParseError::Toml(Box::new(source)))?;
+        if personal.claude.is_some() {
+            return Err(ParseError::UserTable);
+        }
+        Ok(personal.plugins)
     }
 }
 

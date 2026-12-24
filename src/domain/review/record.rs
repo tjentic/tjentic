@@ -4,14 +4,14 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    Blank, Candidate, Counted, Filed, Finding, Findings, Location, Status, ports::FileError,
+    Blank, Candidate, Counted, Filed, Finding, Findings, Kind, Location, Severity, Status,
+    ports::FileError,
 };
-use crate::domain::forge::Oid;
+use crate::domain::{forge::Oid, part};
 
 /// How many lines either side of a changed line still count as changed, for a finding's line.
 const CONTEXT: u32 = 3;
-/// How many failing reviews a pull request gets before TJ hands it over, until the cap is a
-/// repository's setting.
+/// How many failing reviews run whatever is pushed, until the cap is a repository's setting.
 const CAP: NonZeroU32 = NonZeroU32::new(3).expect("3 is not 0");
 
 /// A tracked finding's ID, `R<round>-<n>`: the round that raised it and its place among that
@@ -64,7 +64,8 @@ impl fmt::Display for FindingId {
     }
 }
 
-/// How many failing reviews a pull request gets before TJ hands it over.
+/// How many failing reviews a pull request gets whatever is pushed, and how many more can each
+/// be earned by a push before TJ hands it over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cap(NonZeroU32);
 
@@ -74,7 +75,7 @@ pub struct Cap(NonZeroU32);
 pub struct CapError(u32);
 
 impl Cap {
-    /// Hand over after `reviews` failing reviews, at least 1.
+    /// Have each round after `reviews` failing ones, at least 1, earned.
     pub fn new(reviews: u32) -> Result<Self, CapError> {
         NonZeroU32::new(reviews).map(Self).ok_or(CapError(reviews))
     }
@@ -120,8 +121,8 @@ impl Recommendation {
         self.action
     }
 
-    /// This recommendation for a finding that could expose something, which is never filed:
-    /// to fix it, rather than file it.
+    /// This recommendation for a finding TJ must not file unasked, such as one that could expose
+    /// something: to fix it, rather than file it.
     #[must_use]
     pub(crate) fn for_exposing(self) -> Self {
         match self.action {
@@ -231,6 +232,41 @@ impl Wording {
     }
 }
 
+/// What a tracked finding is, which the work item TJ files for it records: its kind, its
+/// severity and the part of the repository it affects, if the reviewer named one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rating {
+    kind: Kind,
+    severity: Severity,
+    part: Option<part::Name>,
+}
+
+impl Rating {
+    /// A finding of `kind` and `severity`, affecting `part`.
+    pub fn new(kind: Kind, severity: Severity, part: Option<part::Name>) -> Self {
+        Self {
+            kind,
+            severity,
+            part,
+        }
+    }
+
+    /// What it is.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// How serious it is.
+    pub fn severity(&self) -> Severity {
+        self.severity
+    }
+
+    /// The part of the repository it affects, if the reviewer named one.
+    pub fn part(&self) -> Option<&part::Name> {
+        self.part.as_ref()
+    }
+}
+
 /// What a tracked finding does to the merge, the only things TJ reads of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Effect {
@@ -264,7 +300,8 @@ impl Effect {
 }
 
 /// Where a tracked finding stands. Only a later review's verdict fixes one, only new evidence
-/// reopens a fixed one, and only the maintainer waives one or has it filed.
+/// reopens a fixed one, and only the maintainer waives one. The maintainer has one filed, or TJ
+/// files one that [can wait](Tracked::can_wait).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Standing {
     /// Not settled.
@@ -279,9 +316,9 @@ pub enum Standing {
         /// The round whose handover settled it.
         round: u32,
     },
-    /// Filed as `item` at the handover after `round`, to file.
+    /// Filed as `item` after `round`, when ticked or because it can wait.
     Filed {
-        /// The round whose handover settled it.
+        /// The round after which it was filed.
         round: u32,
         /// Where it was filed.
         item: Filed,
@@ -330,6 +367,8 @@ pub struct Tracked {
     effect: Effect,
     standing: Standing,
     recommendation: Option<Recommendation>,
+    /// What it is, which a record written before work items had fields doesn't hold.
+    rating: Option<Rating>,
 }
 
 impl Tracked {
@@ -348,7 +387,14 @@ impl Tracked {
             effect,
             standing,
             recommendation,
+            rating: None,
         }
+    }
+
+    /// This tracked finding, rated as `rating` says.
+    #[must_use]
+    pub fn rated(self, rating: Option<Rating>) -> Self {
+        Self { rating, ..self }
     }
 
     /// `finding`, which review `id`'s round raised, at its path in the repository, given each
@@ -375,6 +421,11 @@ impl Tracked {
                     recommendation
                 }
             }),
+            rating: Some(Rating::new(
+                finding.kind(),
+                finding.severity(),
+                finding.part().cloned(),
+            )),
         }
     }
 
@@ -396,6 +447,44 @@ impl Tracked {
 
     pub(crate) fn recommendation(&self) -> Option<&Recommendation> {
         self.recommendation.as_ref()
+    }
+
+    /// What it is, if the record holds it.
+    pub(crate) fn rating(&self) -> Option<&Rating> {
+        self.rating.as_ref()
+    }
+
+    /// Whether its record holds what its work item needs: its kind, severity and part. One
+    /// recorded before the repository listed parts, or before records held them, never does,
+    /// as no later review rates it again.
+    pub(crate) fn is_fileable(&self) -> bool {
+        self.rating
+            .as_ref()
+            .is_some_and(|rating| rating.part().is_some())
+    }
+
+    /// Whether TJ files it as if it had been ticked: the reviewer recommends filing it, it is
+    /// open in the change, its record holds what its work item needs, and it neither blocks nor
+    /// could expose something. One that blocks waits for the maintainer, whatever is
+    /// recommended.
+    pub(crate) fn can_wait(&self) -> bool {
+        self.is_open()
+            && self.effect.in_change
+            && !self.effect.blocks
+            && !self.effect.exposes
+            && self.is_fileable()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action == Action::File)
+    }
+
+    /// The item it was filed as.
+    pub(crate) fn filed(&self) -> Option<&Filed> {
+        match &self.standing {
+            Standing::Filed { item, .. } => Some(item),
+            Standing::Open | Standing::Fixed { .. } | Standing::Waived { .. } => None,
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -520,6 +609,12 @@ impl Hunks {
             })
     }
 
+    /// Whether the change adds, edits, renames or deletes `file`, a path from the repository's
+    /// root.
+    fn touches(&self, file: &str) -> bool {
+        self.0.contains_key(file)
+    }
+
     /// Whether the change touches nothing.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -573,8 +668,8 @@ impl Since {
     }
 }
 
-/// The boxes ticked in a record's comment: to waive or file an open finding, and at a
-/// handover to allow another round.
+/// The boxes ticked in a record's comment: to waive or file an open finding, and while the
+/// pull request waits to allow another round.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Decisions {
     another_round: bool,
@@ -621,6 +716,9 @@ pub struct Decided {
     filed: Vec<(FindingId, Filed)>,
     /// The findings ticked to file that weren't, and why, in TJ's own words.
     unfiled: Option<(Vec<FindingId>, String)>,
+    /// The findings ticked to file that can't be filed as their records hold them, each with
+    /// why; the others are still filed.
+    unfileable: Vec<(FindingId, String)>,
 }
 
 impl Decided {
@@ -632,6 +730,7 @@ impl Decided {
         if later.unfiled.is_some() {
             self.unfiled = later.unfiled;
         }
+        self.unfileable.extend(later.unfileable);
     }
 
     /// Whether nothing was decided.
@@ -640,6 +739,7 @@ impl Decided {
             && self.waived.is_empty()
             && self.filed.is_empty()
             && self.unfiled.is_none()
+            && self.unfileable.is_empty()
     }
 
     pub(crate) fn another_round(&self) -> bool {
@@ -654,6 +754,12 @@ impl Decided {
         &self.filed
     }
 
+    /// The findings ticked to file that can't be filed as their records hold them, which stay
+    /// open, each with why.
+    pub(crate) fn unfileable(&self) -> &[(FindingId, String)] {
+        &self.unfileable
+    }
+
     /// The findings ticked to file that TJ didn't file, which stay open, and why.
     pub(crate) fn unfiled(&self) -> Option<(&[FindingId], &str)> {
         self.unfiled
@@ -662,10 +768,20 @@ impl Decided {
     }
 }
 
+/// What a pull request that waits is waiting for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Awaited {
+    /// A push that changes the file of every open blocker, which earns the next round.
+    Fixes,
+    /// The maintainer's decision: as many failing reviews as the cap followed the limit.
+    Decision,
+}
+
 /// What a run of `tj review` does next, once any decisions ticked are applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Next {
-    /// Handed over, with a blocking finding still open and no round allowed: no review runs.
+    /// Waiting for fixes or a decision, with a blocking finding still open and no round allowed
+    /// or earned: no review runs.
     Wait,
     /// Nothing new since the record: no review runs.
     Again,
@@ -687,6 +803,8 @@ pub struct Progress {
     raised_blocking: bool,
     /// The failing reviews before it.
     failing_before: u32,
+    /// Whether a push earned it, after the limit or a review without progress.
+    earned: bool,
 }
 
 impl Progress {
@@ -698,6 +816,11 @@ impl Progress {
     /// Whether it fixed none of the blocking findings it began with, and raised a new one.
     pub(crate) fn stalled(&self) -> bool {
         self.stalled
+    }
+
+    /// Whether TJ allowed it itself, for a push made while the pull request waited for fixes.
+    pub(crate) fn earned(&self) -> bool {
+        self.earned
     }
 }
 
@@ -780,19 +903,19 @@ pub struct Saved {
     pub origin: Option<u64>,
     /// The reviews that ended with a blocking finding open.
     pub failing: u32,
-    /// The failing reviews before a handover, before any other round was allowed.
+    /// The failing reviews that run whatever is pushed, and that can then be earned.
     pub cap: Cap,
-    /// The failing reviews at which TJ hands over: the cap, or one more than the failing
-    /// reviews when another round was last allowed.
+    /// The failing reviews from which a round has to be earned: the cap, or what a later
+    /// decision raised it to.
     pub limit: u32,
-    /// Whether the pull request waits for a decision.
+    /// Whether the pull request waits, for fixes or a decision.
     pub handover: bool,
     /// Its findings.
     pub tracked: Vec<Tracked>,
 }
 
 /// A pull request's review record: every finding tracked by ID, the reviews so far, the cap
-/// and whether it waits for a decision. TJ keeps it at the end of its comment on the pull
+/// and whether it waits for fixes or a decision. TJ keeps it at the end of its comment on the pull
 /// request, so every machine sees it.
 #[derive(Debug, Clone)]
 pub struct Record {
@@ -918,15 +1041,28 @@ impl Record {
         self.cap
     }
 
-    /// The failing reviews at which TJ hands over: the cap, or one more than the failing
-    /// reviews when another round was last allowed.
+    /// The failing reviews from which a round has to be earned: the cap, one more than the
+    /// failing reviews when another round was last allowed, or the failing reviews when ticks
+    /// last cleared every blocker.
     pub(crate) fn limit(&self) -> u32 {
         self.limit
     }
 
-    /// Whether the pull request waits for a decision.
+    /// Whether the pull request waits, for fixes or a decision.
     pub fn handover(&self) -> bool {
         self.handover
+    }
+
+    /// What the pull request waits for, when it waits: fixes until as many failing reviews as
+    /// the cap have followed the limit, and then a decision.
+    pub(crate) fn awaited(&self) -> Option<Awaited> {
+        self.handover.then(|| {
+            if self.failing < self.limit.saturating_add(self.cap.get()) {
+                Awaited::Fixes
+            } else {
+                Awaited::Decision
+            }
+        })
     }
 
     /// Its findings, in the order they were raised.
@@ -944,6 +1080,12 @@ impl Record {
         self.tracked.iter().filter(|tracked| tracked.blocks())
     }
 
+    /// The open blockers whose file `since` leaves alone.
+    pub(crate) fn untouched<'a>(&'a self, since: &'a Since) -> impl Iterator<Item = &'a Tracked> {
+        self.blockers()
+            .filter(|tracked| !since.hunks().touches(tracked.wording.location().file()))
+    }
+
     /// The findings still open, blocking or not.
     pub(crate) fn open(&self) -> impl Iterator<Item = &Tracked> {
         self.tracked.iter().filter(|tracked| tracked.is_open())
@@ -958,21 +1100,30 @@ impl Record {
         }
     }
 
-    /// What a run of `candidate` does once the ticked decisions are applied: a handed over
-    /// pull request waits, the change the record covers, at the same head, base branch and
-    /// merge base, is not reviewed again, and any other is. `changed` says whether the ticked
-    /// decisions changed anything, so it must be posted.
-    pub fn next(&self, candidate: &Candidate, changed: bool) -> Next {
-        let next = if self.handover {
-            Next::Wait
-        } else if self.round > 0
-            && *candidate.head() == self.head
-            && candidate.base() == self.base
-            && *candidate.merge_base() == self.merge_base
-        {
-            Next::Again
-        } else {
-            Next::Proceed
+    /// What a run of `candidate` does once the ticked decisions are applied, given `since`,
+    /// what its author changed since the record's head, when TJ could find it. A pull request
+    /// that waits for fixes is reviewed once a push changes the file of every open blocker, or
+    /// once one can't be compared, and one that waits for a decision isn't. Otherwise the
+    /// change the record covers, at the same head, base branch and merge base, is not reviewed
+    /// again, and any other is. `changed` says whether the ticked decisions changed anything,
+    /// so it must be posted.
+    pub fn next(&self, candidate: &Candidate, since: Option<&Since>, changed: bool) -> Next {
+        let next = match self.awaited() {
+            Some(Awaited::Fixes)
+                if *candidate.head() != self.head
+                    && since.is_none_or(|since| self.untouched(since).next().is_none()) =>
+            {
+                Next::Proceed
+            }
+            Some(Awaited::Fixes | Awaited::Decision) => Next::Wait,
+            None if self.round > 0
+                && *candidate.head() == self.head
+                && candidate.base() == self.base
+                && *candidate.merge_base() == self.merge_base =>
+            {
+                Next::Again
+            }
+            None => Next::Proceed,
         };
         match next {
             Next::Wait | Next::Again if changed => Next::Recount,
@@ -981,12 +1132,14 @@ impl Record {
     }
 
     /// Apply the `decisions` ticked in the record's comment: file each finding ticked to follow
-    /// up with `follow_up`, waive each ticked to waive, and, at a handover, allow another round
-    /// when ticked. Following up wins over waiving one finding. Only an open finding is
+    /// up with `follow_up`, waive each ticked to waive, and, while the pull request waits, allow
+    /// another round when ticked. Following up wins over waiving one finding. Only an open finding is
     /// settled, and one that could expose something is never filed. Filing stops at the first
-    /// that fails, leaving the rest open; an item filed before a stop is kept. A handed over
-    /// pull request still waits while a blocking finding is open, unless another round is
-    /// allowed: exactly one more failing review, however many failed before.
+    /// the tracker refuses, leaving the rest open, and passes over one that can't be filed as
+    /// its record holds it; an item filed before a stop is kept. A waiting pull request still
+    /// waits while a blocking finding is open, unless another round is allowed: one review,
+    /// whatever was pushed, and if it fails as many more can be earned as the cap says. Settling
+    /// the last blocker ends the wait too, and starts that count again.
     pub(crate) fn apply(
         &mut self,
         decisions: &Decisions,
@@ -1017,6 +1170,9 @@ impl Record {
                         decided.unfiled =
                             Some((Vec::new(), FileError::Interrupted(None).to_string()));
                     }
+                    Err(error @ FileError::Unfileable(_)) => {
+                        decided.unfileable.push((tracked.id, error.to_string()));
+                    }
                     Err(error) => decided.unfiled = Some((vec![tracked.id], error.to_string())),
                 }
                 continue;
@@ -1026,11 +1182,20 @@ impl Record {
             }
         }
         if self.handover && decisions.another_round {
-            self.limit = self.failing.saturating_add(1);
+            self.allow_another_round(self.failing);
             decided.another_round = true;
         }
-        self.handover = self.handover && !decided.another_round && self.blockers().next().is_some();
+        if self.handover && self.blockers().next().is_none() {
+            self.limit = self.limit.max(self.failing);
+            self.handover = false;
+        }
         decided
+    }
+
+    /// Allow one round after `failing` failing reviews, whatever is pushed.
+    fn allow_another_round(&mut self, failing: u32) {
+        self.limit = failing.saturating_add(1);
+        self.handover = false;
     }
 
     /// Merge one finished review of `candidate`, which returned `findings`, into the record as
@@ -1040,9 +1205,10 @@ impl Record {
     /// already open is tracked as its own. Paths are read from the repository's root, given
     /// each spelling of the `checkout` folder the reviewer read. A new finding is tracked when
     /// it blocks, or is in the change and in what this round reviewed: the whole pull request,
-    /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull request is
-    /// handed over when this review fails at the limit, or fixed none of the blocking findings
-    /// it began with and raised a new one.
+    /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull
+    /// request then waits when this review fails at the limit, or fixed none of the blocking
+    /// findings it began with and raised a new one. A review of a pull request that was waiting
+    /// is one a push earned.
     ///
     /// # Errors
     ///
@@ -1124,7 +1290,12 @@ impl Record {
                 number: NonZeroU32::new(raised).expect("counted from 1"),
             };
             raised_blocking |= finding.blocks();
-            self.tracked.push(Tracked::raised(id, finding, checkout));
+            let mut tracked = Tracked::raised(id, finding, checkout);
+            // It may repeat one already filed or waived, so the maintainer decides.
+            if named_unfixed {
+                tracked.recommendation = tracked.recommendation.map(Recommendation::for_exposing);
+            }
+            self.tracked.push(tracked);
             finding.tracked = Some(id);
         }
         self.round = round;
@@ -1137,15 +1308,17 @@ impl Record {
             started,
             raised_blocking,
             failing_before: self.failing,
+            earned: self.handover,
         };
         self.count(&mut progress);
         Ok(progress)
     }
 
     /// Count the round `progress` began, the record's last, from its findings as they stand:
-    /// whether it failed, stalled and hands over. A finding a decision waived or filed since
-    /// it began no longer counts as one it began with, so boxes ticked while it ran count as
-    /// if ticked before it.
+    /// whether it failed, stalled and leaves the pull request waiting. A finding a decision
+    /// waived or filed since it began no longer counts as one it began with, so boxes ticked
+    /// while it ran count as if ticked before it: ones that settled every blocker an earned
+    /// round began with ended the wait it ran in.
     fn count(&mut self, progress: &mut Progress) {
         let failing = self.blockers().next().is_some();
         self.failing = progress.failing_before + u32::from(failing);
@@ -1160,17 +1333,27 @@ impl Record {
                 )
             })
             .peekable();
+        let settled = progress.earned && started.peek().is_none();
         progress.stalled = failing
             && progress.raised_blocking
             && started.peek().is_some()
             && started.all(Tracked::is_open);
+        if settled {
+            self.limit = self.limit.max(progress.failing_before);
+        }
         self.handover = failing && (self.failing >= self.limit() || progress.stalled);
     }
 
-    /// Track each of `findings` outside the change that this round couldn't file, so none is
-    /// lost: open, not blocking, and filed once someone ticks to file it. Its path is read as
-    /// [`Record::merge`] reads one.
-    pub(crate) fn keep_unfiled(&mut self, findings: &mut Findings, checkout: &[String]) {
+    /// Track each of `findings` that would be lost otherwise, open and not blocking: one outside
+    /// the change that this round couldn't file, which a tick files, and one in the change on
+    /// lines this round didn't review that the reviewer recommends filing, where TJ `files`,
+    /// which is asked only for such a one. Its path is read as [`Record::merge`] reads one.
+    pub(crate) fn keep_unfiled(
+        &mut self,
+        findings: &mut Findings,
+        files: impl Fn() -> bool,
+        checkout: &[String],
+    ) {
         let Some(round) = NonZeroU32::new(self.round) else {
             return;
         };
@@ -1180,11 +1363,12 @@ impl Record {
             .filter(|tracked| tracked.id.round == round)
             .count();
         for finding in &mut findings.kept {
-            if finding.in_change()
-                || finding.blocks()
-                || finding.filed().is_some()
-                || finding.tracked.is_some()
-            {
+            let lost = if finding.in_change() {
+                finding.wants_item() && files()
+            } else {
+                finding.filed().is_none()
+            };
+            if !lost || finding.blocks() || finding.tracked.is_some() {
                 continue;
             }
             raised += 1;
@@ -1377,8 +1561,9 @@ impl Ledger {
     /// review isn't lost when its comment stops counting.
     ///
     /// When `round` is the progress of a round merged since, they count as if ticked before
-    /// it: the round is counted again, and "Allow another round" is ignored, since it answered
-    /// a handover that had already been lifted for the round to run.
+    /// it, and the round is counted again. An earned round ran with the handover still
+    /// standing, so "Allow another round" makes it the round allowed. Any other round ran once
+    /// the handover that box answered had been lifted, so the box is ignored.
     pub(crate) fn tick_late(
         &mut self,
         newest: &Posted,
@@ -1393,22 +1578,57 @@ impl Ledger {
             return;
         }
         let mut late = newest.decisions().since(&self.ticked);
+        let allows = late.another_round && round.as_ref().is_some_and(|round| round.earned);
         if round.is_some() {
+            // Applied below, to the count before the round rather than after it.
             late.another_round = false;
         }
-        if late.is_empty() {
+        if late.is_empty() && !allows {
             return;
         }
         let comment = newest.comment();
         let origin = self.record.origin.unwrap_or(comment.id());
-        let decided = self
+        let limit = self.record.limit;
+        let mut decided = self
             .record
             .apply(&late, |tracked| follow_up(tracked, comment, origin));
         if let Some(progress) = round {
+            // Counted as ticked before the round, so the round itself raises no limit.
+            self.record.limit = limit;
+            if allows {
+                self.record.allow_another_round(progress.failing_before);
+                progress.earned = false;
+                decided.another_round = true;
+            }
             self.record.count(progress);
         }
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
+    }
+
+    /// The findings that [can wait](Tracked::can_wait) for TJ to file: none once an item
+    /// couldn't be filed, since the tracker would refuse these too.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &Tracked> {
+        self.record
+            .open()
+            .filter(|tracked| self.decided.unfiled.is_none() && tracked.can_wait())
+    }
+
+    /// File with `follow_up` each finding [waiting](Self::waiting) in the record, which `comment`
+    /// now holds, as if it had been ticked there.
+    pub(crate) fn file_waiting(
+        &mut self,
+        comment: &Comment,
+        mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
+    ) {
+        let waiting = self.waiting().map(Tracked::id).collect();
+        let origin = *self.record.origin.get_or_insert(comment.id());
+        let decided = self
+            .record
+            .apply(&Decisions::new(false, Vec::new(), waiting), |tracked| {
+                follow_up(tracked, comment, origin)
+            });
+        self.decided.add(decided);
     }
 
     /// The record.
@@ -1439,9 +1659,10 @@ impl Ledger {
         &self.decided
     }
 
-    /// What a run of `candidate` does next, with the decisions applied.
-    pub fn next(&self, candidate: &Candidate) -> Next {
-        self.record.next(candidate, !self.decided.is_empty())
+    /// What a run of `candidate` does next, with the decisions applied, given `since` as
+    /// [`Record::next`] takes it.
+    pub fn next(&self, candidate: &Candidate, since: Option<&Since>) -> Next {
+        self.record.next(candidate, since, !self.decided.is_empty())
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head.
@@ -1453,7 +1674,7 @@ impl Ledger {
 /// How a run that reviewed nothing ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Settled {
-    /// It waits for a decision.
+    /// It waits for fixes or a decision.
     Wait,
     /// Nothing new since the record.
     Again,
@@ -1538,24 +1759,46 @@ impl<'a> Settlement<'a> {
             self.ledger.record.status()
         }
     }
-}
 
-/// The status's description.
-impl fmt::Display for Settlement<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// The status's description, with `show` writing the file of each blocker it names as still
+    /// to change. The pull request names those files, so none reaches any text unless its
+    /// caller says how it is made safe there.
+    pub(crate) fn description(&self, show: impl Fn(&str) -> String) -> String {
         let record = &self.ledger.record;
         let round = record.round;
         let blocking = record.blockers().count();
-        if record.handover {
-            return write!(
-                f,
-                "Waiting for a decision on {} after round {round}",
-                Counted(blocking, "blocking finding")
-            );
+        match record.awaited() {
+            Some(Awaited::Decision) => {
+                return format!(
+                    "Waiting for a decision on {} after round {round}",
+                    Counted(blocking, "blocking finding")
+                );
+            }
+            Some(Awaited::Fixes) => {
+                // Nothing pushed leaves every blocker's file alone.
+                let left: Vec<&Tracked> = match self.candidate.since() {
+                    Some(since) => record.untouched(since).collect(),
+                    None => record.blockers().collect(),
+                };
+                let left: Vec<String> = left
+                    .iter()
+                    .map(|tracked| {
+                        let file = show(tracked.wording.location().file());
+                        format!("{} in {file}", tracked.id)
+                    })
+                    .collect();
+                // Boxes ticked during the run may have settled each one left alone.
+                if !left.is_empty() {
+                    return format!(
+                        "Waiting for fixes after round {round}: still to change {}",
+                        left.join(", ")
+                    );
+                }
+            }
+            None => {}
         }
         if self.unreviewed() {
-            return write!(
-                f,
+            return format!(
                 "Decisions applied after round {round}: what changed since isn't reviewed yet, \
                  so run tj review again"
             );
@@ -1566,9 +1809,8 @@ impl fmt::Display for Settlement<'_> {
             Settled::Wait | Settled::Again => "Already reviewed",
         };
         match blocking {
-            0 => write!(f, "{lead}: no blocking findings after round {round}"),
-            _ => write!(
-                f,
+            0 => format!("{lead}: no blocking findings after round {round}"),
+            _ => format!(
                 "{lead}: {} open after round {round}",
                 Counted(blocking, "blocking finding")
             ),
@@ -1591,6 +1833,15 @@ mod tests {
 
     fn id(text: &str) -> FindingId {
         FindingId::parse(text).unwrap()
+    }
+
+    /// What changed since a round: line 1 of each of `files`.
+    fn since(files: &[&str]) -> Since {
+        let mut hunks = Hunks::default();
+        for file in files {
+            hunks.add(file, 1, 1);
+        }
+        Since::new(oid('d'), 3, oid('e'), hunks)
     }
 
     fn record() -> Record {
@@ -1994,7 +2245,7 @@ mod tests {
         record.merge(&candidate('b'), &mut findings, &[]).unwrap();
         findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
 
-        record.keep_unfiled(&mut findings, &[]);
+        record.keep_unfiled(&mut findings, || false, &[]);
 
         assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
         assert_eq!(findings.kept[1].tracked, None);
@@ -2090,13 +2341,13 @@ mod tests {
     fn another_base_branch_or_merge_base_at_the_same_head_is_reviewed_again() {
         let mut record = record();
         merge(&mut record, 'b', Vec::new(), &[]).unwrap();
-        assert_eq!(record.next(&candidate('b'), false), Next::Again);
+        assert_eq!(record.next(&candidate('b'), None, false), Next::Again);
         let retargeted = Candidate::new("release".to_owned(), oid('a'), oid('b'));
-        assert_eq!(record.next(&retargeted, false), Next::Proceed);
-        assert_eq!(record.next(&retargeted, true), Next::Proceed);
+        assert_eq!(record.next(&retargeted, None, false), Next::Proceed);
+        assert_eq!(record.next(&retargeted, None, true), Next::Proceed);
         // The base branch was force-pushed back, so the pull request holds commits no round read.
         let rewound = Candidate::new("main".to_owned(), oid('9'), oid('b'));
-        assert_eq!(record.next(&rewound, false), Next::Proceed);
+        assert_eq!(record.next(&rewound, None, false), Next::Proceed);
     }
 
     #[test]
@@ -2124,7 +2375,8 @@ mod tests {
         assert!(record.handover(), "one more failing review, not two");
     }
 
-    /// A record handed over at the cap: three failing reviews, each raising one blocker.
+    /// A record waiting at the cap: three failing reviews, each raising one blocker, the last
+    /// on `c.rs`.
     fn handed_over() -> Record {
         let mut record = record();
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
@@ -2134,12 +2386,173 @@ mod tests {
     }
 
     #[test]
-    fn the_third_failing_review_hands_over() {
+    fn after_the_third_failing_review_only_a_push_to_every_blocker_s_file_is_reviewed() {
         let record = handed_over();
         assert_eq!((record.round(), record.failing()), (3, 3));
-        assert!(record.handover());
-        assert_eq!(record.next(&candidate('d'), false), Next::Wait);
-        assert_eq!(record.next(&candidate('e'), false), Next::Wait);
+        assert_eq!(record.awaited(), Some(Awaited::Fixes));
+        assert_eq!(record.next(&candidate('d'), None, false), Next::Wait);
+        let pushed = candidate('e');
+        for (changed, next) in [
+            (&["c.rs"][..], Next::Proceed),
+            (&["c.rs", "b.rs"], Next::Proceed),
+            (&["b.rs"], Next::Wait),
+            (&[], Next::Wait),
+        ] {
+            let since = since(changed);
+            assert_eq!(
+                record.next(&pushed, Some(&since), false),
+                next,
+                "{changed:?}"
+            );
+        }
+        // A push TJ can't compare, as after a rebase.
+        assert_eq!(record.next(&pushed, None, false), Next::Proceed);
+    }
+
+    #[test]
+    fn each_open_blocker_s_file_must_change() {
+        let mut record = record();
+        merge(
+            &mut record,
+            'b',
+            vec![
+                high("a.rs", 1),
+                high("b.rs", 90),
+                finding("c.rs", 1, Severity::Low, Scope::Change),
+            ],
+            &[],
+        )
+        .unwrap();
+        let left = |changed: &[&str]| -> Vec<String> {
+            let since = since(changed);
+            record
+                .untouched(&since)
+                .map(|tracked| tracked.id.to_string())
+                .collect()
+        };
+        assert_eq!(left(&[]), ["R1-1", "R1-2"]);
+        // Any line of the file counts, and a small finding's file doesn't.
+        assert_eq!(left(&["b.rs", "c.rs"]), ["R1-1"]);
+        assert_eq!(left(&["a.rs", "b.rs"]), Vec::<String>::new());
+    }
+
+    /// Fail round after round, each fixing the blocker before it and raising another on a new
+    /// line, until `failing` rounds have failed.
+    fn fail_until(record: &mut Record, failing: u32) {
+        while record.failing() < failing {
+            let open: Vec<String> = record
+                .open()
+                .map(|tracked| tracked.id.to_string())
+                .collect();
+            let verdicts: Vec<(&str, bool)> = open.iter().map(|id| (id.as_str(), true)).collect();
+            merge(record, 'd', vec![high("c.rs", 1)], &verdicts).unwrap();
+        }
+    }
+
+    /// The failing reviews at which a waiting `record` needs a decision.
+    fn decides_at(mut record: Record) -> u32 {
+        while record.awaited() != Some(Awaited::Decision) {
+            let next = record.failing() + 1;
+            fail_until(&mut record, next);
+        }
+        record.failing()
+    }
+
+    #[test]
+    fn a_person_is_needed_after_as_many_more_failing_reviews_as_the_cap() {
+        let mut record = handed_over();
+        assert_eq!(decides_at(record.clone()), 6);
+        fail_until(&mut record, 6);
+        assert_eq!(
+            record.next(&candidate('e'), Some(&since(&["c.rs"])), false),
+            Next::Wait
+        );
+        assert_eq!(record.next(&candidate('e'), None, false), Next::Wait);
+
+        // Another round, and as many more can be earned.
+        let mut another = record.clone();
+        another.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
+            unreachable!("nothing is followed up")
+        });
+        assert_eq!(another.limit(), 7);
+        assert_eq!(decides_at_after_one(another), 10);
+
+        // Settling every blocker starts the count again.
+        record.apply(&Decisions::new(false, vec![id("R6-1")], Vec::new()), |_| {
+            unreachable!("nothing is followed up")
+        });
+        assert_eq!((record.limit(), record.awaited()), (6, None));
+        assert_eq!(decides_at_after_one(record), 9);
+    }
+
+    /// [`decides_at`], once one more review has failed.
+    fn decides_at_after_one(mut record: Record) -> u32 {
+        let next = record.failing() + 1;
+        fail_until(&mut record, next);
+        assert_eq!(record.awaited(), Some(Awaited::Fixes));
+        decides_at(record)
+    }
+
+    #[test]
+    fn a_review_a_push_earned_says_so_and_late_ticks_count_as_made_before_it() {
+        let mut record = handed_over();
+        let (progress, _) = merge(&mut record, 'e', Vec::new(), &[("R3-1", false)]).unwrap();
+        assert!(progress.earned());
+
+        // A fourth failing review, so the count stands past the cap.
+        let mut fourth = handed_over();
+        fail_until(&mut fourth, 4);
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let posted = |decisions| Posted::new(fourth.clone(), decisions, comment.clone());
+        let mut ledger = Ledger::kept(posted(Decisions::default()));
+        let (mut progress, _) =
+            merge(ledger.record_mut(), 'e', Vec::new(), &[("R4-1", false)]).unwrap();
+        ledger.tick_late(
+            &posted(Decisions::new(false, vec![id("R4-1")], Vec::new())),
+            Some(&mut progress),
+            |_, _, _| unreachable!("nothing is followed up"),
+        );
+        // As if waived before the round: the count starts again at the four that had failed.
+        let record = ledger.record();
+        assert_eq!(
+            (record.failing(), record.limit(), record.awaited()),
+            (4, 4, None)
+        );
+
+        assert!(
+            !merge(&mut self::record(), 'b', vec![high("a.rs", 1)], &[])
+                .unwrap()
+                .0
+                .earned()
+        );
+    }
+
+    #[test]
+    fn another_round_ticked_while_an_earned_round_runs_counts_as_ticked_before_it() {
+        let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let mut fifth = handed_over();
+        fail_until(&mut fifth, 5);
+        let posted = |decisions| Posted::new(fifth.clone(), decisions, comment.clone());
+        let mut ledger = Ledger::kept(posted(Decisions::default()));
+        let (mut progress, _) =
+            merge(ledger.record_mut(), 'e', Vec::new(), &[("R5-1", false)]).unwrap();
+        assert!(progress.earned());
+        assert_eq!(ledger.record().awaited(), Some(Awaited::Decision));
+
+        ledger.tick_late(
+            &posted(Decisions::new(true, Vec::new(), Vec::new())),
+            Some(&mut progress),
+            |_, _, _| unreachable!("nothing is followed up"),
+        );
+
+        // As if ticked before the round: it was the round allowed, and three more can be earned.
+        assert!(!progress.earned());
+        assert!(ledger.decisions_applied().another_round());
+        let record = ledger.record();
+        assert_eq!(
+            (record.failing(), record.limit(), record.awaited()),
+            (6, 6, Some(Awaited::Fixes))
+        );
     }
 
     #[test]
@@ -2168,13 +2581,13 @@ mod tests {
     fn what_a_run_does_follows_from_the_record_once_decisions_apply() {
         let mut record = record();
         assert_eq!(
-            record.next(&candidate('b'), false),
+            record.next(&candidate('b'), None, false),
             Next::Proceed,
             "nothing reviewed yet"
         );
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
-        assert_eq!(record.next(&candidate('b'), false), Next::Again);
-        assert_eq!(record.next(&candidate('c'), false), Next::Proceed);
+        assert_eq!(record.next(&candidate('b'), None, false), Next::Again);
+        assert_eq!(record.next(&candidate('c'), None, false), Next::Proceed);
 
         let waive = |ids: &[&str]| {
             Decisions::new(false, ids.iter().map(|text| id(text)).collect(), Vec::new())
@@ -2183,18 +2596,22 @@ mod tests {
         all.apply(&waive(&["R3-1"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(all.next(&candidate('d'), true), Next::Recount);
-        assert_eq!(all.next(&candidate('e'), true), Next::Proceed);
+        assert_eq!(all.next(&candidate('d'), None, true), Next::Recount);
+        assert_eq!(all.next(&candidate('e'), None, true), Next::Proceed);
         let mut another = handed_over();
         another.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(another.next(&candidate('e'), true), Next::Proceed);
+        assert_eq!(another.next(&candidate('e'), None, true), Next::Proceed);
         let mut partly = handed_over();
         partly.apply(&waive(&["R9-9"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(partly.next(&candidate('e'), false), Next::Wait);
+        let elsewhere = since(&["a.rs"]);
+        assert_eq!(
+            partly.next(&candidate('e'), Some(&elsewhere), false),
+            Next::Wait
+        );
     }
 
     #[test]
@@ -2373,6 +2790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_that_cannot_be_filed_as_recorded_stays_open_and_the_others_are_filed() {
+        let mut record = record();
+        merge(
+            &mut record,
+            'b',
+            vec![high("a.rs", 1), high("b.rs", 1)],
+            &[],
+        )
+        .unwrap();
+        let decided = record.apply(
+            &Decisions::new(false, Vec::new(), vec![id("R1-1"), id("R1-2")]),
+            |tracked| {
+                if tracked.id() == id("R1-1") {
+                    Err(FileError::Unfileable("it names no part".into()))
+                } else {
+                    Ok(Filed::new("#9".to_owned(), None))
+                }
+            },
+        );
+        assert_eq!(
+            decided.unfileable(),
+            [(id("R1-1"), "it names no part".to_owned())]
+        );
+        assert_eq!(standing(&record, "R1-1"), Standing::Open);
+        assert_eq!(decided.filed()[0].0, id("R1-2"));
+        assert_eq!(decided.unfiled(), None);
+    }
+
+    #[test]
     fn a_finding_that_could_expose_something_is_never_filed() {
         let mut record = record();
         let exposing =
@@ -2386,7 +2832,7 @@ mod tests {
         let decided = record.apply(&follow_up, |_| unreachable!("never filed"));
         assert!(decided.is_empty());
         assert_eq!(standing(&record, "R1-1"), Standing::Open);
-        assert_eq!(record.next(&candidate('e'), false), Next::Wait);
+        assert_eq!(record.next(&candidate('c'), None, false), Next::Wait);
     }
 
     #[test]
@@ -2484,13 +2930,20 @@ mod tests {
         let waiting = Ledger::decided(posted(Decisions::default()), |_, _, _| {
             unreachable!("nothing is followed up")
         });
-        let (pushed, same) = (candidate('e'), candidate('d'));
+        let (pushed, same) = (candidate('e').with_since(since(&["a.rs"])), candidate('d'));
         let settlement = Settlement::new(Settled::Wait, &waiting, &pushed, true);
         assert_eq!(settlement.status(), Status::Failure);
         assert!(!settlement.posts());
         assert_eq!(
-            settlement.to_string(),
-            "Waiting for a decision on 1 blocking finding after round 3"
+            settlement.description(str::to_owned),
+            "Waiting for fixes after round 3: still to change R3-1 in c.rs"
+        );
+        let mut six = handed_over();
+        fail_until(&mut six, 6);
+        let decision = Ledger::kept(Posted::new(six, Decisions::default(), comment.clone()));
+        assert_eq!(
+            Settlement::new(Settled::Wait, &decision, &pushed, true).description(str::to_owned),
+            "Waiting for a decision on 1 blocking finding after round 6"
         );
         let waived = Ledger::decided(
             posted(Decisions::new(false, vec![id("R3-1")], Vec::new())),
@@ -2500,7 +2953,7 @@ mod tests {
         assert_eq!(recount.status(), Status::Success);
         assert!(recount.posts());
         assert_eq!(
-            recount.to_string(),
+            recount.description(str::to_owned),
             "Decisions applied: no blocking findings after round 3"
         );
         // Ticks that clear the last blocker never pass what no reviewer read: a head pushed
@@ -2511,7 +2964,7 @@ mod tests {
             let unread = Settlement::new(Settled::Recount, &waived, moved, true);
             assert_eq!(unread.status(), Status::Failure, "{moved:?}");
             assert_eq!(
-                unread.to_string(),
+                unread.description(str::to_owned),
                 "Decisions applied after round 3: what changed since isn't reviewed yet, so run \
                  tj review again"
             );

@@ -28,9 +28,10 @@ pub fn hint() -> String {
     )
 }
 
-/// An item as handoff sees it: its name in one worktree, and the session that owns its work.
+/// A piece of work as handoff sees it, a tracked item or a task with none: its name in one
+/// worktree, and the session that owns it.
 #[derive(Debug, Clone)]
-pub struct Item {
+pub struct Work {
     key: String,
     name: String,
     client: Client,
@@ -42,7 +43,7 @@ pub struct Item {
     unanswered_task: bool,
 }
 
-impl Item {
+impl Work {
     /// An item as the store holds it. `owner` is `None` for a task a shell handed off, which no
     /// session owns until its recipient accepts it.
     #[expect(clippy::too_many_arguments, reason = "one argument per stored column")]
@@ -233,7 +234,7 @@ impl Transfer {
     /// [`OfferError`] when the item's work stays where it is: the caller owns it, or a shell
     /// names an item a session owns; or the offer can't be made as asked.
     pub fn offer(
-        item: &Item,
+        item: &Work,
         client: Client,
         caller: Option<Handle>,
         next_action: &str,
@@ -382,7 +383,7 @@ impl Transfer {
 
     /// The first prompt a recipient's client submits: this transfer, its item `item`, the item's
     /// worktree and the assignment.
-    pub fn assignment(&self, item: &Item) -> String {
+    pub fn assignment(&self, item: &Work) -> String {
         format!(
             "TJ handoff {}\nItem: {}\nWorktree: {}\n\nAssignment:\n{}",
             self.id,
@@ -453,8 +454,8 @@ mod tests {
         Handle::new(client, Uuid::new_v4())
     }
 
-    fn item(owner: Option<Handle>, unanswered_task: bool) -> Item {
-        Item::restore(
+    fn item(owner: Option<Handle>, unanswered_task: bool) -> Work {
+        Work::restore(
             "k".into(),
             "Parser review".into(),
             Client::Claude,

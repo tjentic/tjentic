@@ -4,10 +4,14 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tj::{
     domain::{
         item::{
-            Created, Destination, Draft, Progress, Title,
-            ports::{CheckError, FindError, LinkError, MarkedError, SendError, Tracker},
-            service::{self, CreateError, Resolution, Source, Unresolved},
+            Created, Destination, Item, Kind, Placement, Progress, Revision, Saved,
+            ports::{
+                CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
+                ReadError, SendError, Tracker,
+            },
+            service::{self, CreateError, Outcome, Resolution, Source, Unresolved},
         },
+        part::Parts,
         tracker::{Reference, Selection},
     },
     sqlite::Store,
@@ -36,11 +40,11 @@ impl Tracker for LostReply {
         &self.destination
     }
 
-    fn check(&self, _: &Draft) -> Result<(), CheckError> {
+    fn check(&self, _: &Item, _: &Placement) -> Result<(), CheckError> {
         Ok(())
     }
 
-    fn create(&self, _: &Draft) -> Result<Created, SendError> {
+    fn create(&self, _: &Item, _: &Placement) -> Result<Created, SendError> {
         let posts = self.posts.get();
         self.posts.set(posts + 1);
         if posts == 0 {
@@ -53,12 +57,30 @@ impl Tracker for LostReply {
         }
     }
 
-    fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+    fn find(&self, _: &Item, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
         Ok(self.candidates.clone())
+    }
+
+    fn read(&self, item: &Reference) -> Result<Saved, ReadError> {
+        Ok(super::holding(&cable(), Created::new(item.clone(), None)))
+    }
+
+    fn edit(
+        &self,
+        _: &Reference,
+        _: &Item,
+        _: &Parts,
+        _: Option<Revision>,
+    ) -> Result<(), EditError> {
+        unreachable!("these items are read back as sent")
     }
 
     fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
         Ok(Vec::new())
+    }
+
+    fn open(&self) -> Result<Vec<Listed>, ListError> {
+        unreachable!("no case here lists open items")
     }
 
     fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
@@ -70,8 +92,24 @@ fn item(id: &str) -> Created {
     Created::new(Reference::new("board", "department", id).unwrap(), None)
 }
 
-fn draft() -> Draft {
-    Draft::new(Title::parse("Repair cable").unwrap(), "", [], None).unwrap()
+fn cable() -> Item {
+    super::work("Repair cable", Kind::Task)
+}
+
+/// Ask `tracker` for the cable's work item, with no fields or parent.
+fn submit(
+    store: &mut Store,
+    tracker: &LostReply,
+    clock: impl Fn() -> DateTime<Utc>,
+) -> Result<Outcome, CreateError> {
+    cable().submit(
+        store,
+        tracker,
+        &super::parts(),
+        Placement::default(),
+        None,
+        clock,
+    )
 }
 
 #[test]
@@ -81,7 +119,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     let actual = item("our-issue");
     let tracker = LostReply::new(vec![other.clone()]);
     let mut store = Store::open(state.path()).unwrap();
-    let error = service::create(&mut store, &tracker, draft(), None, Utc::now).unwrap_err();
+    let error = submit(&mut store, &tracker, Utc::now).unwrap_err();
     let CreateError::Unresolved {
         request,
         unresolved: Unresolved { candidates, .. },
@@ -97,7 +135,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     assert_eq!(pending.len(), 1);
     assert!(matches!(pending[0].progress(), Progress::Attempted { .. }));
     service::resolve(&mut store, request, Resolution::Created(actual.clone())).unwrap();
-    let outcome = service::create(&mut store, &tracker, draft(), None, Utc::now).unwrap();
+    let outcome = submit(&mut store, &tracker, Utc::now).unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(outcome.request.progress().item(), Some(&actual));
     assert_eq!(tracker.posts.get(), 1);
@@ -109,12 +147,12 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     let tracker = LostReply::new(vec![]);
     let start = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let mut original = Store::open(state.path()).unwrap();
-    assert!(service::create(&mut original, &tracker, draft(), None, || start).is_err());
+    assert!(submit(&mut original, &tracker, || start).is_err());
     drop(original);
 
     let mut restarted = Store::open(state.path()).unwrap();
     let later = || start + TimeDelta::days(30);
-    let error = service::create(&mut restarted, &tracker, draft(), None, later).unwrap_err();
+    let error = submit(&mut restarted, &tracker, later).unwrap_err();
     let CreateError::Unresolved {
         request,
         unresolved: Unresolved { candidates, .. },
@@ -126,7 +164,7 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     assert_eq!(tracker.posts.get(), 1);
 
     service::resolve(&mut restarted, request, Resolution::Absent).unwrap();
-    let outcome = service::create(&mut restarted, &tracker, draft(), None, later).unwrap();
+    let outcome = submit(&mut restarted, &tracker, later).unwrap();
     assert_eq!(outcome.source, Source::Created);
     assert_eq!(tracker.posts.get(), 2);
 }

@@ -24,7 +24,7 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{self, Decision, Item, State, Transfer},
+        item::handoff::{self, Decision, State, Transfer, Work},
         lane::Lane,
         session::{Handle, Launch},
     },
@@ -493,7 +493,7 @@ impl Handoff {
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
             Some(item) => item.clone(),
-            None => Item::restore(
+            None => Work::restore(
                 Uuid::new_v4().simple().to_string(),
                 name.clone(),
                 client,

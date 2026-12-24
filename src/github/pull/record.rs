@@ -10,11 +10,12 @@ use thiserror::Error;
 use super::Hidden;
 use crate::domain::{
     forge::Oid,
+    part,
     review::{
-        Blank, Filed, Location,
+        Blank, Filed, Kind, Location, Severity,
         record::{
-            Action, Cap, CapError, Decisions, Effect, FindingId, FindingIdError, Recommendation,
-            Record, RestoreError, Saved, Standing, Tracked, Wording,
+            Action, Cap, CapError, Decisions, Effect, FindingId, FindingIdError, Rating,
+            Recommendation, Record, RestoreError, Saved, Standing, Tracked, Wording,
         },
     },
 };
@@ -32,8 +33,10 @@ const RECORD: &str = "<!-- tj-review-record ";
 const OPEN: &str = "<!-- tj-review-decisions -->";
 /// Closes the decision boxes.
 const CLOSE: &str = "<!-- /tj-review-decisions -->";
-/// The version of the record's JSON this `tj` writes and reads.
-const VERSION: u32 = 1;
+/// The version of the record's JSON this `tj` writes. Version 2 adds each finding's rating.
+const VERSION: u32 = 2;
+/// The earliest version this `tj` reads: version 1, whose findings have no rating.
+const OLDEST: u32 = 1;
 /// A box that allows another round at a handover.
 const ANOTHER_ROUND: &str = "Allow another round";
 
@@ -72,6 +75,9 @@ pub(super) enum Unreadable {
     /// A finding's ID isn't one.
     #[error(transparent)]
     Id(FindingIdError),
+    /// A finding's part isn't a part's name.
+    #[error("the review record names a part that isn't a part's name")]
+    Part(#[source] part::NameError),
     /// Its cap hands over before any review.
     #[error(transparent)]
     Cap(CapError),
@@ -133,7 +139,7 @@ fn ticked(before: &str) -> Decisions {
 fn parse(json: &str, pull: NonZeroU32) -> Result<Record, Unreadable> {
     let versioned: Versioned = serde_json::from_str(json).map_err(Unreadable::Json)?;
     match versioned.version {
-        VERSION => {}
+        OLDEST..=VERSION => {}
         newer if newer > VERSION => return Err(Unreadable::Newer(newer)),
         older => return Err(Unreadable::Older(older)),
     }
@@ -145,7 +151,8 @@ fn parse(json: &str, pull: NonZeroU32) -> Result<Record, Unreadable> {
 }
 
 /// The decision boxes for `record`'s open findings, and at a handover "Allow another round",
-/// with "File" only when TJ `files` and the finding can't expose anything. None when there is
+/// with "File" only when TJ `files` and the finding can't expose anything and its record holds
+/// what its work item needs. None when there is
 /// nothing to decide.
 pub(super) fn boxes(record: &Record, files: bool) -> Vec<String> {
     let mut lines = Vec::new();
@@ -154,7 +161,7 @@ pub(super) fn boxes(record: &Record, files: bool) -> Vec<String> {
     }
     for tracked in record.open() {
         lines.push(format!("- [ ] Waive {}", tracked.id()));
-        if files && !tracked.effect().exposes() {
+        if files && !tracked.effect().exposes() && tracked.is_fileable() {
             lines.push(format!("- [ ] File {}", tracked.id()));
         }
     }
@@ -220,6 +227,83 @@ struct Entry {
     settled: Option<u32>,
     filed: Option<Item>,
     recommendation: Option<Advice>,
+    /// What it is, which a record written before work items had fields doesn't hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rating: Option<Rated>,
+}
+
+/// A finding's kind, severity and part, as the record keeps them.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rated {
+    kind: Sort,
+    severity: Grade,
+    part: Option<String>,
+}
+
+/// A finding's kind, as the record names it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Sort {
+    Defect,
+    Standards,
+    Preference,
+}
+
+/// A finding's severity, as the record names it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Grade {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl From<&Rating> for Rated {
+    fn from(rating: &Rating) -> Self {
+        Self {
+            kind: match rating.kind() {
+                Kind::Defect => Sort::Defect,
+                Kind::Standards => Sort::Standards,
+                Kind::Preference => Sort::Preference,
+            },
+            severity: match rating.severity() {
+                Severity::Critical => Grade::Critical,
+                Severity::High => Grade::High,
+                Severity::Medium => Grade::Medium,
+                Severity::Low => Grade::Low,
+            },
+            part: rating.part().map(|part| part.as_str().to_owned()),
+        }
+    }
+}
+
+impl TryFrom<Rated> for Rating {
+    type Error = Unreadable;
+
+    fn try_from(rated: Rated) -> Result<Self, Unreadable> {
+        let part = rated
+            .part
+            .as_deref()
+            .map(part::Name::parse)
+            .transpose()
+            .map_err(Unreadable::Part)?;
+        Ok(Rating::new(
+            match rated.kind {
+                Sort::Defect => Kind::Defect,
+                Sort::Standards => Kind::Standards,
+                Sort::Preference => Kind::Preference,
+            },
+            match rated.severity {
+                Grade::Critical => Severity::Critical,
+                Grade::High => Severity::High,
+                Grade::Medium => Severity::Medium,
+                Grade::Low => Severity::Low,
+            },
+            part,
+        ))
+    }
 }
 
 /// A finding's standing, as the record names it.
@@ -322,6 +406,7 @@ impl Entry {
                 },
                 reason: hidden.apply(recommendation.reason()),
             }),
+            rating: tracked.rating().map(Rated::from),
         }
     }
 }
@@ -360,13 +445,15 @@ impl TryFrom<Entry> for Tracked {
             };
             Recommendation::new(action, advice.reason)
         });
+        let rating = entry.rating.map(Rating::try_from).transpose()?;
         Ok(Tracked::restore(
             id,
             wording,
             Effect::new(entry.blocks, entry.exposes, entry.in_change),
             standing,
             recommendation,
-        ))
+        )
+        .rated(rating))
     }
 }
 
@@ -428,7 +515,8 @@ mod tests {
         .following(
             None,
             Recommendation::new(Action::Fix, "Undo -- it.".to_owned()),
-        );
+        )
+        .affecting(Some(part::Name::parse("review").unwrap()));
         let mut findings = Findings::new(vec![finding], Vec::new(), Vec::new());
         record.merge(&candidate, &mut findings, &[]).unwrap();
         record
@@ -444,9 +532,32 @@ mod tests {
         );
         let body = format!("Findings.\n\n{block}\n");
         let (read, decisions) = read(&body, PULL).unwrap().unwrap();
-        // Every field, each finding's wording, effect and standing included.
+        // Every field, each finding's wording, effect, standing and rating included.
         assert_eq!(format!("{read:?}"), format!("{record:?}"));
         assert!(decisions.is_empty());
+    }
+
+    #[test]
+    fn a_version_1_record_reads_with_its_findings_unrated() {
+        let block = block(&record("Old."), 0, &Hidden::default());
+        let rating = r#","rating":{"kind":"defect","severity":"HIGH","part":"review"}"#;
+        assert!(block.contains(rating), "{block}");
+        let old = block
+            .replacen("\"version\":2", "\"version\":1", 1)
+            .replacen(rating, "", 1);
+
+        let (read, _) = read(&old, PULL).unwrap().unwrap();
+
+        assert!(
+            read.tracked()
+                .iter()
+                .all(|tracked| tracked.rating().is_none())
+        );
+        assert_eq!(read.tracked().len(), 1);
+        // Nothing will rate it again, so it is never offered for filing.
+        let offered = boxes(&read, true);
+        assert!(offered.iter().any(|line| line.contains("Waive R1-1")));
+        assert!(!offered.iter().any(|line| line.contains("File")));
     }
 
     #[test]
@@ -482,17 +593,17 @@ mod tests {
             read(&block, NonZeroU32::new(8).unwrap()),
             Some(Err(Unreadable::Pull(_)))
         ));
-        let newer = block.replacen("\"version\":1", "\"version\":2", 1);
+        let newer = block.replacen("\"version\":2", "\"version\":3", 1);
         assert!(matches!(
             read(&newer, PULL),
-            Some(Err(Unreadable::Newer(2)))
+            Some(Err(Unreadable::Newer(3)))
         ));
-        let older = block.replacen("\"version\":1", "\"version\":0", 1);
+        let older = block.replacen("\"version\":2", "\"version\":0", 1);
         assert!(matches!(
             read(&older, PULL),
             Some(Err(Unreadable::Older(0)))
         ));
-        let unknown = block.replacen("\"version\":1", "\"version\":1,\"x\":1", 1);
+        let unknown = block.replacen("\"version\":2", "\"version\":2,\"x\":1", 1);
         assert!(matches!(
             read(&unknown, PULL),
             Some(Err(Unreadable::Json(_)))

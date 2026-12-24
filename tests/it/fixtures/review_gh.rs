@@ -10,14 +10,19 @@
 //! pull request has N, `lose-comments-from`, which holds N and makes it fail each comment with
 //! a `502` and post nothing once the pull request has N, `garble-comments-from`, which holds N
 //! and makes it post each comment but reply in a form TJ can't read once the pull request has
-//! N, `refuse-deletes`, which makes it refuse to delete a comment, `unlisted-after-post`, which
+//! N, `refuse-deletes`, which makes it refuse to delete a comment, `refuse-edits`, which makes it
+//! refuse each edit of one, `unlisted-after-post`, which
 //! holds N and makes it fail to list the comments once more than N have been posted, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
-//! as one JSON line, and each new issue to `open-issues`, which lists the open issues. Each
-//! comment is also kept in `comments`, one JSON line each, oldest first, which a test may edit
-//! to tick a box or add another user's comment, listed in pages of 100. `permission-<login>` holds a user's permission: `admin` for `you` if absent, and
-//! a 404 for anyone else.
+//! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
+//! `issue-N.json`. Its owner's Priority field, issue types and labels are those TJ files with.
+//! Each comment is also kept in `comments`, one JSON line each, oldest first, which a test may
+//! edit to tick a box or add another user's comment, listed in pages of 100.
+//! `permission-<login>` holds a user's permission: `admin` for `you` if absent, and a 404 for
+//! anyone else.
+
+mod json;
 
 use std::{
     env, fs,
@@ -25,6 +30,8 @@ use std::{
     path::Path,
     process,
 };
+
+use json::{Json, object, text};
 
 fn quote(text: &str) -> String {
     let mut out = String::from("\"");
@@ -57,6 +64,39 @@ fn log(folder: &Path, line: &str) -> usize {
         .unwrap();
     writeln!(stream, "{line}").unwrap();
     fs::read_to_string(file).unwrap().lines().count()
+}
+
+/// The issue GitHub holds for the posted `body`, on one line: its title and body, with its
+/// type, labels and Priority value as GitHub returns them, and what it adds.
+fn issue(body: &str, repository: &str, number: usize) -> String {
+    let posted = Json::parse(body);
+    let mut issue = posted.clone();
+    if let Some(kind) = posted.get("type") {
+        issue.set("type", object([("name", kind.clone())]));
+    }
+    let labels = posted.get("labels").map_or(&[][..], Json::items);
+    let labels = labels.iter().map(|name| object([("name", name.clone())]));
+    issue.set("labels", Json::Array(labels.collect()));
+    let values = posted.get("issue_field_values").map_or(&[][..], Json::items);
+    let values = values.iter().map(|value| {
+        let option = value.get("value").expect("a field value").clone();
+        object([
+            ("issue_field_name", text("Priority")),
+            ("single_select_option", object([("name", option)])),
+        ])
+    });
+    issue.set("issue_field_values", Json::Array(values.collect()));
+    let url = format!("https://github.com/{repository}/issues/{number}");
+    for (key, value) in [
+        ("number", Json::Number(number.to_string())),
+        ("id", Json::Number(number.to_string())),
+        ("html_url", text(&url)),
+        ("created_at", text("2026-12-03T00:00:00Z")),
+        ("pull_request", Json::Null),
+    ] {
+        issue.set(key, value);
+    }
+    issue.to_string()
 }
 
 fn main() {
@@ -102,6 +142,32 @@ fn main() {
             ),
         );
     }
+    if path.ends_with("/issue-types") {
+        reply(
+            "200 OK",
+            "[{\"name\":\"Bug\"},{\"name\":\"Task\"},{\"name\":\"Feature\"}]",
+        );
+    }
+    if path.ends_with("/issue-fields") {
+        reply(
+            "200 OK",
+            "[{\"id\":1,\"name\":\"Priority\",\"options\":[{\"name\":\"P1\"},{\"name\":\"P2\"},{\"name\":\"P3\"}]}]",
+        );
+    }
+    if path.ends_with("/labels") {
+        if method == "POST" {
+            let mut body = String::new();
+            std::io::stdin().read_to_string(&mut body).unwrap();
+            reply("201 Created", &body);
+        }
+        reply("200 OK", "[]");
+    }
+    if method.is_empty()
+        && let Some((_, number)) = path.split_once("/issues/")
+        && let Ok(issue) = fs::read_to_string(folder.join(format!("issue-{number}.json")))
+    {
+        reply("200 OK", &issue);
+    }
     if path == "repos/{owner}/{repo}" {
         reply(
             "200 OK",
@@ -114,7 +180,7 @@ fn main() {
         reply(
             "200 OK",
             &format!(
-                "{{\"full_name\":{},\"has_issues\":{}}}",
+                "{{\"full_name\":{},\"has_issues\":{},\"permissions\":{{\"push\":true}},\"owner\":{{\"type\":\"Organization\"}}}}",
                 quote(named),
                 !folder.join("no-issues").exists()
             ),
@@ -197,6 +263,31 @@ fn main() {
         log(folder, &format!("{{\"deleted\":{id}}}"));
         reply("204 No Content", "");
     }
+    if let Some((_, id)) = path.split_once("/issues/comments/") {
+        assert_eq!((method, fields), ("PATCH", &["-F".to_owned(), "body=@-".to_owned()][..]));
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).unwrap();
+        if folder.join("refuse-edits").exists() {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
+        log(folder, &format!("{{\"edit\":{id},\"body\":{}}}", quote(&body)));
+        let comments = folder.join("comments");
+        let held = fs::read_to_string(&comments).unwrap();
+        let start = format!("{{\"id\":{id},");
+        let edited: String = held
+            .lines()
+            .map(|line| match line.split_once(",\"body\":") {
+                Some((head, _)) if line.starts_with(&start) => format!(
+                    "{head},\"body\":{},\"user\":{{\"login\":\"you\"}}}}\n",
+                    quote(&body)
+                ),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        assert_ne!(held, edited, "no comment {id} to change");
+        fs::write(comments, edited).unwrap();
+        reply("200 OK", "{}");
+    }
     if path.ends_with("/issues/7/comments") {
         assert_eq!(fields, ["-F", "body=@-"]);
         let mut body = String::new();
@@ -258,11 +349,8 @@ fn main() {
             .strip_prefix("repos/")
             .and_then(|rest| rest.strip_suffix("/issues"))
             .unwrap();
-        // The posted title and body, with what GitHub adds.
-        let issue = format!(
-            "{},\"number\":{number},\"id\":{number},\"html_url\":\"https://github.com/{repository}/issues/{number}\",\"created_at\":\"2026-12-03T00:00:00Z\",\"pull_request\":null}}",
-            body.trim().strip_suffix('}').unwrap()
-        );
+        let issue = issue(&body, repository, number);
+        fs::write(folder.join(format!("issue-{number}.json")), &issue).unwrap();
         let mut open = fs::OpenOptions::new()
             .create(true)
             .append(true)

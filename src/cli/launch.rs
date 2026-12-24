@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
     domain::{
@@ -24,6 +24,7 @@ use tj::{
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
+        message::Message,
         owner::Owner,
         plugin::{
             Selection,
@@ -37,7 +38,7 @@ use tj::{
         standards::Skills,
     },
     github,
-    history::claude::Profile as ClaudeProfile,
+    history::{self, claude::Profile as ClaudeProfile},
     ipc::link::{Copies, Link},
     marketplace::remote::Followed,
     processes::{
@@ -48,13 +49,17 @@ use tj::{
     },
     project::selection::Checkout,
     revisions::Tree,
-    sqlite::{Store, waits::Claim, worker::Worker},
+    sqlite::{
+        StorageError, Store,
+        waits::{Claim, Claimed},
+        worker::Worker,
+    },
     worktree::{LOCATION_VARIABLES, Worktree},
 };
 
 use super::handoff::{Holder, RecipientClaim};
 use super::{
-    Invocation, Service,
+    Invocation, Service, notes,
     plugins::{AtomicBoolExt as _, GitHubApi},
     selection, tokio, update,
 };
@@ -121,37 +126,44 @@ impl Opening {
         })
     }
 
-    /// Claim the review notices waiting for the Codex thread this opening resumes in `client`, and
-    /// add them to its first prompt. TJ can't yet wake a Codex thread, so a Codex session's notices
-    /// wait until it is next opened through TJ. Claude's sessions receive theirs through `tj watch`.
+    /// Claim the review notices and messages waiting for the Codex thread this opening resumes in
+    /// `client`, and add them to its first prompt. TJ can't yet wake a Codex thread, so what is
+    /// for a Codex session waits until it is next opened through TJ. Claude's sessions receive
+    /// theirs through `tj watch`.
     fn hold_notices(
         &mut self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         invocation: &Invocation,
         client: Client,
-    ) -> Result<Vec<Claim>> {
+    ) -> Result<Held> {
         let (Client::Codex, Conversation::Resume(handle)) = (client, self.conversation) else {
-            return Ok(Vec::new());
+            return Ok(Held::default());
         };
         let owner = Owner::new(
             Client::Codex,
             invocation.folders.codex()?.to_path_buf(),
             handle.native_id(),
         )?;
-        let (texts, claims): (Vec<String>, Vec<Claim>) = runtime
-            .block_on(worker.run(move |store| store.claim_all(&owner)))??
+        let Claimed { notices, messages } =
+            runtime.block_on(worker.run(move |store| store.claim_all(&owner)))??;
+        let (mut texts, notices): (Vec<String>, Vec<Claim>) = notices
             .into_iter()
             .map(|(notice, claim)| (notice.to_string(), claim))
             .unzip();
+        texts.extend(
+            messages
+                .iter()
+                .map(|message| message.body().as_str().to_owned()),
+        );
         if !texts.is_empty() {
-            let notices = texts.join("\n\n");
+            let held = texts.join("\n\n");
             self.prompt = Some(match self.prompt.take() {
-                Some(first) => format!("{first}\n\n{notices}"),
-                None => notices,
+                Some(first) => format!("{first}\n\n{held}"),
+                None => held,
             });
         }
-        Ok(claims)
+        Ok(Held { notices, messages })
     }
 
     /// For a handoff's recipient, the conversation, folder, title, lane and first prompt its
@@ -332,6 +344,14 @@ pub(super) fn open<D: Driver>(
         .collect::<Result<Vec<_>, _>>()?;
     let listing = skills.iter().map(|skills| skills.listing).sum();
     let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+    let notes = notes::brief(
+        worktree.as_ref(),
+        &opening.folder,
+        &invocation.folders,
+        admitted,
+        &runtime,
+        &endings,
+    )?;
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
     if endings.asked() {
@@ -346,16 +366,14 @@ pub(super) fn open<D: Driver>(
         transfer: opening.transfer,
         held: RefCell::new(held),
         _claim: claim,
-        // A new Claude conversation exists once Claude records it; any other is already saved.
-        recorded_in: (D::CLIENT == Client::Claude
-            && matches!(opening.conversation, Conversation::New))
-        .then(|| {
-            invocation
-                .folders
-                .claude()
-                .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
-        })
-        .transpose()?,
+        recorded_in: (D::CLIENT == Client::Claude)
+            .then(|| {
+                invocation
+                    .folders
+                    .claude()
+                    .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
+            })
+            .transpose()?,
     };
     let ran = opened.run(
         &runtime,
@@ -368,6 +386,7 @@ pub(super) fn open<D: Driver>(
             always_on,
             listing,
             personal,
+            notes,
             setting: opening.setting,
             title: opening.title,
             prompt: opening.prompt,
@@ -381,8 +400,92 @@ pub(super) fn open<D: Driver>(
     ran
 }
 
-/// How often a handoff's recipient looks for its new conversation in the client's history.
+/// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
+/// records what became of it.
+#[derive(Default)]
+struct Held {
+    notices: Vec<Claim>,
+    messages: Vec<Message>,
+}
+
+impl Held {
+    /// How long TJ waits for another process to unlock the store, for what a client that never
+    /// started was to get.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// Record what became of each: given to the session when the client `started`, or pending
+    /// again. Each is recorded on its own, so one that can't be keeps none of the others claimed,
+    /// but once the store stays locked for longer than `patience`, no more are tried. Returns the
+    /// failures.
+    fn settle(&self, store: &mut Store, started: bool, patience: Duration) -> Vec<anyhow::Error> {
+        let outcome = || -> Submission<NotStarted> {
+            if started {
+                Ok(Receipt::Prompted)
+            } else {
+                Err(Undelivered::Unsubmitted(NotStarted))
+            }
+        };
+        // Once the client has started, its screen is up and it has what was held.
+        let limit = if started { Duration::ZERO } else { patience };
+        let notices = self.notices.iter().map(Kept::Notice);
+        let mut failed = Vec::new();
+        for kept in notices.chain(self.messages.iter().map(Kept::Message)) {
+            let recorded = super::outlast_lock(Some(limit), || {
+                match kept {
+                    Kept::Notice(claim) => store.finish(claim, &outcome())?,
+                    Kept::Message(message) => store.finish_message(message, &outcome())?,
+                }
+                Ok(())
+            });
+            if let Err(error) = recorded {
+                let locked = error.chain().any(StorageError::is_lock);
+                failed.push(error);
+                if locked {
+                    break;
+                }
+            }
+        }
+        failed
+    }
+}
+
+/// One thing a first prompt held.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Notice(&'a Claim),
+    Message(&'a Message),
+}
+
+/// How often a handoff's recipient looks for its conversation's record in the client's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
+
+/// How far a file's time may lag the clock: Linux stamps files with the kernel's last tick.
+const CLOCK_TICK: TimeDelta = TimeDelta::milliseconds(10);
+
+/// Claude's history of a handoff recipient's conversation, before Claude starts.
+#[derive(Debug, Clone, Copy)]
+enum Before {
+    /// When the conversation last changed, or `None` for a new one. Compared only with itself,
+    /// since a network file system may stamp files from another clock.
+    Read(Option<DateTime<Utc>>),
+    /// It couldn't be read, at this time.
+    Unreadable(DateTime<Utc>),
+}
+
+impl Before {
+    /// What `profile` holds of `handle`'s conversation now.
+    fn read(profile: &ClaudeProfile, handle: Handle) -> Self {
+        match profile.find(handle.native_id()) {
+            Ok(found) => Self::Read(found.map(|conversation| conversation.updated_at())),
+            // A read that keeps failing is reported once Claude runs.
+            Err(_) => Self::Unreadable(Utc::now() - CLOCK_TICK),
+        }
+    }
+}
+
+/// How many of those looks in a row may fail before the recipient takes the item without them.
+/// Claude can remove a file as TJ reads it, so one failure means nothing.
+const UNREADABLE_POLLS: u32 = 20;
 
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
@@ -391,13 +494,13 @@ struct Opened {
     worker: Arc<Worker>,
     /// The handoff whose item becomes the conversation's once the conversation is known.
     transfer: Option<TypedUuid<Transfer>>,
-    /// The review notices claimed for a resumed Codex session's first prompt, until what became
-    /// of them is recorded.
-    held: RefCell<Vec<Claim>>,
+    /// The review notices and messages claimed for a resumed Codex session's first prompt, until
+    /// what became of them is recorded.
+    held: RefCell<Held>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
-    /// The Claude profile a new Claude conversation must be recorded in before its recipient
-    /// takes the item; `None` for a conversation that is already saved.
+    /// The Claude profile a Claude recipient's conversation must be recorded in before it takes
+    /// the item; `None` for a client TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
 }
 
@@ -500,25 +603,25 @@ impl Opened {
         }
     }
 
-    /// Record what became of the held review notices: `prompted` once the client has started
-    /// with them, or pending again when it never started.
+    /// Record what became of the held review notices and messages: given to the session once the
+    /// client has started with them, or pending again when it never started.
     fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
-        let claims = self.held.take();
-        if claims.is_empty() {
+        let held = self.held.take();
+        if held.notices.is_empty() && held.messages.is_empty() {
             return;
         }
-        let finished = runtime.block_on(self.worker.run(move |store| {
-            claims.into_iter().try_for_each(|claim| {
-                let outcome: Submission<NotStarted> = if started {
-                    Ok(Receipt::Prompted)
-                } else {
-                    Err(Undelivered::Unsubmitted(NotStarted))
-                };
-                store.finish(claim, &outcome)
-            })
-        }));
-        if let Err(error) = settled(finished) {
-            report(&error.context("recording what became of the held review notices"));
+        let failed = runtime.block_on(
+            self.worker
+                .run(move |store| held.settle(store, started, Held::PATIENCE)),
+        );
+        let what = "recording what became of the held review notices and messages";
+        match failed {
+            Ok(failed) => {
+                for error in failed {
+                    report(&error.context(what));
+                }
+            }
+            Err(error) => report(&anyhow::Error::from(error).context(what)),
         }
     }
 
@@ -543,10 +646,66 @@ impl Opened {
         }
     }
 
-    /// Whether the client has recorded `handle`'s conversation. One TJ reads no history for is
-    /// already saved.
-    fn is_recorded(profile: Option<&ClaudeProfile>, handle: Handle) -> bool {
-        profile.is_none_or(|profile| matches!(profile.find(handle.native_id()), Ok(Some(_))))
+    /// Whether Claude has recorded anything of `handle`'s conversation in `profile` since
+    /// `before`.
+    fn recorded_since(
+        profile: &ClaudeProfile,
+        handle: Handle,
+        before: Before,
+    ) -> Result<bool, history::claude::ReadError> {
+        let conversation = profile.find(handle.native_id())?;
+        Ok(conversation.is_some_and(|conversation| {
+            let updated = conversation.updated_at();
+            match before {
+                Before::Read(earlier) => earlier != Some(updated),
+                Before::Unreadable(started) => updated >= started,
+            }
+        }))
+    }
+
+    /// Have the recipient `handle` take transfer `id`'s item once Claude records something of its
+    /// conversation in `profile` after `before`: a new one appears, and one it resumes changes.
+    /// A Claude that ends first, as when it refuses an argument or the user declines what it
+    /// asks, leaves the offer waiting. A history that stays unreadable can't show that, so while
+    /// Claude runs on the recipient takes the item, rather than do work nobody sees it owns.
+    /// `stopped` is set once Claude has exited.
+    fn take_once_recorded(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        id: TypedUuid<Transfer>,
+        handle: Handle,
+        profile: &ClaudeProfile,
+        before: Before,
+        stopped: &AtomicBool,
+    ) {
+        let mut unreadable = 0;
+        loop {
+            // Read before the check, so a conversation recorded as the client exits is still
+            // taken.
+            let last = stopped.load(Ordering::Acquire);
+            match Self::recorded_since(profile, handle, before) {
+                Ok(true) => return Self::take(runtime, worker, id, handle),
+                Ok(false) => unreadable = 0,
+                Err(error) => {
+                    unreadable += 1;
+                    let error = anyhow::Error::new(error);
+                    if last {
+                        report(&error.context(format!(
+                            "TJ can't tell whether the recipient started, so transfer {id} is still offered; check what it did before you retry or cancel it"
+                        )));
+                    } else if unreadable == UNREADABLE_POLLS {
+                        report(&error.context(
+                            "cannot read Claude's history, so the recipient takes the item without it",
+                        ));
+                        return Self::take(runtime, worker, id, handle);
+                    }
+                }
+            }
+            if last {
+                return;
+            }
+            std::thread::sleep(RECORDED_POLL);
+        }
     }
 
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
@@ -576,19 +735,15 @@ impl Opened {
         if endings.asked() {
             return Ok(ExitCode::from(ENDED));
         }
+        let recipient = self.transfer.zip(conversation);
+        let taking = recipient.zip(self.recorded_in.as_ref());
+        let taking = taking
+            .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
-        let recorded_in = self.recorded_in.as_ref();
-        // A handoff's recipient takes the item once its conversation is recorded, which an
-        // already saved one is at once. A client that ends first leaves the offer waiting.
-        let taking = match (self.transfer, conversation) {
-            (Some(id), Some(handle)) if Self::is_recorded(recorded_in, handle) => {
-                Self::take(runtime, &self.worker, id, handle);
-                None
-            }
-            (Some(id), Some(handle)) => Some((id, handle)),
-            _ => None,
-        };
+        if let (Some((id, handle)), None) = (recipient, &taking) {
+            Self::take(runtime, &self.worker, id, handle);
+        }
         let group = child.group();
         let recorded = runtime.block_on(
             self.worker
@@ -599,23 +754,10 @@ impl Opened {
         }
         let stopped = AtomicBool::new(false);
         let waited = std::thread::scope(|scope| {
-            if let Some((id, handle)) = taking {
-                let worker = &self.worker;
-                let stopped = &stopped;
+            if let Some((id, handle, profile, before)) = taking {
+                let (worker, stopped) = (&self.worker, &stopped);
                 scope.spawn(move || {
-                    loop {
-                        // Read before the check, so a conversation recorded as the client exits
-                        // is still taken.
-                        let last = stopped.load(Ordering::Acquire);
-                        if Self::is_recorded(recorded_in, handle) {
-                            Self::take(runtime, worker, id, handle);
-                            return;
-                        }
-                        if last {
-                            return;
-                        }
-                        std::thread::sleep(RECORDED_POLL);
-                    }
+                    Self::take_once_recorded(runtime, worker, id, handle, profile, before, stopped);
                 });
             }
             let waited = child.wait_unless(endings);
@@ -684,4 +826,78 @@ fn exit_code(status: ExitStatus) -> ExitCode {
         .code()
         .and_then(|code| u8::try_from(code).ok())
         .map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::{Connection as _, connection::SimpleConnection as _};
+    use tj::domain::{
+        item::{Created, Title, assignment::Assignment},
+        tracker::Reference,
+    };
+
+    use super::*;
+
+    /// A message claimed for a session, in the store of `state`.
+    fn claimed(state: &Path) -> (Store, Handle, Held) {
+        let mut store = Store::open(state).unwrap();
+        let session = Handle::parse("codex:019a0000-0000-7000-8000-0000000000c1").unwrap();
+        store
+            .register_discovered(session, state, Utc::now())
+            .unwrap();
+        let item = "https://github.com/paper/widget/issues/8";
+        let assignment = Assignment::filed(
+            TypedUuid::new_v4(),
+            &Created::new(Reference::parse(item, None).unwrap(), None),
+            &Title::parse("Review never settles").unwrap(),
+            session,
+            None,
+        );
+        store.assign(&assignment, Utc::now()).unwrap();
+        let message = assignment.message().unwrap().clone();
+        assert!(store.claim_message(&message).unwrap());
+        let held = Held {
+            notices: Vec::new(),
+            messages: vec![message],
+        };
+        (store, session, held)
+    }
+
+    /// Another process's lock on the store of `state`, until it is dropped.
+    fn lock(state: &Path) -> diesel::SqliteConnection {
+        let file = state.join("store.sqlite3");
+        let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+        other.batch_execute("BEGIN EXCLUSIVE").unwrap();
+        other
+    }
+
+    #[test]
+    fn what_a_client_that_never_started_was_to_get_waits_again_after_a_long_lock() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut store, session, held) = claimed(state.path());
+        let other = lock(state.path());
+        // Longer than a statement waits.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(12));
+            drop(other);
+        });
+
+        let failed = held.settle(&mut store, false, Held::PATIENCE);
+
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(store.pending_messages(session).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_lock_that_never_ends_doesn_t_keep_a_launch_that_failed_from_ending() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut store, _, mut held) = claimed(state.path());
+        // More to record, which isn't tried once the first has met the lock.
+        held.messages.push(held.messages[0].clone());
+        let _other = lock(state.path());
+
+        let failed = held.settle(&mut store, false, Duration::from_secs(1));
+
+        assert_eq!(failed.len(), 1);
+    }
 }

@@ -20,7 +20,7 @@ use super::{
 use crate::domain::{
     client::{Client, Effort, Family},
     delivery,
-    item::handoff::{AnswerError, Decision, Item, State, TabTitle, Transfer},
+    item::handoff::{AnswerError, Decision, State, TabTitle, Transfer, Work},
     lane::{Lane, Setting},
     session::Handle,
     wait::{DecisionKind, ItemState},
@@ -37,7 +37,7 @@ pub struct NewItem<'a> {
 #[derive(Debug)]
 pub struct Offer<'a> {
     /// The item, as offered.
-    pub item: &'a Item,
+    pub item: &'a Work,
     /// Set when the item is recorded with the offer.
     pub new_item: Option<NewItem<'a>>,
     /// The offer.
@@ -60,7 +60,7 @@ pub struct Handoff {
     /// The offer.
     pub transfer: Transfer,
     /// Its item.
-    pub item: Item,
+    pub item: Work,
     /// Its lane.
     pub decision: Option<Decision>,
     /// What the offer was asked with.
@@ -98,7 +98,7 @@ pub struct Notice {
 #[derive(Debug)]
 pub struct Status {
     /// The item.
-    pub item: Item,
+    pub item: Work,
     /// Its transfers, oldest first, each with its lane.
     pub transfers: Vec<(Transfer, Option<Decision>)>,
     /// Its pull request waits.
@@ -177,7 +177,7 @@ fn thread_text(handle: Option<Handle>) -> String {
     handle.map_or_default(|handle| handle.native_id().to_string())
 }
 
-fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
+fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Work, ReadError> {
     let (key, name, host, owner, worktree, title, state) = row;
     let client = Client::parse(&host).map_err(|error| invalid("host", error))?;
     let new_task: bool = offers::table
@@ -195,7 +195,7 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
         .get_result::<i64>(tx)
         .map_err(StorageError::from)?
         > 0;
-    Ok(Item::restore(
+    Ok(Work::restore(
         key,
         name,
         client,
@@ -319,7 +319,7 @@ fn decision_of(
 
 impl Store {
     /// The item named `name` in the worktree `worktree`, if TJ holds one.
-    pub fn handoff_item(&mut self, worktree: &Path, name: &str) -> Result<Option<Item>, ReadError> {
+    pub fn handoff_item(&mut self, worktree: &Path, name: &str) -> Result<Option<Work>, ReadError> {
         let worktree = worktree.to_string_lossy().into_owned();
         let name = name.to_owned();
         self.connection.read(ReadError::from, |tx| {

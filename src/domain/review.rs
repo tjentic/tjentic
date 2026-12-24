@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 
 use self::{
     ports::FileError,
-    record::{FindingId, Progress, Recommendation, Record, Since, Verdict},
+    record::{Action, Awaited, FindingId, Progress, Recommendation, Record, Since, Verdict},
     subject::{Paths, Subject, Subjects},
 };
 
@@ -26,7 +26,9 @@ use super::{
     client::{Client, Effort},
     forge::Oid,
     lane::Lane,
+    part,
     plugin::{self, Identity, NameError, Revision},
+    priority::Priority,
     standards,
 };
 
@@ -159,6 +161,16 @@ impl Severity {
     fn blocks(self) -> bool {
         matches!(self, Self::Critical | Self::High)
     }
+
+    /// How soon the work item TJ files for a finding this serious comes: P2 for `MEDIUM`, P3
+    /// for `LOW`. A more serious finding blocks the pull request, so TJ files none.
+    pub fn priority(self) -> Option<Priority> {
+        match self {
+            Self::Critical | Self::High => None,
+            Self::Medium => Some(Priority::P2),
+            Self::Low => Some(Priority::P3),
+        }
+    }
 }
 
 /// Whether the pull request's own change brings a finding, or it was there before.
@@ -276,6 +288,8 @@ pub struct Finding {
     native: Option<u32>,
     scope: Scope,
     exposes: bool,
+    /// The part of the repository it affects, as the reviewer names it from the base branch's.
+    part: Option<part::Name>,
     filed: Option<Filed>,
     /// The fixed finding it says came back.
     reopens: Option<FindingId>,
@@ -316,6 +330,7 @@ impl Finding {
             native,
             scope: Scope::Change,
             exposes: false,
+            part: None,
             filed: None,
             reopens: None,
             recommendation: None,
@@ -359,6 +374,17 @@ impl Finding {
         }
     }
 
+    /// This finding, affecting `part` of the repository.
+    #[must_use]
+    pub(crate) fn affecting(self, part: Option<part::Name>) -> Self {
+        Self { part, ..self }
+    }
+
+    /// The part of the repository it affects, as the reviewer names it.
+    pub(crate) fn part(&self) -> Option<&part::Name> {
+        self.part.as_ref()
+    }
+
     /// Whether it fails the review: a finding rated `CRITICAL` or `HIGH`, whatever its kind, or
     /// any finding that could expose a secret, credential or private file.
     pub(crate) fn blocks(&self) -> bool {
@@ -374,6 +400,15 @@ impl Finding {
             &self.location.file,
             self.convention.as_deref().unwrap_or_default(),
         )
+    }
+
+    /// Whether the reviewer recommends filing it and names the part its work item needs.
+    pub(crate) fn wants_item(&self) -> bool {
+        self.part.is_some()
+            && self
+                .recommendation
+                .as_ref()
+                .is_some_and(|recommendation| recommendation.action() == Action::File)
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -586,6 +621,11 @@ impl Findings {
             let (filed, stopped) = match file(&findings) {
                 Ok(filed) => (Some(filed), None),
                 Err(FileError::Interrupted(filed)) => (filed, Some(FileError::Interrupted(None))),
+                // Only these findings can't be filed: the next subject still is.
+                Err(error @ FileError::Unfileable(_)) => {
+                    self.unfiled.get_or_insert_with(|| error.to_string());
+                    continue;
+                }
                 Err(error) => (None, Some(error)),
             };
             for &at in &subject {
@@ -1278,14 +1318,25 @@ impl fmt::Display for Report<'_> {
                 };
                 let record = round.record();
                 let blocking = record.blockers().count();
-                if record.handover() {
-                    let wait = if blocking == 1 { "waits" } else { "wait" };
-                    return write!(
-                        f,
-                        "Handed over after round {}: {} in {range} {wait} for a decision",
-                        record.round(),
-                        Counted(blocking, "blocking finding")
-                    );
+                match record.awaited() {
+                    Some(Awaited::Fixes) => {
+                        return write!(
+                            f,
+                            "Waiting for fixes after round {}: {} in {range}",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    Some(Awaited::Decision) => {
+                        let wait = if blocking == 1 { "waits" } else { "wait" };
+                        return write!(
+                            f,
+                            "Handed over after round {}: {} in {range} {wait} for a decision",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    None => {}
                 }
                 if blocking > 0 {
                     return write!(
@@ -1298,18 +1349,29 @@ impl fmt::Display for Report<'_> {
                 write!(f, "No blocking findings in {range}")?;
                 // What the author has to fix is what the record holds open in the change,
                 // whichever round found it.
-                let fix = record
+                let open = record
                     .open()
                     .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
                     .count();
-                match (fix, findings.followed_up()) {
-                    (0, (0, 0)) => Ok(()),
-                    (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
-                    (fix, (filed, unfiled)) => write!(
-                        f,
-                        ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
-                    ),
+                let waiting = if round.follows_up() {
+                    round.ledger().waiting().count()
+                } else {
+                    0
+                };
+                let fix = open - waiting;
+                let (outside, unfiled) = findings.followed_up();
+                let filed = outside + round.ledger().decisions_applied().filed().len();
+                if fix + waiting + filed + unfiled > 0 {
+                    write!(f, ": {fix} to fix in this PR, {filed} filed")?;
                 }
+                // TJ files these from the comment this names, and leaves the status as set.
+                if waiting > 0 {
+                    write!(f, ", {waiting} to file")?;
+                }
+                if unfiled > 0 {
+                    write!(f, ", {unfiled} not filed")?;
+                }
+                Ok(())
             }
         }
     }

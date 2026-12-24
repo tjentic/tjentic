@@ -1,9 +1,12 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register` or `tj item create`, for the calling session, from the folder the client started
-//! it in.
+//! register` or `tj item create`, or saves a memory note, for the calling session, from the
+//! folder the client started it in.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -20,19 +23,26 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
+    codex::driver::Driver,
     domain::{
         client::Client,
-        item::{FieldName, Request},
-        session::Caller,
+        item::{FieldName, Kind, Request},
+        note::{self, Note, Replacement},
+        part::Parts,
+        priority::Priority,
+        session::{Caller, Handle},
     },
+    github::replacements::Replacements,
+    project::parts::Settings,
     sqlite::Store,
+    worktree::Worktree,
 };
 use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    items::{Creation, Description},
-    tokio,
+    items::{Creation, DesignArg, Given, Spelling},
+    notes, tokio,
 };
 
 /// `tj mcp`'s arguments.
@@ -93,9 +103,18 @@ const WATCH: &str = "When the user authorizes finishing an item on merge and its
 /// `create_item`'s description.
 const CREATE: &str = "Create one tracker item when the user asks for a new issue or work item. \
                       It goes to the GitHub repository or Azure Boards project that this project \
-                      selects in .tjentic/tracker.toml. Repeating the same request returns its \
+                      selects in .tjentic/tracker.toml, with every field: its type, priority, the \
+                      parts it affects and needs, its problem and when it is done, and the session \
+                      that owns its work, which TJ tells. Repeating the same request returns its \
                       recorded result. If a write was interrupted, the tool reports how to check \
                       its outcome before retrying.";
+
+/// `write_note`'s description.
+const NOTE: &str = "Save or update a memory note for later sessions in this repository, in place \
+                    of writing to the memory folder. A note is temporary: it stands in for a \
+                    change to a skill, an instruction file or code, and names the open GitHub \
+                    issue or pull request, in any repository, that will make it. TJ keeps the \
+                    index and moves the note out once that ships.";
 
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +123,8 @@ enum Name {
     Watch,
     /// Create a tracker item.
     Create,
+    /// Save a memory note.
+    Note,
 }
 
 impl Name {
@@ -113,13 +134,14 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 2] = [Self::Watch, Self::Create];
+    const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
+            Self::Note => "write_note",
         }
     }
 
@@ -127,8 +149,22 @@ impl Name {
         Self::ALL.into_iter().find(|tool| tool.as_str() == name)
     }
 
-    /// The tool as `tools/list` describes it.
-    fn tool(self) -> Tool {
+    /// The tool as `tools/list` describes it, naming the repository's `parts` where it takes
+    /// them.
+    fn tool(self, parts: &Parts) -> Tool {
+        // Without parts to list, a part is free text, so `needs` isn't confined to `none`.
+        let names: Vec<String> = parts.names();
+        let (affected, needed) = if names.is_empty() {
+            let text = serde_json::json!({"type": "string"});
+            (text.clone(), text)
+        } else {
+            let mut needed = names.clone();
+            needed.push(tj::domain::part::Needs::NONE.to_owned());
+            (
+                serde_json::json!({"type": "string", "enum": names}),
+                serde_json::json!({"type": "string", "enum": needed}),
+            )
+        };
         let (description, schema) = match self {
             Self::Watch => (
                 WATCH,
@@ -148,7 +184,46 @@ impl Name {
                     "type": "object",
                     "properties": {
                         "title": {"type": "string", "minLength": 1},
-                        "description": {"type": "string", "description": "Plain text"},
+                        "type": {
+                            "type": "string",
+                            "enum": Kind::ALL.map(Kind::as_str),
+                            "description": "What kind of work it is",
+                        },
+                        "priority": {
+                            "type": "string",
+                            "enum": Priority::ALL.map(Priority::as_str),
+                            "description": "P1: do it now, it stops other work or harms users. \
+                                            P2: do it next. P3: when nothing above it waits.",
+                        },
+                        "affects": {
+                            "type": "array",
+                            "items": affected,
+                            "minItems": 1,
+                            "description": "The parts of this repository it breaks or changes",
+                        },
+                        "broken": {
+                            "type": "boolean",
+                            "description": "Whether the parts it affects are broken now",
+                        },
+                        "needs": {
+                            "type": "array",
+                            "items": needed,
+                            "minItems": 1,
+                            "description": "The parts its work depends on, or [\"none\"]",
+                        },
+                        "problem": {"type": "string", "minLength": 1, "description": "What is wrong"},
+                        "done_when": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1},
+                            "minItems": 1,
+                            "description": "Each result that finishes it, one line each",
+                        },
+                        "design": {
+                            "type": "string",
+                            "description": "The path of its accepted design on the main branch, \
+                                            such as designs/NAME/design.md",
+                        },
+                        "details": {"type": "string", "description": "Anything else"},
                         "request_id": {
                             "type": "string",
                             "format": "uuid",
@@ -170,8 +245,49 @@ impl Name {
                             "description": "The item to create this one under: an id, #id, URL \
                                             or provider:scope:id",
                         },
+                        "owner": {
+                            "type": "string",
+                            "description": "Always give it: the session that does this item's \
+                                            work. `self` for yours, or another session as \
+                                            claude:UUID or codex:UUID, which TJ then tells. \
+                                            `none` only when no running session has this work. \
+                                            If you don't know the sessions, leave it out: TJ \
+                                            creates nothing and lists those running here.",
+                        },
                     },
-                    "required": ["title"],
+                    "required": [
+                        "title", "type", "priority", "affects", "needs", "problem", "done_when"
+                    ],
+                    "additionalProperties": false,
+                }),
+            ),
+            Self::Note => (
+                NOTE,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "description": "The note's file name, without .md. An existing \
+                                            note's name replaces that note.",
+                        },
+                        "type": {"type": "string", "enum": note::Kind::ALL.map(note::Kind::as_str)},
+                        "description": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": Note::DESCRIPTION_LIMIT,
+                            "description": "One line for the index, which says when the note \
+                                            matters",
+                        },
+                        "text": {"type": "string", "minLength": 1, "description": "The note"},
+                        "replaced_by": {
+                            "type": "string",
+                            "description": "The URL of the open GitHub issue or pull request \
+                                            that makes the note needless once it ships",
+                        },
+                    },
+                    "required": ["name", "type", "description", "text", "replaced_by"],
                     "additionalProperties": false,
                 }),
             ),
@@ -194,12 +310,46 @@ struct WatchArguments {
 #[serde(deny_unknown_fields)]
 struct CreateArguments {
     title: String,
-    description: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+    priority: String,
+    affects: Vec<String>,
+    broken: Option<bool>,
+    needs: Vec<String>,
+    problem: String,
+    done_when: Vec<String>,
+    design: Option<String>,
+    details: Option<String>,
     request_id: Option<String>,
     tracker: Option<String>,
     #[serde(default)]
     fields: BTreeMap<String, String>,
     parent: Option<String>,
+    owner: Option<String>,
+}
+
+/// `write_note`'s arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteArguments {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    description: String,
+    text: String,
+    replaced_by: String,
+}
+
+impl NoteArguments {
+    fn into_note(self) -> Result<Note> {
+        Ok(Note::new(
+            note::Name::parse(&self.name)?,
+            note::Kind::parse(&self.kind)?,
+            &self.description,
+            &self.text,
+            Replacement::parse(&self.replaced_by)?,
+        )?)
+    }
 }
 
 /// What Codex says of its session in a request's `_meta`.
@@ -210,27 +360,67 @@ struct CodexMeta {
 }
 
 impl CreateArguments {
-    fn into_creation(self) -> Result<Creation> {
+    /// The item these describe, filed by the session `filer`.
+    fn into_creation(self, filer: Option<Handle>) -> Result<Creation> {
         Ok(Creation {
             tracker: self.tracker,
-            title: self.title,
             request_id: self
                 .request_id
                 .as_deref()
                 .map(Request::parse_id)
                 .transpose()?,
-            description: Description::text(self.description.unwrap_or_default()),
-            fields: self
+            given: Given {
+                title: Some(self.title),
+                kind: Some(Kind::parse(&self.kind)?),
+                priority: Some(Priority::parse(&self.priority)?),
+                affects: self.affects,
+                broken: self.broken,
+                needs: self.needs,
+                problem: Some(self.problem),
+                done_when: self.done_when,
+                design: self
+                    .design
+                    .as_deref()
+                    .map(str::parse::<DesignArg>)
+                    .transpose()?,
+                details: self.details,
+            },
+            spelling: Spelling::Tool,
+            declared: self
                 .fields
                 .into_iter()
                 .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
                 .collect::<Result<_>>()?,
             parent: self.parent,
+            owner: self.owner,
+            filer,
         })
     }
 }
 
 impl Tools {
+    /// The parts the main branch of the session's repository lists, which `create_item` names.
+    /// None where they can't be read: the call then says why.
+    fn parts(&self) -> Parts {
+        self.invocation
+            .directory()
+            .ok()
+            .and_then(|directory| Worktree::discover(directory).ok())
+            .and_then(|worktree| Settings::read(&worktree).ok())
+            .map_or_default(|settings| settings.parts().clone())
+    }
+
+    /// The calling conversation, where the client names it.
+    fn conversation(&self, meta: &JsonObject) -> Result<Option<Handle>> {
+        Ok(match self.client {
+            Client::Codex => CodexMeta::deserialize(meta)
+                .context("Codex's thread ID isn't a UUID")?
+                .thread
+                .map(|thread| Handle::new(Client::Codex, thread)),
+            Client::Claude => self.invocation.caller.conversation(),
+        })
+    }
+
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
     /// the request's `_meta` and Claude in the server's environment, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
@@ -269,9 +459,48 @@ impl Tools {
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;
-                arguments
-                    .into_creation()?
-                    .create(&self.invocation, credential(), chrono::Utc::now)
+                arguments.into_creation(self.conversation(meta)?)?.create(
+                    &self.invocation,
+                    credential(),
+                    chrono::Utc::now,
+                )
+            }
+            Name::Note => {
+                let arguments: NoteArguments = tool.decode(arguments)?;
+                let note = arguments.into_note()?;
+                let directory = self.invocation.directory()?;
+                // Claude starts no session in a folder you don't trust, so only Codex's is asked.
+                if self.client == Client::Codex {
+                    let mut store = Store::open(self.invocation.folders.state()?)?;
+                    let home = self.invocation.folders.codex()?;
+                    if !Driver::trusts(home, &mut store, directory)? {
+                        bail!(
+                            "Codex doesn't trust this folder, so TJ copies and saves no memory \
+                             note here: start `tj codex` here again and answer yes to trust it"
+                        );
+                    }
+                }
+                let worktree = Worktree::discover_if_in_git(directory)?;
+                let notes = notes::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                // Nothing stops this read early but its own time limit.
+                let written = note::service::write(
+                    &notes,
+                    &Replacements::new(&AtomicBool::new(false)),
+                    &note,
+                    chrono::Utc::now(),
+                )?;
+                let saved = format!(
+                    "Saved {} until {} ships.",
+                    written.file.display(),
+                    note.replacement()
+                );
+                Ok(match written.unchecked {
+                    None => saved,
+                    Some(reason) => format!(
+                        "{saved} TJ couldn't check that it is open, and asks again when the next \
+                         session starts: {reason}"
+                    ),
+                })
             }
         }
     }
@@ -288,13 +517,17 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
+        let parts = self.0.parts();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            Name::ALL.into_iter().map(Name::tool).collect(),
+            Name::ALL
+                .into_iter()
+                .map(|tool| tool.tool(&parts))
+                .collect(),
         )))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        Name::parse(name).map(Name::tool)
+        Name::parse(name).map(|tool| tool.tool(&self.0.parts()))
     }
 
     async fn call_tool(

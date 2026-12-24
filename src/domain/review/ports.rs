@@ -141,6 +141,10 @@ pub enum FileError {
     /// The tracker refused it, or couldn't be reached. TJ files no more in this review.
     #[error("could not file a finding outside the change")]
     Refused(#[source] Cause),
+    /// This finding can't be filed as its record holds it, such as one that names no part of
+    /// the repository. TJ goes on to file the others.
+    #[error(transparent)]
+    Unfileable(Cause),
     /// There is no tracker TJ can file in, as the reason says. This review files nothing.
     #[error("{0}")]
     Unavailable(String),
@@ -160,9 +164,10 @@ pub trait Backlog {
     fn files(&self) -> bool;
 
     /// File `tracked` as its own item, or link the one filed for it already: one the
-    /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
-    /// before. `origin`, the comment holding its record's first round, tells its ID apart
-    /// from the same ID in a record that was lost.
+    /// maintainer ticked to file in `comment`, one outside the change that TJ couldn't file
+    /// before, or one that [can wait](Tracked::can_wait), in the `comment` just posted. `origin`,
+    /// the comment holding its record's first round, tells its ID apart from the same ID in a
+    /// record that was lost.
     fn follow_up(
         &self,
         tracked: &Tracked,
@@ -282,10 +287,17 @@ pub trait Forge {
     /// Post the report as one comment, or as many as its findings need with the record in the
     /// last, then set its status on the head, linked to the first, so a verdict is never set
     /// without its findings: if a call fails, `pending` stays until [`Forge::abandon`] replaces
-    /// it. Returns the first comment's address. An error for a comment that wasn't posted, or
-    /// that GitHub may have posted without saying so, keeps its text and that of each comment
-    /// after it, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
-    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+    /// it. Returns the comment: the last part's ID, which holds the record, and the first
+    /// part's address. An error for a comment that wasn't posted, or that GitHub may have
+    /// posted without saying so, keeps its text and that of each comment after it, as
+    /// [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
+    fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
+
+    /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
+    /// findings from the record it holds, editing each part in place. It refuses when `report`
+    /// needs another number of parts than were posted. The status stays as set, since another
+    /// review may have set the head's since.
+    fn amend(&self, comment: &Comment, report: &Report<'_>) -> Result<(), ForgeError>;
 
     /// The report's comment as the terminal shows it when it can't be posted: its findings,
     /// without the record or its boxes.

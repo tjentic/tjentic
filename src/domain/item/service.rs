@@ -6,12 +6,14 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Draft, Mismatch, Progress, Request, ScopeError, Step, TransitionError,
+    Created, Field, Found, Gap, Item, Mark, Mismatch, Placement, Progress, Request, ScopeError,
+    Step, TransitionError,
     ports::{
-        CheckError, FindError, LinkError, NotCreated, Requests, SendError, StoreError, Tracker,
+        CheckError, EditError, FindError, LinkError, NotCreated, ReadError, Requests, SendError,
+        StoreError, Tracker,
     },
 };
-use crate::domain::tracker::Reference;
+use crate::domain::{part::Parts, tracker::Reference};
 
 /// How far before an attempt the tracker is searched, for a tracker clock behind this machine's.
 pub const SKEW: TimeDelta = TimeDelta::minutes(5);
@@ -42,6 +44,18 @@ pub struct Outcome {
     pub request: Request,
     /// Where its item came from.
     pub source: Source,
+    /// What the item lacks, when TJ finished it without adding the fields it sent, as a repeat
+    /// does since a person may have removed them: `tj item edit` adds them. Empty otherwise.
+    pub lacks: Vec<Gap>,
+}
+
+impl Outcome {
+    /// The work item, open in its tracker.
+    pub fn item(&self) -> Item {
+        self.request
+            .created()
+            .expect("a completed request has created its item")
+    }
 }
 
 /// An attempt whose outcome the tracker's records could not establish.
@@ -82,12 +96,12 @@ impl fmt::Display for Unresolved {
 /// An item request could not be completed.
 #[derive(Debug, Error)]
 pub enum CreateError {
-    /// The draft does not meet the destination's rules, or the tracker could not confirm its
+    /// The work item does not meet the destination's rules, or the tracker could not confirm its
     /// parent or issue a credential; nothing was sent.
     #[error(transparent)]
     Check(#[from] CheckError),
-    /// The caller reused a request ID for a different destination or draft.
-    #[error("item request {0} already identifies a different destination or draft")]
+    /// The caller reused a request ID for a different destination or work item.
+    #[error("item request {0} already identifies a different destination or work item")]
     ConflictingRequest(TypedUuid<Request>),
     /// The recorded request could not be read.
     #[error("could not read item request {request}")]
@@ -154,138 +168,233 @@ pub enum CreateError {
         #[source]
         source: FindError,
     },
-    /// The item was created and recorded, but its parent link failed; repeating the request
-    /// retries only the link.
+    /// The item was created and recorded, but reading it back, adding a field the tracker
+    /// dropped or linking its parent failed; repeating the request retries only that.
     #[error("item request {request} created {item}")]
-    Link {
+    Finish {
         /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// The recorded item.
         item: Reference,
-        /// Why the link failed.
+        /// What failed.
         #[source]
-        source: LinkError,
+        source: Box<FinishError>,
     },
 }
 
-/// Create the draft at the tracker's destination and retain an interrupted attempt for resolution.
-///
-/// The request is recorded before the tracker is contacted, and the returned reference before
-/// any later step. Repeating the same request, from a restart or another caller, waits for any
-/// caller already working on it, then returns the recorded item, finishes a remaining step, or
-/// reports matching items for inspection. Only an explicit resolution can settle an unknown write.
-pub fn create<R: Requests, T: Tracker + ?Sized>(
-    requests: &mut R,
+/// A created item could not be finished.
+#[derive(Debug, Error)]
+pub enum FinishError {
+    /// It could not be read back.
+    #[error(transparent)]
+    Read(ReadError),
+    /// A field the tracker dropped could not be added.
+    #[error(transparent)]
+    Edit(EditError),
+    /// It could not be linked to its parent.
+    #[error(transparent)]
+    Link(LinkError),
+}
+
+/// Read back what the tracker created as `sent`, add any field it dropped for the repository's
+/// `parts` when this run `just_created` it, and link `parent`, returning what the item still
+/// lacks. Only on the run that created it is an absent field one the tracker dropped. On a
+/// repeat it may be one a person removed since, so TJ leaves the item as it is and says what it
+/// lacks, as it does when a field reads back with another value than `sent`'s, or another
+/// title or description, a person's change or another work item, such as one
+/// `tj item resolve --created` named.
+fn finish<T: Tracker + ?Sized>(
     tracker: &T,
-    draft: Draft,
-    request_id: Option<TypedUuid<Request>>,
-    clock: impl Fn() -> DateTime<Utc>,
-) -> Result<Outcome, CreateError> {
-    let destination = tracker.destination().clone();
-    let id = request_id.unwrap_or_else(|| Request::id_for(&destination, &draft));
-    let read = |source| CreateError::Read {
-        request: id,
-        source,
-    };
-    let recorded = |source| CreateError::Record {
-        request: id,
-        source,
-    };
-    // The checks guard a send and can read from the tracker. A request already past its send
-    // repeats without them, so its recorded result needs neither the network nor a credential.
-    // A request recorded between this read and the lock was checked by its own caller.
-    let sent = requests
-        .request(id)
-        .map_err(read)?
-        .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
-    if !sent {
-        tracker.check(&draft)?;
+    parts: &Parts,
+    created: &Created,
+    sent: &Item,
+    parent: Option<&Reference>,
+    just_created: bool,
+) -> Result<Vec<Gap>, FinishError> {
+    let reference = created.reference();
+    let saved = tracker.read(reference).map_err(FinishError::Read)?;
+    let edit =
+        just_created && saved.is_of(sent) && !saved.differs(sent, parts) && !saved.holds(sent);
+    if edit {
+        tracker
+            .edit(reference, sent, parts, saved.revision)
+            .map_err(FinishError::Edit)?;
     }
-    let _guard = requests.exclusive().map_err(CreateError::Lock)?;
-    let (mut request, mut source) = match requests.request(id).map_err(read)? {
-        Some(request) if request.destination() != &destination || request.draft() != &draft => {
-            return Err(CreateError::ConflictingRequest(id));
-        }
-        Some(request) => (request, Source::Recorded),
-        None => {
-            let request = Request::new(id, destination, draft, clock());
-            requests.record(&request).map_err(recorded)?;
-            (request, Source::Created)
-        }
+    if let Some(parent) = parent {
+        tracker
+            .link_parent(reference, parent)
+            .map_err(FinishError::Link)?;
+    }
+    if edit {
+        return Ok(Vec::new());
+    }
+    // Each mark sent and since gone is named, since a check alone reads no `needs:` mark as
+    // needing none and no `broken` as not broken. Another work item's marks are its own.
+    let lost = if saved.is_other_than(sent) {
+        Vec::new()
+    } else {
+        saved.lost(sent, parts)
     };
-    loop {
-        match request.step(clock()) {
-            Step::Send(sending) => {
-                requests.record(sending.request()).map_err(recorded)?;
-                source = Source::Created;
-                match tracker.create(sending.request().draft()) {
-                    Ok(item) => {
-                        sending.created(item).map_err(|source| CreateError::Scope {
-                            request: id,
-                            source: Box::new(source),
-                        })?;
-                    }
-                    // Keep the attempt; the next pass consults the tracker's records.
-                    Err(error @ SendError::Unknown { .. }) => {
-                        sending.interrupted(&error.to_string_full());
-                    }
-                    Err(SendError::NotCreated(error)) => {
-                        sending.refused(&error.to_string_full());
-                        requests.record(&request).map_err(recorded)?;
-                        return Err(CreateError::NotCreated {
-                            request: id,
-                            source: error,
-                        });
-                    }
-                }
+    let mut gaps = match saved.check(parts) {
+        Found::Complete(_) => Vec::new(),
+        Found::Incomplete(incomplete) => incomplete.gaps().to_vec(),
+    };
+    // The parts it affected are named in place of the field.
+    if lost.iter().any(|mark| matches!(mark, Mark::Affects(_))) {
+        gaps.retain(|gap| *gap != Gap::Missing(Field::Affects));
+    }
+    gaps.extend(lost.into_iter().map(Gap::Lost));
+    Ok(gaps)
+}
+
+impl Item {
+    /// Create this work item at the tracker's destination, with `placement`, and retain an
+    /// interrupted attempt for resolution. The returned request holds the work item, open.
+    ///
+    /// The request is recorded before the tracker is contacted, and the returned reference
+    /// before any later step. Repeating the same request, from a restart or another caller,
+    /// waits for any caller already working on it, then returns the recorded item, finishes a
+    /// remaining step, or reports matching items for inspection. Only an explicit resolution
+    /// can settle an unknown write. `parts` are those the repository lists, which say which
+    /// labels or tags are TJ's when it adds a field the tracker dropped.
+    pub fn submit<R: Requests, T: Tracker + ?Sized>(
+        self,
+        requests: &mut R,
+        tracker: &T,
+        parts: &Parts,
+        placement: Placement,
+        request_id: Option<TypedUuid<Request>>,
+        clock: impl Fn() -> DateTime<Utc>,
+    ) -> Result<Outcome, CreateError> {
+        let destination = tracker.destination().clone();
+        let id = request_id.unwrap_or_else(|| Request::id_for(&destination, &self, &placement));
+        let read = |source| CreateError::Read {
+            request: id,
+            source,
+        };
+        let recorded = |source| CreateError::Record {
+            request: id,
+            source,
+        };
+        // The checks guard a send and can read from the tracker. A request already past its
+        // send repeats without them, so its recorded result needs neither the network nor a
+        // credential. A request recorded between this read and the lock was checked by its own
+        // caller.
+        let sent = requests
+            .request(id)
+            .map_err(read)?
+            .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
+        if !sent {
+            tracker.check(&self, &placement)?;
+        }
+        let _guard = requests.exclusive().map_err(CreateError::Lock)?;
+        let (mut request, mut source) = match requests.request(id).map_err(read)? {
+            Some(request)
+                if request.destination() != &destination
+                    || request.item() != &self
+                    || request.placement() != &placement =>
+            {
+                return Err(CreateError::ConflictingRequest(id));
+            }
+            Some(request) => (request, Source::Recorded),
+            None => {
+                let request = Request::new(id, destination, self, placement, clock());
                 requests.record(&request).map_err(recorded)?;
+                (request, Source::Created)
             }
-            Step::Search { at, detail } => {
-                let found = tracker.find(request.draft(), at - SKEW).map_err(|source| {
-                    CreateError::Search {
-                        request: id,
-                        source,
+        };
+        // Whether this run created the item, so a field it lacks was dropped by the tracker.
+        let mut just_created = false;
+        let mut lacks = Vec::new();
+        loop {
+            match request.step(clock()) {
+                Step::Send(sending) => {
+                    requests.record(sending.request()).map_err(recorded)?;
+                    source = Source::Created;
+                    let sent = sending.request();
+                    match tracker.create(sent.item(), sent.placement()) {
+                        Ok(item) => {
+                            sending.created(item).map_err(|source| CreateError::Scope {
+                                request: id,
+                                source: Box::new(source),
+                            })?;
+                            just_created = true;
+                        }
+                        // Keep the attempt; the next pass consults the tracker's records.
+                        Err(error @ SendError::Unknown { .. }) => {
+                            sending.interrupted(&error.to_string_full());
+                        }
+                        Err(SendError::NotCreated(error)) => {
+                            sending.refused(&error.to_string_full());
+                            requests.record(&request).map_err(recorded)?;
+                            return Err(CreateError::NotCreated {
+                                request: id,
+                                source: error,
+                            });
+                        }
                     }
-                })?;
-                let mut candidates = Vec::new();
-                for item in found {
-                    if requests
-                        .owner(item.reference())
-                        .map_err(|source| CreateError::Owner {
-                            item: item.reference().clone(),
-                            source,
-                        })?
-                        .is_none_or(|owner| owner == id)
-                    {
-                        candidates.push(item);
-                    }
-                }
-                return Err(CreateError::Unresolved {
-                    request: id,
-                    unresolved: Unresolved {
-                        attempted: at,
-                        detail,
-                        candidates,
-                    },
-                });
-            }
-            Step::Link(linking) => {
-                if let Err(error) =
-                    tracker.link_parent(linking.item().reference(), linking.parent())
-                {
-                    let item = linking.item().reference().clone();
-                    linking.stalled(&error.to_string_full());
                     requests.record(&request).map_err(recorded)?;
-                    return Err(CreateError::Link {
+                }
+                Step::Search { at, detail } => {
+                    let found = tracker.find(request.item(), at - SKEW).map_err(|source| {
+                        CreateError::Search {
+                            request: id,
+                            source,
+                        }
+                    })?;
+                    let mut candidates = Vec::new();
+                    for item in found {
+                        if requests
+                            .owner(item.reference())
+                            .map_err(|source| CreateError::Owner {
+                                item: item.reference().clone(),
+                                source,
+                            })?
+                            .is_none_or(|owner| owner == id)
+                        {
+                            candidates.push(item);
+                        }
+                    }
+                    return Err(CreateError::Unresolved {
                         request: id,
-                        item,
-                        source: error,
+                        unresolved: Unresolved {
+                            attempted: at,
+                            detail,
+                            candidates,
+                        },
                     });
                 }
-                linking.linked();
-                requests.record(&request).map_err(recorded)?;
+                Step::Finish(finishing) => {
+                    let outcome = finish(
+                        tracker,
+                        parts,
+                        finishing.item(),
+                        finishing.sent(),
+                        finishing.parent(),
+                        just_created,
+                    );
+                    let outcome = outcome.map(|gaps| lacks = gaps);
+                    if let Err(error) = outcome {
+                        let item = finishing.item().reference().clone();
+                        finishing.stalled(&error.to_string_full());
+                        requests.record(&request).map_err(recorded)?;
+                        return Err(CreateError::Finish {
+                            request: id,
+                            item,
+                            source: Box::new(error),
+                        });
+                    }
+                    finishing.finished();
+                    requests.record(&request).map_err(recorded)?;
+                }
+                Step::Done => {
+                    return Ok(Outcome {
+                        request,
+                        source,
+                        lacks,
+                    });
+                }
             }
-            Step::Done => return Ok(Outcome { request, source }),
         }
     }
 }
@@ -403,7 +512,7 @@ pub fn resolve<R: Requests>(
             }
             let reference = item.reference().clone();
             request
-                .created(item)
+                .created_item(item)
                 .map_err(|source| ResolveError::Mismatch {
                     request: id,
                     item: reference,

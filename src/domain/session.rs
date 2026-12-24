@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::{
     client::{self, Client},
     lane,
+    note::Briefing,
     plugin::{Identity, replica::Replica},
     slug::{self, Slug},
     standards::Skills,
@@ -113,6 +114,11 @@ impl Role {
     /// The default role.
     pub fn owner() -> Self {
         Self(Slug::parse(Self::OWNER).expect("owner is a valid role"))
+    }
+
+    /// The role of a session whose item another session now owns.
+    pub fn former_owner() -> Self {
+        Self(Slug::parse("former-owner").expect("former-owner is a valid role"))
     }
 
     /// Accept any lowercase role name.
@@ -1064,6 +1070,9 @@ pub struct Start {
     /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
     /// from its own install of them.
     pub personal: Vec<Identity>,
+    /// The memory notes it starts with, and what the check of them found; `None` when TJ can't
+    /// tell where they are.
+    pub notes: Option<Briefing>,
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,

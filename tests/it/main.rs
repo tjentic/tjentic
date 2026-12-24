@@ -1,5 +1,7 @@
 //! Integration tests of `tj` against native subprocesses and real `SQLite` databases.
 
+#[cfg(all(test, target_os = "linux"))]
+mod awake;
 #[cfg(test)]
 mod azure;
 #[cfg(all(test, unix))]

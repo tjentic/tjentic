@@ -214,18 +214,22 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
-/// The tracker items `text` is made of, such as `#620` or `#620 #622`, in the project of
-/// `directory`; none when it is something else, such as a task. Text that names an item beside
-/// other words is refused, since it can't be told which it is.
+/// The tracker items `text` is made of, such as `#620` or `#620 and #622`, in the project of
+/// `directory`; none when it is something else, such as a task, or a number where the project
+/// has no tracker. Text that names an item beside other words, or one that can't be told, is
+/// refused.
 pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>> {
     let mut items = Vec::new();
     let mut other = None;
+    let mut untold = None;
     let mut mentions = false;
     for word in text
         .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|word| !word.is_empty())
+        .filter(|word| !["", "and", "&"].contains(word))
     {
-        let written = word.starts_with('#') || word.contains("://");
+        let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let short = word.rsplit_once('#').is_some_and(|(_, id)| number(id));
+        let written = short || word.contains("://");
         match reference(word, Some(directory)) {
             Ok(item)
                 if [Provider::GITHUB, Provider::AZURE_DEVOPS]
@@ -236,16 +240,25 @@ pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>
                     items.push(item);
                 }
             }
-            Err(error) if written => return Err(error),
+            Err(error)
+                if (written || number(word))
+                    && !matches!(error.downcast_ref(), Some(ParseError::NeedsTracker(_))) =>
+            {
+                mentions |= written;
+                untold = untold.or(Some(
+                    error.context(format!("cannot tell which item {word} is")),
+                ));
+            }
             _ => other = Some(word),
         }
     }
-    match other {
-        Some(_) if !mentions => Ok(Vec::new()),
-        Some(word) => bail!(
+    match (other, untold) {
+        (Some(_), _) if !mentions => Ok(Vec::new()),
+        (_, Some(error)) => Err(error),
+        (Some(word), None) => bail!(
             "{text:?} names tracker items beside {word:?}: give only the items, such as '#1 #2'"
         ),
-        None => Ok(items),
+        (None, None) => Ok(items),
     }
 }
 

@@ -33,8 +33,9 @@ for last; do :; done
 case "$4" in
 ls)
     name="$(cat "$tab")"
-    printf '[{"tabs":[{"title":"%s","windows":[{"id":3,"title":"%s"}]}]}]' \
-        "${name:-$window}" "$window" ;;
+    [ -n "$name" ] && given=true || given=false
+    printf '[{"tabs":[{"title":"%s","title_overridden":%s,"windows":[{"id":3,"title":"%s"}]}]}]' \
+        "${name:-$window}" "$given" "$window" ;;
 set-tab-title) printf '%s' "$last" > "$tab" ;;
 esac
 "#;
@@ -64,8 +65,13 @@ fn issue(number: u32) -> Reference {
 
 /// Hand `item` off from a new session, titled `Comment split`.
 fn hand_off(rig: &Rig, item: &str) -> Output {
+    hand_off_from(rig, &Uuid::new_v4().to_string(), item)
+}
+
+/// As [`hand_off`], from the session `sender`.
+fn hand_off_from(rig: &Rig, sender: &str, item: &str) -> Output {
     rig.handoff(
-        &Uuid::new_v4().to_string(),
+        sender,
         &[
             item,
             "--next",
@@ -269,14 +275,9 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
     close(&rig, running);
 }
 
-#[test]
-fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the_end() {
-    let rig = rig();
-    let _reaper = Reaper(rig.root.path());
-    kitty(&rig, "* Fix the parser");
-    let tab = rig.path("tab");
-    let called = |name: &str| fs::read_to_string(&tab).is_ok_and(|now| now == name);
-
+/// `tj claude` in `rig`'s Kitty, once its tab, which the client names, starts with its item.
+fn with_an_item(rig: &Rig) -> std::process::Child {
+    kitty(rig, "* Fix the parser");
     let running = in_kitty(&mut rig.command(&rig.project, None))
         .spawn()
         .unwrap();
@@ -287,24 +288,61 @@ fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the
     store
         .link(handle, issue(620), Role::owner(), Utc::now())
         .unwrap();
-
     eventually("the item never reached the tab's name", || {
-        called("#620 Fix the parser")
+        fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "#620 Fix the parser")
     });
+    running
+}
+
+#[test]
+fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the_end() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let running = with_an_item(&rig);
+
     fs::write(rig.path("window"), "* Test the parser").unwrap();
+
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
     eventually(
         "the client's new title never reached the tab's name",
         || called("#620 Test the parser"),
     );
     close(&rig, running);
-    assert!(called(""), "{:?}", fs::read_to_string(&tab));
+    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
+}
+
+#[test]
+fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let running = with_an_item(&rig);
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
+
+    fs::write(rig.path("tab"), "Release").unwrap();
+    eventually("the item never came back to the tab's name", || {
+        called("#620 Release")
+    });
+    fs::write(rig.path("window"), "* Test the parser").unwrap();
+    // Long enough for TJ to look again.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(called("#620 Release"));
+
+    // The last name given keeps the item, and the session ends before TJ sees it.
+    fs::write(rig.path("tab"), "#620 Release two").unwrap();
+    close(&rig, running);
+    assert!(
+        called("Release two"),
+        "{:?}",
+        fs::read_to_string(rig.path("tab"))
+    );
 }
 
 #[test]
 fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
-    let waiting = transfer(&hand_off(&rig, "#620"));
+    let sender = Uuid::new_v4().to_string();
+    let waiting = transfer(&hand_off_from(&rig, &sender, "#620"));
     let owner = Handle::new(Client::Claude, Uuid::new_v4());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
@@ -326,8 +364,35 @@ fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let session = owner.native_id().to_string();
     let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");
     refused(&again, &["#620", &session]);
-    let retried = rig.handoff(&Uuid::new_v4().to_string(), &["--retry", &waiting]);
-    assert!(!retried.status.success());
+    let retried = rig.handoff(&sender, &["--retry", &waiting]);
+    refused(&retried, &["#620", &session]);
+}
 
-    refused(&hand_off(&rig, "#7 and #8"), &["\"and\""]);
+#[test]
+fn items_are_told_from_other_words_or_the_handoff_is_refused() {
+    let selected = rig();
+    let _reaper = Reaper(selected.root.path());
+    let said = |offered: &Output| String::from_utf8_lossy(&offered.stderr).into_owned();
+
+    transfer(&hand_off(&selected, "7 and 8"));
+    let again = hand_off(&selected, "#8");
+    assert!(
+        said(&again).contains("#8 has an offer waiting"),
+        "{}",
+        said(&again)
+    );
+    let mixed = hand_off(&selected, "#9 beside #10");
+    assert!(said(&mixed).contains("\"beside\""), "{}", said(&mixed));
+    // TJ writes another repository's item like this, which doesn't say whose repository it is.
+    let short = hand_off(&selected, "press#14");
+    assert!(
+        said(&short).contains("cannot tell which item press#14 is"),
+        "{}",
+        said(&short)
+    );
+
+    // With no tracker, `#620` is a name like any other.
+    let bare = Rig::new();
+    let _bare = Reaper(bare.root.path());
+    transfer(&hand_off(&bare, "#620"));
 }

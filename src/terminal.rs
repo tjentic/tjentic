@@ -129,7 +129,7 @@ pub struct Called {
 
 /// A terminal that says what the tab this process runs in is called, and takes a new name for it.
 /// Each command is a program and its arguments.
-pub trait Renames: Send {
+pub trait Renames: Send + Sync {
     /// The command that prints what the tab is called.
     fn asks(&self) -> (OsString, Vec<OsString>);
 

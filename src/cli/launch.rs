@@ -15,19 +15,20 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
+    awake::{self, Sleeps, turns::Turns},
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
-        message::Message,
+        message::{Body, Message, ports::Messages as _},
         owner::Owner,
         plugin::{
             Selection,
@@ -240,7 +241,7 @@ impl Opening {
             return Ok(self);
         };
         self.items = session.owned().cloned().collect();
-        self.had = session.links().iter().map(|l| l.item().clone()).collect();
+        self.had = session.ever_owned().cloned().collect();
         if session.title().is_none() && self.items.is_empty() {
             return Ok(self);
         }
@@ -271,10 +272,40 @@ struct Naming {
     tracker: Option<tracker::Selection>,
 }
 
-/// What a tab was called before TJ named it, and what TJ last called it.
+/// What a tab that TJ named is called without TJ, and what it was last seen called.
 struct Renamed {
     before: Called,
     last: String,
+}
+
+impl Renamed {
+    /// The tab is `called` this now. A name that anyone else gave it since is its own, but for
+    /// `known`, the items this session put there.
+    fn see(&mut self, called: &Called, known: &Items) {
+        if called.name == self.last {
+            return;
+        }
+        let name = Items::default().name(&called.name, known);
+        self.before = Called {
+            given: called.given && !name.is_empty(),
+            name,
+            window: None,
+        };
+        self.last.clone_from(&called.name);
+    }
+
+    /// Call the tab in `terminal` what it is without this session, whose items are `known`.
+    fn restore(mut self, terminal: &dyn Renames, known: &Items) {
+        // The client has ended, so nothing stops these but their own time limit.
+        let running = AtomicBool::new(false);
+        if let Some(called) = terminal::called(terminal, &running) {
+            self.see(&called, known);
+            let name = self.before.given.then_some(self.before.name.as_str());
+            if name != Some(called.name.as_str()) {
+                terminal::rename(terminal, name, &running);
+            }
+        }
+    }
 }
 
 impl Naming {
@@ -286,8 +317,8 @@ impl Naming {
         Title::parse(&items.name(words, &had)).ok()
     }
 
-    /// Call the tab that this process runs in what [`Self::name`] says, where no command does:
-    /// the terminal takes a name from what runs in it.
+    /// Call the tab that this process runs in what [`Self::name`] says, as a program asks its
+    /// terminal to, which holds until the client says something else.
     #[cfg(unix)]
     fn announce(&self) {
         let mut out = io::stdout().lock();
@@ -304,7 +335,8 @@ impl Naming {
     /// Keep the items that `conversation`'s session owns at the start of the tab's name in
     /// `terminal`, whoever changes either, until `ended` closes; until a handoff's recipient,
     /// which `recipient` says this is, owns any, those it was handed. A tab `tj handoff` didn't
-    /// open is first given the launch's own name, and at the end is called as it was before.
+    /// open is first given the launch's own name, and what it is without this session is
+    /// returned with the items to take out of it, for [`Renamed::restore`].
     #[expect(clippy::too_many_arguments, reason = "what a launch's threads share")]
     fn keep(
         &self,
@@ -315,8 +347,10 @@ impl Naming {
         recipient: bool,
         ended: &Receiver<()>,
         stopped: &AtomicBool,
-    ) {
-        let (mut items, mut had) = (self.items.clone(), self.had.clone());
+    ) -> Option<(Renamed, Items)> {
+        // `known` is the items this session may have put in the name: one it lost is taken out
+        // once, since the session that has it now may be in the same tab.
+        let (mut items, mut known) = (self.items.clone(), self.had.clone());
         let mut renamed: Option<Renamed> = None;
         if !recipient
             && let Some(name) = self.name()
@@ -337,66 +371,68 @@ impl Naming {
                 if taken {
                     items = session.owned().cloned().collect();
                 }
-                for link in session.links() {
-                    if !had.contains(link.item()) {
-                        had.push(link.item().clone());
-                    }
-                }
             }
-            if !had.is_empty() {
-                let items = Items::new(&items, self.tracker.as_ref());
-                let had = Items::new(&had, self.tracker.as_ref());
-                self.look(terminal, &items, &had, &mut renamed, stopped);
+            known.extend(items.iter().cloned());
+            if !known.is_empty() {
+                let has = Items::new(&items, self.tracker.as_ref());
+                let known_now = Items::new(&known, self.tracker.as_ref());
+                if self.look(terminal, &has, &known_now, &mut renamed, stopped) {
+                    known.clone_from(&items);
+                }
             }
             if ended.recv_timeout(NAME_POLL) != Err(RecvTimeoutError::Timeout) {
                 break;
             }
         }
-        // The client has ended, so nothing stops these but their own time limit.
-        let running = AtomicBool::new(false);
-        if !recipient
-            && let Some(Renamed { before, last }) = renamed
-            && terminal::called(terminal, &running).is_some_and(|now| now.name == last)
-        {
-            let name = before.given.then_some(before.name.as_str());
-            terminal::rename(terminal, name, &running);
-        }
+        let known = Items::new(&known, self.tracker.as_ref());
+        renamed
+            .filter(|_| !recipient)
+            .map(|renamed| (renamed, known))
     }
 
-    /// Put `items` at the start of the tab's name if they aren't there, in place of any of `had`.
+    /// Put `items` at the start of the tab's name if they aren't there, in place of any of
+    /// `known`, and return whether the name is now right.
     fn look(
         &self,
         terminal: &dyn Renames,
         items: &Items,
-        had: &Items,
+        known: &Items,
         renamed: &mut Option<Renamed>,
         stopped: &AtomicBool,
-    ) {
+    ) -> bool {
         let Some(called) = terminal::called(terminal, stopped) else {
-            return;
+            return false;
         };
-        // A tab that had its name from the client still says what the client does.
-        let follows = renamed.as_ref().is_some_and(|renamed| {
-            self.words.is_none() && !renamed.before.given && renamed.last == called.name
-        });
+        if let Some(renamed) = renamed {
+            renamed.see(&called, known);
+        }
+        let given = renamed
+            .as_ref()
+            .map_or(called.given, |renamed| renamed.before.given);
+        // A tab that has its name from the client still says what the client does.
+        let follows = self.words.is_none() && !given;
         if follows && items.is_empty() {
-            if terminal::rename(terminal, None, stopped) {
+            let released = renamed.is_none() || terminal::rename(terminal, None, stopped);
+            if released {
                 *renamed = None;
             }
-            return;
+            return released;
         }
         let from = match &called.window {
             Some(window) if follows => window,
             _ => &called.name,
         };
-        let name = items.name(from, had);
-        if name.is_empty() || name == called.name {
-            return;
+        let name = items.name(from, known);
+        if name == called.name {
+            return true;
         }
-        if terminal::rename(terminal, Some(&name), stopped) {
-            let before = renamed.take().map_or(called, |renamed| renamed.before);
-            *renamed = Some(Renamed { before, last: name });
+        let new = Some(name.as_str()).filter(|name| !name.is_empty());
+        if !terminal::rename(terminal, new, stopped) {
+            return false;
         }
+        let before = renamed.take().map_or(called, |renamed| renamed.before);
+        *renamed = Some(Renamed { before, last: name });
+        true
     }
 }
 
@@ -700,12 +736,21 @@ struct Opened {
     held: Mutex<Held>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
-    /// The Claude profile a Claude recipient's conversation must be recorded in before it takes
-    /// the item; `None` for a client TJ reads no history for.
+    /// The Claude profile that says when a Claude session is working, and that a Claude
+    /// recipient's conversation must be recorded in before it takes the item; `None` for a client
+    /// TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
 }
 
+/// What a session is told when the computer slept through its turn.
+const SLEPT: &str = "The computer went to sleep while you were working, and your last turn ended in an error before it finished. Go on from where it stopped.";
+
 impl Opened {
+    /// The hold on sleep while a turn or a subagent runs.
+    const AWAKE: awake::System = awake::System {
+        reason: "a TJ session is working",
+    };
+
     /// Start the screen `driver` gives for `start`, record the launch, run the client until it
     /// exits or this process is asked to end, then end what it started and record the end.
     fn run<D: Driver>(
@@ -919,6 +964,56 @@ impl Opened {
         }
     }
 
+    /// Tell the Claude session of process `pid`, started at or after `since`, to go on when the
+    /// computer slept through its turn and the turn ended in an error, as Claude ends one it can't
+    /// reach its model for. The message goes to `watched`, the conversation Claude started with:
+    /// its `tj watch` serves that one, also after `/clear` opens another. `stopped` is set once
+    /// Claude has exited or `tj` is asked to end.
+    fn go_on_after_sleep(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        profile: &ClaudeProfile,
+        (pid, since): (u32, DateTime<Utc>),
+        watched: Handle,
+        stopped: &AtomicBool,
+    ) {
+        let sleeps = Sleeps::watch();
+        let mut turns = Turns::default();
+        let mut reported = false;
+        loop {
+            std::thread::sleep(awake::LOOK);
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let activity = profile.activity(pid, since);
+            let working = activity.map(|activity| activity.working);
+            let due = turns.look(Instant::now(), sleeps.slept(), working);
+            let Some(activity) = activity.filter(|_| due) else {
+                continue;
+            };
+            let told = || -> Result<bool> {
+                if !profile.turn_failed(activity.conversation)? {
+                    return Ok(false);
+                }
+                let body = Body::new(SLEPT.to_owned())?;
+                let message = Message::new(TypedUuid::new_v4(), watched, body);
+                runtime.block_on(worker.send(&message))?;
+                Ok(true)
+            };
+            match told() {
+                Ok(told) => turns.settled(told),
+                Err(error) => {
+                    turns.postpone(Instant::now());
+                    // Once, since it lands on Claude's screen.
+                    if !reported {
+                        reported = true;
+                        report(&error.context("telling the session that the computer slept"));
+                    }
+                }
+            }
+        }
+    }
+
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
     /// `wrapper` so the runtime ends it if this process dies, until it exits or this process is
     /// asked to end; then end everything it started. Once the client has started, a handoff's
@@ -953,9 +1048,10 @@ impl Opened {
         let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
         // The tab `tj handoff` opened has its name already.
         #[cfg(unix)]
-        if terminal.is_none() && self.transfer.is_none() {
+        if self.transfer.is_none() {
             self.naming.announce();
         }
+        let since = Utc::now();
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
         if let (Some((id, handle)), None) = (recipient, &taking) {
@@ -970,7 +1066,7 @@ impl Opened {
             report(&error.context("recording the client's process group"));
         }
         let stopped = AtomicBool::new(false);
-        let waited = std::thread::scope(|scope| {
+        let (waited, renamed) = std::thread::scope(|scope| {
             if let Some((id, handle, profile, before)) = taking {
                 let stopped = &stopped;
                 scope.spawn(move || {
@@ -978,25 +1074,34 @@ impl Opened {
                 });
             }
             let (running, ended) = mpsc::channel();
-            if let Some(terminal) = terminal {
+            let named = terminal.as_deref().map(|terminal| {
                 let (naming, worker, stop) = (&self.naming, &self.worker, &stopped);
                 let given = self.transfer.is_some();
                 scope.spawn(move || {
-                    naming.keep(
-                        &*terminal,
-                        runtime,
-                        worker,
-                        conversation,
-                        given,
-                        &ended,
-                        stop,
-                    );
+                    naming.keep(terminal, runtime, worker, conversation, given, &ended, stop)
+                })
+            });
+            if let Some(profile) = &self.recorded_in {
+                let (worker, stopped) = (&self.worker, &stopped);
+                let pid = group.leader();
+                scope.spawn(move || {
+                    let working = || profile.activity(pid, since).map(|now| now.working);
+                    awake::while_working(&Self::AWAKE, working, stopped);
                 });
+                if let Some(watched) = conversation {
+                    scope.spawn(move || {
+                        let process = (pid, since);
+                        Self::go_on_after_sleep(
+                            runtime, worker, profile, process, watched, stopped,
+                        );
+                    });
+                }
             }
             let waited = child.wait_unless(endings);
             stopped.store(true, Ordering::Release);
             drop(running);
-            waited
+            let renamed = named.and_then(|named| named.join().ok().flatten());
+            (waited, renamed)
         });
         if let Err(error) = ending::end(vec![child]) {
             report(&anyhow::Error::new(error).context("ending what the client started"));
@@ -1004,6 +1109,9 @@ impl Opened {
         let forgot = runtime.block_on(self.worker.run(move |store| store.forget_group(group)));
         if let Err(error) = settled(forgot) {
             report(&error.context("forgetting the client's process group"));
+        }
+        if let (Some(terminal), Some((renamed, known))) = (terminal, renamed) {
+            renamed.restore(&*terminal, &known);
         }
         Ok(match waited? {
             Some(status) => exit_code(status),

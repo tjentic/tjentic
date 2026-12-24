@@ -74,6 +74,8 @@ struct Desktop {
 #[derive(Deserialize)]
 struct Listed {
     title: String,
+    /// Whether it was given that title. A Kitty that doesn't say leaves the title to tell.
+    title_overridden: Option<bool>,
     #[serde(default)]
     windows: Vec<Shown>,
 }
@@ -109,7 +111,9 @@ impl Renames for Kitty {
             .find(|shown| shown.id == self.window);
         let window = window.map(|shown| shown.title);
         Some(Called {
-            given: window.as_ref() != Some(&tab.title),
+            given: tab
+                .title_overridden
+                .unwrap_or_else(|| window.as_ref() != Some(&tab.title)),
             name: tab.title,
             window,
         })
@@ -194,7 +198,7 @@ mod tests {
         };
 
         let listed = r##"[{"id": 1, "tabs": [
-            {"title": "#1 Fix", "windows": [{"id": 7, "title": "Fix"}]}
+            {"title": "#1 Fix", "title_overridden": true, "windows": [{"id": 7, "title": "Fix"}]}
         ]}]"##;
         assert_eq!(
             kitty.read(listed),
@@ -204,6 +208,11 @@ mod tests {
                 window: Some("Fix".into()),
             })
         );
+        // Another split has the focus, so a tab with no name of its own shows that one's title.
+        let split = r#"[{"id": 1, "tabs": [
+            {"title": "htop", "title_overridden": false, "windows": [{"id": 7, "title": "Fix"}]}
+        ]}]"#;
+        assert_eq!(kitty.read(split).map(|called| called.given), Some(false));
         assert_eq!(kitty.read("[]"), None);
         assert_eq!(
             kitty.asks().1[3..],

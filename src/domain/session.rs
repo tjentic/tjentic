@@ -835,6 +835,14 @@ impl Session {
             .map(Link::item)
     }
 
+    /// The tracker items the session owns or once owned, in the order it was linked to them.
+    pub fn ever_owned(&self) -> impl Iterator<Item = &Reference> {
+        self.links
+            .iter()
+            .filter(|link| [Role::owner(), Role::former_owner()].contains(link.role()))
+            .map(Link::item)
+    }
+
     /// Link a tracker item, or change the role of an existing link.
     pub fn link(&mut self, item: Reference, role: Role, now: DateTime<Utc>) {
         match self.links.iter_mut().find(|link| link.item == item) {

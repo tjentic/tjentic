@@ -530,8 +530,25 @@ impl Store {
                     .set(lane_decisions::thread.eq(receiver.native_id().to_string()))
                     .execute(tx)
                     .map_err(StorageError::from)?;
+                let mut tracked = tracked.to_vec();
+                // A session opened for this transfer may have finished an item already, before
+                // its client recorded it.
+                if transfer.requested().is_none() {
+                    let finished: Vec<String> = pr_waits::table
+                        .inner_join(pr_decisions::table)
+                        .filter(pr_decisions::kind.eq(DecisionKind::Closeout.as_str()))
+                        .filter(pr_decisions::thread.eq(receiver.native_id().to_string()))
+                        .select(pr_waits::issue)
+                        .load(tx)
+                        .map_err(StorageError::from)?;
+                    tracked.retain(|item| {
+                        !finished
+                            .iter()
+                            .any(|issue| Reference::parse(issue, None).as_ref() == Ok(item))
+                    });
+                }
                 Tables(tx)
-                    .own(receiver, tracked, now)
+                    .own(receiver, &tracked, now)
                     .map_err(AcceptError::Own)
             },
         )

@@ -2,7 +2,7 @@
 //!
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
-//! `hang`, `linger`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
+//! `hang`, `linger`, `nap`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
 //! `findings.json` the second pass's findings. Each call, with the diffs it was given, is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
@@ -186,6 +186,24 @@ fn main() {
             process::exit(1);
         }
         "hang" => thread::sleep(Duration::from_mins(2)),
+        // What a sleep does to a review: `tj` stops for longer than any pause, and finds its
+        // reviewer gone when it goes on. The next run answers.
+        #[cfg(unix)]
+        "nap" => {
+            fs::write(folder.join(step), "answer").unwrap();
+            let script = format!("kill -STOP {parent}; sleep 12; kill -CONT {parent}");
+            // Its own group, since `tj` ends the reviewer's.
+            use std::os::unix::process::CommandExt;
+            Command::new("sh")
+                .args(["-c", &script])
+                .process_group(0)
+                .stdout(process::Stdio::null())
+                .stderr(process::Stdio::null())
+                .spawn()
+                .unwrap();
+            thread::sleep(Duration::from_secs(1));
+            process::exit(1);
+        }
         // A process outside the reviewer's group keeps its output open after it exits.
         #[cfg(unix)]
         "linger" => {

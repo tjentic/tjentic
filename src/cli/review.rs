@@ -3,7 +3,8 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{IsTerminal as _, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
 use tj::{
-    awake::{self, Awake},
+    awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
@@ -73,6 +74,13 @@ pub(super) struct Review {
     /// How many seconds TJ waits for the computer to hold off sleep
     #[arg(long, hide = true, default_value_t = 15)]
     hold_seconds: u64,
+    /// How many seconds the computer must stay awake before a review that a sleep broke runs
+    /// again, doubled each time
+    #[arg(long, hide = true, default_value_t = awake::SETTLE.as_secs())]
+    settle_seconds: u64,
+    /// Let the computer sleep as soon as the review ends, and start no runtime
+    #[arg(long, hide = true)]
+    no_handover: bool,
     #[command(flatten)]
     api: GitHubApi,
 }
@@ -85,19 +93,36 @@ impl Review {
 
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
-    pub(super) fn run(&self, invocation: &Invocation, credential: azure::Credential) -> ExitCode {
-        self.review(invocation, credential).unwrap_or_else(|error| {
-            // A failed write is ignored, because nothing is left to report it to.
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "{}",
-                format!("tj: {error:#}").for_terminal()
-            );
-            Self::unfinished()
-        })
+    pub(super) fn run(&self, invocation: &Invocation, credential: &azure::Credential) -> ExitCode {
+        self.review_awake(invocation, credential)
+            .unwrap_or_else(|error| Self::refused(&error))
     }
 
-    fn review(&self, invocation: &Invocation, credential: azure::Credential) -> Result<ExitCode> {
+    /// Say why the review stopped before it concluded.
+    fn refused(error: &anyhow::Error) -> ExitCode {
+        // A failed write is ignored, because nothing is left to report it to.
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            format!("tj: {error:#}").for_terminal()
+        );
+        Self::unfinished()
+    }
+
+    /// Reviews the pull request with the computer kept from idle-sleeping, and again from the
+    /// start when the computer slept all the same and the review didn't finish. Nothing of a
+    /// broken run is kept but its status, which the next replaces.
+    fn review_awake(
+        &self,
+        invocation: &Invocation,
+        credential: &azure::Credential,
+    ) -> Result<ExitCode> {
+        // Before the handler, since an update handles Ctrl-C itself.
+        if let ControlFlow::Break(code) =
+            super::update::require_current(invocation, "tj review", Self::unfinished())
+        {
+            return Ok(code);
+        }
         match (self.host, invocation.caller.client()) {
             (Some(Client::Codex), _) => bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
@@ -115,12 +140,56 @@ impl Review {
             .context("cannot handle Ctrl-C")?;
         // Held until the review ends, so the computer can't idle-sleep under the fetches, the
         // passes or the posting. After the handler, so a Ctrl-C while taking it is a stop.
-        let _awake = Awake::hold(
-            awake::System,
+        let awake = Awake::hold(
+            awake::System {
+                reason: "tj review is running",
+            },
             Duration::from_secs(self.hold_seconds),
             &interrupted,
             &mut std::io::stderr(),
         );
+        let sleeps = Sleeps::watch();
+        let mut settle = Duration::from_secs(self.settle_seconds);
+        let code = loop {
+            let code = self
+                .review(invocation, credential.clone(), &interrupted)
+                .unwrap_or_else(|error| Self::refused(&error));
+            if code != Self::unfinished() || interrupted.load(Ordering::SeqCst) || !sleeps.slept() {
+                break code;
+            }
+            // A failed write is ignored, because nothing is left to report it to.
+            let _ = writeln!(
+                std::io::stderr(),
+                "tj review: the computer slept while the review ran, so the review starts again \
+                 once the computer has been awake for {} seconds",
+                settle.as_secs()
+            );
+            sleeps.wait_awake(settle, &interrupted);
+            if interrupted.load(Ordering::SeqCst) {
+                break code;
+            }
+            settle = (settle * 2).min(awake::LONGEST_SETTLE);
+        };
+        // An agent that waits for this review starts its next turn after `tj` has exited. Any agent
+        // may, so all that rules one out is a person's terminal.
+        let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
+        if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
+        {
+            let state = invocation.folders.state()?.to_path_buf();
+            let github = tj::github::Client;
+            super::Service { state, github }.linger();
+        }
+        Ok(code)
+    }
+
+    /// Reviews the pull request once, stopped when `interrupted` is set.
+    fn review(
+        &self,
+        invocation: &Invocation,
+        credential: azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Result<ExitCode> {
+        let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
             Worktree::discover_until(directory, Arc::clone(&interrupted)).with_context(|| {

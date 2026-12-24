@@ -574,7 +574,7 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
     assert!(store.begin_submission(&notice).unwrap().is_none());
     store
         .finish(
-            claim,
+            &claim,
             &Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other(
                 "the client never started",
             ))),
@@ -583,7 +583,7 @@ fn a_held_codex_notice_is_prompted_once_or_pending_again_when_codex_never_starte
     assert_eq!(delivery(&mut db), "pending");
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     store
-        .finish(claim, &Ok::<_, Failure<std::io::Error>>(Receipt::Prompted))
+        .finish(&claim, &Ok::<_, Failure<std::io::Error>>(Receipt::Prompted))
         .unwrap();
     assert_eq!(delivery(&mut db), "prompted");
     assert!(
@@ -629,7 +629,7 @@ fn a_session_s_notices_are_claimed_together_or_left_pending() {
 
     let claimed = store.claim_all(&owner).unwrap();
 
-    assert_eq!(claimed.len(), 2);
+    assert_eq!(claimed.notices.len(), 2);
     assert_eq!(deliveries(&mut db), ["dispatching", "dispatching"]);
-    assert!(store.claim_all(&owner).unwrap().is_empty());
+    assert!(store.claim_all(&owner).unwrap().notices.is_empty());
 }

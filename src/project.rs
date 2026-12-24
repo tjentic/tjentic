@@ -29,6 +29,7 @@ use crate::{
         forge::{Oid, Repository, RepositoryError},
         item::{FieldError, FieldName, Kind, KindError, PriorityPlace},
         plugin::Location,
+        tracker::Selection,
     },
     worktree::{self, DiscoverError, Worktree},
 };
@@ -117,6 +118,16 @@ pub enum Tracker {
     },
     /// Azure Boards.
     Azure(Box<azure::Settings>),
+}
+
+impl Tracker {
+    /// The scope its items' references are in.
+    pub fn selection(&self) -> Selection {
+        match self {
+            Self::GitHub { repository, .. } => Selection::github(repository),
+            Self::Azure(settings) => settings.selection().clone(),
+        }
+    }
 }
 
 /// What a destination is selected for.

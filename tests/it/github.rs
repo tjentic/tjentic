@@ -11,14 +11,14 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
-const SELECTION: &str =
+pub(super) const SELECTION: &str =
     "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n";
 
 /// The repository's parts, which every work item names.
 const PARTS: &str = "parts = [\"review\", \"ci\", \"items\"]\n";
 
 /// `tj item create` with every field.
-const CREATE: [&str; 15] = [
+const CREATE: [&str; 17] = [
     "create",
     "--title",
     "Fix the login",
@@ -34,6 +34,8 @@ const CREATE: [&str; 15] = [
     "Steps:\n1. \"Sign in\"",
     "--done-when",
     "It signs in",
+    "--owner",
+    "none",
 ];
 
 /// The description [`CREATE`] sends.
@@ -59,12 +61,12 @@ fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
 
-struct Project {
-    root: TempDir,
+pub(super) struct Project {
+    pub(super) root: TempDir,
 }
 
 impl Project {
-    fn new(selection: Option<&str>) -> Self {
+    pub(super) fn new(selection: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let fixture = root.path().join("bin");
         fs::create_dir(&fixture).unwrap();
@@ -104,7 +106,7 @@ impl Project {
         self.root.path().join("checkout")
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut path = vec![self.fixture()];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let mut command = super::tj(self.root.path());
@@ -123,7 +125,7 @@ impl Project {
         self.run(&args)
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(super) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
 
@@ -145,7 +147,7 @@ impl Project {
             .unwrap()
     }
 
-    fn calls(&self, prefix: &str) -> usize {
+    pub(super) fn calls(&self, prefix: &str) -> usize {
         fs::read_to_string(self.fixture().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -153,12 +155,12 @@ impl Project {
             .count()
     }
 
-    fn issues(&self) -> usize {
+    pub(super) fn issues(&self) -> usize {
         fs::read_dir(self.fixture().join("issues")).map_or(0, Iterator::count)
     }
 
     /// An issue that already exists with this number.
-    fn seed(&self, number: u64) {
+    pub(super) fn seed(&self, number: u64) {
         self.seed_at(
             number,
             &format!("https://github.com/paper/widget/issues/{number}"),
@@ -179,12 +181,12 @@ impl Project {
         .unwrap();
     }
 
-    fn once(&self, kind: &str, mode: &str) {
+    pub(super) fn once(&self, kind: &str, mode: &str) {
         fs::write(self.fixture().join(format!("once-{kind}")), mode).unwrap();
     }
 }
 
-fn json(output: &Output) -> Value {
+pub(super) fn json(output: &Output) -> Value {
     assert!(
         output.status.success(),
         "{}",
@@ -193,7 +195,7 @@ fn json(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn failure(output: &Output) -> String {
+pub(super) fn failure(output: &Output) -> String {
     assert!(!output.status.success(), "unexpectedly succeeded");
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -796,7 +798,9 @@ fn edit_completes_an_issue_that_lacked_the_fields_and_keeps_its_text_as_details(
     // It marks no need, so it needs none.
     assert!(!error.contains("--needs"), "{error}");
     assert_eq!(project.calls("PATCH "), 0);
-    let mut args = without("--title");
+    // An edit takes the same fields, and no owner.
+    let mut args = without("--owner");
+    args.drain(1..3);
     args[0] = "edit";
     args.insert(1, "#5");
 

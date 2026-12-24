@@ -30,6 +30,7 @@ pub mod history;
 pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;
+pub mod notes;
 /// The operating system's process table, and the process groups a session starts and ends.
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.

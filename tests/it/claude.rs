@@ -29,9 +29,8 @@ pub(super) const EXIT: i32 = 7;
 
 /// The stand-in `claude`: it writes each argument on a line of `args`, its folder to `cwd`, the
 /// session markers it was given to `markers`, the `GIT_` variables it was given to `git-env`,
-/// TJ's instructions to `instructions` and its subagents' to `subagents`, all in the folder named
-/// by its own location's
-/// parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
+/// TJ's instructions to `instructions`, its subagents' to `subagents` and the clone's memory index
+/// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
@@ -41,6 +40,9 @@ printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 env | grep '^GIT_' | sort > "$out/git-env" || true
 : > "$out/args"
+# The memory index as this start finds it.
+git="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || true)"
+cp "$git/tjentic/memory/notes/MEMORY.md" "$out/index" 2> /dev/null || rm -f "$out/index"
 next=
 session=
 for argument in "$@"; do

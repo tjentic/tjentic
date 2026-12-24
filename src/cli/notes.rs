@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use tj::{
-    claude::memory::{self, Places},
+    claude::memory,
     domain::note::{Briefing, Checked, service},
     escape::StrExt as _,
     folders::Folders,
@@ -35,8 +35,8 @@ fn locate(worktree: Option<&Worktree>, directory: &Path, folders: &Folders) -> R
         .context("cannot find where this repository's memory notes go")
 }
 
-/// Make `notes` where they aren't made yet: a copy of those Claude kept for the repository.
-/// Claude's settings are read only then.
+/// Make `notes` where they aren't made yet: a copy of those Claude kept for the repository in its
+/// own default folder. Claude's settings are read only then, to say what they name instead.
 fn ready(
     notes: &Folder,
     worktree: Option<&Worktree>,
@@ -46,31 +46,21 @@ fn ready(
     if notes.made()? {
         return Ok(());
     }
-    let launched = dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
     let root = match worktree {
         Some(worktree) => worktree
             .main_root()?
             .unwrap_or_else(|| worktree.root().to_path_buf()),
-        None => launched.clone(),
+        None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
-    let own = memory::own(Places {
-        profile: folders.claude()?,
-        state: folders.claude_state()?,
-        managed: memory::managed(),
-        root: &root,
-        folder: &launched,
-    })
-    .context("cannot look for the memory notes Claude keeps for this repository")?;
-    for settings in own.untrusted {
-        say(&format!(
-            "did not copy notes from the folder {} names, since Claude hasn't recorded that you \
-             trust this repository",
-            settings.display()
-        ))?;
-    }
+    let profile = folders.claude()?;
+    let cannot = "cannot look for the memory notes Claude keeps for this repository";
+    let own = memory::own(profile, &root).context(cannot)?;
+    let named = memory::named(profile).context(cannot)?;
     // Without the copy, Claude would start on an empty folder and the notes would be missed.
-    let copied = notes.prepare(own.folder.as_deref())?;
-    if let (Some(copied), Some(own)) = (copied, own.folder) {
+    let Some(copied) = notes.prepare(own.as_deref())? else {
+        return Ok(());
+    };
+    if let Some(own) = own {
         say(&format!(
             "copied {} files of Claude's memory notes from {}, which are unchanged",
             copied.files,
@@ -79,6 +69,13 @@ fn ready(
         for path in copied.left_out {
             say(&format!("did not copy {}", path.display()))?;
         }
+    }
+    if let Some(named) = named {
+        say(&format!(
+            "copied nothing from {named}, which your Claude settings name for its memory notes: \
+             move the notes you want from there into {} yourself",
+            notes.notes().display()
+        ))?;
     }
     Ok(())
 }

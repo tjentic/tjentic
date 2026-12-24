@@ -18,6 +18,7 @@ use crate::{
     domain::note::{
         Briefing, Checked, Held, INDEX, Note, REPLACED_BY, Replacement, UnnamedError, ports,
     },
+    escape::StrExt as _,
     folders::PathExt as _,
     worktree::{GitError, Worktree},
 };
@@ -122,7 +123,8 @@ pub enum ArchiveError {
 pub struct Copied {
     /// How many files.
     pub files: usize,
-    /// What wasn't copied, since it is no file of the notes' own: a link to a folder, say.
+    /// What wasn't copied: a link, which is never followed, a file that isn't Markdown, and a
+    /// folder that holds these notes.
     pub left_out: Vec<PathBuf>,
 }
 
@@ -152,7 +154,7 @@ impl Folder {
     }
 
     /// The folder of the notes and their index.
-    fn notes(&self) -> PathBuf {
+    pub fn notes(&self) -> PathBuf {
         self.root.join("notes")
     }
 
@@ -167,9 +169,9 @@ impl Folder {
         }
     }
 
-    /// Make the notes' folder where there is none yet, with a copy of `own`, the notes a client
-    /// kept for this repository, whose originals stay as they are, and an index, empty when
-    /// nothing gives one. The folder appears only once every copy matches its original, so a
+    /// Make the notes' folder where there is none yet, with a copy of the Markdown files in
+    /// `own`, the folder of the notes a client kept for this repository, whose originals stay as
+    /// they are, and an index, empty when nothing gives one. The folder appears only once every copy matches its original, so a
     /// start that is cut short copies again. `None` when the folder was made already.
     pub fn prepare(&self, own: Option<&Path>) -> Result<Option<Copied>, PrepareError> {
         // Looked at first, so a folder that is there is used where nothing can be written.
@@ -192,7 +194,13 @@ impl Folder {
             .map_err(PrepareError::Change)?;
         let mut copied = Copied::default();
         if let Some(own) = own {
-            copy(own, staging.path(), &mut copied)?;
+            // A link could lead anywhere, and a folder that holds these notes would be copied
+            // into itself.
+            if own.is_symlink() || self.is_inside(own) {
+                copied.left_out.push(own.to_path_buf());
+            } else {
+                copy(own, staging.path(), &mut copied)?;
+            }
         }
         let index = staging.path().join(INDEX);
         if !index.exists() {
@@ -210,6 +218,12 @@ impl Folder {
         // Moved into place: nothing is left for the guard to remove.
         let _ = staging.keep();
         Ok(Some(copied))
+    }
+
+    /// Whether these notes are kept in `folder`, however either path is spelled.
+    fn is_inside(&self, folder: &Path) -> bool {
+        let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        real(&self.root).starts_with(real(folder))
     }
 
     /// What a session is told of these notes, after `checked` was found, without their index.
@@ -326,7 +340,8 @@ impl ports::Notes for Folder {
         }
         replace(&path, &render(note, at)).map_err(SaveError::Change)?;
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
-        let line = format!("- [{name}]({name}.md) — {}", note.description());
+        // As a session is to read it, with nothing a person couldn't see.
+        let line = format!("- [{name}]({name}.md) — {}", note.description().visible());
         let index = self.index().map_err(SaveError::Read)?;
         let mut lines: Vec<String> = index.lines().map(str::to_owned).collect();
         match lines.iter().position(|line| line.lists(&file, &files)) {
@@ -360,6 +375,16 @@ impl ports::Notes for Folder {
             .map_err(ChangeError::of(&to))
             .map_err(ArchiveError::Change)?;
         Ok(Some(to))
+    }
+}
+
+/// A file that may be one of the notes'.
+#[ext(MarkdownExt)]
+impl Path {
+    /// Whether its name says it is Markdown.
+    fn is_markdown(&self) -> bool {
+        self.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
     }
 }
 
@@ -411,7 +436,7 @@ impl str {
 /// `note`'s file, as the clients write theirs, with what replaces it.
 fn render(note: &Note, at: DateTime<Utc>) -> String {
     // JSON's strings are YAML's too, so a description can hold any character.
-    let description = serde_json::Value::from(note.description());
+    let description = serde_json::Value::from(note.description().visible());
     format!(
         "---\nname: {}\ndescription: {description}\nmetadata:\n  type: {}\n  {REPLACED_BY}: \
          {}\n  modified: {}\n---\n\n{}\n",
@@ -440,19 +465,15 @@ fn list(notes: &Path, folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), Rea
         let kind = entry.file_type().map_err(ReadError::of(&entry.path()))?;
         if kind.is_dir() {
             list(notes, &file, found)?;
-        } else if file
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-            && file.file_name() != Some(OsStr::new(INDEX))
-        {
+        } else if file.is_markdown() && file.file_name() != Some(OsStr::new(INDEX)) {
             found.push(file);
         }
     }
     Ok(())
 }
 
-/// Copy what `from` holds into the folder `to`, checking each copy against its original, and
-/// count it in `copied`. A link to a file is copied as the file.
+/// Copy the Markdown files under `from` into the folder `to`, checking each copy against its
+/// original, and count them in `copied`. No link is followed, so nothing outside `from` is read.
 fn copy(from: &Path, to: &Path, copied: &mut Copied) -> Result<(), PrepareError> {
     let read = |path: &Path| {
         fs::read(path)
@@ -465,6 +486,7 @@ fn copy(from: &Path, to: &Path, copied: &mut Copied) -> Result<(), PrepareError>
         let original = entry.path();
         let copy_of_it = to.join(entry.file_name());
         let written_to = |error| PrepareError::Change(ChangeError::of(&copy_of_it)(error));
+        // The entry's own kind, which for a link is neither a folder nor a file.
         let kind = entry
             .file_type()
             .map_err(ReadError::of(&original))
@@ -472,7 +494,7 @@ fn copy(from: &Path, to: &Path, copied: &mut Copied) -> Result<(), PrepareError>
         if kind.is_dir() {
             fs::create_dir(&copy_of_it).map_err(written_to)?;
             copy(&original, &copy_of_it, copied)?;
-        } else if original.is_file() {
+        } else if kind.is_file() && original.is_markdown() {
             let bytes = read(&original)?;
             fs::write(&copy_of_it, &bytes).map_err(written_to)?;
             // The original is read again, in case a client was writing it.
@@ -667,6 +689,96 @@ mod tests {
         assert_eq!(copied.files, 1);
         assert_eq!(folder.files().unwrap(), [Path::new("old.md")]);
         assert!(folder.made().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_among_a_client_s_own_notes_is_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("secret.md"), "secret").unwrap();
+        let own = root.path().join("own");
+        fs::create_dir(&own).unwrap();
+        symlink(&elsewhere, own.join("folder")).unwrap();
+        symlink(elsewhere.join("secret.md"), own.join("file.md")).unwrap();
+        let folder = folder(&root);
+
+        let mut copied = folder.prepare(Some(&own)).unwrap().unwrap();
+
+        copied.left_out.sort();
+        assert_eq!(copied.left_out, [own.join("file.md"), own.join("folder")]);
+        assert_eq!(copied.files, 0);
+        assert_eq!(folder.files().unwrap(), Vec::<PathBuf>::new());
+
+        // Nor is the folder itself, where it is one.
+        let linked = root.path().join("linked");
+        symlink(&elsewhere, &linked).unwrap();
+        let other = Folder {
+            root: root.path().join("other"),
+        };
+
+        let copied = other.prepare(Some(&linked)).unwrap().unwrap();
+
+        assert_eq!((copied.files, copied.left_out), (0, vec![linked]));
+    }
+
+    #[test]
+    fn only_markdown_files_are_copied_from_a_client_s_own_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("own");
+        fs::create_dir(&own).unwrap();
+        fs::write(own.join("old.MD"), "old").unwrap();
+        fs::write(own.join("key.pem"), "secret").unwrap();
+        let folder = folder(&root);
+
+        let copied = folder.prepare(Some(&own)).unwrap().unwrap();
+
+        assert_eq!(
+            (copied.files, copied.left_out),
+            (1, vec![own.join("key.pem")])
+        );
+        assert!(!folder.notes().join("key.pem").exists());
+    }
+
+    #[test]
+    fn a_folder_that_holds_the_notes_is_not_copied_into_itself() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("old.md"), "old").unwrap();
+        let folder = folder(&root);
+
+        let copied = folder.prepare(Some(root.path())).unwrap().unwrap();
+
+        assert_eq!(
+            (copied.files, copied.left_out),
+            (0, vec![root.path().to_path_buf()])
+        );
+    }
+
+    #[test]
+    fn a_saved_description_shows_what_would_hide_or_reorder_it() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = folder(&root);
+        folder.prepare(None).unwrap();
+        let note = Note::new(
+            Name::parse("tabs").unwrap(),
+            Kind::Feedback,
+            "Use \u{202e}tabs",
+            "text",
+            Replacement::parse(ISSUE).unwrap(),
+        )
+        .unwrap();
+
+        let path = folder.save(&note, at()).unwrap();
+
+        assert_eq!(
+            folder.index().unwrap(),
+            "- [tabs](tabs.md) — Use \\u{202e}tabs\n"
+        );
+        let saved = fs::read_to_string(path).unwrap();
+        assert!(!saved.contains('\u{202e}'), "{saved}");
     }
 
     #[test]

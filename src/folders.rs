@@ -18,7 +18,6 @@ pub struct Folders {
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
     claude: Option<PathBuf>,
-    claude_state: Option<PathBuf>,
     codex: Option<PathBuf>,
 }
 
@@ -96,12 +95,6 @@ impl Folders {
         Self::known(self.claude.as_deref(), Folder::Claude)
     }
 
-    /// Claude Code's state file, which records the folders you trust in it:
-    /// `$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json`.
-    pub fn claude_state(&self) -> Result<&Path, UnknownError> {
-        Self::known(self.claude_state.as_deref(), Folder::Claude)
-    }
-
     /// Codex's profile: `$CODEX_HOME`, or `~/.codex`.
     pub fn codex(&self) -> Result<&Path, UnknownError> {
         Self::known(self.codex.as_deref(), Folder::Codex)
@@ -150,13 +143,7 @@ impl Environment<fn(&str) -> Option<OsString>> {
 
 impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
     fn folders(&self) -> Folders {
-        // With the variable unset the state file is beside the default profile, not in it.
-        let claude_state = match (self.variable)("CLAUDE_CONFIG_DIR") {
-            Some(value) if !value.is_empty() => self.profile("CLAUDE_CONFIG_DIR", ".claude"),
-            _ => self.home().map(Path::to_path_buf),
-        };
         Folders {
-            claude_state: claude_state.map(|folder| folder.join(".claude.json")),
             state: self.state(),
             config: self.config(),
             cache: self.cache(),
@@ -325,7 +312,6 @@ mod tests {
         assert_eq!(set.config(), Ok(path("/config/tjentic")));
         assert_eq!(set.cache(), Ok(path("/cache/tjentic")));
         assert_eq!(set.claude(), Ok(path("/claude")));
-        assert_eq!(set.claude_state(), Ok(path("/claude/.claude.json")));
         assert_eq!(set.codex(), Ok(path("/codex")));
         // Relative or empty variables count as unset.
         let unset = environment(
@@ -339,7 +325,6 @@ mod tests {
             "/home/me",
         )
         .folders();
-        assert_eq!(unset.claude_state(), Ok(path("/home/me/.claude.json")));
         assert_eq!(unset.state(), Ok(path("/home/me/.local/state/tjentic")));
         assert_eq!(unset.config(), Ok(path("/home/me/.config/tjentic")));
         assert_eq!(unset.cache(), Ok(path("/home/me/.cache/tjentic")));

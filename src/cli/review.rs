@@ -287,7 +287,7 @@ impl Review {
             checkout.root(),
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
-            Arc::clone(&interrupted),
+            interrupted,
         )
         .listing(listed);
         let passes = Claude::new(
@@ -308,25 +308,10 @@ impl Review {
             &standards,
             ledger,
         );
-        let finished = concluded
-            .as_ref()
-            .is_ok_and(|concluded| concluded.status != Status::Error);
         let failed = concluded
             .as_ref()
             .is_ok_and(|concluded| concluded.status == Status::Failure);
-        let mut code = report(concluded, Some(&backlog), &pull, candidate.head());
-        // A stop while TJ files leaves the review as posted, and the next run files the rest.
-        if finished
-            && !interrupted.load(Ordering::SeqCst)
-            && let Some(posted) = service::waiting(&pull, &backlog, &candidate)
-        {
-            let mut ledger = service::decide(&backlog, posted);
-            if !interrupted.load(Ordering::SeqCst) {
-                let concluded =
-                    service::conclude(&pull, &backlog, Settled::Recount, &mut ledger, &candidate);
-                code = report(concluded, Some(&backlog), &pull, candidate.head());
-            }
-        }
+        let code = report(concluded, Some(&backlog), &pull, candidate.head());
         if failed {
             // A closed output can't change how the review ended.
             let _ = writeln!(
@@ -756,6 +741,13 @@ fn report<R: tj::domain::item::ports::Requests>(
             return ExitCode::from(Status::Error.exit_code());
         }
     };
+    if let Some(why) = &concluded.stale {
+        let _ = writeln!(
+            stderr,
+            "tj review's comment may not say what TJ filed after posting it: {}",
+            why.for_terminal()
+        );
+    }
     drop(stderr);
     // The status is set, so the exit code is its; a closed output can't change that.
     let mut stdout = std::io::stdout().lock();

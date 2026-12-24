@@ -479,6 +479,14 @@ impl Tracked {
                 .is_some_and(|recommendation| recommendation.action == Action::File)
     }
 
+    /// The item it was filed as.
+    pub(crate) fn filed(&self) -> Option<&Filed> {
+        match &self.standing {
+            Standing::Filed { item, .. } => Some(item),
+            Standing::Open | Standing::Fixed { .. } | Standing::Waived { .. } => None,
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.standing == Standing::Open
     }
@@ -1135,10 +1143,10 @@ impl Record {
     /// or filed finding stays settled, as the maintainer left it, and one that names a finding
     /// already open is tracked as its own. Paths are read from the repository's root, given
     /// each spelling of the `checkout` folder the reviewer read. A new finding is tracked when
-    /// it blocks, or is in the change and either in what this round reviewed, the whole pull
-    /// request or the change since the last reviewed head, or recommended to be filed. Each
-    /// finding tracked gets its ID. The pull request is handed over when this review fails at the
-    /// limit, or fixed none of the blocking findings it began with and raised a new one.
+    /// it blocks, or is in the change and in what this round reviewed: the whole pull request,
+    /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull request is
+    /// handed over when this review fails at the limit, or fixed none of the blocking findings
+    /// it began with and raised a new one.
     ///
     /// # Errors
     ///
@@ -1210,8 +1218,7 @@ impl Record {
             let counts = named_unfixed
                 || finding.blocks()
                 || (finding.in_change()
-                    && (finding.wants_item()
-                        || pushed.is_none_or(|hunks| hunks.covers(finding.location(), checkout))));
+                    && pushed.is_none_or(|hunks| hunks.covers(finding.location(), checkout)));
             if !counts {
                 continue;
             }
@@ -1269,10 +1276,16 @@ impl Record {
         self.handover = failing && (self.failing >= self.limit() || progress.stalled);
     }
 
-    /// Track each of `findings` outside the change that this round couldn't file, so none is
-    /// lost: open, not blocking, and filed once someone ticks to file it. Its path is read as
-    /// [`Record::merge`] reads one.
-    pub(crate) fn keep_unfiled(&mut self, findings: &mut Findings, checkout: &[String]) {
+    /// Track each of `findings` that would be lost otherwise, open and not blocking: one outside
+    /// the change that this round couldn't file, which a tick files, and, where TJ `files`, one
+    /// in the change on lines this round didn't review that the reviewer recommends filing. Its
+    /// path is read as [`Record::merge`] reads one.
+    pub(crate) fn keep_unfiled(
+        &mut self,
+        findings: &mut Findings,
+        files: bool,
+        checkout: &[String],
+    ) {
         let Some(round) = NonZeroU32::new(self.round) else {
             return;
         };
@@ -1282,11 +1295,12 @@ impl Record {
             .filter(|tracked| tracked.id.round == round)
             .count();
         for finding in &mut findings.kept {
-            if finding.in_change()
-                || finding.blocks()
-                || finding.filed().is_some()
-                || finding.tracked.is_some()
-            {
+            let lost = if finding.in_change() {
+                files && finding.wants_item()
+            } else {
+                finding.filed().is_none()
+            };
+            if !lost || finding.blocks() || finding.tracked.is_some() {
                 continue;
             }
             raised += 1;
@@ -1364,23 +1378,6 @@ impl Posted {
     /// The record as posted, before its boxes are applied.
     pub fn record(&self) -> &Record {
         &self.record
-    }
-
-    /// Whether a finding [can wait](Tracked::can_wait) for TJ to file it.
-    pub(crate) fn has_waiting(&self) -> bool {
-        self.record.open().any(Tracked::can_wait)
-    }
-
-    /// This record, with each finding that [can wait](Tracked::can_wait) ticked to file, unless
-    /// its box to waive is ticked.
-    pub(crate) fn ticking_waiting(mut self) -> Self {
-        let Decisions { waive, file, .. } = &mut self.decisions;
-        for tracked in self.record.open().filter(|tracked| tracked.can_wait()) {
-            if !waive.contains(&tracked.id) && !file.contains(&tracked.id) {
-                file.push(tracked.id);
-            }
-        }
-        self
     }
 
     /// The boxes ticked in its comment.
@@ -1528,6 +1525,28 @@ impl Ledger {
         }
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
+    }
+
+    /// File with `follow_up` each finding that [can wait](Tracked::can_wait) in the record, which
+    /// `comment` now holds, as if it had been ticked there.
+    pub(crate) fn file_waiting(
+        &mut self,
+        comment: &Comment,
+        mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
+    ) {
+        let waiting = self
+            .record
+            .open()
+            .filter(|tracked| tracked.can_wait())
+            .map(Tracked::id)
+            .collect();
+        let origin = *self.record.origin.get_or_insert(comment.id());
+        let decided = self
+            .record
+            .apply(&Decisions::new(false, Vec::new(), waiting), |tracked| {
+                follow_up(tracked, comment, origin)
+            });
+        self.decided.add(decided);
     }
 
     /// The record.
@@ -2113,7 +2132,7 @@ mod tests {
         record.merge(&candidate('b'), &mut findings, &[]).unwrap();
         findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
 
-        record.keep_unfiled(&mut findings, &[]);
+        record.keep_unfiled(&mut findings, false, &[]);
 
         assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
         assert_eq!(findings.kept[1].tracked, None);

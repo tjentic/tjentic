@@ -6,7 +6,7 @@ use thiserror::Error;
 use super::{
     Candidate, Change, Findings, Held, Outcome, Report, Round, Standards, Status,
     ports::{Backlog, Checkout, Forge, ForgeError, Passes, Stage, Unfinished},
-    record::{Ledger, Posted, Progress, Record, Settled, Settlement},
+    record::{Ledger, Posted, Progress, Record, Settled, Settlement, Tracked},
 };
 
 /// The review's result could not be put on the pull request.
@@ -50,6 +50,9 @@ pub struct Concluded {
     pub comment: String,
     /// Why the review didn't finish, with every error behind it, for the terminal only.
     pub cause: Option<String>,
+    /// Why the comment doesn't say what TJ filed after posting it, with every error behind it,
+    /// for the terminal only.
+    pub stale: Option<String>,
 }
 
 /// What a review runs on: GitHub, the client's passes, the checkout they run in, and where
@@ -66,15 +69,9 @@ pub struct Ports<'a, F, P, C, B> {
     pub backlog: &'a B,
 }
 
-/// Apply the decisions ticked in `posted`'s comment to its record, filing in `backlog` each
-/// finding ticked to follow up and, where TJ can file, each that
-/// [can wait](super::record::Tracked::can_wait).
+/// Apply the decisions ticked in `posted`'s comment to its record, filing each finding ticked
+/// to follow up in `backlog`.
 pub fn decide(backlog: &impl Backlog, posted: Posted) -> Ledger {
-    let posted = if posted.has_waiting() && backlog.files() {
-        posted.ticking_waiting()
-    } else {
-        posted
-    };
     Ledger::decided(posted, |tracked, comment, origin| {
         backlog.follow_up(tracked, comment, origin)
     })
@@ -89,7 +86,9 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// Review `candidate` as the next round of `ledger`'s record: set `pending`, run the built-in
 /// pass and the second pass in the checkout, checking it after each, merge the answer into the
 /// record, file the findings outside the change, then post the comment, with the record at its
-/// end, and the final status.
+/// end, and the final status. Then file the findings that can wait, from the record posted, so
+/// a later run finds the same item, and say so in that comment: a failure there leaves the
+/// review as it was posted.
 ///
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
@@ -176,28 +175,32 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         return Err(failed(error.unposted(forge.draft(&report)), cause));
     }
     match forge.finish(&report) {
-        Ok(comment) => Ok(Concluded {
-            status: report.status(),
-            verdict: report.to_string(),
-            comment,
-            cause,
-        }),
+        Ok(comment) => {
+            let mut concluded = Concluded {
+                status: report.status(),
+                verdict: report.to_string(),
+                comment: comment.url().to_owned(),
+                cause,
+                stale: None,
+            };
+            if let Ok((_, _, Some(progress))) = &passed
+                && follows_up
+                && ledger.record().open().any(Tracked::can_wait)
+            {
+                ledger.file_waiting(&comment, |tracked, comment, origin| {
+                    backlog.follow_up(tracked, comment, origin)
+                });
+                let report = Report::new(candidate, reviewer, standards, outcome)
+                    .with_round(Round::new(&ledger, progress, follows_up));
+                match forge.amend(&comment, &report) {
+                    Ok(()) => concluded.verdict = report.to_string(),
+                    Err(error) => concluded.stale = Some(error.to_string_full()),
+                }
+            }
+            Ok(concluded)
+        }
         Err(error) => Err(failed(error, cause)),
     }
-}
-
-/// The record the review of `candidate` just posted, when it holds a finding that
-/// [can wait](super::record::Tracked::can_wait) and `backlog` can file it. TJ files it only now,
-/// from the posted record, so a run that stops halfway leaves a record from which the next one
-/// finds the same item. When GitHub can't be read, the next run files it.
-pub fn waiting(
-    forge: &impl Forge,
-    backlog: &impl Backlog,
-    candidate: &Candidate,
-) -> Option<Posted> {
-    let posted = forge.record().ok()??;
-    (posted.record().head() == candidate.head() && posted.has_waiting() && backlog.files())
-        .then_some(posted)
 }
 
 /// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
@@ -278,6 +281,7 @@ fn settle(forge: &impl Forge, settlement: Settlement<'_>) -> Result<Concluded, R
         verdict: settlement.to_string(),
         comment,
         cause: None,
+        stale: None,
     })
 }
 
@@ -311,6 +315,7 @@ fn yielded(
         verdict: format!("Review did not finish: {reason}"),
         comment: newer.comment().url().to_owned(),
         cause: None,
+        stale: None,
     })
 }
 
@@ -349,8 +354,8 @@ fn run(
         |finding| backlog.subject(finding),
         |subject| backlog.file(candidate, subject),
     );
-    // Whatever couldn't be filed is kept in the record, open, until a tick files or waives it.
-    record.keep_unfiled(&mut findings, &checkout.folder());
+    // Whatever isn't filed yet is kept in the record, open, until it is filed or waived.
+    record.keep_unfiled(&mut findings, backlog.files(), &checkout.folder());
     Ok((native, findings, Some(progress)))
 }
 
@@ -393,12 +398,20 @@ mod tests {
             Ok(())
         }
 
-        fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
+        fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError> {
             if self.refuse_finish {
                 return Err(ForgeError::new("post the comment", "HTTP 422".into()));
             }
             self.calls.borrow_mut().push(report.status().to_string());
-            Ok("https://github.com/o/r/pull/1#comment".to_owned())
+            Ok(Comment::new(
+                1,
+                "https://github.com/o/r/pull/1#comment".to_owned(),
+            ))
+        }
+
+        fn amend(&self, _: &Comment, _: &Report<'_>) -> Result<(), ForgeError> {
+            self.calls.borrow_mut().push("amended".to_owned());
+            Ok(())
         }
 
         fn abandon(&self, _: &Oid, reason: &str) -> Result<(), ForgeError> {

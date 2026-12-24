@@ -374,6 +374,14 @@ impl Forge {
             .collect()
     }
 
+    /// TJ's newest comment as GitHub shows it now, with any edit since it was posted.
+    fn shown(&self) -> String {
+        self.lines("gh/comments").pop().unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     fn states(&self) -> Vec<String> {
         self.statuses()
             .iter()
@@ -1372,18 +1380,24 @@ fn a_small_finding_the_reviewer_recommends_filing_is_filed_with_no_box_to_tick()
     assert!(body.contains("recommends filing it"), "{body}");
     assert!(body.contains("- Finding: ` MEDIUM change"), "{body}");
     assert_eq!(issue["issue_field_values"][0]["value"], "P2");
-    let [review, note] = forge.comments().try_into().unwrap();
+    let comment = forge.shown();
     assert!(
-        review.contains("| can wait: TJ files it after this comment |"),
-        "{review}"
-    );
-    assert!(
-        note.contains(&format!(
-            "Filed: R1-1 as https://github.com/{REPOSITORY}/issues/"
+        comment.contains(&format!(
+            "| filed as https://github.com/{REPOSITORY}/issues/"
         )),
-        "{note}"
+        "{comment}"
     );
-    assert!(!note.contains("- [ ]"), "{note}");
+    assert!(!comment.contains("- [ ]"), "{comment}");
+    assert!(!comment.contains("fix in this PR"), "{comment}");
+    assert_eq!(forge.comments().len(), 1, "it updates the comment");
+    assert!(
+        forge.statuses().last().unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .contains("1 filed"),
+        "{:?}",
+        forge.statuses()
+    );
 
     // The record holds it as filed, so the next round asks for no verdict on it and files
     // nothing more.
@@ -1411,7 +1425,7 @@ fn an_earlier_small_finding_is_filed_once_a_verdict_says_it_can_wait() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.issues().len(), 1);
-    let comment = forge.comments().pop().unwrap();
+    let comment = forge.shown();
     assert!(
         comment.contains(&format!(
             "Filed: R1-1 as https://github.com/{REPOSITORY}/issues/"
@@ -1435,7 +1449,7 @@ fn a_later_round_files_what_can_wait_on_lines_it_did_not_read() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.issues().len(), 1);
-    let comment = forge.comments().pop().unwrap();
+    let comment = forge.shown();
     assert!(comment.contains("Filed: R2-1 as "), "{comment}");
 }
 
@@ -1460,7 +1474,7 @@ fn a_finding_that_names_a_settled_one_gets_no_item_nobody_asked_for() {
 
         assert_eq!(code(&output), 0, "{}", stderr(&output));
         assert_eq!(forge.issues().len(), filed);
-        let comment = forge.comments().pop().unwrap();
+        let comment = forge.shown();
         assert!(comment.contains("- [ ] Waive R2-1"), "{comment}");
     }
 }
@@ -1473,7 +1487,7 @@ fn in_waiting(action: &str) -> String {
 
 #[test]
 fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
-    let forge = Forge::with_parts();
+    let mut forge = Forge::with_parts();
     let small = in_app(&in_waiting("file"));
     forge.verdicts(&[], &[&small]);
     let refuse = forge.path().join("gh/refuse-comments");
@@ -1485,22 +1499,50 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
         "no comment holds it yet"
     );
     fs::remove_file(&refuse).unwrap();
-    assert_eq!(code(&forge.review(&[])), 0);
+    let refuse = forge.path().join("gh/refuse-edits");
+    fs::write(&refuse, "").unwrap();
+
+    let output = forge.review(&[]);
+
+    // The review stands as posted, whatever happens to the edit that names the item.
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("may not say what TJ filed"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.states().last().unwrap(), "success");
     assert_eq!(forge.issues().len(), 1);
-    // As if the run had stopped between filing it and posting the comment that says so.
-    let file = forge.path().join("gh/comments");
-    let text = fs::read_to_string(&file).unwrap();
-    let kept = text.lines().next().unwrap();
-    fs::write(&file, format!("{kept}\n")).unwrap();
-    let passes = forge.passes();
+    assert!(forge.shown().contains("- [ ] File R1-1"));
+
+    fs::remove_file(&refuse).unwrap();
+    forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+    forge.answer(
+        "findings.json",
+        r#"{"verdicts":{"R1-1":{"fixed":false,"evidence":"Still there.","recommendation":{"action":"file","reason":"It is rare."}}},"findings":[],"dismissed":[],"gaps":[],"unread":[]}"#,
+    );
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.shown();
+    assert!(comment.contains("Filed: R1-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_can_wait_on_unread_lines_stays_folded_away_where_nothing_can_be_filed() {
+    let mut forge = Forge::with_parts();
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(&[], &[&in_app(&in_waiting("file"))]);
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    assert_eq!(forge.passes(), passes, "no reviewer ran");
-    assert_eq!(forge.issues().len(), 1);
-    let comment = forge.comments().pop().unwrap();
-    assert!(comment.contains("Filed: R1-1 as "), "{comment}");
+    let comment = forge.shown();
+    assert!(comment.contains("not tracked"), "{comment}");
+    assert!(!comment.contains("R2-1"), "{comment}");
 }
 
 #[test]
@@ -1519,7 +1561,7 @@ fn a_finding_that_can_wait_stays_open_with_its_boxes_when_it_cannot_be_filed() {
         let output = forge.review(&[]);
 
         assert_eq!(code(&output), 0, "{}", stderr(&output));
-        let comment = forge.comments().pop().unwrap();
+        let comment = forge.shown();
         assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
         if let Some(said) = said {
             assert!(comment.contains(said), "{comment}");

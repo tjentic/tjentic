@@ -85,7 +85,8 @@ A new Codex thread is found only after its tab's Codex exits, but its recipient
 can register a pull request meanwhile: its first `watch_pull_request` on the
 item takes the item then, if it is the tab's first conversation. A subagent, a
 fork or a thread `/new` starts is refused as another owner's. A client that exits before recording anything leaves
-the offer waiting, to retry or cancel.
+the offer waiting, to retry or cancel. If TJ can't read Claude's history for
+about ten seconds while Claude runs, the recipient takes the item and TJ says so.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use

@@ -215,9 +215,12 @@ fn line(words: &[OsString]) -> String {
 fn batch(title: &str, command: &[OsString], environment: &[(OsString, OsString)]) -> String {
     let mut script = String::from(OPENING);
     for (name, value) in environment {
-        // Each is a path or a list of them. No path holds a quote, and `PATH` needs none around
-        // its folders.
-        let value = value.to_string_lossy().replace('"', "").replace('%', "%%");
+        // Each is a path or a list of them. No path holds a quote or a line break, and `PATH`
+        // needs no quotes around its folders.
+        let value = value
+            .to_string_lossy()
+            .replace(|c: char| c == '"' || c.is_control(), "")
+            .replace('%', "%%");
         // Writing to a `String` can't fail.
         let _ = write!(script, "set \"{}={value}\"\r\n", name.to_string_lossy());
     }
@@ -261,6 +264,18 @@ mod tests {
             ),
             "@echo off\r\nchcp 65001 >nul\r\nset \"PATH=C:\\100%%;C:\\b\"\r\n\
              title 50%% a  b\r\ntj claude & pause & exit\r\n"
+        );
+    }
+
+    #[test]
+    fn a_batch_file_drops_quotes_and_line_breaks_that_would_end_a_variable_s_line() {
+        let path = "C:\\a;\"C:\\b c\"\r\ncalc";
+
+        let script = batch("T", &["tj".into()], &[("PATH".into(), path.into())]);
+
+        assert!(
+            script.contains("\r\nset \"PATH=C:\\a;C:\\b ccalc\"\r\ntitle T\r\n"),
+            "{script}"
         );
     }
 

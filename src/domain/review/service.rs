@@ -1038,7 +1038,7 @@ mod tests {
         );
         let mut ledger = decide(&backlog, ticked);
         assert_eq!(
-            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c'))),
+            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c')), None),
             Next::Recount
         );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);

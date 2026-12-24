@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended. [Rounds without a click](#45-the-cap-and-the-handover) answer his request of 24 Dec 2026, and aren't built yet |
+| Status | Built in [#374](https://github.com/tjentic/tjentic/pull/374) and, for rounds without a click, [#666](https://github.com/tjentic/tjentic/pull/666). Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended. [Rounds without a click](#45-the-cap-and-the-handover) answer his request of 24 Dec 2026 |
 | Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) say, confirmed by Tommy on 19 Dec 2026 |
 | Requirements | [requirements.md](requirements.md) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368) and [#663](https://github.com/tjentic/tjentic/issues/663) |
@@ -523,4 +523,4 @@ The [requirements](requirements.md#7-open-questions) hold Tommy's two, which he 
 
 ## 12. Status
 
-Proposed 16 Dec 2026, accepted by Tommy on 19 Dec 2026. Earned rounds were added on 24 Dec 2026 at his request and aren't built yet. Their numbers come from the records in TJ's comments on the 70 pull requests it had reviewed that were updated from 19 to 24 Dec 2026, replayed with Git. Not verified: that later reviews behave like those, and the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026, and what earned rounds change on 24 Dec 2026.
+Proposed 16 Dec 2026, accepted by Tommy on 19 Dec 2026. Earned rounds were added on 24 Dec 2026 at his request and are built. Their numbers come from the records in TJ's comments on the 70 pull requests it had reviewed that were updated from 19 to 24 Dec 2026, replayed with Git. Not verified: that later reviews behave like those, and the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026, and what earned rounds change on 24 Dec 2026.

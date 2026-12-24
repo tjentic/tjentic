@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended. Goal 3 as Tommy asked on 24 Dec 2026 ([#663](https://github.com/tjentic/tjentic/issues/663)) |
+| Status | Built in [#374](https://github.com/tjentic/tjentic/pull/374) and, for rounds without a click, [#666](https://github.com/tjentic/tjentic/pull/666). Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended. Goal 3 as Tommy asked on 24 Dec 2026 ([#663](https://github.com/tjentic/tjentic/issues/663)) |
 | Level | Full, confirmed by Tommy on 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), the cap and handover, [#368](https://github.com/tjentic/tjentic/issues/368), reviewing only what changed, and [#663](https://github.com/tjentic/tjentic/issues/663), no click where there is nothing to decide |
 | Design | [design.md](design.md) |

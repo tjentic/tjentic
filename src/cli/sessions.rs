@@ -262,6 +262,15 @@ pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>
     }
 }
 
+/// The item of any tracker whose address is all of `text`, in the project of `directory`. Only a
+/// link says whether it is an item: the address of a page is written the same way.
+pub(super) fn item_at(text: &str, directory: &Path) -> Option<Reference> {
+    let text = text.trim();
+    (text.contains("://") && !text.contains(char::is_whitespace))
+        .then(|| reference(text, Some(directory)).ok())
+        .flatten()
+}
+
 /// The tracker the project of `directory` uses unless told otherwise, if it has one.
 pub(super) fn tracker(directory: &Path) -> Option<Selection> {
     let selected = Destination::select_for(directory, None, Purpose::Read).ok()?;

@@ -362,7 +362,7 @@ impl Handoff {
                 let tracked = sessions::items_named(item.name(), item.worktree());
                 Self::refuse_owned(
                     &mut store,
-                    &tracked.unwrap_or_default(),
+                    &Self::or_at(tracked.unwrap_or_default(), item.name(), item.worktree()),
                     item.worktree(),
                     caller,
                 )?;
@@ -377,7 +377,7 @@ impl Handoff {
         let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
         let items = Items::new(&items, sessions::tracker(item.worktree()).as_ref());
         let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
-        let title = items.name(title, &items);
+        let title = items.name(title, &items, &Items::default());
         let program = super::runtime::Upgrade::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -461,6 +461,16 @@ impl Handoff {
             item.name()
         );
         Ok(ExitCode::SUCCESS)
+    }
+
+    /// `items`, those `name` is made of, or when there are none the item of another tracker whose
+    /// address it is, in the project of `folder`.
+    fn or_at(items: Vec<Reference>, name: &str, folder: &Path) -> Vec<Reference> {
+        if items.is_empty() {
+            sessions::item_at(name, folder).into_iter().collect()
+        } else {
+            items
+        }
     }
 
     /// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.
@@ -584,7 +594,7 @@ impl Handoff {
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
         let tracked = match sessions::items_named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error),
-            tracked => tracked.unwrap_or_default(),
+            tracked => Self::or_at(tracked.unwrap_or_default(), &name, tree.root()),
         };
         Self::refuse_owned(store, &tracked, tree.root(), caller)?;
         // Once an item's session was linked to it, the link says whose it is.
@@ -597,6 +607,7 @@ impl Handoff {
         let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
             let theirs = sessions::items_named(other.name(), other.worktree()).unwrap_or_default();
+            let theirs = Self::or_at(theirs, other.name(), other.worktree());
             if other.key() != item.key()
                 && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
             {

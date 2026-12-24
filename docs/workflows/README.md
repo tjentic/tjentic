@@ -90,11 +90,19 @@ Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
-For several items, quote them together, such as `tj handoff "#620 #622"`. Commas and `and` between them are fine. With `--next`, TJ refuses other words beside them, and an item it can't tell, such as `press#14`, whose owner isn't given: use its URL. In a project with no [tracker](../items/README.md), `#620` is a name like any other, and TJ doesn't check who owns it. Each is finished by its own pull request, so register each issue's wait on its own.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
 owns the item.
+
+For several items, quote them together, such as `tj handoff "#620 #622"`:
+
+- **Between them**, commas and `and` are fine. With `--next`, TJ refuses other words.
+- **An item TJ can't tell** is refused, such as `press#14`, which doesn't say whose repository it is. Use its URL.
+- **Only GitHub and Azure Boards items** can be handed over together. An item of another tracker is given alone, by its URL.
+- **In a project with no [tracker](../items/README.md)**, `#620` is a name like any other, and TJ doesn't check who owns it.
+- **Each is finished by its own pull request**, so the recipient registers each issue's wait on its own.
+
 From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
 A shell can't move an item that a session owns. TJ's refusal names the owning
 session and the `tj recover SESSION_ID` that reopens it. For a shell

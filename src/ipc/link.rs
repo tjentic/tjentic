@@ -356,10 +356,22 @@ pub enum MessageError {
     Body(#[source] EmptyBody),
 }
 
-/// The runtime left, or couldn't be understood, before it kept the computer awake.
+/// The runtime didn't say that it keeps the computer awake.
 #[derive(Debug, Error)]
-#[error("the runtime didn't say that it keeps the computer awake")]
-pub struct LingerError;
+pub enum LingerError {
+    /// It couldn't be asked.
+    #[error("cannot ask the runtime to keep the computer awake")]
+    Send(#[source] std::io::Error),
+    /// Its answer couldn't be read.
+    #[error("cannot read the runtime's answer")]
+    Frame(#[source] FrameError),
+    /// It sent another frame where its answer belongs.
+    #[error("the runtime sent a frame out of order")]
+    OutOfOrder,
+    /// It left before it answered.
+    #[error("the runtime left before it answered")]
+    Left,
+}
 
 impl Link {
     /// The runtime's process ID.
@@ -407,10 +419,12 @@ impl Link {
         self.writer
             .send(&Up::Linger)
             .await
-            .map_err(|_| LingerError)?;
+            .map_err(LingerError::Send)?;
         match self.frames.next::<Down>().await {
             Some(Ok(Down::Lingering)) => Ok(()),
-            _ => Err(LingerError),
+            Some(Ok(_)) => Err(LingerError::OutOfOrder),
+            Some(Err(error)) => Err(LingerError::Frame(error)),
+            None => Err(LingerError::Left),
         }
     }
 

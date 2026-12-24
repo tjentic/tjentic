@@ -43,7 +43,7 @@ While TJ has work running, the computer doesn't go to sleep for being idle. Ther
 | --- | --- | --- |
 | A Claude session's turn, its subagents included | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
 | A Codex session's turn | The turn starts | It ends. Codex holds it itself, since TJ turns on its `prevent_idle_sleep` feature, which Codex still calls experimental |
-| `tj review` | The review starts, an update before it included | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
+| `tj review` | The review starts. When `tj` updates itself first, it also holds while it builds | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
 
 An open session that waits for you holds nothing. On a server, in a container or in CI, where nothing can sleep or be asked, sessions and reviews run as they always do.
 
@@ -61,7 +61,7 @@ TJ asks for a power assertion on macOS, an execution state on Windows, and on Li
 ### After a sleep
 
 - **A review** that a sleep broke starts again from the start once the computer has been awake for 30 seconds, and says so. Each further sleep doubles that wait, up to 4 minutes.
-- **A Claude session** whose turn ended in an error because of a sleep is told to go on, once the computer has been awake for 30 seconds. If you have gone on yourself by then, it is told nothing.
+- **A Claude session** whose turn ended in an error because of a sleep is told to go on, once the computer has been awake for 30 seconds, and longer when sleeps keep breaking its turns, up to 4 minutes. If you have gone on yourself or closed it by then, it is told nothing.
 - **A Codex session** relies on Codex, which tries a lost connection again a few times. TJ can't wake a Codex session, so a turn that failed waits for you.
 
 ## Memory notes

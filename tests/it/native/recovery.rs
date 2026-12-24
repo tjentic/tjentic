@@ -111,7 +111,9 @@ fn claude_says_when_a_turn_runs_so_tj_can_keep_the_computer_awake() {
 
     let mut worked = false;
     while !worked && turn.try_wait().unwrap().is_none() {
-        worked = recorded.is_working(turn.id(), since) == Some(true);
+        worked = recorded
+            .activity(turn.id(), since)
+            .is_some_and(|now| now.working);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 

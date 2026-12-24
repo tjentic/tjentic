@@ -5,14 +5,10 @@ use std::{
     ops::ControlFlow,
     path::Path,
     process::{Command, ExitCode},
-    sync::atomic::AtomicBool,
 };
 
 use anyhow::{Context, Result};
-use tj::{
-    awake::{self, Awake},
-    update::{Audience, Check, Next},
-};
+use tj::update::{Audience, Check, Next};
 
 use super::{Invocation, runtime::Upgrade};
 
@@ -48,11 +44,6 @@ pub(super) fn require_current(
         command,
         at: chrono::Utc::now(),
     };
-    // Building an update takes minutes.
-    let system = awake::System {
-        reason: "tj is updating",
-    };
-    let _awake = Awake::quietly(system, &AtomicBool::new(false));
     let next = check.require_current(&mut messages);
     drop(messages);
     match next {

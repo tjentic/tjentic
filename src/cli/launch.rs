@@ -12,14 +12,14 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
-    awake::{self, Sleeps},
+    awake::{self, Sleeps, turns::Turns},
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
@@ -719,49 +719,49 @@ impl Opened {
     }
 
     /// Tell the Claude session of process `pid`, started at or after `since`, to go on when the
-    /// computer slept during its turn and the turn then ended in an error, as Claude ends one it
-    /// can't reach its model for. `tj watch` gives it the message. `stopped` is set once Claude has
-    /// exited.
+    /// computer slept through its turn and the turn ended in an error, as Claude ends one it can't
+    /// reach its model for. The message goes to `watched`, the conversation Claude started with:
+    /// its `tj watch` serves that one, also after `/clear` opens another. `stopped` is set once
+    /// Claude has exited or `tj` is asked to end.
     fn go_on_after_sleep(
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         profile: &ClaudeProfile,
-        pid: u32,
-        since: DateTime<Utc>,
+        (pid, since): (u32, DateTime<Utc>),
+        watched: Handle,
         stopped: &AtomicBool,
     ) {
         let sleeps = Sleeps::watch();
-        let mut worked = false;
-        let mut slept = false;
-        while !stopped.load(Ordering::Acquire) {
+        let mut turns = Turns::default();
+        let mut reported = false;
+        loop {
             std::thread::sleep(awake::LOOK);
-            // Whether it worked as the computer slept is what the look before the sleep saw.
-            slept |= sleeps.slept() && worked;
-            let Some(working) = profile.is_working(pid, since) else {
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let activity = profile.activity(pid, since);
+            let working = activity.map(|activity| activity.working);
+            let due = turns.look(Instant::now(), sleeps.slept(), working);
+            let Some(activity) = activity.filter(|_| due) else {
                 continue;
             };
-            worked = working;
-            if working || !slept {
-                continue;
-            }
-            slept = false;
-            sleeps.wait_awake(awake::SETTLE, stopped);
-            let sent = profile
-                .failed(pid, since)
-                .map_err(anyhow::Error::new)
-                .and_then(|failed| {
-                    let Some(session) = failed else {
-                        return Ok(());
-                    };
-                    let message = Message::new(
-                        TypedUuid::new_v4(),
-                        Handle::new(Client::Claude, session),
-                        Body::new(SLEPT.to_owned())?,
-                    );
-                    Ok(runtime.block_on(worker.send(&message))?)
-                });
-            if let Err(error) = sent {
-                report(&error.context("telling the session that the computer slept"));
+            let told = || -> Result<bool> {
+                if !profile.turn_failed(activity.conversation)? {
+                    return Ok(false);
+                }
+                let body = Body::new(SLEPT.to_owned())?;
+                let message = Message::new(TypedUuid::new_v4(), watched, body);
+                runtime.block_on(worker.send(&message))?;
+                Ok(true)
+            };
+            match told() {
+                Ok(told) => turns.settled(told),
+                // The next look tries again, and says nothing more over Claude's screen.
+                Err(error) if !reported => {
+                    reported = true;
+                    report(&error.context("telling the session that the computer slept"));
+                }
+                Err(_) => {}
             }
         }
     }
@@ -820,16 +820,20 @@ impl Opened {
                 });
             }
             if let Some(profile) = &self.recorded_in {
-                let (system, stopped) = (Self::AWAKE, &stopped);
+                let (worker, stopped) = (&self.worker, &stopped);
+                let pid = group.leader();
                 scope.spawn(move || {
-                    let working = || profile.is_working(group.leader(), since);
-                    awake::while_working(&system, working, stopped);
+                    let working = || profile.activity(pid, since).map(|now| now.working);
+                    awake::while_working(&Self::AWAKE, working, stopped);
                 });
-                let worker = &self.worker;
-                scope.spawn(move || {
-                    let pid = group.leader();
-                    Self::go_on_after_sleep(runtime, worker, profile, pid, since, stopped);
-                });
+                if let Some(watched) = conversation {
+                    scope.spawn(move || {
+                        let process = (pid, since);
+                        Self::go_on_after_sleep(
+                            runtime, worker, profile, process, watched, stopped,
+                        );
+                    });
+                }
             }
             let waited = child.wait_unless(endings);
             stopped.store(true, Ordering::Release);

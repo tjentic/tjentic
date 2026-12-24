@@ -566,6 +566,7 @@ fn a_computer_that_cannot_hold_sleep_off_gets_one_line_and_still_has_its_review(
     let output = forge
         .command(&["7", "--host", "claude"])
         .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .output()
         .unwrap();
 

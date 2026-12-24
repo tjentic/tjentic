@@ -4,6 +4,7 @@
 use std::{
     fs,
     io::{IsTerminal as _, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
@@ -84,10 +85,6 @@ pub(super) struct Review {
     api: GitHubApi,
 }
 
-/// The longest a computer must stay awake before a broken review runs again: longer than the three
-/// minutes a Mac stays awake at most when it wakes by itself, so a night's wakes start no more.
-const LONGEST_SETTLE: Duration = Duration::from_mins(4);
-
 impl Review {
     /// The exit code of a review that didn't finish.
     pub(super) fn unfinished() -> ExitCode {
@@ -120,6 +117,12 @@ impl Review {
         invocation: &Invocation,
         credential: &azure::Credential,
     ) -> Result<ExitCode> {
+        // Before the handler, since an update handles Ctrl-C itself.
+        if let ControlFlow::Break(code) =
+            super::update::require_current(invocation, "tj review", Self::unfinished())
+        {
+            return Ok(code);
+        }
         match (self.host, invocation.caller.client()) {
             (Some(Client::Codex), _) => bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
@@ -165,7 +168,7 @@ impl Review {
             if interrupted.load(Ordering::SeqCst) {
                 break code;
             }
-            settle = (settle * 2).min(LONGEST_SETTLE);
+            settle = (settle * 2).min(awake::LONGEST_SETTLE);
         };
         // An agent that waits for this review starts its next turn after `tj` has exited. Any agent
         // may, so all that rules one out is a person's terminal.

@@ -31,7 +31,6 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write as _},
-    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
@@ -848,14 +847,7 @@ impl Cli {
         };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
-            Action::Review(review) => {
-                if let ControlFlow::Break(code) =
-                    update::require_current(invocation, "tj review", review::Review::unfinished())
-                {
-                    return Ok(code);
-                }
-                Ok(review.run(invocation, &credential()))
-            }
+            Action::Review(review) => Ok(review.run(invocation, &credential())),
             Action::Claude(arguments) => {
                 claude(invocation, arguments.opening(invocation)?, &arguments.api)
             }

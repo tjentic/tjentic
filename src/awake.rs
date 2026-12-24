@@ -27,6 +27,8 @@ use crate::{
 
 #[cfg(target_os = "linux")]
 mod gnome;
+/// When a session is due to be told that the computer slept through its turn.
+pub mod turns;
 
 /// How often a wait for the computer's answer looks at whether it was interrupted.
 const POLL: Duration = Duration::from_millis(100);
@@ -64,10 +66,18 @@ impl Inhibitor for System {
 impl Inhibitor for System {
     type Hold = (Option<keepawake::KeepAwake>, Option<gnome::Suspend>);
 
-    /// Both, since GNOME suspends an idle computer without asking logind. Either is enough.
+    /// Both, since GNOME suspends an idle computer without asking logind. Either is enough, and
+    /// GNOME is asked on a thread of its own, so one that never answers doesn't cost logind's.
     fn hold(&self) -> Result<Self::Hold, HoldError> {
-        let gnome = gnome::Suspend::inhibit(self.reason).ok();
-        match self.idle() {
+        let (answer, answered) = mpsc::channel();
+        let reason = self.reason;
+        thread::spawn(move || {
+            // Nobody waits any more for a late hold, which then goes with this message.
+            let _ = answer.send(gnome::Suspend::inhibit(reason).ok());
+        });
+        let idle = self.idle();
+        let gnome = answered.recv_timeout(gnome::ANSWER).ok().flatten();
+        match idle {
             Ok(idle) => Ok((Some(idle), gnome)),
             Err(_) if gnome.is_some() => Ok((None, gnome)),
             Err(error) => Err(error),
@@ -203,6 +213,10 @@ pub fn while_working(
 
 /// How long the computer must stay awake after a sleep before work the sleep broke starts again.
 pub const SETTLE: Duration = Duration::from_secs(30);
+
+/// The longest that wait gets as sleeps repeat: longer than the three minutes a Mac stays awake at
+/// most when it wakes by itself, so a night's wakes start no more.
+pub const LONGEST_SETTLE: Duration = Duration::from_mins(4);
 
 /// How often [`Sleeps`] notes the time.
 const BEAT: Duration = Duration::from_secs(1);

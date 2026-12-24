@@ -37,12 +37,12 @@ use tj::{
         handoffs::{NewItem, Offer},
     },
     terminal::{self, Tab, TabError, Terminal, script::Script, system::System},
-    update::program,
+    update::{gate, program},
     worktree::Worktree,
 };
 use uuid::Uuid;
 
-use super::{Invocation, update};
+use super::Invocation;
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since a terminal starts a tab from its own environment.
@@ -317,9 +317,12 @@ impl Handoff {
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
         }
-        if let ControlFlow::Break(code) =
-            update::require_current(invocation, "handoff", ExitCode::FAILURE)
-        {
+        if let ControlFlow::Break(code) = gate::require_current(
+            &invocation.caller,
+            &invocation.folders,
+            "handoff",
+            ExitCode::FAILURE,
+        ) {
             return Ok(code);
         }
         let settings = config::File::new(invocation.folders.config()?);

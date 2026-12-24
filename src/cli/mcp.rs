@@ -34,6 +34,7 @@ use tj::{
     },
     github::replacements::Replacements,
     ipc::runtime::tokio,
+    notes,
     project::parts::Settings,
     sqlite::Store,
     worktree::Worktree,
@@ -43,7 +44,6 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
-    notes,
 };
 
 /// `tj mcp`'s arguments.
@@ -482,7 +482,8 @@ impl Tools {
                     }
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
-                let notes = notes::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                let notes =
+                    notes::session::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
                 // Nothing stops this read early but its own time limit.
                 let written = note::service::write(
                     &notes,

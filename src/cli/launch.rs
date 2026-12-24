@@ -48,25 +48,27 @@ use tj::{
         link::{Copies, Link},
         runtime::{Runtime, tokio},
     },
-    plugins::{marketplace::remote::Followed, revisions::Tree},
+    notes,
+    plugins::{marketplace::remote::Followed, revisions::Tree, upstream::Upstream},
     processes::{
         Ancestor, Table,
         child::{Child, Seat},
         ending,
         signals::{AtomicBoolExt as _, Endings},
     },
-    project::{items, selection::Checkout},
+    project::{items, pinned::print_notes, selection::Checkout},
     sqlite::{
         Store, lock,
         waits::{Claim, Claimed},
         worker::Worker,
     },
     terminal::{self, Called, Renames},
+    update::gate,
     worktree::{LOCATION_VARIABLES, Worktree},
 };
 
 use super::handoff::{Holder, RecipientClaim};
-use super::{Invocation, notes, plugins::GitHubApi, selection, update};
+use super::{Invocation, arguments::GitHubApi};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -447,9 +449,12 @@ pub(super) fn open<D: Driver>(
     api: &GitHubApi,
 ) -> Result<ExitCode> {
     let state = invocation.folders.state()?;
-    if let ControlFlow::Break(code) =
-        update::require_current(invocation, command, ExitCode::FAILURE)
-    {
+    if let ControlFlow::Break(code) = gate::require_current(
+        &invocation.caller,
+        &invocation.folders,
+        command,
+        ExitCode::FAILURE,
+    ) {
         return Ok(code);
     }
     if !opening.folder.is_dir() {
@@ -516,12 +521,12 @@ pub(super) fn open<D: Driver>(
         // loads no plugin of TJ's selection.
         _ => Selection::default(),
     };
-    selection::print_notes(&selection)?;
+    print_notes(&selection)?;
     let personal = selection
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(&selection, &endings.shared_flag())?;
+    let upstream = Upstream::new(api.url(), &selection, &endings.shared_flag())?;
     let copies = Copies::new(background.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
@@ -566,7 +571,7 @@ pub(super) fn open<D: Driver>(
         .collect::<Result<Vec<_>, _>>()?;
     let listing = skills.iter().map(|skills| skills.listing).sum();
     let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-    let notes = notes::brief(
+    let notes = notes::session::brief(
         worktree.as_ref(),
         &opening.folder,
         &invocation.folders,

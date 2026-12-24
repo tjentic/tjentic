@@ -18,7 +18,7 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, codex, launch::Opening, plugins::GitHubApi};
+use super::{Invocation, arguments::GitHubApi, codex, launch::Opening};
 
 /// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
 /// text: the current folder's project's, or with `--all` every project's. Outside Git, the

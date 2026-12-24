@@ -3,6 +3,7 @@
 
 /// Claude's memory notes, its own and TJ's.
 pub mod claude;
+pub mod session;
 
 use std::{
     ffi::OsStr,

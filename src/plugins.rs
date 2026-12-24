@@ -5,3 +5,5 @@ pub(crate) mod claude;
 pub mod marketplace;
 /// Each plugin revision's tree on disk.
 pub mod revisions;
+/// The pins and the plugin copies, as a session or a command reaches them.
+pub mod upstream;

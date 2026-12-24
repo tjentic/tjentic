@@ -20,8 +20,8 @@ use tj::{
 
 use super::{
     Invocation,
+    arguments::GitHubApi,
     launch::{self, Opening},
-    plugins::GitHubApi,
 };
 
 /// Open `opening` in Codex, and pass on how it exited.

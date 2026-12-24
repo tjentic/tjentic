@@ -1,11 +1,10 @@
+mod arguments;
 mod codex;
 mod handoff;
 mod items;
 mod lanes;
 mod launch;
 mod mcp;
-mod notes;
-mod plugins;
 mod presence;
 mod recover;
 mod report;
@@ -13,7 +12,6 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
-mod update;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -215,7 +213,7 @@ enum Action {
     /// replaced, and of other marketplaces, are left out and named. The plugins listed in
     /// tjentic/config.toml in the repository's Git folder are added. The pins are the
     /// tommystandards marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
-    Selection(plugins::GitHubApi),
+    Selection(arguments::GitHubApi),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
@@ -865,7 +863,7 @@ impl Cli {
 fn claude(
     invocation: &Invocation,
     opening: launch::Opening,
-    api: &plugins::GitHubApi,
+    api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
     let make = |_, _| {
         let settings = tj::config::File::new(invocation.folders.config()?).claude()?;

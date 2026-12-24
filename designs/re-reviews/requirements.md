@@ -29,7 +29,7 @@
 1. **Only the change.** A later round reads what the author changed since the last reviewed commit. After a rebase, a retarget or a conflicted merge of the base it reads the whole pull request again.
 2. **Findings are kept.** Each has an ID and stays open until it is fixed, waived or filed. Every round gives a verdict, with evidence, on each open one.
 3. **Rounds stop.** After three failing rounds, or one that fixed nothing and raised something new, TJ runs no reviewer until a person decides.
-4. **The decision is a click.** On a failing comment, someone with write access ticks to waive a finding or file it, and at the handover to allow another round. With nothing new pushed, the next run passes without a reviewer.
+4. **The decision is a click.** On a failing comment, someone with write access ticks to waive a finding or file it, and at the handover to allow another round. A small finding the reviewer recommends filing needs no click: TJ files it (Tommy, 24 Dec 2026). With nothing new pushed, the next run passes without a reviewer.
 5. **Every machine sees it.** The findings are kept with the pull request on GitHub.
 
 ---
@@ -57,7 +57,7 @@
 3. After a rebase the round reads the whole pull request and still gives a verdict on each open finding.
 4. At the cap, or after a round without progress, `tj review` runs no reviewer, and the comment holds each open finding with a recommendation.
 5. Ticking "waive" on every open finding makes the next run pass with no reviewer. Ticking "allow another round" starts exactly one.
-6. A tick or a record from someone without write access, or written into the pull request's text, changes nothing.
+6. A tick or a record from someone without write access, or written into the pull request's text, changes nothing. Only a small finding is settled without a tick, by a verdict or the reviewer's recommendation to file it; a blocking one never is by a recommendation.
 
 ---
 

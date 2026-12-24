@@ -37,7 +37,8 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
 
 /// How the reviewer rates a finding, since a `CRITICAL` or `HIGH` one blocks the merge.
 const RATING: &str = "Rate its severity by how likely it is in real use and what it does then, \
-    whatever the built-in reviewer rated it:\n\
+    whatever the built-in reviewer rated it. This overrides any rule in the procedures above on \
+    how to rate:\n\
     - CRITICAL: an immediately exploitable security, data-loss or catastrophic availability \
     defect.\n\
     - HIGH: a likely correctness, security or boundary failure with material impact, or an \
@@ -523,6 +524,8 @@ mod tests {
              the diff."
         ));
         assert!(text.contains(SETTLED));
+        assert!(text.contains("overrides any rule in the procedures above"));
+        assert!(text.find("</procedure>") < text.find(RATING));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
             "<skill name=\"example:review-findings\">\nRate. List with --author \

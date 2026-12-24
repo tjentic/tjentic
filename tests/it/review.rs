@@ -1419,6 +1419,109 @@ fn an_earlier_small_finding_is_filed_once_a_verdict_says_it_can_wait() {
 }
 
 #[test]
+fn a_later_round_files_what_can_wait_on_lines_it_did_not_read() {
+    let mut forge = Forge::with_parts();
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.publish(&[("more.txt", "more\n")]);
+    forge.verdicts(
+        &[],
+        &[&in_app(&found("app.txt", 1, "MEDIUM", "change", false))],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("Filed: R2-1 as "), "{comment}");
+}
+
+#[test]
+fn a_finding_that_names_a_settled_one_gets_no_item_nobody_asked_for() {
+    for (first, tick, open) in [
+        (found("app.txt", 1, "LOW", "change", false), None, false),
+        (in_waiting("fix"), Some("Waive R1-1"), true),
+    ] {
+        let mut forge = Forge::with_parts();
+        forge.verdicts(&[], &[&in_app(&first)]);
+        assert_eq!(code(&forge.review(&[])), 0);
+        let filed = forge.issues().len();
+        if let Some(tick) = tick {
+            forge.tick(tick);
+        }
+        forge.publish(&[("app.txt", "x = 3\ny = 1\n")]);
+        let again = in_waiting("file").replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
+        forge.verdicts(&[], &[&in_app(&again)]);
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert_eq!(forge.issues().len(), filed);
+        let comment = forge.comments().pop().unwrap();
+        assert_eq!(comment.contains("- [ ] Waive R2-1"), open, "{comment}");
+    }
+}
+
+/// A small finding in the change that the reviewer recommends to `action`.
+fn in_waiting(action: &str) -> String {
+    found("app.txt", 1, "LOW", "change", false)
+        .replace(r#""action":"file""#, &format!(r#""action":"{action}""#))
+}
+
+#[test]
+fn a_review_run_again_after_its_comment_was_refused_links_the_item_it_filed() {
+    let forge = Forge::with_parts();
+    let two = [
+        in_app(&found("app.txt", 1, "LOW", "change", false)),
+        in_app(&found("app.txt", 2, "LOW", "change", false)),
+    ];
+    forge.verdicts(&[], &[&two[0], &two[1]]);
+    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(forge.issues().len(), 2);
+    fs::remove_file(forge.path().join("gh/refuse-comments")).unwrap();
+    // The reviewer words both afresh, and finds another first.
+    forge.verdicts(
+        &[],
+        &[
+            &in_app(&found("feature.txt", 1, "LOW", "change", false)),
+            &two[0].replace("LOW on", "Reworded:"),
+            &two[1].replace("LOW on", "Reworded:"),
+        ],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 3, "only the new finding gets one");
+}
+
+#[test]
+fn a_finding_that_can_wait_stays_open_with_its_boxes_when_it_cannot_be_filed() {
+    let small = found("app.txt", 1, "LOW", "change", false);
+    let refused = Forge::with_parts();
+    refused.verdicts(&[], &[&in_app(&small)]);
+    fs::write(refused.path().join("gh/refuse-issues"), "").unwrap();
+    let partless = Forge::new();
+    partless.verdicts(&[], &[&small]);
+
+    for (forge, said) in [
+        (refused, Some("Not filed, so still open: R1-1.")),
+        (partless, None),
+    ] {
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        let comment = forge.comments().pop().unwrap();
+        assert!(comment.contains("- [ ] Waive R1-1"), "{comment}");
+        assert!(comment.contains("| fix in this PR |"), "{comment}");
+        if let Some(said) = said {
+            assert!(comment.contains(said), "{comment}");
+        }
+    }
+}
+
+#[test]
 fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_a_person() {
     for (severity, exposes) in [("CRITICAL", false), ("HIGH", false), ("LOW", true)] {
         let forge = Forge::with_parts();
@@ -3321,7 +3424,9 @@ fn a_push_that_only_fixes_a_finding_settles_it_by_its_id() {
     forge.publish(&[("app.txt", "x = 1\n")]);
     forge.verdicts(
         &[("R1-1", true)],
-        &[&in_app(&found("feature.txt", 1, "LOW", "change", false))],
+        &[&in_app(
+            &in_waiting("fix").replace("app.txt", "feature.txt"),
+        )],
     );
 
     let output = forge.review(&[]);

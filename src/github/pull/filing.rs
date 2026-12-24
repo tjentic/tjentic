@@ -697,7 +697,9 @@ impl<R: Requests> Filing<'_, R> {
         filed
     }
 
-    /// The word TJ writes into the item for `tracked`: the pull request, `origin`, the comment
+    /// The word TJ writes into the item for `tracked`. For one that can wait, it is made from
+    /// the pull request and the finding's [place](Tracked::place), which a review run again after
+    /// its comment was refused keeps. For any other: the pull request, `origin`, the comment
     /// that holds its record's first round, the finding's ID and its place and summary,
     /// whichever comment it was ticked in. A rerun after a failure, or a tick on a newer
     /// comment, links the item instead of filing another. IDs that restart after a lost record
@@ -705,15 +707,24 @@ impl<R: Requests> Filing<'_, R> {
     /// the same chain gives another finding.
     fn ticked_marker(&self, tracked: &Tracked, origin: Option<u64>) -> String {
         let wording = tracked.wording();
-        // A first review has no comment yet, and no comment's ID is 0.
-        let origin = origin.unwrap_or_default();
+        let found = if tracked.can_wait() {
+            // TJ files it before any comment holds it, so a run whose comment GitHub refuses
+            // starts over with a reviewer that words it afresh: only its place stays.
+            let (round, file, convention, beside) = tracked.place();
+            format!("{round}\n{file}\n{convention}\n{beside}")
+        } else {
+            format!(
+                "{}\n{}\n{}\n{}",
+                origin.unwrap_or_default(),
+                tracked.id(),
+                wording.location(),
+                wording.summary(),
+            )
+        };
         let subject = format!(
-            "{}#{}\n{origin}\n{}\n{}\n{}",
+            "{}#{}\n{found}",
             self.pull.repository(),
             self.pull.reference().number(),
-            tracked.id(),
-            wording.location(),
-            wording.summary(),
         );
         format!(
             "{MARK}{}",

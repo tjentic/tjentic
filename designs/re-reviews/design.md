@@ -228,11 +228,11 @@ What each state looks like, and what you do:
 | --- | --- | --- |
 | A blocker anywhere in the pull request | Yes | Yes |
 | A small finding on lines this round read | Yes. One the reviewer recommends filing is filed in the same run, with no box to tick, and so is an earlier one once a verdict recommends it (Tommy, 24 Dec 2026, [#627](https://github.com/tjentic/tjentic/issues/627)) | No |
-| A small finding elsewhere in the pull request | No: shown, folded away | No |
+| A small finding elsewhere in the pull request | No: shown, folded away. One the reviewer recommends filing, naming the part it affects, is tracked and filed, so it isn't lost | No |
 | A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, and filed when someone ticks it | No |
 
 - **Lines this round read** means the changed lines and three either side. A finding with no line counts if its file changed.
-- **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived or filed one stays as it is: that was the maintainer's call, so the brief tells the reviewer not to report it again while its code is unchanged, even when a rebase makes a round read it again. Only one a later change made worse is reported, naming its ID, and it's tracked as a new finding.
+- **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived or filed one stays as it is: that is settled, by the maintainer or by TJ filing it, so the brief tells the reviewer not to report it again while its code is unchanged, even when a rebase makes a round read it again. Only one a later change made worse is reported, naming its ID, and it's tracked as a new finding. When that one is small and recommended for filing, it takes the named finding's item, or stays open for the maintainer when the named one was waived.
 
 ### 4.3 Verdicts
 
@@ -292,7 +292,7 @@ Accepted by Tommy with this design on 19 Dec 2026.
 | How what changed is found | The last reviewed commit, moved onto today's base, diffed with the head | A plain diff from that commit: includes `main` when merged in | A rebase reads the whole pull request again, as Tommy decided on 19 Dec 2026 ([requirements](requirements.md#7-open-questions)) |
 | A missing verdict | The review doesn't finish | Treating it as open or fixed hides a reviewer that skipped the list | A rerun when the reviewer slips |
 | When boxes appear | On every failing comment | Only at the handover: a blocker the author can't fix, such as one in code a later stage owns, would need two more pushes to reach a decision | A longer comment |
-| Small findings in the change | Tracked, with verdicts and boxes | Untracked: small things get merged around, which the maintainer rejected | Nothing: they still don't block ([the status](#44-the-status)) |
+| Small findings in the change | Tracked, with verdicts and boxes, unless the reviewer recommends filing one: then TJ files it | Untracked: small things get merged around, which the maintainer rejected | Nothing: they still don't block ([the status](#44-the-status)) |
 | "Outside this round" | By file and line, three lines either side | By file only: one changed line would let every small finding in the file through | Some findings near the change are tracked |
 | A rerun with nothing new | Set the status again, run nothing | A fresh review of the same code is the treadmill this fixes | – |
 | What the record stores | `blocks`, `exposes`, `in_change` and a label to show | Severity and kind: one publisher's words, which TJ is dropping | – |

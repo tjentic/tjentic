@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 
 use self::{
     ports::FileError,
-    record::{FindingId, Progress, Recommendation, Record, Since, Verdict},
+    record::{Action, FindingId, Progress, Recommendation, Record, Since, Verdict},
     subject::{Paths, Subject, Subjects},
 };
 
@@ -400,6 +400,13 @@ impl Finding {
             &self.location.file,
             self.convention.as_deref().unwrap_or_default(),
         )
+    }
+
+    /// Whether the reviewer recommends `action` for it.
+    pub(crate) fn recommends(&self, action: Action) -> bool {
+        self.recommendation
+            .as_ref()
+            .is_some_and(|recommendation| recommendation.action() == action)
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.

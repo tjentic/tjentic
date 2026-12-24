@@ -15,6 +15,7 @@ use anyhow::Result;
 use tj::{
     agents::codex::{Program, driver::Driver},
     escape::StrExt,
+    update::program,
 };
 
 use super::{
@@ -30,7 +31,7 @@ pub(super) fn run(invocation: &Invocation, opening: Opening, api: &GitHubApi) ->
             Ok(Driver::new(
                 Program::find()?,
                 invocation.folders.codex()?.to_path_buf(),
-                super::runtime::Upgrade::installed()?,
+                program::installed()?,
                 worker,
                 Box::new(move |folder| ask(folder, &stop)),
             ))

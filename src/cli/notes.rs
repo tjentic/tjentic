@@ -22,11 +22,9 @@ use tj::{
         Folder,
         claude::{self as memory, Own},
     },
-    processes::signals::Endings,
+    processes::signals::{AtomicBoolExt as _, Endings},
     worktree::Worktree,
 };
-
-use super::plugins::AtomicBoolExt as _;
 
 /// How long a launch waits for GitHub to say what became of the notes' replacements.
 const LIMIT: Duration = Duration::from_secs(10);

@@ -11,14 +11,14 @@ use tj::{
         client::Client,
         session::{Conversation as Opened, Handle, Session},
     },
-    history::{Conversation, Query},
+    history::{Conversation, Profiles, Query},
     processes::Table,
     sqlite::Store,
     workspace::Workspace,
 };
 use uuid::Uuid;
 
-use super::{Invocation, codex, launch::Opening, plugins::GitHubApi, sessions::Profiles};
+use super::{Invocation, codex, launch::Opening, plugins::GitHubApi};
 
 /// `tj recover`: resume a session by its ID, or list conversations newest first, or search their
 /// text: the current folder's project's, or with `--all` every project's. Outside Git, the
@@ -245,14 +245,17 @@ fn list(args: &Recover, invocation: &Invocation) -> Result<()> {
         .filter(|c| within(c))
         .collect();
     // Claude's results still help when Codex cannot answer.
-    let codex = profiles.codex().and_then(|server| match server {
-        Some(mut server) => Ok(Some(server.conversations(
-            query.as_ref(),
-            args.limit,
-            within,
-        )?)),
-        None => Ok(None),
-    });
+    let codex = profiles
+        .codex()
+        .map_err(anyhow::Error::from)
+        .and_then(|server| match server {
+            Some(mut server) => Ok(Some(server.conversations(
+                query.as_ref(),
+                args.limit,
+                within,
+            )?)),
+            None => Ok(None),
+        });
     match codex {
         Ok(Some(found)) => conversations.extend(found),
         Ok(None) => eprintln!("tj: `codex` isn't on PATH; listing Claude conversations only."),

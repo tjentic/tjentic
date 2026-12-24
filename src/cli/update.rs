@@ -8,9 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use tj::update::{Audience, Check, Next};
+use tj::update::{Audience, Check, Next, program};
 
-use super::{Invocation, runtime::Upgrade};
+use super::Invocation;
 
 /// Make sure this build is current before `command` (`tj <command>`) starts, updating it first
 /// when its branch moved, and then run the command again from the new build. Breaks with the
@@ -33,9 +33,9 @@ pub(super) fn require_current(
         let _ = writeln!(std::io::stderr(), "tj: {error:#}\n{advice}");
         ControlFlow::Break(refused)
     };
-    let program = match Upgrade::installed() {
+    let program = match program::installed() {
         Ok(program) => program,
-        Err(error) => return refuse(&error, audience.advice()),
+        Err(error) => return refuse(&error.into(), audience.advice()),
     };
     let check = Check {
         program: &program,

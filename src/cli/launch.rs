@@ -43,19 +43,21 @@ use tj::{
         tab::{self, Items},
         tracker::{self, Reference},
     },
-    github,
     history::{self, claude::Profile as ClaudeProfile},
-    ipc::link::{Copies, Link},
+    ipc::{
+        link::{Copies, Link},
+        runtime::{Runtime, tokio},
+    },
     plugins::{marketplace::remote::Followed, revisions::Tree},
     processes::{
         Ancestor, Table,
         child::{Child, Seat},
         ending,
-        signals::Endings,
+        signals::{AtomicBoolExt as _, Endings},
     },
-    project::selection::Checkout,
+    project::{items, selection::Checkout},
     sqlite::{
-        StorageError, Store,
+        Store, lock,
         waits::{Claim, Claimed},
         worker::Worker,
     },
@@ -64,11 +66,7 @@ use tj::{
 };
 
 use super::handoff::{Holder, RecipientClaim};
-use super::{
-    Invocation, Service, notes,
-    plugins::{AtomicBoolExt as _, GitHubApi},
-    selection, sessions, tokio, update,
-};
+use super::{Invocation, notes, plugins::GitHubApi, selection, update};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
@@ -208,7 +206,7 @@ impl Opening {
             );
         }
         // A task's text that mentions an item is no item's name.
-        let items = sessions::items_named(handoff.item.name(), handoff.item.worktree());
+        let items = items::named(handoff.item.name(), handoff.item.worktree());
         let items = items.unwrap_or_default();
         Ok(Self {
             conversation: handoff
@@ -244,7 +242,7 @@ impl Opening {
         if session.title().is_none() && self.items.is_empty() {
             return Ok(self);
         }
-        let had = Items::new(&self.had, sessions::tracker(&self.folder).as_ref());
+        let had = Items::new(&self.had, items::tracker(&self.folder).as_ref());
         let saved = self.saved.as_ref();
         let words = saved
             .and_then(history::Conversation::name)
@@ -463,16 +461,13 @@ pub(super) fn open<D: Driver>(
     }
     // Taken before anything starts, so a closed tab still ends what this launch started.
     let endings = Endings::take()?;
-    let service = Service {
-        state: state.to_path_buf(),
-        github: github::Client,
-    };
+    let background = Runtime::of(state);
     let runtime = tokio()?;
     // Held while the session runs, so the runtime polls its waits, and sweeps whatever it leaves
     // when this process is killed. It is reached first, so an older build's runtime has retired
     // before the store is opened.
     let link: Link = runtime
-        .block_on(service.connector()?.connect(None))
+        .block_on(background.connector()?.connect(None))
         .context("cannot reach TJ's background runtime")?;
     let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
@@ -527,7 +522,7 @@ pub(super) fn open<D: Driver>(
         .map(|(identity, _)| identity.clone())
         .collect();
     let upstream = api.upstream(&selection, &endings.shared_flag())?;
-    let copies = Copies::new(service.connector()?, upstream.archives())?;
+    let copies = Copies::new(background.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
     // this process is asked to end, which is no failure.
@@ -587,7 +582,7 @@ pub(super) fn open<D: Driver>(
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, invocation, D::CLIENT)?;
     let naming = Naming {
-        tracker: sessions::tracker(&opening.folder),
+        tracker: items::tracker(&opening.folder),
         words: opening.title,
         items: opening.items,
         had: opening.had,
@@ -665,15 +660,15 @@ impl Held {
         let notices = self.notices.iter().map(Kept::Notice);
         let mut failed = Vec::new();
         for kept in notices.chain(self.messages.iter().map(Kept::Message)) {
-            let recorded = super::outlast_lock(Some(limit), || {
+            let recorded = lock::outlast(Some(limit), || {
                 match kept {
                     Kept::Notice(claim) => store.finish(claim, &outcome())?,
                     Kept::Message(message) => store.finish_message(message, &outcome())?,
                 }
-                Ok(())
+                Ok::<_, anyhow::Error>(())
             });
             if let Err(error) = recorded {
-                let locked = error.chain().any(StorageError::is_lock);
+                let locked = lock::is_held(&*error);
                 failed.push(error);
                 if locked {
                     break;

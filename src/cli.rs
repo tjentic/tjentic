@@ -25,12 +25,12 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Write as _},
+    io,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tj::{
     agents::{
@@ -48,7 +48,9 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{StorageError, Store, waits::Binding},
+    ipc::runtime::Runtime,
+    sqlite::{Store, lock, waits::Binding},
+    update::program,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -283,7 +285,9 @@ fn deliver<T: Transport>(
                 continue;
             };
             let submission = adapter.send(&notice);
-            outlast_lock(None, || Ok(db.finish(&claim, &submission)?))?;
+            lock::outlast(None, || {
+                db.finish(&claim, &submission).map_err(anyhow::Error::from)
+            })?;
             match submission {
                 Ok(_) => {
                     delivered = true;
@@ -324,7 +328,10 @@ fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) 
             continue;
         }
         let submission = adapter.tell(&message);
-        outlast_lock(None, || Ok(db.finish_message(&message, &submission)?))?;
+        lock::outlast(None, || {
+            db.finish_message(&message, &submission)
+                .map_err(anyhow::Error::from)
+        })?;
         submission.with_context(|| format!("message {} for {session}", message.id()))?;
         told = true;
         if once {
@@ -332,33 +339,6 @@ fn tell<T: Transport>(db: &mut Store, adapter: &T, session: Handle, once: bool) 
         }
     }
     Ok(told)
-}
-
-/// Run `attempt` until no other process keeps the store locked for longer than a statement waits,
-/// or until `limit` has passed, saying once that it waits. Anything else it fails with, or a lock
-/// that outlasts the limit, is its failure.
-fn outlast_lock<T>(limit: Option<Duration>, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
-    let started = Instant::now();
-    let mut reported = false;
-    loop {
-        match attempt() {
-            Err(error)
-                if error.chain().any(StorageError::is_lock)
-                    && limit.is_none_or(|limit| started.elapsed() < limit) =>
-            {
-                if !reported {
-                    // The terminal may have closed, which is no reason to stop waiting.
-                    let _ = writeln!(
-                        io::stderr(),
-                        "tj waits for the store, which another process holds: {error:#}"
-                    );
-                    reported = true;
-                }
-                thread::sleep(Duration::from_secs(1));
-            }
-            settled => return settled,
-        }
-    }
 }
 
 /// What the runtime tells its poller thread.
@@ -388,6 +368,8 @@ impl Signal {
 
 struct Service {
     state: PathBuf,
+    /// The background runtime of the state folder.
+    runtime: Runtime,
     github: github::Client,
 }
 
@@ -396,6 +378,7 @@ impl Service {
     fn at(state: &Path) -> Self {
         Self {
             state: state.to_path_buf(),
+            runtime: Runtime::of(state),
             github: github::Client,
         }
     }
@@ -603,7 +586,7 @@ impl Service {
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
-        while !outlast_lock(None, &mut round)? {
+        while !lock::outlast(None, &mut round)? {
             thread::sleep(Duration::from_secs(1));
         }
         Ok(())
@@ -647,7 +630,7 @@ impl Service {
         if !holder.started(owner.thread())? {
             return Ok(());
         }
-        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let items = tj::project::items::named(item.name(), item.worktree()).unwrap_or_default();
         let now = chrono::Utc::now();
         db.register_discovered(recipient, item.worktree(), now)?;
         db.accept_transfer(offer.id(), recipient, &items, now)
@@ -690,7 +673,8 @@ impl Service {
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
         // A handoff of several items has one name, and each item's own pull request finishes it.
-        let several = sessions::items_named(item, tree.root()).is_ok_and(|items| items.len() > 1);
+        let several =
+            tj::project::items::named(item, tree.root()).is_ok_and(|items| items.len() > 1);
         let (item, name) = if several {
             (issue.as_str(), ItemName::parse(issue.as_str())?)
         } else {
@@ -713,12 +697,12 @@ impl Service {
         }
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
         // what `tj item list` shows.
-        let unreached = self.ensure().err();
+        let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let unowned = Self::own(db, owner, &issue, directory).err();
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
             // The running program, which may not be the `tj` on PATH.
-            let program = runtime::Upgrade::installed().map_or_else(
+            let program = program::installed().map_or_else(
                 |_| "tj".to_owned(),
                 |path| path.to_string_lossy().shell_word(),
             );
@@ -774,23 +758,25 @@ impl Service {
         // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
         // either way and says so.
         let reached = match command {
-            Workflow::Ensure | Workflow::Watch { .. } => self.ensure(),
+            Workflow::Ensure | Workflow::Watch { .. } => self.runtime.ensure(),
             Workflow::Register { .. } => {
-                self.reach_running();
+                self.runtime.reach_running();
                 Ok(())
             }
             Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
         };
         let mut db = match command {
-            Workflow::Watch { .. } => outlast_lock(None, || Ok(Store::open(&self.state)?))?,
+            Workflow::Watch { .. } => lock::outlast(None, || {
+                Store::open(&self.state).map_err(anyhow::Error::from)
+            })?,
             _ => Store::open(&self.state)?,
         };
         match command {
             Workflow::Init => Ok(()),
-            Workflow::Ensure => reached,
+            Workflow::Ensure => Ok(reached?),
             Workflow::Runtime { grace } => {
                 drop(db);
-                self.runtime(Duration::from_secs(grace))
+                self.serve_until_idle(Duration::from_secs(grace))
             }
             Workflow::Reconcile => {
                 self.observe(&mut db)?;
@@ -815,7 +801,7 @@ impl Service {
                 // Only the runtime polls the waits whose notices this prints.
                 // The runtime can't start while the store is locked, which it no longer is.
                 reached
-                    .or_else(|_| self.ensure())
+                    .or_else(|_| self.runtime.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
                     Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
@@ -824,14 +810,6 @@ impl Service {
             }
         }
     }
-}
-
-/// A single-threaded tokio runtime for one command.
-pub(crate) fn tokio() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("cannot start tokio")
 }
 
 /// The Azure DevOps credential: a personal access token from the environment, or the Azure
@@ -856,12 +834,7 @@ impl Cli {
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
-        let service = || -> Result<Service> {
-            Ok(Service {
-                state: state()?.to_path_buf(),
-                github: github::Client,
-            })
-        };
+        let service = || -> Result<Service> { Ok(Service::at(state()?)) };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
             Action::Review(review) => Ok(review.run(invocation, &credential())),
@@ -897,7 +870,7 @@ fn claude(
     let make = |_, _| {
         let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
         Ok(tj::agents::claude::Driver::locate(
-            &runtime::Upgrade::installed()?,
+            &program::installed()?,
             invocation.folders.claude()?,
             invocation.folders.cache()?,
         )?

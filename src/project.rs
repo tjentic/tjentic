@@ -8,6 +8,7 @@
 
 /// Whether a work item's design is on the main branch.
 pub mod design;
+pub mod items;
 /// A repository's parts and what every change needs, in `.tjentic/config.toml`.
 pub mod parts;
 /// The review procedures in `.tjentic/config.toml`.

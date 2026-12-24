@@ -7,12 +7,10 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use easy_ext::ext;
 use tj::{
     domain::plugin::{
         Selection,
@@ -20,19 +18,19 @@ use tj::{
         replica::Place,
         service::{self, Ports, Prepared},
     },
-    ipc::{BUILD, link::Copies},
+    ipc::{
+        BUILD,
+        link::Copies,
+        runtime::{Runtime, tokio},
+    },
     plugins::{
         marketplace::remote::{Followed, Remote},
         revisions::copies::Archives,
     },
+    processes::signals::AtomicBoolExt as _,
     sqlite::{Store, worker::Worker},
 };
 use url::Url;
-
-use super::{Service, tokio};
-
-/// How often a wait for the plugins checks whether it was stopped.
-const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// Where a command reads GitHub's REST API: GitHub's own. Only a development build takes
 /// another, for its tests, so an installed `tj` can't be pointed at other pins.
@@ -90,7 +88,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub(super) fn pins(state: &Path, upstream: &Upstream) -> Result<Reading> {
-    Service::at(state).reach_running();
+    Runtime::of(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
@@ -106,13 +104,9 @@ pub(super) fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared> {
-    Service::at(state).reach_running();
+    Runtime::of(state).reach_running();
     let worker = Worker::spawn(Store::open(state)?)?;
-    let connector = Service {
-        state: state.to_path_buf(),
-        github: tj::github::Client,
-    }
-    .connector()?;
+    let connector = Runtime::of(state).connector()?;
     let copies = Copies::new(connector, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     let ports = Ports {
@@ -133,14 +127,4 @@ pub(super) fn prepare(
             () = stop.until_set() => bail!("stopped before the plugins were held at their pins"),
         }
     })
-}
-
-#[ext(AtomicBoolExt)]
-pub(super) impl AtomicBool {
-    /// Waits until this flag is set, for a `select!` that gives up on slow work then.
-    async fn until_set(&self) {
-        while !self.load(Ordering::SeqCst) {
-            tokio::time::sleep(STOP_POLL).await;
-        }
-    }
 }

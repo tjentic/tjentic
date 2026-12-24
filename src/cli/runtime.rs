@@ -3,7 +3,6 @@
 
 use std::{
     cell::Cell,
-    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -14,9 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
-use easy_ext::ext;
 use file_id::FileId;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
     awake::{self, Awake},
     domain::{
@@ -28,19 +25,19 @@ use tj::{
         },
         session::{self, Wrapper},
     },
-    folders::PathExt as _,
     ipc::{
         PROTOCOL,
         endpoint::Endpoint,
-        link::{Connector, Link},
         listener::{
             AcceptError, GreetingError, Holding, ListenError, Listener, Lost, Peer, Request,
             RequestError,
         },
+        runtime::{LINGER, tokio},
     },
     plugins::revisions::copies::Copies,
     processes::{Table, signals::Endings},
     sqlite::{Store, worker::Worker},
+    update::program,
 };
 use tokio::{
     sync::{oneshot, watch},
@@ -48,17 +45,13 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
-use super::{Service, Signal, tokio};
+use super::{Service, Signal};
 
 /// How long a session has to send its greeting before the runtime drops it.
 const GREETING: Duration = Duration::from_secs(5);
 
 /// How long open connections get to hear that the runtime is leaving.
 const FAREWELL: Duration = Duration::from_secs(1);
-
-/// How long the runtime keeps the computer awake after work that asked it to: enough for the
-/// session that waited for the work to start its next turn, and take a hold of its own.
-const LINGER: Duration = Duration::from_secs(15);
 
 /// Keep the computer awake for [`LINGER`], on a thread of its own. Returns once the hold is in
 /// place, or the computer has none to give.
@@ -77,111 +70,18 @@ async fn linger() {
     let _ = holds.await;
 }
 
-/// The user this process runs as: a user number on Unix, a security identifier on Windows.
-fn current_user() -> Option<sysinfo::Uid> {
-    let pid = sysinfo::get_current_pid().ok()?;
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        false,
-        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
-    );
-    system.process(pid)?.user_id().cloned()
-}
-
 impl Service {
-    /// The state folder as every process names it, so the same folder always keys the same
-    /// runtime. A fresh one is created first, since only an existing folder resolves.
-    fn canonical_state(&self) -> Result<PathBuf> {
-        self.state
-            .create_private()
-            .with_context(|| format!("cannot create the state folder {}", self.state.display()))?;
-        std::fs::canonicalize(&self.state)
-            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))
-    }
-
-    /// The endpoint of this state folder's runtime, from this process's environment:
-    /// `XDG_RUNTIME_DIR`, the temporary folder and the user it runs as.
-    fn endpoint(&self) -> Result<Endpoint> {
-        let state = self.canonical_state()?;
-        let user = current_user().context("cannot tell which user tj runs as")?;
-        #[cfg(unix)]
-        let endpoint = {
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|folder| !folder.is_empty())
-                .map(PathBuf::from);
-            Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), *user, &state)?
-        };
-        #[cfg(windows)]
-        let endpoint = Endpoint::locate(&user.to_string(), &state)?;
-        Ok(endpoint)
-    }
-
-    /// What connects a session to this state folder's runtime, starting one when none answers.
-    pub(super) fn connector(&self) -> Result<Connector> {
-        let program = Upgrade::installed()?;
-        // The runtime finds the same state folder from the environment it inherits, and runs
-        // in it, given absolute but not canonical.
-        let state = std::path::absolute(&self.state)
-            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
-        let arguments: Vec<OsString> = vec!["runtime".into()];
-        let endpoint = self.endpoint()?;
-        Ok(Connector::new(endpoint, program, arguments, state))
-    }
-
-    /// Connect to this state folder's runtime, starting one when none answers, and check that it
-    /// speaks this build's protocol. A runtime whose program was replaced retires first.
-    pub(super) fn ensure(&self) -> Result<()> {
-        let link: Link = tokio()?.block_on(self.connector()?.connect(None))?;
-        drop(link);
-        Ok(())
-    }
-
-    /// Have the runtime keep the computer awake a little longer, before this process lets go of
-    /// its own hold. Where it can't, the work goes on, and the computer may sleep.
-    pub(super) fn linger(&self) {
-        let _: Result<()> = tokio().and_then(|runtime| {
-            runtime.block_on(async {
-                let connector = self.connector()?;
-                let asked = async { Ok(connector.connect(None).await?.linger().await?) };
-                timeout(LINGER, asked).await?
-            })
-        });
-    }
-
-    /// Reach this state folder's runtime, when one may be running, before the caller opens the
-    /// store. Reaching it is what makes an older build's runtime retire, and one that has the
-    /// store open keeps a newer build from resetting it, so a command that opened the store
-    /// first would fail with "another TJ process has it open" after an update. With no socket
-    /// none is running, and starting one would only cost a process for the next thirty seconds,
-    /// which the commands that need one start for themselves. A runtime that can't be reached
-    /// doesn't stop a command that needs none: the store then says what holds it.
-    pub(super) fn reach_running(&self) {
-        let reached = self.endpoint().and_then(|endpoint| {
-            if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
-                self.ensure()
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = reached {
-            eprintln!(
-                "tj: cannot reach TJ's background runtime, which an older build may have left holding the store: {error:#}"
-            );
-        }
-    }
-
     /// Run as the runtime until no session is connected and no wait remains for `grace`, or until
     /// a session of a newer build finds this program replaced. Exits at once, successfully, when
     /// another runtime holds the lock.
-    pub(super) fn runtime(self, grace: Duration) -> Result<()> {
+    pub(super) fn serve_until_idle(self, grace: Duration) -> Result<()> {
         let local = LocalSet::new();
         tokio()?.block_on(local.run_until(self.serve(grace)))
     }
 
     async fn serve(self, grace: Duration) -> Result<()> {
-        let state = self.canonical_state()?;
-        let endpoint = self.endpoint()?;
+        let state = self.runtime.canonical_state()?;
+        let endpoint = self.runtime.endpoint()?;
         let listener = match Listener::bind(&endpoint) {
             Err(ListenError::Locked) => return Ok(()),
             bound => bound?,
@@ -287,10 +187,12 @@ impl Service {
                                     break;
                                 }
                             };
-                            let rebound = service.endpoint().and_then(|found| {
+                            let mut rebind = || -> Result<Endpoint> {
+                                let found = service.runtime.endpoint()?;
                                 alone.rebind(&found)?;
                                 Ok(found)
-                            });
+                            };
+                            let rebound = rebind();
                             listener = Rc::new(alone);
                             match rebound {
                                 Ok(found) => {
@@ -489,23 +391,16 @@ fn accept(
 }
 
 /// Whether `tj` was upgraded under this runtime: the file it started from has been replaced.
-pub(super) struct Upgrade {
+struct Upgrade {
     program: PathBuf,
     started_as: Option<FileId>,
 }
 
 impl Upgrade {
-    /// Where this process's program is installed, even once an update has replaced the file,
-    /// which Linux then names with " (deleted)".
-    pub(super) fn installed() -> Result<PathBuf> {
-        let program = std::env::current_exe().context("cannot find tj's own program")?;
-        Ok(program.to_installed())
-    }
-
     /// The program this runtime runs. On Linux its identity comes from `/proc/self/exe`, which
     /// stays the file this process started from even when an update replaced it before this ran.
     fn new() -> Result<Self> {
-        let program = Self::installed()?;
+        let program = program::installed()?;
         #[cfg(target_os = "linux")]
         let started_as = file_id::get_file_id("/proc/self/exe").ok();
         #[cfg(not(target_os = "linux"))]
@@ -766,34 +661,5 @@ impl Attendant {
                 }
             }
         }
-    }
-}
-
-/// The program a process runs, as the system names it.
-#[ext(PathExt)]
-impl Path {
-    /// The program as installed: Linux names the program a process runs with ` (deleted)`
-    /// after it once an update replaced the file.
-    fn to_installed(&self) -> PathBuf {
-        self.to_str()
-            .and_then(|path| path.strip_suffix(" (deleted)"))
-            .map_or_else(|| self.to_path_buf(), PathBuf::from)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_program_an_update_replaced_is_named_to_installed() {
-        assert_eq!(
-            Path::new("/home/u/.cargo/bin/tj (deleted)").to_installed(),
-            PathBuf::from("/home/u/.cargo/bin/tj")
-        );
-        assert_eq!(
-            Path::new("/home/u/.cargo/bin/tj").to_installed(),
-            PathBuf::from("/home/u/.cargo/bin/tj")
-        );
     }
 }

@@ -29,17 +29,20 @@ use tj::{
         tracker::Reference,
     },
     folders::PathExt as _,
+    ipc::runtime::Runtime,
     processes::{Ancestor, Table},
+    project::items,
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
     },
     terminal::{self, Tab, TabError, Terminal, script::Script, system::System},
+    update::program,
     worktree::Worktree,
 };
 use uuid::Uuid;
 
-use super::{Invocation, Service, sessions, update};
+use super::{Invocation, update};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since a terminal starts a tab from its own environment.
@@ -299,7 +302,7 @@ impl Handoff {
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             let state = invocation.folders.state()?;
-            Service::at(state).reach_running();
+            Runtime::of(state).reach_running();
             let mut store = Store::open(state)?;
             let handoff = store
                 .handoff(id)?
@@ -340,7 +343,7 @@ impl Handoff {
             }
             found
         };
-        Service::at(invocation.folders.state()?).reach_running();
+        Runtime::of(invocation.folders.state()?).reach_running();
         let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
             Some(retry) => {
@@ -359,7 +362,7 @@ impl Handoff {
                 }
                 // Another session may have come to own an item while the offer waited.
                 let item = &handoff.item;
-                let tracked = sessions::items_named(item.name(), item.worktree());
+                let tracked = items::named(item.name(), item.worktree());
                 Self::refuse_owned(
                     &mut store,
                     &tracked.unwrap_or_default(),
@@ -374,11 +377,11 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
-        let items = Items::new(&items, sessions::tracker(item.worktree()).as_ref());
+        let items = items::named(item.name(), item.worktree()).unwrap_or_default();
+        let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
         let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
         let title = items.name(title, &items);
-        let program = super::runtime::Upgrade::installed()?;
+        let program = program::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
             item.client().as_str().into(),
@@ -472,7 +475,7 @@ impl Handoff {
     ) -> Result<()> {
         for item in items {
             if let Some(owner) = store.item_owner(item)? {
-                let name = item.short(sessions::tracker(folder).as_ref());
+                let name = item.short(items::tracker(folder).as_ref());
                 return Err(if caller == Some(owner) {
                     OfferError::OwnItem(name)
                 } else {
@@ -582,8 +585,8 @@ impl Handoff {
             ),
         };
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
-        let tracked = match sessions::items_named(&name, tree.root()) {
-            Err(error) if named_item && existing.is_none() => return Err(error),
+        let tracked = match items::named(&name, tree.root()) {
+            Err(error) if named_item && existing.is_none() => return Err(error.into()),
             tracked => tracked.unwrap_or_default(),
         };
         Self::refuse_owned(store, &tracked, tree.root(), caller)?;
@@ -596,12 +599,12 @@ impl Handoff {
         };
         let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
-            let theirs = sessions::items_named(other.name(), other.worktree()).unwrap_or_default();
+            let theirs = items::named(other.name(), other.worktree()).unwrap_or_default();
             if other.key() != item.key()
                 && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
             {
                 return Err(OfferError::Outstanding {
-                    name: shared.short(sessions::tracker(tree.root()).as_ref()),
+                    name: shared.short(items::tracker(tree.root()).as_ref()),
                     transfer: offer.id(),
                 }
                 .into());

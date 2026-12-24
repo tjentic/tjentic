@@ -3,6 +3,7 @@
 
 pub mod cargo;
 pub mod git;
+pub mod program;
 pub mod record;
 pub mod remote;
 

@@ -36,7 +36,7 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
-    github::{self, issues::Issues},
+    github::issues::Issues,
     project::{self, Purpose, design, parts::Settings},
     sqlite::Store,
     worktree::Worktree,
@@ -926,11 +926,7 @@ fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
     let Ok(profile) = folders.claude() else {
         return Ok(false);
     };
-    let service = Service {
-        state: folders.state()?.to_path_buf(),
-        github: github::Client,
-    };
-    Ok(service.subscribed(&Owner::new(
+    Ok(Service::at(folders.state()?).subscribed(&Owner::new(
         Client::Claude,
         profile.to_path_buf(),
         handle.native_id(),

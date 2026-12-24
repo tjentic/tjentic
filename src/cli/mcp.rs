@@ -33,6 +33,7 @@ use tj::{
         session::{Caller, Handle},
     },
     github::replacements::Replacements,
+    ipc::runtime::tokio,
     project::parts::Settings,
     sqlite::Store,
     worktree::Worktree,
@@ -42,7 +43,7 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
-    notes, tokio,
+    notes,
 };
 
 /// `tj mcp`'s arguments.

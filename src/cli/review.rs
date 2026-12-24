@@ -44,6 +44,7 @@ use tj::{
             filing::{Filing, Target},
         },
     },
+    ipc::runtime::Runtime,
     plugins::revisions::Tree,
     project::{self, parts, selection::Checkout},
     review::{
@@ -175,9 +176,7 @@ impl Review {
         let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
         if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
         {
-            let state = invocation.folders.state()?.to_path_buf();
-            let github = tj::github::Client;
-            super::Service { state, github }.linger();
+            Runtime::of(invocation.folders.state()?).linger();
         }
         Ok(code)
     }

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#374](https://github.com/tjentic/tjentic/pull/374) and, for rounds without a click, [#666](https://github.com/tjentic/tjentic/pull/666). Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended. [Rounds without a click](#45-the-cap-and-the-handover) answer his request of 24 Dec 2026 |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [requirements](requirements.md) and their [open questions](requirements.md#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). [Earned rounds](#45-the-cap-and-the-handover) are Proposed, 24 Dec 2026, and wait for his acceptance |
 | Level | Full, as the [requirements](requirements.md#6-blast-radius-and-level) say, confirmed by Tommy on 19 Dec 2026 |
 | Requirements | [requirements.md](requirements.md) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368) and [#663](https://github.com/tjentic/tjentic/issues/663) |
@@ -13,7 +13,7 @@
 - **Every later review** reads only what the author changed since, and says for each earlier finding whether it's fixed.
 - **TJ remembers the findings** in a hidden block at the end of its own comment, so every machine sees them.
 - **Each failing comment has tick boxes** to waive a finding or file it as a tracker item.
-- **After 3 failing reviews**, TJ reviews only a push that changes the file of every finding still blocking. Nobody clicks for it.
+- **After 3 failing reviews**, TJ reviews only a push that changes the file of every finding still blocking, or one it can't compare with the last review, such as a rebase or an amended commit. Nobody clicks for it.
 - **After 6**, TJ stops and hands the open findings to the maintainer with a recommendation each. No reviewer runs until they tick a box.
 
 ### Words used here
@@ -33,7 +33,7 @@ These come first, not last, so each is defined before it's used.
 - **Carry:** moving the record to a new commit when the author only merged the base branch in. No reviewer runs.
 - **Failing round:** a round that ends with a blocker open.
 - **Cap:** how many failing rounds run whatever is pushed. It's 3.
-- **Earned round:** a round after the cap that TJ allows by itself, because the push changes the file of every open blocker.
+- **Earned round:** a round after the cap that TJ allows by itself, because the push changes the file of every open blocker, or can't be compared with the last review.
 - **Handover:** the stop after 3 more failing rounds, 6 in all. No reviewer runs until the maintainer ticks a box.
 
 ---
@@ -51,7 +51,7 @@ flowchart TB
     start(["tj review runs, and<br>applies any ticked boxes"])
     failed{"Is a blocker still open<br>after 3 failing rounds?"}
     new{"Anything new pushed?"}
-    fixes{"Does the push change the<br>file of every open blocker?"}
+    fixes{"Does the push change every<br>open blocker's file, or<br>can TJ not compare it?"}
     stop("Handed over to you. No<br>reviewer until you tick a box")
     again("Set the status<br>again. No reviewer")
     carry("Move the record<br>forward. No reviewer")
@@ -83,7 +83,7 @@ text = "Is a blocker still open after 3 failing rounds?"
 answers = { no = "new", yes = "fixes", "yes, after 6" = "stop" }
 
 [questions.fixes]
-text = "Does the push change the file of every open blocker?"
+text = "Does the push change every open blocker's file, or can TJ not compare it?"
 answers = { yes = "review", no = "wait" }
 
 [questions.new]
@@ -208,7 +208,7 @@ What each state looks like, and what you do:
 | A round failed, under the cap | `review` failing: open blockers | Findings, verdicts and boxes | Let the agent fix them, or tick |
 | A round passed | `review` passing | Findings, verdicts, and boxes for any small finding still open | Merge, once the small findings are dealt with |
 | 3rd failing round, or one without progress | `review` failing: waiting for fixes | Which files the next push must change, recommendations and boxes, with "Allow another round" | Nothing, unless you want to waive or file one |
-| A push that leaves a blocker's file alone | `review` failing: names that blocker | No new comment | Nothing: the agent pushes the fix |
+| A push TJ can compare that leaves a blocker's file alone | `review` failing: names that blocker | No new comment | Nothing: the agent pushes the fix |
 | Handed over, whatever is pushed | `review` failing: waiting for a decision | Recommendations and the same boxes | Tick, then run `tj review` again |
 | Only `main` merged in | The status from before, carried | A short note that the record moved | Nothing |
 | The review didn't finish | `review` error, with the reason | The reason; no record | Run `tj review` again |
@@ -294,7 +294,7 @@ What each state looks like, and what you do:
 | A newer record doesn't parse | TJ uses the one before it, and the next comment says one was skipped |
 | A retarget hides another branch's unreviewed changes | A retarget always reads the whole pull request |
 | A finding that exposes a secret is filed in a public tracker | It has no "File" box and is never recommended for filing |
-| An agent pushes empty commits, tiny edits or unrelated changes to get more rounds | Only a push that changes every open blocker's file earns one, and only 3 can fail before a person decides |
+| An agent pushes empty commits, tiny edits or unrelated changes to get more rounds | Only a push that changes every open blocker's file, or one TJ can't compare with the last review, earns one, and only 3 can fail before a person decides. An empty amend with a force push can't be compared, so it earns one of those 3 rounds though it fixes nothing |
 | An agent edits the right file and fixes nothing | It costs one of those 3 rounds. The reviewer's verdict keeps the blocker open |
 | The right fix is in another file than the finding | TJ waits and names the finding, and the maintainer can allow the round. 3 of 219 fixed blockers were like this ([decisions](#6-decisions)) |
 | An agent ticks, or edits TJ's record, with the maintainer's `gh` login | Accepted until `tj approve` and TJ's GitHub App, as for the status today ([#612](https://github.com/tjentic/tjentic/issues/612)). Earned rounds leave it less reason to |
@@ -305,7 +305,7 @@ What each state looks like, and what you do:
 
 ## 6. Decisions
 
-Accepted by Tommy with this design on 19 Dec 2026. Earned rounds answer his request of 24 Dec 2026 ([#663](https://github.com/tjentic/tjentic/issues/663)) that nobody be asked where there is only one sensible answer. How they work, the file test and the count of 3, is the author's choice, which he can overrule.
+Earned rounds answer Tommy's request of 24 Dec 2026 ([#663](https://github.com/tjentic/tjentic/issues/663)) that nobody be asked where there is only one sensible answer.
 
 <details>
 <summary>Why these choices, and what was given up</summary>
@@ -340,7 +340,7 @@ TJ had stopped at the cap 22 times, on 11 pull requests, by 24 Dec 2026. Each op
 | Go on while there are fewer open blockers than ever | None for long, as the count has to fall | No fixed number | 19 times. [agent#75](https://github.com/tommystandards/agent/pull/75) went 3, 1, 2, so it would still wait | Rejected: a fix's own new finding looks like no progress |
 | Go on while each round fixes something | Fix one finding a round and add another | No limit: [#611](https://github.com/tjentic/tjentic/pull/611) fixed some in each of rounds 4 to 11 | Not once in those rounds | Rejected: nothing stops a review that doesn't converge |
 | After the cap, only check the open findings and look for no new ones | None that matter | 3, then a short run for each push | Rarely | Rejected: it merges fixes nobody reviewed. Rounds 4 to 10 of #611 found 32 new blockers |
-| **A push that changes every open blocker's file, up to 3 more failing rounds** | An edit to each right file, at most 3 times | 6 | 4 times: twice on #611, once on [#603](https://github.com/tjentic/tjentic/pull/603), and on [renovate-config#47](https://github.com/tjentic/renovate-config/pull/47), where two findings were waived | Chosen |
+| **A push that changes every open blocker's file, up to 3 more failing rounds** | An edit to each right file, or an empty amend with a force push, at most 3 times | 6 | 4 times: twice on #611, once on [#603](https://github.com/tjentic/tjentic/pull/603), and on [renovate-config#47](https://github.com/tjentic/renovate-config/pull/47), where two findings were waived | Chosen |
 
 - **The file test matched what happened.** 21 of the 22 stops had a later push, and 19 of those changed every open blocker's file. The other two left alone a finding that then stayed open (#611, `R7-1`) and the two that were waived.
 - **Over 70 pushes between rounds,** 216 of the 219 blockers a later round found fixed were in a file the push changed. So were 28 of the 32 that stayed open: the test shows only that a fix was tried, and the verdict and the limit do the rest.
@@ -523,4 +523,4 @@ The [requirements](requirements.md#7-open-questions) hold Tommy's two, which he 
 
 ## 12. Status
 
-Proposed 16 Dec 2026, accepted by Tommy on 19 Dec 2026. Earned rounds were added on 24 Dec 2026 at his request and are built. Their numbers come from the records in TJ's comments on the 70 pull requests it had reviewed that were updated from 19 to 24 Dec 2026, replayed with Git. Not verified: that later reviews behave like those, and the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026, and what earned rounds change on 24 Dec 2026.
+Proposed 16 Dec 2026; the status at the top says where each part stands. The numbers for earned rounds come from the records in TJ's comments on the 70 pull requests it had reviewed that were updated from 19 to 24 Dec 2026, replayed with Git. Not verified: that later reviews behave like those, and the questions above. Verified with Git 2.56.1: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. The code was read on 16 Dec 2026, and what earned rounds change on 24 Dec 2026.

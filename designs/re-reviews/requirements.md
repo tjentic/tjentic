@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#374](https://github.com/tjentic/tjentic/pull/374) and, for rounds without a click, [#666](https://github.com/tjentic/tjentic/pull/666). Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended. Goal 3 as Tommy asked on 24 Dec 2026 ([#663](https://github.com/tjentic/tjentic/issues/663)) |
+| Status | Accepted by Tommy, 19 Dec 2026, with the [open questions](#7-open-questions) decided as recommended; that shipped in [#374](https://github.com/tjentic/tjentic/pull/374). Earned rounds ([goal 3](#2-goals), [done when 4 and 7](#5-done-when)) are Proposed, 24 Dec 2026, and wait for his acceptance |
 | Level | Full, confirmed by Tommy on 19 Dec 2026 ([blast radius](#6-blast-radius-and-level)) |
 | Items | [#308](https://github.com/tjentic/tjentic/issues/308), the cap and handover, [#368](https://github.com/tjentic/tjentic/issues/368), reviewing only what changed, and [#663](https://github.com/tjentic/tjentic/issues/663), no click where there is nothing to decide |
 | Design | [design.md](design.md) |
@@ -10,7 +10,7 @@
 ### In 30 seconds
 
 - The first `tj review` reads the whole pull request. Each later one reads only what its author changed since, and says whether each earlier finding is fixed.
-- After three failing rounds TJ wants the fixes first: it reviews only a push that changes the file of every open blocking finding, and needs no click for it.
+- After three failing rounds TJ wants the fixes first: it reviews only a push that changes the file of every open blocking finding, or one it can't compare with the last review, such as a rebase or an amended commit, and needs no click for it.
 - After six it stops and hands you the open findings, each with a recommendation. You tick a box to waive one, file it or allow another round.
 
 ---
@@ -30,7 +30,7 @@
 
 1. **Only the change.** A later round reads what the author changed since the last reviewed commit. After a rebase, a retarget or a conflicted merge of the base it reads the whole pull request again.
 2. **Findings are kept.** Each has an ID and stays open until it is fixed, waived or filed. Every round gives a verdict, with evidence, on each open one.
-3. **Rounds stop, and a person is asked only to decide.** After three failing rounds, or one that fixed nothing and raised something new, TJ reviews only a push that changes the file of every open blocking finding, with no click. After six failing rounds it runs no reviewer until a person decides. TJ's code tells the cases apart, never the agent.
+3. **Rounds stop, and a person is asked only to decide.** After three failing rounds, or one that fixed nothing and raised something new, TJ reviews only a push that changes the file of every open blocking finding, or one it can't compare with the last review, such as a rebase or an amended commit, with no click. After six failing rounds it runs no reviewer until a person decides. TJ's code tells the cases apart, never the agent.
 4. **The decision is a click.** On a failing comment, someone with write access ticks to waive a finding or file it, and once TJ holds rounds back, to allow another. A small finding the reviewer recommends filing needs no click: TJ files it (Tommy, 24 Dec 2026). With nothing new pushed, the next run passes without a reviewer.
 5. **Every machine sees it.** The findings are kept with the pull request on GitHub.
 
@@ -60,7 +60,7 @@
 4. After six failing rounds `tj review` runs no reviewer, whatever is pushed, and the comment holds each open finding with a recommendation.
 5. Ticking "waive" on every open finding makes the next run pass with no reviewer. Ticking "allow another round" starts exactly one.
 6. A tick or a record from someone without write access, or written into the pull request's text, changes nothing. Only a small finding is settled without a tick, by a verdict or the reviewer's recommendation to file it; a blocking one never is by a recommendation.
-7. After the third failing round, or one without progress, a push that changes the file of every open blocking finding is reviewed with no tick. Any other push isn't, and TJ names the findings it leaves. The comment says whether TJ waits for fixes or for a person.
+7. After the third failing round, or one without progress, a push that changes the file of every open blocking finding is reviewed with no tick, and so is one TJ can't compare with the last review, such as a rebase or an amended commit, whatever it changes. Any other push isn't, and TJ names the findings it leaves. The comment says whether TJ waits for fixes or for a person.
 
 ---
 

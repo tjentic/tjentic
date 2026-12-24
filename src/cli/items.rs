@@ -44,7 +44,8 @@ use tj::{
 
 use super::{
     Invocation, Service, TableExt as _,
-    sessions::{self, Presence},
+    presence::{Presence, Snapshot},
+    sessions,
 };
 
 /// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
@@ -829,7 +830,7 @@ impl Recipient {
                 "nothing was created: say who does this item's work with {field}: `self` for \
                  this session, `none` when no session has it yet, or the session that has it. \
                  Running in this repository:\n{}",
-                sessions::running(store, worktree, folders)?
+                sessions::open_here(store, worktree, folders, filer)?
             );
         };
         let handle = match Assignee::parse(owner)? {
@@ -848,13 +849,13 @@ impl Recipient {
             bail!(
                 "nothing was created: TJ has no record of session {handle}. It records a new Codex \
                  session only once that closes. Running in this repository:\n{}",
-                sessions::running(store, worktree, folders)?
+                sessions::open_here(store, worktree, folders, filer)?
             );
         };
         let told = if watched(handle, folders)? {
             "TJ shows it in the running session"
         } else {
-            match (handle.client(), Presence::of(&session)?) {
+            match (handle.client(), Snapshot::read(folders).of(&session)) {
                 (Client::Claude, Presence::Running) => {
                     "the session runs without `tj watch`, so it is told only once that runs or it \
                      is next opened with tj recover: tell the user now"
@@ -862,6 +863,10 @@ impl Recipient {
                 (Client::Codex, Presence::Running) => {
                     "TJ can't reach a running Codex session yet: it is told when next opened with \
                      tj recover, so tell the user now"
+                }
+                (_, Presence::Outside) => {
+                    "the session is open outside TJ: it is told when next opened with tj recover, \
+                     so tell the user now"
                 }
                 (_, Presence::Unknown) => {
                     "TJ can't tell whether the session runs: it is told when next opened with tj \
@@ -879,7 +884,7 @@ impl Recipient {
     }
 
     /// Give this session the item `request` created, unless it has it already. Returns how it
-    /// hears of the item, `None` when there is nothing to tell it.
+    /// hears of the item, `None` when it has heard or there is nothing to tell it.
     fn take(
         &self,
         store: &mut Store,
@@ -893,7 +898,7 @@ impl Recipient {
         let title = request.item().title();
         let assignment =
             assignment::Assignment::filed(request.id(), created, title, self.handle, filer);
-        let given = store.assign(&assignment, now).with_context(|| {
+        let sent = store.assign(&assignment, now).with_context(|| {
             format!(
                 "{} exists, but TJ couldn't give it to {}: once that is fixed, repeat this \
                  request, which creates no second item",
@@ -901,7 +906,15 @@ impl Recipient {
                 self.handle
             )
         })?;
-        Ok(self.told.filter(|_| given))
+        // A repeat says it for as long as the message waits: the first answer may be lost.
+        let waits = match assignment.message() {
+            Some(message) if !sent => store
+                .pending_messages(self.handle)?
+                .iter()
+                .any(|pending| pending.id() == message.id()),
+            _ => sent,
+        };
+        Ok(self.told.filter(|_| waits))
     }
 }
 
@@ -1031,6 +1044,7 @@ fn owned(store: &mut Store) -> Result<HashMap<Reference, Handle>> {
 /// `unowned`, an item to a row, and how many of all have no owner.
 fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) -> Result<String> {
     let owned = owned(store)?;
+    let snapshot = Snapshot::read(folders);
     let mut table = Table::new();
     table.set_header(["item", "title", "owner", "state", "session"]);
     let mut without = 0;
@@ -1049,7 +1063,7 @@ fn owners(open: &[Listed], store: &mut Store, folders: &Folders, unowned: bool) 
                     .with_context(|| format!("session {handle} is not registered"))?;
                 [
                     sessions::name(&session, folders),
-                    Presence::of(&session)?.as_str().to_owned(),
+                    snapshot.of(&session).as_str().to_owned(),
                     handle.to_string(),
                 ]
             }

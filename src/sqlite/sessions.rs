@@ -701,9 +701,9 @@ impl Store {
     }
 
     /// Give a filed item to the session `assignment` names and store what TJ tells that session,
-    /// both or neither, and say whether it was given now. One that session already owns is left
-    /// as it is, so a repeat, whoever makes it, tells the owner nothing more. An item another
-    /// session owns is refused.
+    /// both or neither, and say whether a message was stored now. An item that session already
+    /// owns is left as it is, so a repeat, whoever makes it, tells the owner nothing more. An item
+    /// another session owns is refused.
     pub fn assign(
         &mut self,
         assignment: &Assignment,
@@ -735,10 +735,10 @@ impl Store {
                     .ok_or(AssignError::NotRegistered(assignment.owner()))?;
                 session.link(assignment.item().clone(), Role::owner(), now);
                 tables.save_session(&session).map_err(AssignError::Write)?;
-                if let Some(message) = assignment.message() {
-                    tables.send_message(message).map_err(AssignError::Tell)?;
+                match assignment.message() {
+                    Some(message) => tables.tell_once(message).map_err(AssignError::Tell),
+                    None => Ok(false),
                 }
-                Ok(true)
             },
         )
     }

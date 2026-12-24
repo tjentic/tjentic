@@ -8,7 +8,11 @@ pub mod foreground;
 /// The signals that ask a session process to end.
 pub mod signals;
 
-use std::{collections::HashSet, ffi::OsString};
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Datelike as _, Utc};
 use easy_ext::ext;
@@ -247,7 +251,9 @@ impl Table {
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always),
         );
         let complete = system
             .process(Pid::from_u32(std::process::id()))
@@ -272,16 +278,31 @@ impl Table {
     /// `codex resume <id>`. This process and its ancestors, such as the shell that ran `tj`, do
     /// not count.
     pub fn codex_holding(&self, id: Uuid) -> Result<Option<u32>, ProcessTableError> {
-        let (system, mut complete) = Self::all()?;
-        let mut ours = HashSet::new();
-        let mut next = Some(Pid::from_u32(std::process::id()));
-        while let Some(pid) = next {
-            if !ours.insert(pid) {
-                break;
-            }
-            next = system.process(pid).and_then(sysinfo::Process::parent);
+        let (screens, complete) = Self::codex()?;
+        match screens.naming(id) {
+            Some(pid) => Ok(Some(pid)),
+            None => complete.map(|()| None),
         }
-        let session = id.to_string();
+    }
+
+    /// The Codex processes that run now, but for this process's ancestors.
+    pub fn codex_screens(&self) -> Result<CodexScreens, ProcessTableError> {
+        let (screens, complete) = Self::codex()?;
+        complete.map(|()| screens)
+    }
+
+    /// Whether `pid` is this process or one of those it was started under.
+    pub fn is_ours(&self, pid: u32) -> Result<bool, ProcessTableError> {
+        let (system, _) = Self::all()?;
+        Ok(ancestry(&system).contains(&Pid::from_u32(pid)))
+    }
+
+    /// The Codex processes that could be read, and the first failure when one that runs couldn't
+    /// be.
+    fn codex() -> Result<(CodexScreens, Result<(), ProcessTableError>), ProcessTableError> {
+        let (system, mut complete) = Self::all()?;
+        let ours = ancestry(&system);
+        let mut screens = CodexScreens::default();
         for (pid, process) in system.processes() {
             if ours.contains(pid) || process.has_exited() {
                 continue;
@@ -298,11 +319,77 @@ impl Table {
                     .iter()
                     .take(2)
                     .any(|arg| arg.to_string_lossy().contains("codex"));
-            if codex && command.iter().any(|arg| arg.to_string_lossy() == session) {
-                return Ok(Some(pid.as_u32()));
+            if codex {
+                screens.0.push(Codex {
+                    pid: pid.as_u32(),
+                    arguments: command
+                        .iter()
+                        .map(|argument| argument.to_string_lossy().into_owned())
+                        .collect(),
+                    folder: process.cwd().map(Path::to_path_buf),
+                });
             }
         }
-        complete.map(|()| None)
+        Ok((screens, complete))
+    }
+}
+
+/// This process and those it was started under.
+fn ancestry(system: &System) -> HashSet<Pid> {
+    let mut ours = HashSet::new();
+    let mut next = Some(Pid::from_u32(std::process::id()));
+    while let Some(pid) = next {
+        if !ours.insert(pid) {
+            break;
+        }
+        next = system.process(pid).and_then(sysinfo::Process::parent);
+    }
+    ours
+}
+
+/// The Codex processes that ran at one moment.
+#[derive(Debug, Default)]
+pub struct CodexScreens(Vec<Codex>);
+
+/// One running Codex process.
+#[derive(Debug)]
+struct Codex {
+    pid: u32,
+    arguments: Vec<String>,
+    /// The folder it runs in, when that could be read.
+    folder: Option<PathBuf>,
+}
+
+impl CodexScreens {
+    /// The process that names `session` on its command line.
+    fn naming(&self, session: Uuid) -> Option<u32> {
+        let session = session.to_string();
+        self.0
+            .iter()
+            .find(|codex| codex.arguments.contains(&session))
+            .map(|codex| codex.pid)
+    }
+
+    /// Whether one names `session` on its command line, such as a plain `codex resume <id>`.
+    pub fn name(&self, session: Uuid) -> bool {
+        self.naming(session).is_some()
+    }
+
+    /// Whether one may show a session of `folder` that its command line doesn't name: it runs
+    /// there, or where can't be read, and it names no other session.
+    pub fn may_show(&self, folder: &Path) -> bool {
+        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        self.0.iter().any(|codex| {
+            let names_another = codex
+                .arguments
+                .iter()
+                .any(|argument| argument == "app-server" || Uuid::parse_str(argument).is_ok());
+            let here = codex.folder.as_ref().is_none_or(|runs_in| {
+                *runs_in == folder
+                    || std::fs::canonicalize(runs_in).is_ok_and(|runs_in| runs_in == folder)
+            });
+            !names_another && here
+        })
     }
 }
 

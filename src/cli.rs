@@ -5,6 +5,7 @@ mod lanes;
 mod launch;
 mod mcp;
 mod plugins;
+mod presence;
 mod recover;
 mod report;
 mod review;

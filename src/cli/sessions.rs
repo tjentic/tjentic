@@ -11,7 +11,7 @@ use tj::{
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::{Provider, Reference},
+        tracker::{ParseError, Provider, Reference},
     },
     escape::StrExt,
     folders::Folders,
@@ -26,7 +26,10 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::{Invocation, TableExt};
+use super::{
+    Invocation, TableExt,
+    presence::{Presence, Snapshot},
+};
 
 /// Where each client keeps its saved conversations: its profile, as `main` resolved it, and the
 /// `codex` on PATH, whose app server reads Codex's.
@@ -211,57 +214,42 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
-/// The item `text` names, read as the tracker the current folder's project selects spells it, so
-/// it is the same reference the tracker's own items have. Where no project selects one, the text
-/// says it all.
+/// The item `text` names, as the tracker that has it spells it, so it is the same reference the
+/// tracker's own items have. A bare number is an item of the tracker the current folder's project
+/// uses unless told otherwise, and any address may be of any tracker the project lists.
 fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
     let plain = Reference::parse(text, None);
+    let address = match &plain {
+        Ok(item) if item.provider().as_str() == Provider::URL => true,
+        Err(ParseError::NeedsTracker(_)) => false,
+        // It names its tracker, or nothing any tracker could.
+        _ => return Ok(plain?),
+    };
     let Ok(directory) = invocation.directory() else {
         return Ok(plain?);
     };
-    match Destination::select_for(directory, None, Purpose::Read) {
-        Ok(selected) => Ok(Reference::parse(text, Some(&selected.tracker.selection()))?),
-        Err(SelectError::Worktree { .. } | SelectError::Missing { .. }) => Ok(plain?),
-        Err(error) => match plain {
-            // Another tracker's own address, which the unusable selection doesn't change.
-            Ok(item) if item.provider().as_str() != Provider::URL => Ok(item),
-            _ => Err(error.into()),
-        },
-    }
-}
-
-/// Whether a recorded session's `tj` runs, as an item's owner is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Presence {
-    /// Its `tj` runs.
-    Running,
-    /// Nothing runs it: it ended, or its `tj` died.
-    Closed,
-    /// No `tj` is recorded for it, so TJ can't tell: a new Codex session until its screen exits,
-    /// or a session opened outside TJ.
-    Unknown,
-}
-
-impl Presence {
-    /// Whether `session` runs, by the process table.
-    pub(super) fn of(session: &session::Session) -> Result<Self> {
-        if *session.state() != session::State::Active {
-            return Ok(Self::Closed);
-        }
-        Ok(match session.wrapper() {
-            None => Self::Unknown,
-            Some(wrapper) if wrapper.is_running(&ProcessTable)? => Self::Running,
-            Some(_) => Self::Closed,
-        })
-    }
-
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Closed => "closed",
-            Self::Unknown => "unknown",
+    let listed = if address {
+        Destination::all(directory)
+    } else {
+        Destination::select_for(directory, None, Purpose::Read).map(|selected| vec![selected])
+    };
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(SelectError::Worktree { .. } | SelectError::Missing { .. }) => return Ok(plain?),
+        Err(SelectError::Ambiguous { names }) => bail!(
+            "this project selects several trackers ({}) and no default, so {text} could be in \
+             any: give the item's address, or provider:scope:id",
+            names.join(", ")
+        ),
+        Err(error) => return Err(error.into()),
+    };
+    for destination in listed {
+        let item = Reference::parse(text, Some(&destination.tracker.selection()))?;
+        if item.provider().as_str() != Provider::URL {
+            return Ok(item);
         }
     }
+    Ok(plain?)
 }
 
 /// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title
@@ -281,10 +269,17 @@ pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
         .map_or_default(|conversation| conversation.title().to_owned())
 }
 
-/// The sessions that run, or may run, in `worktree`'s repository, in any of its worktrees, a
-/// session to a row. A new Codex session has no name to give an item to until its screen exits,
-/// which its row says.
-pub(super) fn running(store: &mut Store, worktree: &Worktree, folders: &Folders) -> Result<String> {
+/// The sessions something has open, or may have, in `worktree`'s repository, in any of its
+/// worktrees, a session to a row. `caller`'s own row says `self`. Another new Codex session has no
+/// name to give an item to until its screen exits, which its row says.
+pub(super) fn open_here(
+    store: &mut Store,
+    worktree: &Worktree,
+    folders: &Folders,
+    caller: Option<Handle>,
+) -> Result<String> {
+    const OWN: &str = "self (this session)";
+    let snapshot = Snapshot::read(folders);
     let here = worktree.common_dir()?;
     // A session's folder may be gone, and then it is in no repository.
     let is_here = |folder: &Path| {
@@ -294,31 +289,57 @@ pub(super) fn running(store: &mut Store, worktree: &Worktree, folders: &Folders)
             .is_some_and(|common| common == here)
     };
     let mut table = Table::new();
+    let mut listed_caller = false;
     for session in store.sessions()? {
-        let presence = Presence::of(&session)?;
-        if presence == Presence::Closed || !is_here(session.worktree().unwrap_or(session.cwd())) {
+        let own = caller == Some(session.id());
+        let presence = snapshot.of(&session);
+        if !own
+            && (presence == Presence::Closed
+                || !is_here(session.worktree().unwrap_or(session.cwd())))
+        {
             continue;
         }
+        listed_caller |= own;
         table.add_row([
-            session.id().to_string(),
-            presence.as_str().to_owned(),
+            if own {
+                OWN.to_owned()
+            } else {
+                session.id().to_string()
+            },
+            // It runs this.
+            if own { Presence::Running } else { presence }
+                .as_str()
+                .to_owned(),
             name(&session, folders),
             session.cwd().display().to_string(),
         ]);
     }
     for launch in store.unnamed_launches()? {
         let placement = launch.placement();
-        if !launch.wrapper().is_running(&ProcessTable)?
+        let presence = Snapshot::of_launch(&launch);
+        if presence == Presence::Closed
             || !is_here(placement.worktree.as_deref().unwrap_or(&placement.cwd))
         {
             continue;
         }
+        let own = caller.is_some_and(|caller| caller.client() == placement.client)
+            && ProcessTable
+                .is_ours(launch.wrapper().pid())
+                .unwrap_or(false);
+        if own && listed_caller {
+            continue;
+        }
+        listed_caller |= own;
         table.add_row([
-            format!(
-                "a new {} session, which TJ can't name until it closes: use `none` and tell the user",
-                placement.client.product()
-            ),
-            Presence::Running.as_str().to_owned(),
+            if own {
+                OWN.to_owned()
+            } else {
+                format!(
+                    "a new {} session, which TJ can't name until it closes: use `none` and tell the user",
+                    placement.client.product()
+                )
+            },
+            presence.as_str().to_owned(),
             placement
                 .title
                 .as_ref()

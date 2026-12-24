@@ -754,8 +754,9 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         "#!/bin/sh\necho \"$THE_USER_S|$ONLY_THE_CLIENT_S|$CLAUDECODE|$GIT_PREFIX\" \
          >> \"$(dirname \"$0\")/../given\"\n",
     );
-    // Claude, which adds a variable to the commands it runs and hands a task off, once as itself
-    // and once as a thread TJ hasn't recorded yet, as a new Codex one is.
+    // Claude, which adds a variable to the commands it runs and hands a task off three times: as
+    // itself, as a thread TJ hasn't recorded yet, as a new Codex one is, and in the background,
+    // where the command loses its parents.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
@@ -763,7 +764,10 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
          CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
-         --lane L4 --reason r >> \"$out/said\" 2>&1\n",
+         --lane L4 --reason r >> \"$out/said\" 2>&1\n\
+         (CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" sh -c \"sleep 1; '{tj}' handoff Third \
+         --title Third --lane L4 --reason r; : > '$out/ended'\" >> \"$out/said\" 2>&1 &)\n\
+         for i in $(seq 100); do [ -e \"$out/ended\" ] || sleep 0.2; done\n",
         tj = env!("CARGO_BIN_EXE_tj"),
         thread = Uuid::new_v4()
     );
@@ -787,7 +791,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     let said = fs::read_to_string(rig.path("said"))
         .unwrap_or_else(|_| String::from_utf8_lossy(&ran.stderr).into_owned());
     let given = fs::read_to_string(rig.path("given")).unwrap_or_else(|_| panic!("{said}"));
-    assert_eq!(given, "a b|||\na b|||\n", "{said}");
+    assert_eq!(given, "a b|||\n".repeat(3), "{said}");
 }
 
 #[test]
@@ -1073,7 +1077,7 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
     let clone = rig.project.join(".git/tjentic");
     fs::create_dir_all(&clone).unwrap();
     for (table, key) in [
-        ("[claude]", "permission_mode = \"plan\""),
+        ("[claude]", "permission-mode = \"plan\""),
         ("[terminal]", "command = [\"t\", \"{command}\"]"),
     ] {
         fs::write(clone.join("config.toml"), format!("{table}\n{key}\n")).unwrap();
@@ -1095,7 +1099,7 @@ fn claude_opens_in_the_permission_mode_the_config_sets() {
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
-        "[claude]\npermission_mode = \"plan\"\n",
+        "[claude]\npermission-mode = \"plan\"\n",
     )
     .unwrap();
 
@@ -1113,6 +1117,25 @@ fn claude_opens_in_the_permission_mode_the_config_sets() {
         "{:?}",
         rig.arguments()
     );
+}
+
+#[test]
+fn the_permission_mode_key_s_first_spelling_is_refused_naming_the_new_one() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let config = rig.path("config/tjentic");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[claude]\npermission_mode = \"plan\"\n",
+    )
+    .unwrap();
+
+    let ran = rig.command(&rig.project, None).output().unwrap();
+
+    assert_ne!(ran.status.code(), Some(EXIT));
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(said.contains("expected `permission-mode`"), "{said}");
 }
 
 #[test]

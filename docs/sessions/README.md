@@ -23,13 +23,13 @@ To open every `tj claude` session in one permission mode, set it in the `[claude
 
 ```toml
 [claude]
-permission_mode = "bypassPermissions"
+permission-mode = "bypassPermissions"
 ```
 
 - **A handoff's recipient opens in this mode too**, even when you switched the session that sent it to a stricter one.
 - **Which launches.** TJ passes `--permission-mode=<mode>` for `tj claude`, `tj recover` and a handoff's recipient. `tj review` keeps its own confined mode, and `claude` started without TJ keeps yours.
 - **Within a session**, you can still switch modes. Subagents follow Claude's own rules.
-- **Where it is set.** Only this file sets it, for all your projects. TJ refuses a `[claude]` table in a clone's `.git/tjentic/config.toml`. The mode comes before a `permissions.defaultMode` in Claude's settings.
+- **Where it is set.** Only this file sets it, for all your projects. TJ refuses a `[claude]` table in a clone's `.git/tjentic/config.toml`, and doesn't read one in a repository's `.tjentic/config.toml`, so a repository can neither loosen nor tighten your mode. The mode comes before a `permissions.defaultMode` in Claude's settings.
 - **What TJ checks:** that the mode isn't empty and that the file holds no table or key it doesn't know. Claude checks the name, so any mode your Claude Code accepts works, such as `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions`, and a name it doesn't know stops the launch with Claude's own error.
 - **The default:** leave the key out to keep Claude's.
 

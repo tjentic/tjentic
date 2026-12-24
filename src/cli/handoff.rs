@@ -390,18 +390,21 @@ impl Handoff {
             script: &script,
         };
         // As the sender's `tj` started, without what its client added for the commands it runs.
-        // The client's process group names that `tj` before the client's session is known.
+        // The client's process group names that `tj` before the client's session is known, and
+        // the session does once a handoff left in the background has lost its parents.
         let clients = store.groups()?;
-        let sender = Ancestor::all()
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .and_then(|wrapper| Table.environment(wrapper))
-            .unwrap_or_else(|| std::env::vars_os().collect());
+        let above = Ancestor::all().iter().find_map(|ancestor| {
+            clients
+                .iter()
+                .map(|(wrapper, _)| *wrapper)
+                .find(|wrapper| wrapper.pid() == ancestor.pid)
+        });
+        let sender = match (above, caller) {
+            (None, Some(handle)) => store.session(handle)?.and_then(|session| session.wrapper()),
+            (above, _) => above,
+        }
+        .and_then(|wrapper| Table.environment(wrapper))
+        .unwrap_or_else(|| std::env::vars_os().collect());
         let mut left = terminals.iter();
         while let Some(terminal) = left.next() {
             match terminal::open(terminal.as_ref(), tab, &sender, &AtomicBool::new(false)) {

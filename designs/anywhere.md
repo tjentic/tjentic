@@ -114,6 +114,14 @@ moves = [
 
 ## 3. Approach
 
+**Who does what.** TJ and an app such as T3 Code are separate programs. Neither copies the other, and each works without the other.
+
+| The app does | TJ does |
+| --- | --- |
+| Shows and saves the chat, starts and stops the agent, asks you for approvals, lists models, links machines | Standards, plugins at their pins, lanes, work items, pull request waits, handoffs and who owns an item |
+
+TJ reads only the messages it has to add to or answer, and passes the rest on unread. Where the app already does something TJ needs, such as opening a thread, TJ asks the app to do it.
+
 **One rule:** the shared path takes an agent, a folder and a conversation, and decides everything the session gets. It never asks which agent or app it has. `tj claude` and `tj codex` use it too.
 
 1. **Starting.** TJ installs one small program under a name for each agent, and the name says which agent it stands for. It takes exactly the agent's own arguments and runs the `tj` beside it. A leading path to the real agent, which VS Code's Claude extension adds, is accepted. On a terminal, Claude Code and Codex open their own screen, as today.

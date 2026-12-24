@@ -29,7 +29,8 @@ struct SessionManager {
 
 #[zbus::interface(name = "org.gnome.SessionManager")]
 impl SessionManager {
-    fn inhibit(&mut self, _app: &str, _window: u32, reason: &str, flags: u32) -> u32 {
+    fn inhibit(&mut self, app: &str, window: u32, reason: &str, flags: u32) -> u32 {
+        assert_eq!((app, window), ("io.github.tjentic.tj", 0));
         assert_eq!(flags, 4, "GNOME's flag for suspend alone");
         let cookie = u32::try_from(self.reasons.len()).unwrap() + 1;
         self.reasons.insert(cookie, reason.to_owned());

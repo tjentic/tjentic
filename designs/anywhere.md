@@ -4,8 +4,9 @@
 | --- | --- |
 | Status | Proposed, 24 Dec 2026 |
 | Owner | Tommy |
-| Items | [#545](https://github.com/tjentic/tjentic/issues/545), the live view across machines that [#642](https://github.com/tjentic/tjentic/issues/642) asks for, and handoffs outside Kitty, which [#505](https://github.com/tjentic/tjentic/issues/505) takes to more terminals |
-| Also closes | [#592](https://github.com/tjentic/tjentic/issues/592) and [#606](https://github.com/tjentic/tjentic/issues/606): one shared path, with each agent's differences in a part of its own |
+| Items | [#545](https://github.com/tjentic/tjentic/issues/545), the live view across machines that [#642](https://github.com/tjentic/tjentic/issues/642) asks for |
+| Also does | The file layout of [#592](https://github.com/tjentic/tjentic/issues/592), as Tommy set it on 20 Dec 2026, and [#606](https://github.com/tjentic/tjentic/issues/606). #592 stays open for the Codex features still missing, such as [reviews](https://github.com/tjentic/tjentic/issues/337). |
+| Builds on | [#635](https://github.com/tjentic/tjentic/pull/635), which opens a handoff in any terminal |
 | Level | Brief: a new feature with several approaches. It rewrites the development store's baseline, which needs no higher level. |
 | Scope | Claude Code, Codex and agents that speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), such as Google's Antigravity, which runs Gemini models. In any terminal, app or editor that lets you choose the program it starts. |
 
@@ -31,7 +32,7 @@ flowchart TB
     subgraph boundary["TJ"]
         parts["One part per protocol#58;<br>Claude, Codex, ACP"]:::inside
         core["What every session gets"]:::inside
-        places["One part per terminal or app"]:::inside
+        open["Opens or messages a chat"]:::inside
     end
     repo[("The repository")]:::outside
     agent["The agent, unmodified"]:::outside
@@ -41,8 +42,8 @@ flowchart TB
     parts -->|"3 asks what this<br>folder gets"| core
     core -->|"4 reads its choices"| repo
     parts -->|"5 passes it on with<br>TJ's part added"| agent
-    core -->|"6 hands over<br>work or a notice"| places
-    places -->|"7 opens a tab<br>or thread, or<br>messages one"| app
+    core -->|"6 hands over<br>work or a notice"| open
+    open -->|"7 opens a tab<br>or thread, or<br>messages one"| app
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -66,7 +67,7 @@ kind = "boundary"
 name = "TJ"
 inside.parts = { name = "One part per protocol: Claude, Codex, ACP" }
 inside.core = { name = "What every session gets" }
-inside.places = { name = "One part per terminal or app" }
+inside.open = { name = "Opens or messages a chat" }
 outside.you = { name = "You", kind = "person" }
 outside.app = { name = "Any terminal, app or editor" }
 outside.agent = { name = "The agent, unmodified" }
@@ -77,8 +78,8 @@ moves = [
     { source = "parts", target = "core", what = "asks what this folder gets", detail = "The part names the agent, the folder and the conversation, never the app." },
     { source = "core", target = "repo", what = "reads its choices", detail = "The repository chooses its plugins and settings." },
     { source = "parts", target = "agent", what = "passes it on with TJ's part added", detail = "TJ adds standards, plugins and tools. Every other message passes unchanged, both ways." },
-    { source = "core", target = "places", what = "hands over work or a notice", detail = "A handoff names the folder, title, model, effort and first message. A notice names the conversation." },
-    { source = "places", target = "app", what = "opens a tab or thread, or messages one", detail = "Only this part knows a terminal or app by name." },
+    { source = "core", target = "open", what = "hands over work or a notice", detail = "A handoff names the folder, title, model, effort and first message. A notice names the conversation." },
+    { source = "open", target = "app", what = "opens a tab or thread, or messages one", detail = "Only this part knows a terminal or app by name." },
 ]
 ```
 
@@ -86,7 +87,7 @@ moves = [
 
 ## 2. Requirements
 
-**Problem.** TJ's sessions work only on a terminal, only in Claude Code and Codex, and its handoffs only in Kitty. An app or editor that starts an agent itself gets nothing from TJ, and nothing says so. T3 Code runs many agents and already shows unpushed work on other machines, where #620 showed nothing for 5 hours 24 minutes.
+**Problem.** TJ's sessions work only on a terminal, only in Claude Code and Codex, and a handoff never opens in an app. An app or editor that starts an agent itself gets nothing from TJ, and nothing says so. T3 Code runs many agents and already shows unpushed work on other machines, where #620 showed nothing for 5 hours 24 minutes.
 
 **For** anyone who uses TJ, with whatever agent and wherever they run it.
 
@@ -106,7 +107,7 @@ moves = [
 2. From a T3 Code conversation in each agent, TJ creates a work item, waits for a pull request and delivers its notice.
 3. Two projects with different plugins, open at once in one app, each get their own.
 4. An app's other uses of the agent, such as its sign-in check, version check and thread titles, work as before.
-5. `tj handoff` opens the new session where the sender is: a Kitty tab from Kitty, a thread from T3 Code, on the lane's model and effort. In a terminal without its own file yet, tmux and PowerShell included until [#505](https://github.com/tjentic/tjentic/issues/505) adds them, it keeps the handoff and prints the one command that opens it.
+5. `tj handoff` is the same command everywhere. From T3 Code it opens a chat there; from any terminal it opens the new session as [#635](https://github.com/tjentic/tjentic/pull/635) does, in a tab beside the sender's where the terminal allows it and otherwise in your default terminal. Both use the lane's model and effort.
 6. In T3 Code the agent isn't offered the tools that start another agent or change a model.
 7. When TJ can't start a conversation, the app shows why.
 8. A second linked machine shows a T3 Code conversation while it runs.
@@ -144,7 +145,7 @@ TJ reads only the messages it has to add to or answer, and passes the rest on un
    Standards that changed since a conversation last ran go in with its next message where the agent keeps the old ones, as the [core design](core.md#32-codex-driver) decided for Codex.
 
 5. **Keeping the app's choices.** Its instructions, permission mode, model and effort stand. Where both set something, TJ decides only which plugins are on and which tools are off.
-6. **Reaching the app.** One part per terminal or app opens a session and, where it can, messages one. This change moves Kitty into one and adds T3 Code: its `t3_thread_launch` takes everything a handoff names, and `t3_thread_send` delivers a notice. TJ uses the conversation's own T3 Code access, held in memory and never saved. Elsewhere a notice goes in with your next message.
+6. **Opening or messaging a chat.** The commands and the text they send are generic. Terminals work as #635 built them. An app needs a small file only when it opens chats its own way: T3 Code's uses `t3_thread_launch`, which takes everything a handoff names, and `t3_thread_send`, which delivers a notice. TJ uses the conversation's own T3 Code access, held in memory and never saved. Elsewhere a notice goes in with your next message.
 7. **Ending** when either side does, passing on the agent's exit code. TJ writes only to standard error.
 
 | Choice | Chosen | Instead of |
@@ -157,41 +158,65 @@ TJ reads only the messages it has to add to or answer, and passes the rest on un
 | A folder Codex isn't trusted in | Refused, with the command that trusts it | Asking on the terminal: there may be none. Starting without the standards: nobody would know. |
 | An update found when Codex's first conversation starts | TJ updates, starts Codex again and repeats the app's opening message | Checking when the process starts: every sign-in check would wait for a build |
 
-**File structure.** Generic code sits at the top, and each folder below holds only what one agent or place does differently.
+**File structure.** Generic by default. An agent, app or terminal gets a file of its own only for what can't be done generically. This is the whole of `src/` once the change is built:
 
 ```text
 src/
-  cli/handoff.rs     tj handoff: one command, the same everywhere
-  agents.rs          what every session gets, whichever agent it is
+  main.rs, lib.rs
+  cli/               one small file per command: reads its arguments, prints the result
+  domain/            the rules, with no files or network: items, lanes, sessions, reviews, plugins
+
+  agents.rs          what every chat gets, whichever agent it is
   agents/
-    claude/          only Claude Code
-    codex/           only Codex
-    acp/             every agent that speaks ACP
-      antigravity/   only what Antigravity does differently
-  places.rs          open a session where the sender is, or message one
-  places/
-    t3code/          only T3 Code: asks it to open or message a chat
-    terminal/        only terminals
-      kitty.rs       opens a Kitty tab; each other terminal gets a file here (#505)
-      recover.rs     what tj recover does
+    claude/          starts Claude Code and speaks its protocol
+    codex/           starts Codex and speaks its protocol
+    acp/             the same for every agent that speaks ACP
+      antigravity.rs only what Antigravity does differently
+
+  terminal.rs        opens a session in any terminal
+  terminal/
+    script.rs, system.rs, template.rs    any terminal, on each system, or your own command
+    tmux.rs, kitty.rs, ghostty.rs        only how each opens a tab beside yours
+    recover.rs       tj recover, in any terminal
+  app/
+    t3code.rs        only how T3 Code opens or messages a chat, and its tools to switch off
+
+  history/           saved chats: shared, claude.rs, codex.rs
+  notes/             memory notes: shared, claude.rs
+  plugins/           marketplace, pinned copies, reloads: shared, claude.rs
+  review/            running a review: shared, claude.rs
+
+  project/           what a repository selects
+  github/, azure/    trackers
+  sqlite/, ipc/, processes/, update/
+  config.rs, folders.rs, worktree.rs and the other single files, as today
 ```
 
-| Command | Where it works | Where its code goes |
-| --- | --- | --- |
-| `tj handoff` | Everywhere. In T3 Code it opens a chat there; in a terminal, a tab in that same terminal. | The command is generic. Each place holds only how it opens a session. |
-| `tj recover` | Terminals. T3 Code's own chat list does this job. | `places/terminal/` |
-| `tj message` | Terminals, not built by this change. T3 Code has its own way to message a chat. | `places/terminal/` |
-| Continuing on another machine | T3 Code only. Not possible from a terminal yet, and not built by this change. | `places/terminal/`, if it is built |
+| Today | Moves to |
+| --- | --- |
+| `claude.rs`, `claude/monitor.rs`, `hosts/claude/` | `agents/claude/` |
+| `codex.rs`, `codex/`, `hosts/codex/` | `agents/codex/` |
+| `hosts.rs`, and the shared part of `cli/launch.rs` | `agents.rs` |
+| `claude/memory.rs` | `notes/claude.rs` |
+| `claude/installs.rs`, `marketplace`, `revisions` | `plugins/` |
+| `headless` | `review/` |
+| What `cli/recover.rs` does, beyond its arguments | `terminal/recover.rs` |
 
-**Rust checklist.** One package, one more binary target. The store's six columns that allow only `claude` or `codex` take any agent name, and a conversation's ID is the agent's own text, since ACP's isn't a UUID. `cli::launch` splits: preparing a session moves to a module every path calls. An `agents` module holds the shared path, with `claude`, `codex` and `acp` under it, one protocol each. An ACP agent gets a module under `acp` only for what it does differently: `antigravity` is the first, for its own instructions field. `places` holds a port with two real adapters, `terminal::kitty` (today's `terminal`) and `t3code`. Errors: one enum per protocol for a start it refuses, one for a session a place couldn't open. One launch record per conversation. ACP's messages use the official crate the [core design](core.md) chose. Toolchain: unchanged.
+| Command | Where it works |
+| --- | --- |
+| `tj handoff`, work items, lanes, reviews, plugin reloads, pull request waits | Everywhere, from the same code |
+| `tj recover` | Any terminal: it reopens the chat in the terminal you run it in. T3 Code's chat list does this job there. |
+| `tj message`, and continuing on another machine | Not built by this change. In a terminal they'd go in `terminal/`; T3 Code has its own. |
 
-**Order of work,** in one pull request, each step passing on its own: the shared path and the store, with nothing new to see; Claude and Codex through apps; places, with T3 Code; then ACP.
+**Rust checklist.** One package, one more binary target. The store's six columns that allow only `claude` or `codex` take any agent name, and a conversation's ID is the agent's own text, since ACP's isn't a UUID. `cli::launch` splits: preparing a session moves to a module every path calls. `agents` holds the shared path and one module per protocol; `antigravity` is there for its own instructions field. Opening a session is one port with two real adapters, `terminal` and `app::t3code`. Errors: one enum per protocol for a start it refuses, one for a session that couldn't be opened. One launch record per conversation. ACP's messages use the official crate the [core design](core.md) chose. Toolchain: unchanged.
+
+**Order of work,** in two pull requests, after [#541](https://github.com/tjentic/tjentic/pull/541), [#535](https://github.com/tjentic/tjentic/pull/535) and #635 merge, since each changes files this moves. First the moves alone, with no change in behaviour, so other work isn't blocked for long. Then the shared path and the store; Claude and Codex through apps; T3 Code's file; and ACP, each step passing on its own.
 
 ## 4. Tests
 
 - **Native, with a fake model, the pinned Claude and Codex, and OpenCode as the ACP agent:** done-when 1 to 4, read from the requests each agent sends. The same cases run through a terminal, a stand-in for T3 Code and a plain test app, so a case that passes in only one place fails the build.
-- **Integration:** other arguments and messages pass byte for byte; a refusal shows its reason and sending again starts; an update puts nothing on standard output; nothing outlives the program; each place gets the five things a handoff names; an ACP agent with no lane settings refuses a handoff.
-- **A check in the test suite:** only `places` names a terminal or app, and only an agent's own part names an agent.
+- **Integration:** other arguments and messages pass byte for byte; a refusal shows its reason and sending again starts; an update puts nothing on standard output; nothing outlives the program; T3 Code and a terminal each get the five things a handoff names; an ACP agent with no lane settings refuses a handoff.
+- **A check in the test suite:** only `terminal/` and `app/` name a terminal or app, and only an agent's own file names an agent.
 - **By hand, before merging:** done-when 1 to 8 in T3 Code on two linked machines, with Claude, Codex and Antigravity on Gemini, and done-when 1 for Claude in VS Code.
 
 ## 5. Risks and limits

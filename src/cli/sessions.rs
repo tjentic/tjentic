@@ -11,7 +11,7 @@ use tj::{
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::{ParseError, Provider, Reference},
+        tracker::{ParseError, Provider, Reference, Selection},
     },
     escape::StrExt,
     folders::Folders,
@@ -178,7 +178,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
             }
-            let item = reference(&text, invocation)?;
+            let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
@@ -192,7 +192,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Items => items(&store.items()?),
         Command::Linked { item: text } => {
-            let reference = reference(&text, invocation)?;
+            let reference = reference(&text, invocation.directory().ok())?;
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
@@ -214,10 +214,64 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
+/// The tracker items `text` is made of, such as `#620` or `#620 and #622`, in the project of
+/// `directory`; none when it is something else, such as a task, or a number where the project
+/// has no tracker. Text that names an item beside other words, or one that can't be told, is
+/// refused.
+pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>> {
+    let mut items = Vec::new();
+    let mut other = None;
+    let mut untold = None;
+    let mut mentions = false;
+    for word in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !["", "and", "&"].contains(word))
+    {
+        let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let short = word.rsplit_once('#').is_some_and(|(_, id)| number(id));
+        let written = short || word.contains("://");
+        match reference(word, Some(directory)) {
+            Ok(item)
+                if [Provider::GITHUB, Provider::AZURE_DEVOPS]
+                    .contains(&item.provider().as_str()) =>
+            {
+                mentions |= written;
+                if !items.contains(&item) {
+                    items.push(item);
+                }
+            }
+            Err(error)
+                if (written || number(word))
+                    && !matches!(error.downcast_ref(), Some(ParseError::NeedsTracker(_))) =>
+            {
+                mentions |= written;
+                untold = untold.or(Some(
+                    error.context(format!("cannot tell which item {word} is")),
+                ));
+            }
+            _ => other = Some(word),
+        }
+    }
+    match (other, untold) {
+        (Some(_), _) if !mentions => Ok(Vec::new()),
+        (_, Some(error)) => Err(error),
+        (Some(word), None) => bail!(
+            "{text:?} names tracker items beside {word:?}: give only the items, such as '#1 #2'"
+        ),
+        (None, None) => Ok(items),
+    }
+}
+
+/// The tracker the project of `directory` uses unless told otherwise, if it has one.
+pub(super) fn tracker(directory: &Path) -> Option<Selection> {
+    let selected = Destination::select_for(directory, None, Purpose::Read).ok()?;
+    Some(selected.tracker.selection())
+}
+
 /// The item `text` names, as the tracker that has it spells it, so it is the same reference the
 /// tracker's own items have. A bare number is an item of the tracker the current folder's project
 /// uses unless told otherwise, and any address may be of any tracker the project lists.
-fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
+fn reference(text: &str, directory: Option<&Path>) -> Result<Reference> {
     let plain = Reference::parse(text, None);
     let address = match &plain {
         Ok(item) if item.provider().as_str() == Provider::URL => true,
@@ -225,7 +279,7 @@ fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
         // It names its tracker, or nothing any tracker could.
         _ => return Ok(plain?),
     };
-    let Ok(directory) = invocation.directory() else {
+    let Some(directory) = directory else {
         return Ok(plain?);
     };
     let listed = if address {

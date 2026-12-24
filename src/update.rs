@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::{
+    awake::{self, Awake},
     command::Group,
     domain::forge::Oid,
     folders::PathExt,
@@ -415,6 +416,13 @@ impl Check<'_> {
             head.short(),
             self.command
         ));
+        // Only while it builds: the new build that then starts holds for its own work.
+        let _awake = Awake::quietly(
+            awake::System {
+                reason: "tj is updating",
+            },
+            &AtomicBool::new(false),
+        );
         let lock = install.lock(messages).map_err(CheckError::Lock)?;
         // Another `tj` may have updated this install while this one waited.
         if let Origin::Tracking { commit, .. } = install.origin().map_err(CheckError::Record)?

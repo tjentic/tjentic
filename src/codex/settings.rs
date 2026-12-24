@@ -197,6 +197,8 @@ impl Screen {
             ),
             // Creating an item can wait for another caller's create, then for each tracker.
             ("mcp_servers.tj.tool_timeout_sec".to_owned(), 300.into()),
+            // Codex alone knows when its turns run, and holds off idle sleep for each.
+            ("features.prevent_idle_sleep".to_owned(), true.into()),
             // The tab keeps the title TJ gave it.
             ("tui.terminal_title".to_owned(), Value::Array(Vec::new())),
             (

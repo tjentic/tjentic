@@ -230,7 +230,8 @@ impl Connector {
                     Down::Retiring
                     | Down::Deliver { .. }
                     | Down::Held { .. }
-                    | Down::Refused { .. },
+                    | Down::Refused { .. }
+                    | Down::Lingering,
                 )
                 | Err(_),
             )
@@ -355,6 +356,23 @@ pub enum MessageError {
     Body(#[source] EmptyBody),
 }
 
+/// The runtime didn't say that it keeps the computer awake.
+#[derive(Debug, Error)]
+pub enum LingerError {
+    /// It couldn't be asked.
+    #[error("cannot ask the runtime to keep the computer awake")]
+    Send(#[source] std::io::Error),
+    /// Its answer couldn't be read.
+    #[error("cannot read the runtime's answer")]
+    Frame(#[source] FrameError),
+    /// It sent another frame where its answer belongs.
+    #[error("the runtime sent a frame out of order")]
+    OutOfOrder,
+    /// It left before it answered.
+    #[error("the runtime left before it answered")]
+    Left,
+}
+
 impl Link {
     /// The runtime's process ID.
     pub fn process(&self) -> u32 {
@@ -380,7 +398,8 @@ impl Link {
                 Down::Deliver { .. }
                 | Down::Hello { .. }
                 | Down::Held { .. }
-                | Down::Refused { .. },
+                | Down::Refused { .. }
+                | Down::Lingering,
                 _,
             ) => Err(MessageError::OutOfOrder),
         })
@@ -392,6 +411,21 @@ impl Link {
             .send(&Up::Received { id: id.to_string() })
             .await
             .map_err(AcknowledgeError::Write)
+    }
+
+    /// Have the runtime keep the computer awake a little longer, and wait until it does, so that
+    /// this process can let go of its own hold.
+    pub async fn linger(&mut self) -> Result<(), LingerError> {
+        self.writer
+            .send(&Up::Linger)
+            .await
+            .map_err(LingerError::Send)?;
+        match self.frames.next::<Down>().await {
+            Some(Ok(Down::Lingering)) => Ok(()),
+            Some(Ok(_)) => Err(LingerError::OutOfOrder),
+            Some(Err(error)) => Err(LingerError::Frame(error)),
+            None => Err(LingerError::Left),
+        }
     }
 
     /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for this
@@ -429,9 +463,9 @@ impl Link {
                 .map_err(AskError::unavailable),
             Some(Ok(Down::Refused { refusal })) => Err(AskError::Hold(refusal.into())),
             Some(Ok(Down::Retiring)) | None => Err(AskError::Left),
-            Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(AskError::unavailable(
-                "the runtime sent a frame out of order",
-            )),
+            Some(Ok(Down::Hello { .. } | Down::Deliver { .. } | Down::Lingering)) => Err(
+                AskError::unavailable("the runtime sent a frame out of order"),
+            ),
             Some(Err(error)) => Err(AskError::unavailable(error)),
         }
     }

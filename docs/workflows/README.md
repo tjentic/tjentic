@@ -51,8 +51,8 @@ A title says what the work is in plain words, at most 6 words and 32
 characters, and is more than a number. An offer you made before can be repeated without it. TJ keeps the
 first title an offer records for an item, even if that offer is later cancelled:
 a later handoff may leave `--title` out, and a different one is ignored with a
-notice. The title alone names the recipient's tab and
-[its session](../sessions/README.md#session-names).
+notice. The title names the recipient's tab and
+[its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
@@ -63,9 +63,9 @@ When the session's context fills, the client compacts it in the same tab. TJ
 refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
-  live. TJ matches only the item's exact name in this worktree. It doesn't yet
-  match a GitHub reference to an owned item, such as `#N` or a URL, or an item
-  owned in another worktree. A merged pull request's closeout
+  live. TJ knows a tracker item however ITEM writes it, such as `#N` or a URL,
+  and in whichever worktree its session is. It matches any other item, and a
+  task's text, by the exact name in this worktree. A merged pull request's closeout
   closes its item, which is then no longer owned. A new task whose offers were
   all cancelled, with none accepted, isn't owned either: it never became
   anyone's work. Once a recipient has accepted it, it stays owned.
@@ -90,6 +90,7 @@ Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+For several items, quote them together, such as `tj handoff "#620 #622"`. Commas and `and` between them are fine. With `--next`, TJ refuses other words beside them, and an item it can't tell, such as `press#14`, whose owner isn't given: use its URL. In a project with no [tracker](../items/README.md), `#620` is a name like any other, and TJ doesn't check who owns it. Each is finished by its own pull request, so register each issue's wait on its own.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
@@ -207,12 +208,10 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved, the pull request is closed or merged, it changes nothing against its base branch's tip, or its newest record was written by a newer `tj`, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
 
-While a review runs, from its start until its verdict is posted, TJ holds the operating system's idle-sleep block:
+While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 
-- It is a systemd-logind `idle` lock on Linux, a power assertion on macOS and an execution state on Windows.
-- Sleep you ask for, such as the power menu or closing the lid, still happens.
-- When TJ can't take the block, or the computer takes longer than 15 seconds to answer, it prints one line saying why and the review goes on. Ctrl-C stops the wait.
-- A desktop that decides automatic suspend from its own session inhibitors rather than logind's, as GNOME may, can still suspend during a review, with no line printed.
+- When the computer refuses, or takes longer than 15 seconds to answer, `tj review` prints one line saying why and goes on. Ctrl-C stops the wait, and the whole review, before any status is set.
+- When the computer slept all the same and the review didn't finish, its status is `error` until it starts again by itself, from the start, once the computer has been awake for 30 seconds. Ctrl-C stops that wait too.
 
 A status belongs to one commit, so a new push needs a new review. When the pull request moves on while a review runs, `tj review` and its comment say so. A repository's ruleset can require the `review` status.
 

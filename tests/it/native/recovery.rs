@@ -91,3 +91,49 @@ fn tj_recover_lists_a_claude_conversation_held_in_the_project() {
         .unwrap_or_else(|| panic!("tj recover didn't list {}: {listed:#?}", turn.session));
     names(found, Client::Claude, &project);
 }
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn claude_says_when_a_turn_runs_so_tj_can_keep_the_computer_awake() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let project = profile.project("project", &[]);
+    let since = chrono::Utc::now();
+    let mut turn = profile
+        .command("claude")
+        .args(["-p", "Say whether you are working."])
+        .current_dir(&project)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let recorded = tj::history::claude::Profile::new(profile.folder("claude"));
+
+    let mut worked = false;
+    while !worked && turn.try_wait().unwrap().is_none() {
+        worked = recorded
+            .activity(turn.id(), since)
+            .is_some_and(|now| now.working);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let _ = turn.kill();
+    turn.wait().unwrap();
+    assert!(worked, "Claude never recorded that it was busy");
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn codex_has_the_feature_that_keeps_the_computer_awake_for_a_turn() {
+    let profile = Profile::new(&Model::start());
+    let mut command = profile.command("codex");
+    command.args(["-c", "features.prevent_idle_sleep=true", "features", "list"]);
+
+    let listed = succeeded(&super::profile::run(command), "codex features list");
+
+    let feature = listed
+        .lines()
+        .find(|line| line.starts_with("prevent_idle_sleep"))
+        .unwrap_or_else(|| panic!("no such feature: {listed}"));
+    assert!(feature.trim_end().ends_with("true"), "{feature}");
+}

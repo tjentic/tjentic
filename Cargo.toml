@@ -63,6 +63,10 @@ filedescriptor = "0.8.3"
 # What `interprocess` takes a security descriptor's string in.
 widestring = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# GNOME's hold on suspend: a workaround `src/awake/gnome.rs` describes.
+zbus = "5"
+
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"

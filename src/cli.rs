@@ -31,7 +31,6 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write as _},
-    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
@@ -648,13 +647,18 @@ impl Service {
         if !holder.started(owner.thread())? {
             return Ok(());
         }
-        db.accept_transfer(offer.id(), recipient).with_context(|| {
-            format!(
-                "{} couldn't take the item {}",
-                owner.thread(),
-                name.as_str()
-            )
-        })
+        let items = sessions::items_named(item.name(), item.worktree()).unwrap_or_default();
+        let now = chrono::Utc::now();
+        db.register_discovered(recipient, item.worktree(), now)?;
+        db.accept_transfer(offer.id(), recipient, &items, now)
+            .with_context(|| {
+                format!(
+                    "{} couldn't take the item {}",
+                    owner.thread(),
+                    name.as_str()
+                )
+            })?;
+        Ok(())
     }
 
     /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
@@ -685,6 +689,13 @@ impl Service {
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
+        // A handoff of several items has one name, and each item's own pull request finishes it.
+        let several = sessions::items_named(item, tree.root()).is_ok_and(|items| items.len() > 1);
+        let (item, name) = if several {
+            (issue.as_str(), ItemName::parse(issue.as_str())?)
+        } else {
+            (item, name)
+        };
         let mut wait = db.bind(&Binding {
             item: &name,
             issue: &issue,
@@ -853,14 +864,7 @@ impl Cli {
         };
         let done = |()| ExitCode::SUCCESS;
         match self.command {
-            Action::Review(review) => {
-                if let ControlFlow::Break(code) =
-                    update::require_current(invocation, "tj review", review::Review::unfinished())
-                {
-                    return Ok(code);
-                }
-                Ok(review.run(invocation, credential()))
-            }
+            Action::Review(review) => Ok(review.run(invocation, &credential())),
             Action::Claude(arguments) => {
                 claude(invocation, arguments.opening(invocation)?, &arguments.api)
             }

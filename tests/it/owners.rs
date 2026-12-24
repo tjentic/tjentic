@@ -593,7 +593,7 @@ fn sessions_of_another_bare_repository_are_not_offered() {
 #[test]
 fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
     let (project, owner) = project();
-    json(&file(&project, &["--owner", OWNER]));
+    json(&file(&project, &["--owner", &owner.to_string()]));
     assert_eq!(waiting(&project, owner), 1);
     let root = project.root.path().join("finished");
     fs::create_dir(&root).unwrap();

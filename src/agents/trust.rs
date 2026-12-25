@@ -620,7 +620,7 @@ mod tests {
         fs::remove_dir_all(&project).unwrap();
 
         for folder in [&tools, &project] {
-            assert_eq!(machine.say_no(folder), from_ref(&folder));
+            assert_eq!(machine.say_no(folder), from_ref(folder));
             assert_eq!(machine.say_no(folder), NOTHING);
         }
 

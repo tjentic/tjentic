@@ -408,7 +408,9 @@ pub struct Finished {
 ```
 
 - **The launcher starts it, not the client.** The door saves the subagent, and within a second the launcher starts `tj subagent <id>`, a small TJ process that runs the client and saves the result. So it outlives the tool call, its parent's restart, which ends everything under the client, and an update of TJ's background runtime.
-- **It belongs to the tab and the conversation that started it.** `wait` reads the saved result and `stop` ends it. Both work from that tab, also after `/clear`, and from that conversation in a later tab, as after a crash and `tj recover`. They are refused anywhere else, a copy included.
+- **It belongs to the tab that started it,** also after `/clear`. `wait` reads the saved result and `stop` ends it.
+  - After a crash, both also work in the tab `tj recover` opens, for the conversation that started it and for the last one the old tab had open. The launcher saves that one with the subagent whenever it changes.
+  - They are refused anywhere else, a copy included.
 - Where no launcher of this version runs, as in a plain `claude` or a tab opened before the update, `agents:l1` to `agents:l6` are refused and name `tj recover`.
 - If its process ends with no result, as when its client fails to start, the launcher saves that as the result, with the reason.
 - When it finishes or fails, the tab gets a notice through `tj watch`, which [D4](../core.md#decisions-before-building) allows for this. That is Claude's tab: Codex can't be woken, so its agent calls `wait`.
@@ -427,13 +429,20 @@ pub trait Driver {
     /// All of a start that can be done while the old client still runs.
     async fn ready(&mut self, start: &Start) -> Result<Ready, ReadyError>;
     async fn open(&mut self, ready: Ready, permissions: Permissions) -> Result<Child, OpenError>;
-    /// The permissions it last recorded. Claude's are refused unless it closed by itself
-    /// (`Ended::Terminated`), because a killed Claude may not have recorded your last switch.
-    fn permissions(&self, of: &Handle, ended: Ended) -> Result<Permissions, PermissionsError>;
+    /// The permissions it last recorded, which a subagent and a copy start with.
+    fn permissions(&self, of: &Handle) -> Result<Permissions, PermissionsError>;
 }
 
 /// Claude's strictest is plan mode. Codex's is read-only, and asks.
 pub enum Permissions { Claude(Mode), Codex { approval: Approval, profile: Profile } }
+
+impl Permissions {
+    /// Whether these hold your last switch once the client has ended. Codex records one at once,
+    /// Claude only as it closes, so a killed Claude may not have.
+    fn certain(&self, ended: Ended) -> bool {
+        matches!(self, Self::Codex { .. }) || ended == Ended::Terminated
+    }
+}
 
 /// Today's `history::claude::Activity`, for either client.
 pub struct Activity {
@@ -478,10 +487,13 @@ let ready = match ready {
 // Preparing takes seconds, in which you may have sent a message: then wait for that turn too.
 if !driver.still_resting(&activity).await { continue }
 let ended = client.end().await;
+if ended == Ended::Gone { break }   // you closed it yourself in that moment: it stays closed
 // Only now: Claude records a mode you switched to as it closes, and Codex lets one process at a
 // time write a conversation. Permissions TJ can't be sure of become the strictest there are.
-let permissions = driver.permissions(&activity.conversation, ended)
-    .unwrap_or_else(|_| Permissions::strictest(client.kind()));
+let permissions = match driver.permissions(&activity.conversation) {
+    Ok(last) if last.certain(ended) => last,
+    _ => Permissions::strictest(client.kind()),
+};
 client = driver.open(ready, permissions).await?;   // in the same tab. The restart is now done
 ```
 
@@ -600,7 +612,7 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | Named skill | The text is the named skill's at its pin, and TJ's own with none named, no `.tjentic/` or an untrusted folder | Integration | 4 |
 | A subagent's lane | Its requests carry the lane's model and effort when its task asks for another, and with each `OVERRIDES` variable set, in the shell and in each settings file. Also outside Git | Native, both clients | 1 |
 | A subagent's standards | Its first request lists the project's skills and carries the always-on text | Native, both clients | 1 |
-| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason, also in the tab `tj recover` opens after a crash. A refused call is named in its result. It is refused in a plain `claude`. `wait` and `stop` from another tab and conversation, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
+| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason, also in the tab `tj recover` opens after a crash, and after `/clear` and then a crash. It starts with the mode its parent last recorded. A refused call is named in its result. It is refused in a plain `claude`. `wait` and `stop` from any other tab, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
 | No native subagents | The model is sent no subagent tool, and a forced call fails | Native, both clients, on a model that has `multi_agent_v2` | 2 |
 | A tab's lane | As a subagent's, with the same variables set in the sender's shell | Native, both clients | 1 |
 | Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history. Also in a new `tj codex`, beside `tj watch`, and after `/clear` | Native, `tmux`, both clients | 5, 6, 7 |

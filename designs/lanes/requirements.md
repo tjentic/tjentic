@@ -75,12 +75,12 @@ What an agent calls, and what you see:
 
 ```json
 {"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
-{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "agents:l6",
+{"tool": "lane", "arguments": {"judgement": "3f0c…", "place": "agents:l6",
  "reason": "inventory of three issues"}}
 ```
 
 ```text
-Started agents:l6 as a_41 · Sonnet, low · inventory of three issues.
+Started agents:l6 on Sonnet, low: subagent 3f0c…. Go on with your own work, or call `wait` with it …
 ```
 
 What a repository sets:

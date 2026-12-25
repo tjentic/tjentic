@@ -337,7 +337,7 @@ impl Remotes {
 
     /// Whether one says it is on GitHub.
     pub(crate) fn name_github(&self) -> bool {
-        self.0.iter().any(|address| address.contains("github"))
+        self.0.iter().any(|address| address.contains("github.com"))
     }
 }
 
@@ -482,9 +482,7 @@ impl Worktree {
     /// Where the clone's remotes are.
     pub(crate) fn remotes(&self) -> Result<Remotes, GitError> {
         let listed = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
-        String::from_utf8(listed)
-            .map(|listed| Remotes::parse(&listed))
-            .map_err(GitError::Encoding)
+        Ok(Remotes::parse(&String::from_utf8_lossy(&listed)))
     }
 
     /// Whether the checked-out branch's history holds `commit`. One this clone never fetched

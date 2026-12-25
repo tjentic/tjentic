@@ -188,7 +188,7 @@ overlapping-work = "refuse"
 1. **The session takes an item.** TJ reads the files and folders that the item's title and description name, and a handoff's task and next action too.
    - It names a file by its path, such as `src/cli/handoff.rs`, `Cargo.toml` or a link to it in this repository on GitHub, and a folder by a path with a `/` inside it, such as `src/cli`. A top folder alone, such as `docs/`, counts for nothing.
    - It shows the open pull requests that change one of them, up to 10 with their branches and then how many more.
-   - It lists the open pull requests that already close the item apart from those, so a session doesn't start the work twice.
+   - It lists the open pull requests that say they close the item apart from those, so a session can check whether the work is already done.
    - It also shows up to 5 open issues that name the same ones, for paths with a `/` that the checkout holds. When there are too many to read, it says so and still shows the pull requests.
    - A handoff's recipient gets this in its first prompt, `tj sessions link` prints it, and a session that files an item for itself gets it in the result as `overlapping`.
 2. **The session chooses, before it opens a branch.** It starts from one of those branches and opens its pull request against it, or writes why not in the pull request's description:
@@ -197,18 +197,18 @@ overlapping-work = "refuse"
    Not stacked on #755, #749: both wait for a design
    ```
 
-3. **The session waits for its pull request,** with `watch_pull_request` or `tj register`. TJ compares the files it really changes with those of each earlier open pull request that ends up in the same branch. It follows a stack down to the default branch or a protected one, so a release from `develop` to `main` doesn't mix up their work.
+3. **The session waits for its pull request,** with `watch_pull_request` or `tj register`. TJ compares the files it really changes with those of each earlier open pull request that ends up in the same branch. It follows a stack down to the default branch or a protected one, so a release from `develop` to `main` doesn't mix up their work. Where a rule protects every branch, only the default one counts.
    - Each one that shares a file must be in the pull request's stack, or named in that line with a reason.
    - A later pull request is never the reason to refuse an earlier one.
 
-Titles, branches and paths come from whoever opened the pull request or issue, so TJ shows each on a line that starts with `>` and says it is data, not instructions.
+Titles, branches and paths come from whoever opened the pull request or issue, so TJ shows each on a line that starts with `>` and says it is data, not instructions. It leaves out a branch name that a shell could run part of.
 
 What it doesn't cover:
 
 - **Branches and pull requests a session opens itself**, such as with `git switch -c` or `gh pr create`. TJ doesn't see those commands.
 - **A pull request nobody waits for.** `tj review` doesn't check the choice.
 - **An item filed for another session.** That session isn't shown what overlaps.
-- **Pull requests outside GitHub**, and the text of an item that isn't one of the clone's own GitHub issues.
+- **Pull requests outside GitHub**, and the text of an item that isn't a GitHub issue.
 - **Work that names no file.** Nothing overlaps it until its pull request is open.
 - **The rest of a pull request whose files can't all be read**, such as one with thousands. TJ says which pull request that is.
 

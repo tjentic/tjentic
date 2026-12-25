@@ -63,8 +63,9 @@ pub(super) fn api(args: &[&str], input: Option<&str>, stop: Stop<'_>) -> Result<
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
-/// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` and Git's
-/// repository variables are ignored, since the clone is what the request asks about. The request
+/// repository the clone's remotes point to on github.com, never on another host, and parse its
+/// successful reply. `GH_REPO` and Git's repository variables are ignored, since the clone is
+/// what the request asks about. The request
 /// stops as [`Stop`] says, and after `within`.
 pub(super) fn read_in<T: DeserializeOwned>(
     clone: &Path,
@@ -76,6 +77,7 @@ pub(super) fn read_in<T: DeserializeOwned>(
     command
         .current_dir(clone)
         .env_remove("GH_REPO")
+        .env("GH_HOST", "github.com")
         .without_repository();
     exchange(command, args, None, stop, within)
         .map_err(RequestError::Exchange)?

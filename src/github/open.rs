@@ -16,7 +16,7 @@ use super::{
     pages::{self, Page, PageError},
 };
 use crate::domain::{
-    forge::{Oid, OidError, PullRef, ReferenceError},
+    forge::{Oid, OidError, PullRef, ReferenceError, Repository},
     item::ports::Cause,
 };
 
@@ -32,8 +32,8 @@ const PAGE: usize = 100;
 /// How long one reader's requests take at most, together.
 const WITHIN: Duration = Duration::from_secs(30);
 
-/// What `gh` says of a clone with no remote on a GitHub host it knows.
-const ELSEWHERE: &str = "known GitHub host";
+/// What `gh` says of a clone with no remote on github.com.
+const ELSEWHERE: &str = "none of the git remotes";
 
 /// An open pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +49,12 @@ pub(crate) struct Pull {
     pub(crate) forked: bool,
     /// The address of each issue it closes.
     pub(crate) closes: Vec<String>,
-    /// The path of each file it changes, and the old path of each it moves.
+    /// How many files it changes.
+    pub(crate) changed: usize,
+    /// The path of each file it changes, and the old path of each it moves, as far as they are
+    /// read: [`Reader::finish`] reads the rest.
     pub(crate) files: Vec<String>,
-    /// Whether that is every file: GitHub lists only the first few thousand, and reading them
-    /// can fail or take too long.
+    /// Whether that is every path.
     pub(crate) complete: bool,
 }
 
@@ -111,10 +113,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Every open pull request, oldest first.
+    /// Every open pull request, oldest first, with the files one request shows of each.
     pub(crate) fn pulls(&self) -> Result<Vec<Pull>, ListError> {
         let pulls = self.all::<Returned>(PULLS)?;
-        pulls.into_iter().map(|pull| self.pull(pull)).collect()
+        pulls.into_iter().map(Returned::pull).collect()
     }
 
     /// Every open issue, oldest first.
@@ -122,9 +124,10 @@ impl<'a> Reader<'a> {
         self.all(ISSUES)
     }
 
-    /// The issue `number`, open or not.
-    pub(crate) fn issue(&self, number: u32) -> Result<Issue, ListError> {
-        let path = format!("repos/{{owner}}/{{repo}}/issues/{number}");
+    /// The issue `number` of `repository`, open or not.
+    pub(crate) fn issue(&self, repository: &Repository, number: u32) -> Result<Issue, ListError> {
+        let (owner, name) = (repository.owner(), repository.name());
+        let path = format!("repos/{owner}/{name}/issues/{number}");
         let issue: Single = self.read(&["--method", "GET", &path])?;
         Ok(Issue {
             number: issue.number,
@@ -134,49 +137,34 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The default branch and each protected one: a pull request from one of these releases it,
-    /// and nothing is stacked on it.
-    pub(crate) fn lasting(&self) -> Result<BTreeSet<String>, ListError> {
+    /// The branches a pull request releases rather than one that work is stacked on: the default
+    /// one and each protected one. Protection that covers `working`, a branch of ordinary work,
+    /// covers them all and says nothing.
+    pub(crate) fn lasting(&self, working: Option<&str>) -> Result<BTreeSet<String>, ListError> {
         let hosted: Hosted = self.read(&["--method", "GET", "repos/{owner}/{repo}"])?;
         let branches: Vec<Branch> =
             self.listed("repos/{owner}/{repo}/branches", &["protected=true"])?;
-        let protected = branches.into_iter().map(|branch| branch.name);
-        Ok(protected.chain([hosted.default_branch]).collect())
+        let mut lasting: BTreeSet<String> = branches.into_iter().map(|b| b.name).collect();
+        if working.is_some_and(|working| lasting.contains(working)) {
+            lasting.clear();
+        }
+        lasting.insert(hosted.default_branch);
+        Ok(lasting)
     }
 
-    fn pull(&self, pull: Returned) -> Result<Pull, ListError> {
-        let reference = PullRef::parse(&pull.url).map_err(ListError::Address)?;
-        // GraphQL doesn't say where a moved file was.
-        let moved = pull.files.nodes.iter().any(|f| f.change_type == "RENAMED");
-        let partial = moved || pull.files.page_info.has_next_page;
-        let mut files: Vec<String> = pull.files.nodes.into_iter().map(|f| f.path).collect();
-        let mut complete = !partial;
-        // One pull request whose files can't all be read hides none of the others.
-        if partial && let Ok(changed) = self.files(reference.number()) {
-            complete = changed.len() >= pull.changed_files;
-            let paths = changed
+    /// Read the paths of `pull` that the list left out. It stays incomplete when they can't be
+    /// read, or when GitHub lists only the first few thousand.
+    pub(crate) fn finish(&self, pull: &mut Pull) {
+        if pull.complete {
+            return;
+        }
+        if let Ok(files) = self.files(pull.reference.number()) {
+            pull.complete = files.len() >= pull.changed;
+            let paths = files
                 .into_iter()
                 .flat_map(|file| [Some(file.filename), file.previous_filename]);
-            files = paths.flatten().collect();
+            pull.files = paths.flatten().collect();
         }
-        Ok(Pull {
-            reference,
-            title: pull.title,
-            description: pull.body,
-            branch: pull.head_ref_name,
-            head: Oid::parse(&pull.head_ref_oid).map_err(ListError::Head)?,
-            base: pull.base_ref_name,
-            forked: pull.is_cross_repository,
-            closes: pull
-                .closing_issues_references
-                .into_iter()
-                .flat_map(|closed| closed.nodes)
-                .flatten()
-                .map(|issue| issue.url)
-                .collect(),
-            files,
-            complete,
-        })
     }
 
     /// Each file the pull request `number` changes that GitHub lists.
@@ -262,7 +250,36 @@ struct Returned {
     is_cross_repository: bool,
     changed_files: usize,
     closing_issues_references: Option<Closed>,
-    files: Page<File>,
+    files: Option<Page<File>>,
+}
+
+impl Returned {
+    fn pull(self) -> Result<Pull, ListError> {
+        // GraphQL doesn't say where a moved file was, and gives no files at all when it can't.
+        let complete = self.files.as_ref().is_some_and(|files| {
+            let moved = files.nodes.iter().any(|f| f.change_type == "RENAMED");
+            !moved && !files.page_info.has_next_page
+        });
+        let files = self.files.into_iter().flat_map(|files| files.nodes);
+        let closed = self.closing_issues_references.into_iter();
+        Ok(Pull {
+            reference: PullRef::parse(&self.url).map_err(ListError::Address)?,
+            title: self.title,
+            description: self.body,
+            branch: self.head_ref_name,
+            head: Oid::parse(&self.head_ref_oid).map_err(ListError::Head)?,
+            base: self.base_ref_name,
+            forked: self.is_cross_repository,
+            closes: closed
+                .flat_map(|closed| closed.nodes)
+                .flatten()
+                .map(|issue| issue.url)
+                .collect(),
+            changed: self.changed_files,
+            files: files.map(|file| file.path).collect(),
+            complete,
+        })
+    }
 }
 
 /// The issues a pull request closes, with null for one this sign-in can't see.

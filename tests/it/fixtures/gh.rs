@@ -7,7 +7,8 @@
 //! its owner's issue fields reply; `refuse-field-values` refuses each issue field value with a 422;
 //! `labels` lists the repository's labels, one a line. `pulls.json` lists the open pull requests as
 //! GraphQL's nodes, without which that query fails, and `files-N.json` the files of
-//! number N as REST lists them, without which that request fails. While `elsewhere` exists, the clone has no remote on GitHub. While a
+//! number N as REST lists them, without which that request fails.
+//! `branches.json` lists the protected branches. While `elsewhere` exists, the clone has no remote on GitHub. While a
 //! `signed-out` file exists, every call, or only each call with input when the file says
 //! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
 
@@ -243,10 +244,14 @@ fn main() {
         }
         ("GET", ["repos", _, _]) => {
             let settings = fs::read_to_string(directory.join("repository.json")).unwrap_or_else(|_| {
-                r#"{"has_issues":true,"permissions":{"push":true},"owner":{"type":"Organization"}}"#
+                r#"{"default_branch":"main","has_issues":true,"permissions":{"push":true},"owner":{"type":"Organization"}}"#
                     .to_owned()
             });
             respond("200 OK", &settings)
+        }
+        ("GET", ["repos", _, _, "branches"]) => {
+            let protected = fs::read_to_string(directory.join("branches.json"));
+            respond("200 OK", &protected.unwrap_or_else(|_| "[]".to_owned()))
         }
         ("GET", ["repos", _, _, "issue-types"]) => respond(
             "200 OK",

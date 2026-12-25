@@ -8,7 +8,6 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::{
     ISSUE, PR, Reaper,
@@ -165,6 +164,10 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
     // One whose files can't all be read hides none of the others.
     let mut unread = pull(12, "feature/unread", "main", &[FILE]);
     unread["files"]["pageInfo"]["hasNextPage"] = json!(true);
+    let mut hidden = pull(13, "feature/hidden", "main", &[]);
+    hidden["files"] = json!(null);
+    // One whose branch name a shell would run part of.
+    let shell = pull(14, "x$(id)", "main", &[FILE]);
     let mut own = pull(11, "feature/own", "main", &[FILE]);
     own["closingIssuesReferences"]["nodes"] =
         json!([{"url": "https://github.com/paper/widget/issues/3"}]);
@@ -177,6 +180,8 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
             moves,
             own,
             unread,
+            hidden,
+            shell,
         ]),
     );
 
@@ -189,20 +194,30 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
         "{said}"
     );
     assert!(
-        said.contains("Not stacked on #6, #8, #10, #12: WHY"),
+        said.contains("Not stacked on #6, #8, #10, #12, #14: WHY"),
         "{said}"
     );
     assert!(said.contains("> - #4 Restructure the commands"), "{said}");
-    assert!(said.contains("every file of #8, #12,"), "{said}");
-    for unrelated in ["#7", "#5", "#3 "] {
+    assert!(said.contains("every file of #8, #12, #13,"), "{said}");
+    for unrelated in ["#7", "#5", "> - #3 "] {
         assert!(!said.contains(unrelated), "{unrelated}: {said}");
     }
 
     // One that already closes the item is no overlap to stack on.
-    assert!(said.contains("already close this item"), "{said}");
     assert!(
-        said.contains("> - #11 from feature/own into main (Change feature/own)\n"),
+        said.contains("> - #11 from feature/own into main closes widget#3 (Change feature/own)\n"),
         "{said}"
+    );
+    assert!(
+        said.contains("#14 from a branch whose name isn't safe"),
+        "{said}"
+    );
+
+    // One GitHub can't give hides none of what is open.
+    let unreadable = hosted.take(99);
+    assert!(
+        unreadable.contains("couldn't read widget#99"),
+        "{unreadable}"
     );
 
     // An item that names no file overlaps nothing.
@@ -351,6 +366,17 @@ fn a_pull_request_that_overlaps_an_earlier_one_says_whether_it_is_stacked_before
     }
     assert_eq!(hosted.waits(), 1);
 
+    // Work for another protected branch isn't held to work for this one.
+    let develop = pull(6, "feature/lanes", "develop", &[FILE]);
+    let release = pull(8, "develop", "main", &["docs/README.md"]);
+    hosted.open(&[develop, release], "main", "");
+    failure(&hosted.wait());
+    hosted.serve("branches.json", &json!([{"name": "develop"}]));
+    let waited = hosted.wait();
+    assert!(waited.status.success());
+    let said = String::from_utf8(waited.stdout).unwrap();
+    assert!(!said.contains("TJ couldn't"), "{said}");
+
     // One that isn't in the clone's own repository can't be checked, which TJ says.
     hosted.serve("pulls.json", &json!([earlier]));
     let waited = hosted.wait();
@@ -378,6 +404,8 @@ fn a_repository_that_only_warns_waits_and_says_what_overlaps() {
 #[cfg(unix)]
 #[test]
 fn a_handoff_s_recipient_starts_with_the_open_pull_requests_on_the_files_its_task_names() {
+    use uuid::Uuid;
+
     use super::claude::{Rig, compiled};
 
     let rig = Rig::new();

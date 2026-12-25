@@ -470,6 +470,9 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
         let said = String::from_utf8_lossy(&two.stderr);
         assert!(said.contains("give it alone"), "{said}");
     }
+    let after_a_word = hand_off(&rig, &format!("KEY-4,{address}"));
+    let said = String::from_utf8_lossy(&after_a_word.stderr);
+    assert!(said.contains("give it alone"), "{said}");
 
     // The recipient owns one that no session has, and its tab says so.
     let free = "https://tracker.example/browse/KEY-4";

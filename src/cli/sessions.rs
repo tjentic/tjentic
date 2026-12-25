@@ -283,21 +283,24 @@ pub(super) fn item_at(text: &str, directory: &Path) -> Result<Option<Reference>>
             .then(|| reference(word, Some(directory)).ok())
             .flatten()
     };
-    let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|word| !word.is_empty())
-        .collect();
-    let whole = text.trim();
-    match (words.iter().filter_map(|word| at(word)).count(), &*words) {
-        (0, _) => Ok(None),
-        (_, [word]) => Ok(at(word)),
-        // An address may have a comma in it.
-        (1, _) if !whole.contains(char::is_whitespace) => Ok(at(whole)),
-        _ => bail!(
+    let whole = text.trim_matches(|c: char| c.is_whitespace() || c == ',');
+    if !whole.contains(char::is_whitespace) {
+        // A comma can be part of an address or a scope, or join two items.
+        let mut parts = whole.split(',');
+        let address = parts.next().is_some_and(|first| first.contains("://"));
+        let another = parts.any(|part| (!address || part.contains("://")) && at(part).is_some());
+        if !another && let Some(item) = at(whole) {
+            return Ok(Some(item));
+        }
+    }
+    let mut words = whole.split(|c: char| c.is_whitespace() || c == ',');
+    if words.any(|word| at(word).is_some()) {
+        bail!(
             "{text:?} names an item of another tracker beside other words: only GitHub and Azure \
              Boards items can be handed over together, so give it alone"
-        ),
+        );
     }
+    Ok(None)
 }
 
 /// The tracker the project of `directory` uses unless told otherwise, if it has one.
@@ -561,4 +564,35 @@ fn claims(claims: &[session::Claim]) -> String {
         ]);
     }
     table.aligned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comma_is_part_of_one_item_or_joins_two() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |text: &str| item_at(text, folder.path());
+        for one in [
+            "https://tracker.example/browse/KEY-3",
+            "https://tracker.example/app#/?_g=(filters:!(),time:(from:now-15m,to:now))",
+            "jira:team,ops:KEY-3",
+        ] {
+            let item = Reference::parse(one, None).unwrap();
+            assert_eq!(at(one).unwrap(), Some(item.clone()), "{one}");
+            assert_eq!(at(&format!(" {one}, ")).unwrap(), Some(item), "{one}");
+        }
+        for several in [
+            "jira:paper:KEY-3,jira:paper:KEY-4",
+            "https://tracker.example/browse/KEY-3,https://tracker.example/browse/KEY-4",
+            "KEY-4,https://tracker.example/browse/KEY-3",
+            "KEY-4,jira:paper:KEY-3",
+            "github:github.com/paper/widget:620,622",
+            "https://tracker.example/browse/KEY-3 beside it",
+        ] {
+            assert!(at(several).is_err(), "{several}");
+        }
+        assert_eq!(at("Review std::fs::read, at 10:30:45").unwrap(), None);
+    }
 }

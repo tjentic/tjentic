@@ -238,6 +238,15 @@ impl Response {
         self.json().map_err(RequestError::Malformed)
     }
 
+    /// Whether GitHub did what was asked, for a request whose reply has no body.
+    pub(super) fn done(self) -> Result<(), RequestError> {
+        if self.status.is_success() {
+            Ok(())
+        } else {
+            Err(RequestError::Rejected(self.rejection()))
+        }
+    }
+
     pub(super) fn json<T: DeserializeOwned>(&self) -> Result<T, Malformed> {
         serde_json::from_str(&self.body).map_err(Malformed)
     }

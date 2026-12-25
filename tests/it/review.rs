@@ -389,6 +389,15 @@ impl Forge {
             .collect()
     }
 
+    /// The comments the pull request holds now, oldest first, as the fake lists them.
+    fn held(&self) -> Vec<Value> {
+        fs::read_to_string(self.path().join("gh/comments"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
     /// TJ's newest comment as GitHub shows it now, with any edit since it was posted.
     fn shown(&self) -> String {
         self.lines("gh/comments").pop().unwrap()["body"]
@@ -1617,6 +1626,17 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
         stderr(&output).contains("may not say what TJ filed"),
         "{}",
         stderr(&output)
+    );
+    // One part changing alone is whole whichever text it has, so TJ puts nothing back.
+    assert!(
+        !stderr(&output).contains("mixes edited and unedited parts"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(forge.path().join("gh/edits-tried")).unwrap(),
+        "1",
+        "it asks for the one edit and puts nothing back"
     );
     assert!(
         stderr(&output).contains("that can wait: https://github.com/"),
@@ -3061,6 +3081,8 @@ fn a_comment_github_may_have_posted_is_not_called_unposted() {
     let forge = Forge::new();
     forge.answer("findings.json", &findings(&[DEFECT]));
     fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+    // So TJ can't check whether the comment is there.
+    fs::write(forge.path().join("gh/unlisted-after-post"), "0").unwrap();
 
     let output = forge.review(&[]);
 
@@ -3079,6 +3101,12 @@ fn a_decision_comment_github_may_have_posted_is_not_called_unposted() {
     assert_eq!(code(&forge.review(&[])), 1);
     forge.tick("Waive R1-1");
     fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+    // So TJ can't check whether the comment is there.
+    fs::write(
+        forge.path().join("gh/unlisted-after-post"),
+        forge.comments().len().to_string(),
+    )
+    .unwrap();
 
     let output = forge.review(&[]);
 
@@ -4359,6 +4387,393 @@ fn a_record_too_large_for_a_comment_prints_the_findings_and_sets_error() {
     assert!(stderr.contains("HIGH on app.txt:1."), "{stderr}");
     assert_eq!(forge.comments(), Vec::<String>::new());
     assert_eq!(forge.states(), ["pending", "error"]);
+}
+
+#[test]
+fn thirty_long_findings_continue_in_more_comments_and_every_one_can_be_read() {
+    let mut forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let comments = forge.comments();
+    assert!(comments.len() > 1, "{}", comments.len());
+    for comment in &comments {
+        assert!(comment.len() <= 65_536, "{}", comment.len());
+    }
+    let (last, earlier) = comments.split_last().unwrap();
+    assert!(
+        earlier
+            .iter()
+            .all(|comment| !comment.contains("tj-review-record"))
+    );
+    // What GitHub shows: each comment without the hidden record.
+    let shown: String = comments
+        .iter()
+        .map(|comment| comment.split("<!-- tj-review-record").next().unwrap())
+        .collect();
+    for line in 1..=30 {
+        assert!(
+            shown.contains(&format!("HIGH on app.txt:{line}. Consequence {line}: x")),
+            "finding {line} can't be read"
+        );
+    }
+    assert!(last.contains("tj-review-record"), "{last}");
+    let status = forge.statuses().last().unwrap().clone();
+    assert_eq!(status["state"], "failure");
+    // The fake numbers each post it logs: `pending` is 1, so the first comment is 2.
+    assert!(
+        status["target_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("#comment-2"),
+        "{status}"
+    );
+
+    // The boxes in the last comment are the ones the next review reads.
+    // R1-9, as no other ID starts with it, so ticking its box ticks no other.
+    forge.tick("Waive R1-9");
+    forge.publish(&[("feature.txt", "y = 2\n")]);
+    let record = last
+        .split("<!-- tj-review-record ")
+        .nth(1)
+        .and_then(|rest| rest.split(" -->").next())
+        .unwrap();
+    let record: Value = serde_json::from_str(record).unwrap();
+    let ids: Vec<String> = record["tracked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tracked| tracked["standing"] == "open" && tracked["id"] != "R1-9")
+        .map(|tracked| tracked["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 29, "{record}");
+    let verdicts: Vec<(&str, bool)> = ids.iter().map(|id| (id.as_str(), false)).collect();
+    forge.verdicts(&verdicts, &[]);
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let first = forge.comments()[comments.len()].clone();
+    assert!(first.contains("waived R1-9"), "{first}");
+}
+
+#[test]
+fn a_refused_later_part_deletes_the_earlier_ones_and_a_retry_posts_every_part() {
+    let forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    // The first part was posted, then deleted when GitHub refused the second.
+    assert_eq!(forge.comments().len(), 1);
+    assert!(forge.held().is_empty(), "{:?}", forge.held());
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let stderr = stderr(&output);
+    assert!(stderr.contains("could not post its comment"), "{stderr}");
+    // The whole comment reaches the terminal.
+    assert!(stderr.contains(", part 2 of "), "{stderr}");
+    assert!(stderr.contains("Range `"), "{stderr}");
+
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", self::stderr(&output));
+    let comments = forge.comments();
+    assert!(comments.len() > 2, "{}", comments.len());
+    assert!(comments.last().unwrap().contains("tj-review-record"));
+    assert_eq!(forge.states().last().unwrap(), "failure");
+}
+
+/// A forge whose review finds 30 long blocking findings, so its comment takes several parts.
+fn long_findings() -> Forge {
+    let forge = Forge::new();
+    let rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+    forge
+}
+
+#[test]
+fn a_continued_comment_is_edited_in_place_to_name_what_tj_filed() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let held = forge.held();
+    assert!(held.len() > 1, "{}", held.len());
+    assert_eq!(held.len(), forge.comments().len(), "it posts no part more");
+    let edited: Vec<u64> = forge
+        .lines("gh/log")
+        .iter()
+        .filter_map(|line| line["edit"].as_u64())
+        .collect();
+    let last = held.last().unwrap();
+    assert!(edited.contains(&last["id"].as_u64().unwrap()), "{edited:?}");
+    let ids: Vec<u64> = held
+        .iter()
+        .map(|comment| comment["id"].as_u64().unwrap())
+        .collect();
+    assert!(edited.iter().all(|id| ids.contains(id)), "{edited:?}");
+    let shown: String = held
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap())
+        .collect();
+    assert!(
+        shown.contains(&format!(
+            "| filed as https://github.com/{REPOSITORY}/issues/"
+        )),
+        "{shown}"
+    );
+    for comment in &held {
+        assert!(comment["body"].as_str().unwrap().len() <= 65_536);
+    }
+}
+
+#[test]
+fn a_continued_comment_whose_edit_is_refused_part_way_is_put_back_as_posted() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/refuse-edit"), "2").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let held: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(held.len() > 1, "{}", held.len());
+    assert_eq!(held, forge.comments(), "every part reads as first posted");
+    assert!(
+        stderr(&output).contains("update the review comment"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_continued_comment_whose_edit_reply_is_lost_part_way_is_put_back_as_posted() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/lose-edit"), "2").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    let held: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(held.len() > 1, "{}", held.len());
+    assert_eq!(held, forge.comments(), "every part reads as first posted");
+    assert!(
+        stderr(&output).contains("update the review comment"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_continued_comment_tj_cannot_put_back_says_its_parts_are_mixed() {
+    let forge = Forge::with_parts();
+    let mut rows: Vec<String> = (1..=30)
+        .map(|line| {
+            found("app.txt", line, "HIGH", "change", false).replace(
+                "It breaks.",
+                &format!("Consequence {line}: {}", "x".repeat(1_000)),
+            )
+        })
+        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
+        .collect();
+    rows.push(
+        found("app.txt", 31, "MEDIUM", "change", false)
+            .replace(r#""part":null"#, r#""part":"app""#),
+    );
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    fs::write(forge.path().join("gh/refuse-edit"), "2\n3").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 1);
+    assert!(
+        stderr(&output).contains("mixes edited and unedited parts"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_when_the_list_cannot_be_read_deletes_nothing() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/lose-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/unlisted-after-post"), "0").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let held = forge.held();
+    assert_eq!(held.len(), 1, "the first part stays");
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("so it deleted nothing")
+            && stderr.contains(held[0]["html_url"].as_str().unwrap()),
+        "{stderr}"
+    );
+    assert!(
+        !forge
+            .lines("gh/log")
+            .iter()
+            .any(|line| line.get("deleted").is_some())
+    );
+}
+
+#[test]
+fn a_run_that_posts_nothing_links_the_status_to_the_first_part() {
+    let forge = long_findings();
+    assert_eq!(code(&forge.review(&[])), 1);
+    assert!(forge.held().len() > 1, "{:?}", forge.held().len());
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let status = forge.statuses().last().unwrap().clone();
+    assert_eq!(
+        status["target_url"],
+        forge.held()[0]["html_url"],
+        "{status}"
+    );
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_but_posted_counts_as_posted() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/garble-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let held = forge.held();
+    assert!(held.len() > 1, "{}", held.len());
+    assert!(
+        held.last().unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .contains("tj-review-record")
+    );
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_later_part_whose_reply_is_lost_and_not_posted_deletes_the_earlier_ones() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/lose-comments-from"), "1").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(forge.held().is_empty(), "{:?}", forge.held());
+    assert_eq!(forge.states(), ["pending", "error"]);
+    assert!(stderr(&output).contains("Range `"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_part_tj_cannot_delete_is_named_in_the_terminal() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let held = forge.held();
+    assert_eq!(held.len(), 1);
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("so delete them yourself")
+            && stderr.contains(held[0]["html_url"].as_str().unwrap()),
+        "{stderr}"
+    );
 }
 
 #[test]

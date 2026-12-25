@@ -1,7 +1,10 @@
 //! What would stop Claude Code from opening a session that nobody watches: the questions it asks
 //! first, and a personal plugin it hasn't installed.
 
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use serde_json::Value;
 
@@ -18,9 +21,14 @@ const BYPASS: &str = "bypassPermissions";
 /// Whether a stop could be told.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Claude's settings or its record of the user's answers couldn't be read.
-    #[error("cannot read Claude Code's settings")]
-    Settings(#[from] io::Error),
+    /// Claude's settings, or its record of the user's answers, couldn't be read.
+    #[error("cannot read {}", .path.display())]
+    File {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
     /// The folder's worktree couldn't be told.
     #[error(transparent)]
     Worktree(#[from] DiscoverError),
@@ -45,6 +53,13 @@ pub struct Session<'a> {
     pub permission_mode: Option<&'a str>,
 }
 
+/// What the settings file `path` holds, or null without one.
+fn read(path: PathBuf) -> Result<Value, Error> {
+    SettingsFile(path.clone())
+        .value()
+        .map_err(|source| Error::File { path, source })
+}
+
 impl Session<'_> {
     /// What stops it, once its clone's personal layer selects the plugins `personal`.
     ///
@@ -55,7 +70,7 @@ impl Session<'_> {
         &self,
         personal: impl IntoIterator<Item = &'a Identity>,
     ) -> Result<Option<OpenError>, Error> {
-        let answers = SettingsFile(self.record.to_path_buf()).value()?;
+        let answers = read(self.record.to_path_buf())?;
         if !self.trusted(&answers)? {
             return Ok(Some(OpenError::Untrusted {
                 client: Client::Claude,
@@ -73,7 +88,7 @@ impl Session<'_> {
     }
 
     /// Whether the user trusted the folder before, as Claude 2.1.332 takes their answers: in a
-    /// repository, for its main worktree, or for the folder or one above it up to its own
+    /// repository, for its main worktree or its bare Git folder, or for the folder or one above it up to its own
     /// worktree's root; elsewhere, for the folder or any above it.
     fn trusted(&self, answers: &Value) -> Result<bool, Error> {
         let Some(projects) = answers.get("projects").and_then(Value::as_object) else {
@@ -81,7 +96,10 @@ impl Session<'_> {
         };
         let worktree = Worktree::discover_if_in_git(self.folder)?;
         let main = match &worktree {
-            Some(worktree) => worktree.main_root()?,
+            Some(worktree) => Some(match worktree.main_root()? {
+                Some(root) => root,
+                None => worktree.common_dir()?,
+            }),
             None => None,
         };
         let candidates: Vec<&Path> = self
@@ -101,12 +119,24 @@ impl Session<'_> {
     }
 
     /// Whether it opens in the mode that skips every permission, which the user hasn't accepted.
-    fn asks_to_bypass(&self, answers: &Value) -> io::Result<bool> {
-        let settings = SettingsFile(self.profile.join("settings.json")).value()?;
-        let mode = self
-            .permission_mode
-            .or_else(|| settings["permissions"]["defaultMode"].as_str());
-        Ok(mode == Some(BYPASS)
+    ///
+    /// A repository's own settings can choose another mode, but Claude ignores that one there.
+    fn asks_to_bypass(&self, answers: &Value) -> Result<bool, Error> {
+        let given = |settings: &Value| {
+            settings["permissions"]["defaultMode"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let settings = read(self.profile.join("settings.json"))?;
+        let mut mode = self.permission_mode.map(str::to_owned);
+        for name in ["settings.local.json", "settings.json"] {
+            if mode.is_none() {
+                let own = read(self.folder.join(".claude").join(name))?;
+                mode = given(&own).filter(|mode| mode != BYPASS);
+            }
+        }
+        let mode = mode.or_else(|| given(&settings));
+        Ok(mode.as_deref() == Some(BYPASS)
             && settings["skipDangerousModePermissionPrompt"] != true
             // Where Claude kept the answer before its settings did.
             && answers["bypassPermissionsModeAccepted"] != true)
@@ -115,7 +145,7 @@ impl Session<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, process::Command};
+    use std::{fs, process::Command};
 
     use serde_json::json;
 
@@ -159,6 +189,8 @@ mod tests {
     fn git(folder: &Path, arguments: &[&str]) {
         let user = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         let status = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .arg("-C")
             .arg(folder)
             .args(user)
@@ -182,7 +214,25 @@ mod tests {
         git(&main, &["init", "-q"]);
         git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
         git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        // A bare repository has no main worktree, so Claude takes its Git folder.
+        let (bare, of_bare) = (above.join("app.git"), above.join("feature"));
+        let from = main.to_str().unwrap();
+        git(
+            &above,
+            &["clone", "-q", "--bare", from, bare.to_str().unwrap()],
+        );
+        let added = [
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            of_bare.to_str().unwrap(),
+        ];
+        git(&bare, &added);
         for (trusted, folder, opens) in [
+            (&bare, &of_bare, true),
+            (&main, &of_bare, false),
             (&main, &main, true),
             (&main, &linked, true),
             (&linked, &linked, true),
@@ -210,7 +260,7 @@ mod tests {
             (json!({}), Some(BYPASS), true),
             (accepted, Some(BYPASS), false),
             (own.clone(), None, true),
-            (own, Some("plan"), false),
+            (own.clone(), Some("plan"), false),
         ] {
             let stop = Profile::new(Some(&folder), &settings).stop(&folder, mode, &[]);
 
@@ -219,6 +269,22 @@ mod tests {
                 asks,
                 "{settings}: {stop}"
             );
+        }
+        // The repository's settings choose another mode, but never this one.
+        fs::create_dir(folder.join(".claude")).unwrap();
+        for (mode, asks) in [(BYPASS, true), ("plan", false)] {
+            let project = json!({"permissions": {"defaultMode": mode}});
+            fs::write(folder.join(".claude/settings.json"), project.to_string()).unwrap();
+            let users = [(&own, asks), (&json!({}), false)];
+            for (settings, asks) in users {
+                let stop = Profile::new(Some(&folder), settings).stop(&folder, None, &[]);
+
+                assert_eq!(
+                    stop.contains("bypassPermissions"),
+                    asks,
+                    "{mode} {settings}: {stop}"
+                );
+            }
         }
         let plugin = [Identity::parse("notes@elsewhere").unwrap()];
         let stop = Profile::new(Some(&folder), &json!({})).stop(&folder, None, &plugin);

@@ -60,7 +60,7 @@ Fable is at its limit until 30 Dec, 2am, and Codex isn't signed in.
 | The order | The lane on the sender's client, the same lane on the other client, the next lane down on the sender's, and so on. A model at a limit is skipped in every lane. Below L6, the lanes above are tried, nearest first | Tommy's order, 25 Dec 2026. `tj review` skips Codex, which can't review yet |
 | Model and effort | Those the `[lanes]` settings give the lane it opens on | The settings stay the only place that says them |
 | A client that would stop to ask | The other client is skipped where it would first ask about the folder or its permission mode, or refuse to start without a personal plugin | A tab nobody watches would wait at the question |
-| A model the account isn't offered | Skipped, like one at its limit | It can't run either |
+| A Codex model the account isn't offered | Skipped, like one at its limit. Claude doesn't say which it offers | It can't run either |
 | Who may offer | Either client offers an item nobody owns, whichever had it last. The offer changes the item only once a recipient takes it | The tab may open on either client, so the item can't be tied to one |
 | When TJ can't tell | On the sender's client, the tab opens on the lane's own model, as today. The other client is skipped | A failed check must not stop work, or open a client that can't run |
 | `--retry` | Asks again, and keeps `--own-model` | The limit may have changed |

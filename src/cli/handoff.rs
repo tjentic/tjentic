@@ -212,7 +212,7 @@ impl Handoff {
                     item.worktree(),
                     caller,
                 )?;
-                Self::place_again(invocation, &mut store, &handoff, caller)?;
+                Self::place_again(invocation, &mut store, &handoff)?;
                 id
             }
             None => self.offer(invocation, &mut store, caller)?,
@@ -395,7 +395,6 @@ impl Handoff {
             }
             None => (None, None),
         };
-        let input_hash = Self::input_hash(lane, reason, &next, to, self.own_model);
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
             Some(item) => item.clone(),
@@ -410,6 +409,15 @@ impl Handoff {
                 true,
             ),
         };
+        let input_hash = Self::input_hash(
+            lane,
+            reason,
+            &next,
+            to,
+            self.own_model,
+            client,
+            item.client(),
+        );
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
         let tracked = match items::named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error.into()),
@@ -458,7 +466,7 @@ impl Handoff {
                     waiting.id()
                 );
             }
-            Self::place_again(invocation, store, &recorded, caller)?;
+            Self::place_again(invocation, store, &recorded)?;
             return Ok(waiting.id());
         }
         let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
@@ -509,13 +517,16 @@ impl Handoff {
         Ok(transfer.id())
     }
 
-    /// What an offer was asked with, hashed, so a rerun asking otherwise is told apart.
+    /// What an offer was asked with, hashed, so a rerun asking otherwise is told apart: also the
+    /// client `from` it was made from, where that isn't `last`, which had the item last.
     fn input_hash(
         lane: Lane,
         reason: &str,
         next: &str,
         to: Option<Handle>,
         own_model: bool,
+        from: Client,
+        last: Client,
     ) -> String {
         let (lane, to) = (
             lane.to_string(),
@@ -524,6 +535,9 @@ impl Handoff {
         let mut asked = vec![lane.as_str(), reason, next, &to];
         if own_model {
             asked.push("own-model");
+        }
+        if from != last {
+            asked.push(from.as_str());
         }
         Sha256::digest(asked.join("\0"))
             .iter()
@@ -537,6 +551,11 @@ impl Handoff {
     /// Where the work opens now, telling the sender when that isn't its lane's own model or a
     /// client can't be chosen.
     fn place(invocation: &Invocation, asked: Asked, folder: &Path) -> Result<Place> {
+        // Without its own profile, the client the work is asked from couldn't open it.
+        match asked.client {
+            Client::Claude => invocation.folders.claude()?,
+            Client::Codex => invocation.folders.codex()?,
+        };
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         let accounts = Accounts {
             folders: &invocation.folders,
@@ -562,33 +581,39 @@ impl Handoff {
     }
 
     /// Choose again where the waiting offer `handoff` opens, since a limit may have been reached
-    /// or reset since it was made. `caller` asks for it, or a shell.
+    /// or reset since it was made.
     fn place_again(
         invocation: &Invocation,
         store: &mut Store,
         handoff: &handoffs::Handoff,
-        caller: Option<Handle>,
     ) -> Result<()> {
         let Some(decision) = &handoff.decision else {
             return Ok(());
         };
         let transfer = &handoff.transfer;
         let id = transfer.id();
-        let kept = Self::input_hash(
-            decision.lane,
-            &decision.reason,
-            transfer.next_action(),
-            transfer.requested(),
-            true,
-        );
+        let last = handoff.item.client();
+        // The hash holds how it was asked: from which client, and whether to keep its own model.
+        let (client, own_model) = <Client as strum::VariantArray>::VARIANTS
+            .iter()
+            .flat_map(|&from| [(from, false), (from, true)])
+            .find(|&(from, own_model)| {
+                let hash = Self::input_hash(
+                    decision.lane,
+                    &decision.reason,
+                    transfer.next_action(),
+                    transfer.requested(),
+                    own_model,
+                    from,
+                    last,
+                );
+                handoff.input_hash.as_ref() == Some(&hash)
+            })
+            .unwrap_or((last, false));
         let asked = Asked {
-            // Only the client a named recipient's conversation is on can open it.
-            client: match (transfer.requested(), caller) {
-                (Some(session), _) | (None, Some(session)) => session.client(),
-                (None, None) => handoff.item.client(),
-            },
+            client,
             lane: decision.lane,
-            own_model: handoff.input_hash.as_ref() == Some(&kept),
+            own_model,
             resumes: transfer.requested().is_some(),
         };
         let place = Self::place(invocation, asked, handoff.item.worktree())?;

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{EXIT, Rig},
-    launch::trust_codex,
+    launch::{forge, register, trust_codex},
     sql, state,
 };
 
@@ -286,7 +286,7 @@ fn claude_says_its_limits_in_the_user_s_environment_and_outside_the_sender_s_ses
         fs::create_dir_all(rig.path("claude")).unwrap();
         fs::write(rig.path("claude/settings.json"), settings.to_string()).unwrap();
     };
-    settings(&json!({"env": {"HTTPS_PROXY": "http://proxy.invalid"}}));
+    settings(&json!({"env": {"TJ_TEST_SETTING": "from the settings"}}));
     let sender = Uuid::new_v4().to_string();
     let markers = [
         ("CLAUDECODE", "1"),
@@ -301,13 +301,7 @@ fn claude_says_its_limits_in_the_user_s_environment_and_outside_the_sender_s_ses
     opened(&rig, &hand_off(TASK));
 
     let given = fs::read_to_string(rig.path("usage-env")).unwrap();
-    assert!(
-        given.contains("HTTPS_PROXY=http://proxy.invalid\n"),
-        "{given}"
-    );
-    for left_out in ["CLAUDECODE=", "CLAUDE_CODE_SESSION_ID=", "GIT_INDEX_FILE="] {
-        assert!(!given.contains(left_out), "{left_out} {given}");
-    }
+    assert_eq!(given, "from the settings|||\n");
 
     // An API key has no plan whose limits could be read.
     settings(&json!({"apiKeyHelper": "print-key"}));
@@ -384,4 +378,58 @@ fn an_item_a_session_took_while_it_was_offered_stays_that_session_s() {
     let status = rig.status(TASK);
     assert_eq!(status["client"], "codex");
     assert_eq!(status["transfers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_shell_s_retry_starts_from_the_client_it_offered_from() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let transfer = |receipt: &Value| receipt["transfer"].as_str().unwrap().to_owned();
+    let (first, _) = opened(&rig, &hand_off(&rig, &[]));
+    let cancelled = rig.handoff_as(&[], &["--cancel", &transfer(&first)]);
+    assert!(cancelled.status.success(), "{}", said(&cancelled));
+    let asked = [TASK, "--title=Parser", "--lane=L1", "--reason=Critical"];
+    // A Claude session had the item last, and this one is Codex's.
+    let from_codex = [&asked[..], &["--host=codex", "--own-model"]].concat();
+    let (second, _) = opened(&rig, &rig.handoff_as(&[], &from_codex));
+    let second = transfer(&second);
+
+    for again in [&from_codex[..], &["--retry", &second]] {
+        let (receipt, script) = opened(&rig, &rig.handoff_as(&[], again));
+
+        assert_eq!(transfer(&receipt), second);
+        assert!(script.contains(" codex --handoff "), "{script}");
+        assert_eq!(receipt["lane"]["model"], "astra");
+    }
+    // It keeps to its own model there.
+    codex_at_limit(&rig);
+    let refused = rig.handoff_as(&[], &["--retry", &second]);
+    assert!(
+        said(&refused).contains("no tab was opened"),
+        "{}",
+        said(&refused)
+    );
+}
+
+#[test]
+fn an_item_on_offer_takes_no_pull_request_wait_from_the_session_that_had_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let sender = Uuid::new_v4().to_string();
+    let asked = [TASK, "--title=Parser", "--lane=L4", "--reason=Specified"];
+    let offered = rig.handoff_as(&[("CODEX_THREAD_ID", &sender)], &asked);
+    let (receipt, _) = opened(&rig, &offered);
+
+    let refused = register(&rig, &sender, TASK);
+
+    assert!(!refused.status.success());
+    let why = format!(
+        "has an offer waiting, transfer {}",
+        receipt["transfer"].as_str().unwrap()
+    );
+    assert!(said(&refused).contains(&why), "{}", said(&refused));
+    assert_eq!(rig.status(TASK)["waits"], json!([]));
 }

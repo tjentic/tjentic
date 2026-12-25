@@ -122,7 +122,7 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 | `running` | Its `tj` runs, or it is the session that asks |
 | `outside TJ` | Claude or Codex has it open without `tj` |
 | `closed` | Nothing has it open |
-| `unknown` | TJ can't read its process, or it is a Codex session that no `tj` has opened, and a Codex runs that may show it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID |
+| `unknown` | TJ can't read its process, or it is a Codex session that no `tj` is recorded for, and a Codex runs that may show it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID. A new `tj codex` session is one of these until it closes |
 
 Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`. So does one that `tj` opened before, when you reopen it with a plain `codex resume` and no ID.
 

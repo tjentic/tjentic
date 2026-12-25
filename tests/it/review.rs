@@ -1727,6 +1727,36 @@ fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_
 }
 
 #[test]
+fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncode = \"example:review\"\ncritical-paths = [\"app.txt\"]\n");
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/review/SKILL.md", "Code review.")],
+    );
+    forge.answer(
+        "findings.json",
+        &rated(&[("HIGH", "change", false)]).replace(r#""part":"app""#, r#""part":null"#),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    // Critical code takes code's skill, and no path here is a design.
+    let said = format!(
+        "check {}..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs \
+         another round. Check each kind of file the fixes change as follows, and run your client's \
+         built-in review too where a skill doesn't run it:\n\
+         - critical code: example:review\n\
+         - code: example:review\n\
+         - documents: your client's built-in review\n",
+        &forge.head[..12]
+    );
+    assert!(stdout(&output).ends_with(&said), "{}", stdout(&output));
+}
+
+#[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
     forge.answer(
@@ -2689,6 +2719,150 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
         "{}",
         stderr(&output)
     );
+}
+
+impl Forge {
+    /// A pull request that changes a design, so its review runs on L1's Fable.
+    fn with_a_design() -> Self {
+        let mut forge = Self::new();
+        forge.configure("[review]\ndesign-paths = [\"designs/**\"]\n");
+        forge.publish(&[("designs/lanes.md", "# Design\n")]);
+        forge
+    }
+
+    /// The pass, model and effort of each call, in order.
+    fn ran(&self) -> Vec<String> {
+        self.calls()
+            .iter()
+            .map(|call| {
+                let args = strings(call, "args");
+                format!(
+                    "{} {} {}",
+                    call["step"].as_str().unwrap(),
+                    after(&args, "--model"),
+                    after(&args, "--effort")
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
+    let stood_in = "`opus` did this review because `fable`, the lane's model, reached its usage or \
+                    spend limit.";
+    for (pass, ran) in [
+        (
+            "native",
+            &[
+                "native fable xhigh",
+                "native opus xhigh",
+                "judge opus xhigh",
+            ][..],
+        ),
+        (
+            "judge",
+            &[
+                "native fable xhigh",
+                "judge fable xhigh",
+                "native opus xhigh",
+                "judge opus xhigh",
+            ],
+        ),
+    ] {
+        let mut forge = Forge::with_a_design();
+        forge.answer(pass, "limit fable");
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
+        assert_eq!(forge.ran(), ran);
+        assert_eq!(forge.states(), ["pending", "success"]);
+        let described = forge.said();
+        assert!(
+            described.starts_with("By opus, as fable hit its limit: No blocking findings in "),
+            "{described}"
+        );
+        let [comment] = forge.comments().try_into().unwrap();
+        assert!(
+            comment.contains("Reviewer: claude, `opus` at `xhigh` (lane L1, for its design)."),
+            "{comment}"
+        );
+        assert!(comment.contains(stood_in), "{comment}");
+
+        // The next review tries Fable first, which has room again.
+        forge.answer(pass, "answer");
+        forge.publish(&[("designs/lanes.md", "# Design\n\nMore.\n")]);
+        let next = forge.review(&[]);
+
+        assert_eq!(code(&next), 0, "{pass}: {}", stderr(&next));
+        assert_eq!(
+            forge.ran()[ran.len()..],
+            ["native fable xhigh", "judge fable xhigh"]
+        );
+        assert!(
+            forge.said().starts_with("No blocking findings in "),
+            "{}",
+            forge.said()
+        );
+        let comment = forge.comments().pop().unwrap();
+        assert!(!comment.contains(stood_in), "{comment}");
+    }
+}
+
+#[test]
+fn a_limit_on_opus_too_ends_in_error_and_says_opus_tried() {
+    let forge = Forge::with_a_design();
+    forge.answer("native", "limit fable opus");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.ran(), ["native fable xhigh", "native opus xhigh"]);
+    let described = forge.said();
+    assert!(
+        described.starts_with(
+            "By opus, as fable hit its limit: Review did not finish: claude failed (exit "
+        ),
+        "{described}"
+    );
+}
+
+#[test]
+fn a_failure_other_than_fable_s_limit_is_reported_on_the_model_that_failed() {
+    let design = "[review]\ndesign-paths = [\"app.txt\"]\n";
+    let critical = "[review]\ncritical-paths = [\"app.txt\"]\n";
+    for (settings, behaviour, model, reason) in [
+        (design, "throttle", "fable", "claude failed (exit "),
+        (design, "refuse", "fable", "claude failed (exit "),
+        (
+            design,
+            "hang",
+            "fable",
+            "claude did not finish within 2 seconds",
+        ),
+        // Only Fable has a stand-in.
+        (critical, "limit opus", "opus", "claude failed (exit "),
+    ] {
+        let mut forge = Forge::new();
+        forge.configure(settings);
+        forge.answer("native", behaviour);
+
+        let deadline: &[&str] = if behaviour == "hang" {
+            &["--pass-seconds", "2"]
+        } else {
+            &[]
+        };
+        let output = forge.review(deadline);
+
+        assert_eq!(code(&output), 2, "{behaviour}: {}", stderr(&output));
+        assert_eq!(forge.ran(), [format!("native {model} xhigh")]);
+        let described = forge.said();
+        assert!(
+            described.starts_with(&format!("Review did not finish: {reason}")),
+            "{described}"
+        );
+    }
 }
 
 /// A pass that exits while something it left keeps its output open is lost, not read as an

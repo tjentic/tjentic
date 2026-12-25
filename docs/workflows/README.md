@@ -166,6 +166,10 @@ The lane comes from what the pull request changes:
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
 - **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+- **Fable at its limit.** When Claude says Fable reached a usage or spend limit, TJ runs both passes again on Opus, at the same effort.
+  - The comment and the `review` status say that Opus did the review, and why.
+  - Your `[lanes]` settings stay as they are, and the next review tries Fable first.
+  - A limit on any other model, or on Opus too, ends the review in `error`, as any other failure does.
 
 TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 
@@ -265,7 +269,17 @@ Every comment with an open finding offers a box to waive it and, where TJ can fi
 - Ticking runs nothing: run `tj review` again, and TJ applies the ticks first, whether or not anything was pushed.
 - When both are ticked for one finding, it's filed. A filing that fails leaves the finding open, and the comment says why.
 
-After a failing round, `tj review` prints the range that holds only your fixes from then on. Run your client's built-in review on it, and fix what it finds, before the next round.
+After a failing round, `tj review` prints the range that holds only your fixes from then on, and how to check them. Do that, and fix what it finds, before the next round:
+
+- **Each kind of file** gets the skill the `[review]` table names for it. Run your client's built-in review too where that skill doesn't run it.
+- **A kind with no skill**, or a repository that names none, gets your client's built-in review.
+
+```text
+Before the next tj review, check 1f0c2d9a7b3e..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs another round. Check each kind of file the fixes change as follows, and run your client's built-in review too where a skill doesn't run it:
+- critical code: <plugin>:<skill>
+- code: <plugin>:<skill>
+- documents: your client's built-in review
+```
 
 #### After 3 failing rounds
 

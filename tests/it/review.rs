@@ -5099,6 +5099,18 @@ impl Forge {
         fs::write(self.path().join("gh/unreachable"), rules.join("\n")).unwrap();
     }
 
+    /// The file that keeps the finished review.
+    fn kept(&self) -> PathBuf {
+        fs::read_dir(super::state(self.path()))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .unwrap()
+    }
+
     /// Review with GitHub taking no comment, so the finished review is kept, and then let
     /// comments through again.
     fn keep_a_review(&self) {
@@ -5134,6 +5146,18 @@ fn a_connection_lost_while_starting_is_tried_again() {
 #[cfg(unix)]
 #[test]
 fn a_connection_git_loses_while_starting_is_tried_again() {
+    for said in [
+        "fatal: unable to access 'https://github.com/tjentic/demo.git/': Could not resolve host: \
+         github.com",
+        "error: RPC failed; curl 56 Recv failure: Connection reset by peer",
+    ] {
+        lose_a_fetch(said);
+    }
+}
+
+/// Review with `git fetch` failing once, saying `said`.
+#[cfg(unix)]
+fn lose_a_fetch(said: &str) {
     use std::os::unix::fs::PermissionsExt;
 
     let forge = Forge::new();
@@ -5150,8 +5174,7 @@ fn a_connection_git_loses_while_starting_is_tried_again() {
             "#!/bin/sh\n\
              case \" $* \" in *\" fetch \"*) if [ ! -e '{lost}' ]; then\n\
              touch '{lost}'\n\
-             echo \"fatal: unable to access 'https://github.com/tjentic/demo.git/': \
-             Could not resolve host: github.com\" >&2\n\
+             echo \"{said}\" >&2\n\
              exit 128\n\
              fi;; esac\n\
              exec '{real}' \"$@\"\n",
@@ -5164,7 +5187,7 @@ fn a_connection_git_loses_while_starting_is_tried_again() {
     let output = forge.review(&[]);
 
     assert!(lost.exists());
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(code(&output), 0, "{said}: {}", stderr(&output));
 }
 
 #[test]
@@ -5305,42 +5328,79 @@ fn a_part_an_earlier_try_left_is_not_there_twice_once_the_kept_review_is_posted(
 }
 
 #[test]
-fn a_kept_review_s_finding_that_can_wait_is_filed_once_it_is_posted() {
+fn a_kept_review_s_finding_that_can_wait_keeps_its_boxes_in_the_one_comment() {
     let forge = Forge::with_parts();
     forge.answer(
         "findings.json",
         &can_wait(&rated(&[("MEDIUM", "change", false)])),
     );
     forge.keep_a_review();
-    assert_eq!(forge.issues(), Vec::<Value>::new());
     let passes = forge.passes();
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.passes(), passes);
+    assert_eq!(forge.comments().len(), 1, "no second set of boxes");
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    forge.tick("File R1-1");
+    assert_eq!(code(&forge.review(&[])), 0);
     assert_eq!(forge.issues().len(), 1);
+}
+
+#[test]
+fn a_kept_review_github_refuses_for_good_does_not_stop_the_next_review() {
+    let forge = Forge::new();
+    let refuse = forge.path().join("gh/refuse-comments");
+    fs::write(&refuse, "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    let passes = forge.passes();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(forge.passes(), passes, "it tries the kept review once more");
+    fs::remove_file(&refuse).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(forge.passes() > passes);
+}
+
+#[test]
+fn a_push_while_a_kept_review_is_fetched_drops_it() {
+    let forge = Forge::new();
+    forge.keep_a_review();
+    let passes = forge.passes();
+    // The next run reads the head it reviewed first, and the pushed one after that.
+    fs::remove_file(forge.path().join("gh/pull-read")).unwrap();
+    fs::write(forge.path().join("gh/pushed"), "c".repeat(40)).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert!(forge.passes() > passes, "{}", stderr(&output));
     assert!(
-        forge.shown().contains("Filed: R1-1 as "),
+        forge.shown().contains("moved on to `ccc"),
         "{}",
         forge.shown()
     );
-    assert_eq!(forge.states().last().unwrap(), "success");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_its_owner_can_read_a_kept_review() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = Forge::new();
+    forge.keep_a_review();
+
+    let mode = fs::metadata(forge.kept()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
 fn a_kept_review_tj_cannot_read_is_reviewed_again() {
     let forge = Forge::new();
     forge.keep_a_review();
-    let kept = fs::read_dir(super::state(forge.path()))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .unwrap();
-    fs::write(kept, r#"{"version":99}"#).unwrap();
+    fs::write(forge.kept(), r#"{"version":99}"#).unwrap();
     let passes = forge.passes();
 
     let output = forge.review(&[]);

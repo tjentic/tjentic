@@ -262,70 +262,49 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog, K: Keep>(
     }
 }
 
-/// Post `unposted`, a finished review of `candidate` an earlier run couldn't, with no reviewer,
-/// then file the findings that can wait from the record posted, saying so in a comment of their
-/// own. GitHub is read again just before, and a review that no longer fits what the pull request
-/// holds, its head, its base branch's tip, its newest record or the boxes ticked there, is
-/// dropped with nothing posted: `None`, so the caller reviews as if none had been kept.
+/// Post `unposted`, a finished review an earlier run couldn't, with no reviewer. It files nothing
+/// more, since only a run that reviewed can name an item in the comment it posted: a finding that
+/// can wait stays open, with its boxes. The pull request is read again just before, and a review
+/// that no longer fits what it holds, its head, its base branch's tip, its newest record or the
+/// boxes ticked there, is dropped with nothing posted: `None`, so the caller reviews as if none
+/// had been kept. One GitHub refuses for good is dropped too, so the next run reviews.
 pub fn deliver(
     forge: &impl Forge,
-    backlog: &impl Backlog,
     keep: &impl Keep,
     unposted: &Unposted,
-    candidate: &Candidate,
 ) -> Result<Option<Concluded>, ReviewError> {
-    let head = candidate.head();
+    let written = unposted.written();
     let failed = |source: ForgeError| {
-        let _ = forge.abandon(head, &source.to_string());
-        // Still kept, unless its comment is posted.
-        let kept = source.report().is_some().then_some(Ok(()));
+        let _ = forge.abandon(unposted.head(), &source.to_string());
+        let posted = source.report().is_none();
+        let kept = if posted || source.is_refused() {
+            keep.discard();
+            None
+        } else {
+            Some(Ok(()))
+        };
         ReviewError::Finish {
             source,
             unfinished: None,
             kept,
         }
     };
-    let written = unposted.written();
-    let newest = forge
-        .record()
-        .map_err(|error| failed(error.unposted(written.parts().join("\n"))))?;
-    if !unposted.fits(head, forge.base(), newest.as_ref()) {
+    let unread = |error: ForgeError| failed(error.unposted(written.parts().join("\n")));
+    let newest = forge.record().map_err(unread)?;
+    let (head, base) = forge.now().map_err(unread)?;
+    if !unposted.fits(&head, &base, newest.as_ref()) {
         keep.discard();
         return Ok(None);
     }
-    let comment = forge.finish_again(head, written).map_err(failed)?;
+    let comment = forge.finish_again(&head, written).map_err(failed)?;
     keep.discard();
-    let mut concluded = Concluded {
+    Ok(Some(Concluded {
         status: written.status(),
         verdict: written.verdict().to_owned(),
         comment: comment.url().to_owned(),
         cause: None,
         stale: None,
-    };
-    // The posted record alone holds what this run needs to file. When it can't be read, the
-    // review stands as posted, and each finding stays open with its boxes.
-    let posted = match forge.record() {
-        Ok(posted) => posted.filter(|posted| posted.comment().id() == comment.id()),
-        Err(error) => {
-            concluded.stale = Some(error.to_string_full());
-            None
-        }
-    };
-    if let Some(posted) = posted {
-        let mut ledger = Ledger::kept(posted);
-        if ledger.waiting().next().is_some() && follows_up(backlog, &ledger) {
-            ledger.file_waiting(&comment, |tracked, comment, origin| {
-                backlog.follow_up(tracked, comment, origin)
-            });
-            if !ledger.decisions_applied().filed().is_empty() {
-                let settlement = Settlement::new(Settled::Recount, &ledger, candidate, true);
-                if let Err(error) = forge.settle(&settlement) {
-                    concluded.stale = Some(error.to_string_full());
-                }
-            }
-        }
-    }
-    Ok(Some(concluded))
+    }))
 }
 
 /// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
@@ -552,6 +531,10 @@ mod tests {
     impl Forge for Recorded {
         fn base(&self) -> &Base {
             &self.base
+        }
+
+        fn now(&self) -> Result<(Oid, Base), ForgeError> {
+            Ok((oid('b'), self.base.clone()))
         }
 
         fn write(&self, report: &Report<'_>) -> Result<Written, ForgeError> {

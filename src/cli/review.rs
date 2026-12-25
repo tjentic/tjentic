@@ -38,7 +38,7 @@ use tj::{
         standards,
     },
     escape::StrExt,
-    folders,
+    folders::{self, PathExt as _},
     github::{
         issues::Issues,
         pull::{
@@ -120,7 +120,8 @@ impl Review {
 
     /// Reviews the pull request with the computer kept from idle-sleeping, and again from the
     /// start when the computer slept all the same and the review didn't finish. Nothing of a
-    /// broken run is kept but its status, which the next replaces.
+    /// broken run is kept but its status, which the next replaces, and a review that finished
+    /// but couldn't be posted, which the next posts with no reviewer.
     fn review_awake(
         &self,
         invocation: &Invocation,
@@ -338,8 +339,7 @@ impl Review {
             Ok(Some(unposted)) => {
                 // Settings a new review would refuse refuse a kept one too.
                 let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-                let delivered =
-                    service::deliver(&pull, &backlog, &keep, &unposted, &candidate).transpose();
+                let delivered = service::deliver(&pull, &keep, &unposted).transpose();
                 if let Some(concluded) = delivered {
                     return Ok(conclude(concluded, &backlog, &pull, &candidate, &settings));
                 }
@@ -349,7 +349,11 @@ impl Review {
                 let _ = writeln!(
                     std::io::stderr().lock(),
                     "{}",
-                    format!("tj review can't use the review it kept: {error}").for_terminal()
+                    format!(
+                        "tj review can't use the review it kept: {}",
+                        error.to_string_full()
+                    )
+                    .for_terminal()
                 );
             }
         }
@@ -1015,7 +1019,9 @@ fn turn(state: &Path, pull: &Pull, interrupted: &AtomicBool) -> Result<(fs::File
         pull.number()
     ));
     // The state folder exists only once something of TJ's has needed it.
-    fs::create_dir_all(state).with_context(|| format!("cannot make {}", state.display()))?;
+    state
+        .create_private()
+        .with_context(|| format!("cannot make {}", state.display()))?;
     let lock = fs::File::options()
         .create(true)
         .truncate(false)

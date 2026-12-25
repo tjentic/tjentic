@@ -315,6 +315,22 @@ impl RequestError {
         }
     }
 
+    /// Whether GitHub refused the request for its own fault, so the same one would be refused
+    /// again: not for a rate limit, which passes.
+    pub(super) fn refused(&self) -> bool {
+        match self {
+            Self::Rejected(rejection) => {
+                let limited = rejection.status == StatusCode::TOO_MANY_REQUESTS
+                    || rejection
+                        .said
+                        .as_ref()
+                        .is_some_and(|said| said.to_lowercase().contains("rate limit"));
+                !limited && !self.sent()
+            }
+            Self::Exchange(_) | Self::Malformed(_) => false,
+        }
+    }
+
     /// Whether the connection to GitHub failed, so the same request may get through later.
     pub(super) fn dropped(&self) -> bool {
         matches!(
@@ -516,6 +532,23 @@ mod tests {
             Failure::Interrupted,
         ] {
             assert!(failure.sent(), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_and_a_server_error_are_no_lasting_refusal() {
+        for (status, said, refused) in [
+            (422, "Validation Failed", true),
+            (403, "Must have admin rights", true),
+            (403, "You have exceeded a secondary rate limit", false),
+            (429, "Too many requests", false),
+            (502, "Server Error", false),
+        ] {
+            let error = RequestError::Rejected(Rejection {
+                status: StatusCode::from_u16(status).unwrap(),
+                said: Some(said.to_owned()),
+            });
+            assert_eq!(error.refused(), refused, "{status} {said}");
         }
     }
 

@@ -239,6 +239,8 @@ pub struct ForgeError {
     unposted: Option<String>,
     /// Whether GitHub may have posted that report all the same, as after a timeout.
     maybe_posted: bool,
+    /// Whether GitHub refused it in a way it would again.
+    refused: bool,
 }
 
 impl fmt::Display for ForgeError {
@@ -259,7 +261,20 @@ impl ForgeError {
             source,
             unposted: None,
             maybe_posted: false,
+            refused: false,
         }
+    }
+
+    /// The error, for a request GitHub refused and would refuse again.
+    #[must_use]
+    pub(crate) fn refused(mut self) -> Self {
+        self.refused = true;
+        self
+    }
+
+    /// Whether GitHub refused it in a way it would again, so trying later is no use.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused
     }
 
     /// The error, keeping `report`, the text GitHub never got, for the terminal.
@@ -294,6 +309,9 @@ impl ForgeError {
 pub trait Forge {
     /// The base branch and its tip, as read when the run began.
     fn base(&self) -> &Base;
+
+    /// The head, and the base branch at its tip, as GitHub has them now.
+    fn now(&self) -> Result<(Oid, Base), ForgeError>;
 
     /// Set `pending` on the head, saying who is reviewing.
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;

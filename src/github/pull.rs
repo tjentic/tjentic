@@ -277,17 +277,15 @@ impl Pull {
     /// the one the clone at `clone` belongs to, after any rename. While the connection fails,
     /// here and in what it is asked later, GitHub is asked again as `patience` allows.
     pub fn read(named: &Named, clone: &Path, patience: &Patience) -> Result<Self, ReadError> {
-        fn ask<T: DeserializeOwned>(
-            clone: &Path,
-            path: &str,
-            patience: &Patience,
-        ) -> Result<T, RequestError> {
-            patience.ask(RequestError::dropped, || {
-                read_in(clone, &[path], Stop::Apart(patience.stop()))
+        let own: Hosted = patience
+            .ask(RequestError::dropped, || {
+                read_in(
+                    clone,
+                    &["repos/{owner}/{repo}"],
+                    Stop::Apart(patience.stop()),
+                )
             })
-        }
-        let own: Hosted =
-            ask(clone, "repos/{owner}/{repo}", patience).map_err(|source| ReadError::Clone {
+            .map_err(|source| ReadError::Clone {
                 clone: clone.display().to_string(),
                 source: source.into(),
             })?;
@@ -297,13 +295,30 @@ impl Pull {
             Named::In(repository, number) => PullRef::new(repository.clone(), *number),
             Named::Address(address) => address.clone(),
         };
+        let pull = Self::open(&asked, patience)?;
+        if !pull.repository().is(&own) {
+            return Err(ReadError::Elsewhere {
+                pull: pull.repository().clone(),
+                clone: own,
+            });
+        }
+        Ok(pull)
+    }
+
+    /// The open pull request `asked`, with its base branch's tip, as GitHub has them now.
+    fn open(asked: &PullRef, patience: &Patience) -> Result<Self, ReadError> {
+        fn ask<T: DeserializeOwned>(path: &str, patience: &Patience) -> Result<T, RequestError> {
+            patience.ask(RequestError::dropped, || {
+                read(&[path], Stop::Apart(patience.stop()))
+            })
+        }
         let repository = asked.repository();
         let request = |source: RequestError| ReadError::Request {
             pull: asked.clone(),
             source: source.into(),
         };
         let path = format!("repos/{repository}/pulls/{}", asked.number());
-        let returned: Returned = ask(clone, &path, patience).map_err(request)?;
+        let returned: Returned = ask(&path, patience).map_err(request)?;
         let base = returned.base.branch.clone();
         let mut pull = Self::try_from(returned)?;
         pull.patience = patience.clone();
@@ -314,7 +329,7 @@ impl Pull {
             "repos/{repository}/git/ref/heads/{}",
             utf8_percent_encode(&base, BRANCH)
         );
-        let branch: Branch = ask(clone, &path, patience).map_err(|source| ReadError::Branch {
+        let branch: Branch = ask(&path, patience).map_err(|source| ReadError::Branch {
             branch: base,
             pull: asked.clone(),
             source: source.into(),
@@ -323,12 +338,6 @@ impl Pull {
             pull.base.name().to_owned(),
             Oid::parse(&branch.object.sha).map_err(ReadError::Commit)?,
         );
-        if !pull.repository().is(&own) {
-            return Err(ReadError::Elsewhere {
-                pull: pull.repository().clone(),
-                clone: own,
-            });
-        }
         Ok(pull)
     }
 
@@ -440,7 +449,11 @@ impl Pull {
                 Err(source) => source,
             };
             let sent = source.sent();
-            let error = ForgeError::new("post the review comment", source.into());
+            let refused = source.refused();
+            let mut error = ForgeError::new("post the review comment", source.into());
+            if refused {
+                error = error.refused();
+            }
             if sent {
                 match self.look(text) {
                     Ok(Some(comment)) => {
@@ -530,11 +543,32 @@ impl Pull {
     }
 
     /// Delete each comment that is one of `parts`, which an earlier run posted before it
-    /// failed, so posting them all never leaves one twice.
-    fn clear(&self, parts: &[String]) -> Result<(), RequestError> {
-        for listed in self.comments()? {
-            if parts.iter().any(|part| listed.says(part)) {
-                self.delete(&kept::Comment::new(listed.id, listed.html_url))?;
+    /// failed, so posting them all never leaves one twice. The failure names a part TJ couldn't
+    /// delete and carries the whole comment for the terminal.
+    fn clear(&self, parts: &[String]) -> Result<(), ForgeError> {
+        let whole = || parts.join("\n");
+        let comments = self.comments().map_err(|source| {
+            ForgeError::new(
+                "list the comments an earlier try may have posted",
+                source.into(),
+            )
+            .unposted(whole())
+        })?;
+        for listed in comments {
+            if !parts.iter().any(|part| listed.says(part)) {
+                continue;
+            }
+            let part = kept::Comment::new(listed.id, listed.html_url);
+            if let Err(source) = self.delete(&part) {
+                let refused = source.refused();
+                let error = ForgeError::new("delete a part an earlier try posted", source.into())
+                    .unposted(format!(
+                        "TJ couldn't delete this part an earlier run posted, so delete it \
+                         yourself: {}\n\n{}",
+                        part.url(),
+                        whole()
+                    ));
+                return Err(if refused { error.refused() } else { error });
             }
         }
         Ok(())
@@ -693,6 +727,12 @@ impl Forge for Pull {
         &self.base
     }
 
+    fn now(&self) -> Result<(Oid, Base), ForgeError> {
+        Self::open(&self.reference, &self.patience)
+            .map(|pull| (pull.head, pull.base))
+            .map_err(|source| ForgeError::new("read the pull request again", source.into()))
+    }
+
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError> {
         let description = format!(
             "TJ is reviewing {} with {}",
@@ -724,10 +764,7 @@ impl Forge for Pull {
     }
 
     fn finish_again(&self, head: &Oid, written: &Written) -> Result<kept::Comment, ForgeError> {
-        self.clear(written.parts()).map_err(|source| {
-            ForgeError::new("delete a part an earlier try posted", source.into())
-                .unposted(written.parts().join("\n"))
-        })?;
+        self.clear(written.parts())?;
         self.finish(head, written)
     }
 

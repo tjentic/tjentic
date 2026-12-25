@@ -96,7 +96,11 @@ impl Keep for File {
     fn keep(&self, unposted: &Unposted) -> Result<(), KeepError> {
         let text = serde_json::to_string(&Saved::from(unposted)).expect("a review serializes");
         let write = || {
-            let mut file = AtomicWriteFile::open(&self.path)?;
+            let mut options = AtomicWriteFile::options();
+            // A review can quote a private repository and describe an unfixed weakness.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&self.path)?;
             file.write_all(text.as_bytes())?;
             file.commit()
         };
@@ -104,8 +108,8 @@ impl Keep for File {
     }
 
     fn discard(&self) {
-        // One left behind is never posted: the record GitHub has by then is newer than the one
-        // it built on, or it already failed to fit.
+        // One that can't be removed is checked again before it is posted: once its comment is
+        // up, GitHub's newest record is no longer the one it built on.
         let _ = fs::remove_file(&self.path);
     }
 }

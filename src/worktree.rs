@@ -96,14 +96,21 @@ pub enum GitError {
 
 impl GitError {
     /// Whether the connection to the other repository failed, so the same command may get
-    /// through later: Git reached no server, rather than one that refused it with a status.
+    /// through later: Git reached no server, rather than one that refused it with a status, or
+    /// lost it partway through the transfer.
     fn is_dropped(&self) -> bool {
-        matches!(
-            self,
-            Self::Rejected { message, .. }
-                if message.contains("unable to access")
-                    && !message.contains("The requested URL returned error")
-        )
+        let Self::Rejected { message, .. } = self else {
+            return false;
+        };
+        let refused = ["The requested URL returned error", "RPC failed; HTTP"];
+        let lost = [
+            "unable to access",
+            "RPC failed; curl",
+            "unexpected disconnect",
+            "early EOF",
+        ];
+        !refused.iter().any(|said| message.contains(said))
+            && lost.iter().any(|said| message.contains(said))
     }
 }
 

@@ -105,6 +105,16 @@ pub fn markers() -> impl Iterator<Item = &'static str> {
         .flat_map(|part| part.known().markers.iter().map(|marker| marker.variable()))
 }
 
+/// Whether the variable `name`, in capitals, belongs to one session of an agent, such as a marker.
+/// The one that names an agent's profile is the user's.
+pub fn belongs_to_one_session(name: &str) -> bool {
+    BUILT_IN.iter().any(|part| {
+        let known = part.known();
+        known.variables.iter().any(|start| name.starts_with(start))
+            && known.profile.is_none_or(|profile| profile.variable != name)
+    })
+}
+
 /// The folder each agent keeps its own settings and conversations in, where TJ reads it.
 pub fn profiles() -> impl Iterator<Item = Profile> {
     BUILT_IN.iter().filter_map(|part| part.known().profile)

@@ -1,6 +1,6 @@
 --- a/src/sqlite/schema.rs
 +++ b/src/sqlite/schema.rs
-@@ -18,7 +18,7 @@
+@@ -19,7 +19,7 @@
          copy -> BigInt,
          path -> Text,
          digest -> Binary,
@@ -9,7 +9,7 @@
      }
  }
  
-@@ -32,7 +32,7 @@
+@@ -33,7 +33,7 @@
          kind -> Text,
          priority -> Text,
          affects -> Text,
@@ -18,7 +18,7 @@
          needs -> Text,
          problem -> Text,
          done_when -> Text,
-@@ -84,7 +84,7 @@
+@@ -85,7 +85,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -27,7 +27,7 @@
          wrapper_started_at -> Text,
          reference -> Nullable<BigInt>,
          parent -> Nullable<Text>,
-@@ -93,15 +93,15 @@
+@@ -94,16 +94,16 @@
          closing_requested_at -> Nullable<Text>,
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
@@ -37,16 +37,17 @@
  }
  
  diesel::table! {
-     loaded (copy, process, started) {
+     loaded (copy, process, started, launch) {
          copy -> BigInt,
 -        process -> Integer,
 -        started -> Integer,
 +        process -> BigInt,
 +        started -> BigInt,
+         launch -> Text,
          held_at -> Text,
      }
  }
-@@ -129,7 +129,7 @@
+@@ -131,7 +131,7 @@
  diesel::table! {
      offers (transfer) {
          transfer -> Text,
@@ -55,7 +56,7 @@
      }
  }
  
-@@ -143,7 +143,7 @@
+@@ -145,7 +145,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -64,7 +65,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -160,7 +160,7 @@
+@@ -162,7 +162,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -73,7 +74,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -169,11 +169,11 @@
+@@ -171,11 +171,11 @@
  
  diesel::table! {
      process_groups (leader, leader_started_at) {
@@ -88,7 +89,7 @@
      }
  }
  
-@@ -234,7 +234,7 @@
+@@ -236,7 +236,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,

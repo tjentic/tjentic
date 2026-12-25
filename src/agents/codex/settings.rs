@@ -211,7 +211,10 @@ mod tests {
                 Name::parse(plugin).unwrap(),
                 crate::domain::plugin::Pin::parse(&"a".repeat(40)).unwrap(),
             ),
-            Place::Codex(PathBuf::from("/codex")),
+            Place::Profile {
+                agent: super::super::AGENT,
+                folder: PathBuf::from("/codex"),
+            },
             PathBuf::from("/codex/plugins/cache/x"),
             Some(marketplace.to_owned()),
         )

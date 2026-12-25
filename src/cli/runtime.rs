@@ -14,6 +14,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use file_id::FileId;
+use newtype_uuid::TypedUuid;
 use tj::{
     awake::{self, Awake},
     domain::{
@@ -36,7 +37,7 @@ use tj::{
     },
     plugins::revisions::copies::Copies,
     processes::{Table, signals::Endings},
-    sqlite::{Store, worker::Worker},
+    sqlite::{Store, plugins::Holder, worker::Worker},
     update::program,
 };
 use tokio::{
@@ -486,8 +487,12 @@ impl Writer {
                     url::Url::parse(tj::plugins::revisions::copies::Archives::GITHUB)?,
                     None,
                 );
-                let holder = Wrapper::running(std::process::id(), &Table)?
+                let process = Wrapper::running(std::process::id(), &Table)?
                     .context("cannot find the runtime's own process")?;
+                let holder = Holder {
+                    process,
+                    launch: TypedUuid::new_v4(),
+                };
                 for problem in
                     Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])
                 {
@@ -508,27 +513,31 @@ impl Writer {
     async fn hold(&self, holding: Holding) -> Result<Vec<Replica>, HoldError> {
         let held = self
             .alone(move |store, state, key| {
-                let holder = Wrapper::running(holding.process, &Table)?
+                let process = Wrapper::running(holding.process, &Table)?
                     .with_context(|| format!("process {} isn't running", holding.process))?;
+                let holder = Holder {
+                    process,
+                    launch: holding.launch,
+                };
                 // One profile has one spelling in the store, whatever links lead to it, and
                 // not Windows' `\\?\` form, which clients can't take as a plugin root.
                 let place = match holding.place {
                     Place::Own => Place::Own,
-                    Place::Codex(home) => {
-                        fs::create_dir_all(&home)
-                            .with_context(|| format!("cannot create {}", home.display()))?;
-                        Place::Codex(
-                            dunce::canonicalize(&home)
-                                .with_context(|| format!("cannot find {}", home.display()))?,
-                        )
+                    Place::Profile { agent, folder } => {
+                        fs::create_dir_all(&folder)
+                            .with_context(|| format!("cannot create {}", folder.display()))?;
+                        let folder = dunce::canonicalize(&folder)
+                            .with_context(|| format!("cannot find {}", folder.display()))?;
+                        Place::Profile { agent, folder }
                     }
                 };
                 let mut copies =
                     Copies::new(store, state, key, &holding.archives, holder, Utc::now);
-                let homes: Vec<PathBuf> = match &place {
-                    Place::Own => Vec::new(),
-                    Place::Codex(home) => vec![home.clone()],
-                };
+                let homes: Vec<PathBuf> = place
+                    .profile()
+                    .map(|(_, folder)| folder.to_path_buf())
+                    .into_iter()
+                    .collect();
                 // What can't be cleared now is left for the next hold.
                 for problem in copies.sweep(&homes) {
                     eprintln!(

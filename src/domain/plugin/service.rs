@@ -14,7 +14,7 @@ use crate::domain::{
 
 /// A copy at `place` of each of `plugins` at its pin, held for the shelf's process. Each copy
 /// is checked against what it should hold; one that fails is replaced from the pin, once, and
-/// a replacement that fails too refuses. A Codex copy is copied from TJ's own, checked first,
+/// a replacement that fails too refuses. A copy in an agent's profile is copied from TJ's own, checked first,
 /// so each revision is downloaded once.
 pub fn hold(
     shelf: &mut impl Shelf,
@@ -26,7 +26,7 @@ pub fn hold(
         let own = settle(shelf, &Place::Own, plugin, None)?;
         held.push(match place {
             Place::Own => own,
-            Place::Codex(_) => settle(shelf, place, plugin, Some(&own))?,
+            Place::Profile { .. } => settle(shelf, place, plugin, Some(&own))?,
         });
     }
     shelf.hold(&held).map_err(HoldError::Unavailable)?;
@@ -227,6 +227,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{
+        agent::Agent,
         forge::Repository,
         id::Id,
         plugin::{
@@ -389,7 +390,10 @@ mod tests {
     #[test]
     fn a_codex_copy_comes_from_a_checked_copy_of_tjs_own() {
         let mut shelf = Fake::default();
-        let codex = Place::Codex(PathBuf::from("codex"));
+        let codex = Place::Profile {
+            agent: Agent::named("ada"),
+            folder: PathBuf::from("ada"),
+        };
 
         let held = hold(&mut shelf, &codex, &[plugin("example")]).unwrap();
         hold(&mut shelf, &codex, &[plugin("example")]).unwrap();

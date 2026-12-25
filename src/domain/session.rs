@@ -1565,6 +1565,7 @@ mod tests {
                 ids: Ids::Uuid,
                 files: &[],
                 markers,
+                variables: &[],
                 models: &[],
                 lanes: None,
             }

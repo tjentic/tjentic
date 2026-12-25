@@ -7,7 +7,8 @@ diesel::table! {
         revision -> Text,
         repository -> Text,
         subfolder -> Nullable<Text>,
-        codex_home -> Nullable<Text>,
+        host -> Nullable<Text>,
+        profile -> Nullable<Text>,
         folder -> Text,
         written_at -> Text,
     }
@@ -98,10 +99,11 @@ diesel::table! {
 }
 
 diesel::table! {
-    loaded (copy, process, started) {
+    loaded (copy, process, started, launch) {
         copy -> BigInt,
         process -> BigInt,
         started -> BigInt,
+        launch -> Text,
         held_at -> Text,
     }
 }

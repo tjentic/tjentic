@@ -934,6 +934,7 @@ pub fn open<D: Driver>(
     let copies = Copies::new(
         background.connector().map_err(OpenError::Connector)?,
         upstream.archives(),
+        (std::process::id(), launch),
     )
     .map_err(OpenError::Store)?;
     let pins = Followed::new(upstream.remote(), &worker);

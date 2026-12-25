@@ -26,9 +26,10 @@ use tokio::{
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::{Endpoint, SocketPath},
-    wire::{Down, Frames, Pinned, Sink, Up},
+    wire::{Down, Frames, Pinned, Profile, Sink, Up},
 };
 use crate::{
+    agents,
     domain::{
         message::{Body, EmptyBody, Message},
         plugin::{
@@ -36,7 +37,7 @@ use crate::{
             ports::{HoldError, Revisions},
             replica::{Place, Replica},
         },
-        session::Handle,
+        session::{Handle, Launch},
     },
     folders::PathExt as _,
     plugins::revisions::copies::Archives,
@@ -301,19 +302,14 @@ impl Connector {
 struct Variable<'a>(&'a OsStr);
 
 impl Variable<'_> {
-    /// Whether the variable belongs to one client session, so the runtime, which every session
-    /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,
-    /// `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and TJ's
-    /// own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
+    /// Whether the variable belongs to one session, so the runtime, which every session of a state
+    /// folder shares, doesn't take it: an agent's own, or TJ's.
     fn belongs_to_one_session(&self) -> bool {
         let Some(name) = self.0.to_str() else {
             return false;
         };
         let name = name.to_ascii_uppercase();
-        name == "CLAUDECODE"
-            || name.starts_with("CLAUDE_CODE_")
-            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
-            || name.starts_with("TJ_")
+        name.starts_with("TJ_") || agents::belongs_to_one_session(&name)
     }
 }
 
@@ -428,25 +424,30 @@ impl Link {
         }
     }
 
-    /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for this
-    /// process, downloading through `archives`. The runtime records the hold before it answers.
+    /// Ask the runtime to hold a copy of each of `plugins` at its pin, at `place`, for `holder`,
+    /// a conversation's launch in a process, downloading through `archives`. The runtime records the hold before it answers.
     async fn ask_hold(
         &mut self,
+        (process, launch): (u32, TypedUuid<Launch>),
         place: &Place,
         plugins: &[Plugin],
         archives: &Archives,
     ) -> Result<Vec<Replica>, AskError> {
-        let codex_home = match place {
+        let profile = match place {
             Place::Own => None,
             // The runtime's own folder isn't the session's, so a relative profile is made whole.
-            Place::Codex(home) => {
-                let home = std::path::absolute(home).map_err(AskError::unavailable)?;
-                Some(home.text().map_err(AskError::unavailable)?.to_owned())
+            Place::Profile { agent, folder } => {
+                let folder = std::path::absolute(folder).map_err(AskError::unavailable)?;
+                Some(Profile {
+                    agent: agent.to_string(),
+                    folder: folder.text().map_err(AskError::unavailable)?.to_owned(),
+                })
             }
         };
         let request = Up::Hold {
-            process: std::process::id(),
-            codex_home,
+            process,
+            launch: launch.to_string(),
+            profile,
             api: archives.api().to_string(),
             token: archives.token().map(str::to_owned),
             plugins: plugins.iter().map(Pinned::new).collect(),
@@ -480,17 +481,25 @@ impl Link {
 pub struct Copies {
     connector: Connector,
     archives: Archives,
+    /// The process they are held for, and the launch of its conversation that uses them.
+    holder: (u32, TypedUuid<Launch>),
     _lease: Lease,
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`, once the store is
+    /// The copies `connector`'s runtime holds, downloaded through `archives` and held for
+    /// `holder`, a process and the launch of its conversation that uses them, once the store is
     /// current and no other process is building or resetting it.
-    pub fn new(connector: Connector, archives: Archives) -> Result<Self, OpenError> {
+    pub fn new(
+        connector: Connector,
+        archives: Archives,
+        holder: (u32, TypedUuid<Launch>),
+    ) -> Result<Self, OpenError> {
         let lease = Lease::take(&connector.folder)?;
         Ok(Self {
             connector,
             archives,
+            holder,
             _lease: lease,
         })
     }
@@ -528,7 +537,10 @@ impl Revisions for Copies {
         const ATTEMPTS: usize = 3;
         for _ in 0..ATTEMPTS {
             let mut link = self.link().await?;
-            match link.ask_hold(place, plugins, &self.archives).await {
+            match link
+                .ask_hold(self.holder, place, plugins, &self.archives)
+                .await
+            {
                 Ok(held) => return Ok(held),
                 Err(AskError::Hold(error)) => return Err(error),
                 Err(AskError::Left) => {}

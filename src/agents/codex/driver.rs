@@ -192,7 +192,10 @@ impl Port for Driver {
     type BindError = BindError;
 
     fn place(&self) -> Place {
-        Place::Codex(self.home.clone())
+        Place::Profile {
+            agent: super::AGENT,
+            folder: self.home.clone(),
+        }
     }
 
     /// Codex's screen: TJ's copies on and every other copy of theirs off, their hooks trusted,

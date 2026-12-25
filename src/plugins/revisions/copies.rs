@@ -27,13 +27,13 @@ use crate::{
             ports::{FetchError, Shelf},
             replica::{Changes, Contents, Difference, Digest, File, Generation, Place, Replica},
         },
-        session::{Wrapper, ports::ProcessTableError},
+        session::ports::ProcessTableError,
     },
     folders::PathExt as _,
     processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
-        plugins::{Hold, SavedCopy},
+        plugins::{Hold, Holder, SavedCopy},
     },
 };
 
@@ -239,26 +239,26 @@ enum RecordError {
 }
 
 /// The runtime's name for its state folder, which keeps that folder's copies apart from others'
-/// in a Codex profile they share.
+/// in an agent's profile they share.
 struct Key(String);
 
 impl Key {
-    /// What the marketplace name of each of the state folder's Codex copies starts with.
+    /// What the marketplace name of each of the state folder's copies in a profile starts with.
     fn prefix(&self) -> String {
         format!("tj-{}-", self.0)
     }
 
-    /// The marketplace Codex knows the copy numbered `generation` by.
+    /// The marketplace the agent knows the copy numbered `generation` by.
     fn marketplace(&self, generation: Generation) -> String {
         format!("{}{generation}", self.prefix())
     }
 }
 
-/// A Codex copy's folder, at `<marketplace>/<plugin>/<short commit>` where Codex looks for it in
-/// its cache. The marketplace folder is the copy's own.
-struct CodexFolder(PathBuf);
+/// The folder of a copy in an agent's profile, at `<marketplace>/<plugin>/<short commit>` where
+/// the agent looks for it in its cache. The marketplace folder is the copy's own.
+struct Cached(PathBuf);
 
-impl CodexFolder {
+impl Cached {
     /// The folder of `revision`'s copy under the marketplace named `marketplace` in `cache`.
     fn new(cache: &Path, marketplace: &str, revision: &Revision) -> Self {
         Self(
@@ -312,7 +312,7 @@ pub struct Copies<'a> {
     state: PathBuf,
     key: Key,
     archives: &'a Archives,
-    holder: Wrapper,
+    holder: Holder,
     now: fn() -> DateTime<Utc>,
 }
 
@@ -324,7 +324,7 @@ impl<'a> Copies<'a> {
         state: &Path,
         key: &str,
         archives: &'a Archives,
-        holder: Wrapper,
+        holder: Holder,
         now: fn() -> DateTime<Utc>,
     ) -> Self {
         Self {
@@ -347,14 +347,14 @@ impl<'a> Copies<'a> {
         self.state.join("revisions-staging")
     }
 
-    /// The Codex profile `home`'s plugin cache.
+    /// The plugin cache of the profile `home`.
     fn cache(home: &Path) -> PathBuf {
         home.join("plugins").join("cache")
     }
 
-    /// Where this state folder's copies for the Codex profile `home` are written before they
+    /// Where this state folder's copies for the profile `home` are written before they
     /// are moved into its cache.
-    fn codex_staging(&self, home: &Path) -> PathBuf {
+    fn profile_staging(&self, home: &Path) -> PathBuf {
         home.join("plugins")
             .join(format!("tj-staging-{}", self.key.0))
     }
@@ -374,7 +374,7 @@ impl<'a> Copies<'a> {
                 }
                 names
             }
-            Place::Codex(home) => {
+            Place::Profile { folder: home, .. } => {
                 let prefix = self.key.prefix();
                 Self::cache(home)
                     .child_folders()?
@@ -394,29 +394,23 @@ impl<'a> Copies<'a> {
     }
 
     fn replica(&self, record: SavedCopy) -> Replica {
-        let (place, marketplace) = match record.codex_home {
-            None => (Place::Own, None),
-            Some(home) => {
-                // The name its folder was written under, which a moved state folder keeps.
-                let written = CodexFolder(record.folder.clone()).name().map(str::to_owned);
-                (
-                    Place::Codex(home),
-                    Some(written.unwrap_or_else(|| self.key.marketplace(record.generation))),
-                )
-            }
-        };
+        let marketplace = record.place.profile().map(|_| {
+            // The name its folder was written under, which a moved state folder keeps.
+            let written = Cached(record.folder.clone()).name().map(str::to_owned);
+            written.unwrap_or_else(|| self.key.marketplace(record.generation))
+        });
         Replica::new(
             record.generation,
             record.revision,
-            place,
+            record.place,
             record.folder,
             marketplace,
         )
     }
 
     /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
-    /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
-    /// the store names. A staging folder is removed only here, while no copy is being written.
+    /// the newest of its plugin in its place. `homes` are agents' profiles to sweep besides
+    /// those the store names. A staging folder is removed only here, while no copy is being written.
     ///
     /// Clearing is best effort: what can't be removed is left for the next sweep and returned,
     /// so one stuck folder never stops a session getting its plugins.
@@ -427,10 +421,15 @@ impl<'a> Copies<'a> {
             Err(error) => return vec![SweepError::Copies(error)],
         };
         // Each profile by its real path, so one reached through a link is listed once.
-        let codex: BTreeSet<PathBuf> = homes
+        let profiles: BTreeSet<PathBuf> = homes
             .iter()
-            .chain(saved.iter().filter_map(|each| each.codex_home.as_ref()))
-            .map(|home| home.resolved().unwrap_or_else(|| home.clone()))
+            .map(PathBuf::as_path)
+            .chain(
+                saved
+                    .iter()
+                    .filter_map(|each| Some(each.place.profile()?.1)),
+            )
+            .map(|home| home.resolved().unwrap_or_else(|| home.to_path_buf()))
             .collect();
         let mut note = |result: Result<(), SweepError>| {
             if let Err(error) = result {
@@ -439,8 +438,8 @@ impl<'a> Copies<'a> {
         };
         let remove = |folder: &Path| folder.remove_folder().map_err(SweepError::Remove);
         note(remove(&self.own_staging()));
-        for home in &codex {
-            note(remove(&self.codex_staging(home)));
+        for home in &profiles {
+            note(remove(&self.profile_staging(home)));
         }
         // Rows whose folder is gone.
         let mut kept = Vec::new();
@@ -469,9 +468,9 @@ impl<'a> Copies<'a> {
         for copy in &kept {
             match copy.folder.resolved() {
                 Some(folder) => {
-                    if copy.codex_home.is_some() {
+                    if copy.place.profile().is_some() {
                         known_marketplaces
-                            .insert(CodexFolder(folder.clone()).marketplace().to_path_buf());
+                            .insert(Cached(folder.clone()).marketplace().to_path_buf());
                     }
                     known.insert(folder);
                 }
@@ -497,7 +496,7 @@ impl<'a> Copies<'a> {
             Err(error) => note(Err(SweepError::Read(error))),
         }
         let prefix = self.key.prefix();
-        for home in &codex {
+        for home in &profiles {
             match Self::cache(home).child_folders() {
                 Ok(marketplaces) => {
                     for marketplace in marketplaces {
@@ -529,9 +528,9 @@ impl<'a> Copies<'a> {
         // The newest copy of each plugin in each place stays, for the next session.
         let place = |copy: &SavedCopy| {
             let home = copy
-                .codex_home
-                .as_ref()
-                .map(|home| home.resolved().unwrap_or_else(|| home.clone()));
+                .place
+                .profile()
+                .map(|(_, home)| home.resolved().unwrap_or_else(|| home.to_path_buf()));
             (copy.revision.plugin().to_string(), home)
         };
         let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
@@ -544,8 +543,8 @@ impl<'a> Copies<'a> {
             if held.contains(&copy.generation) || newest.get(&place) == Some(&copy.generation) {
                 continue;
             }
-            let folder = match copy.codex_home {
-                Some(_) => CodexFolder(copy.folder).marketplace().to_path_buf(),
+            let folder = match copy.place.profile() {
+                Some(_) => Cached(copy.folder).marketplace().to_path_buf(),
                 None => copy.folder,
             };
             // A row goes only with its folder, so a folder left behind stays vouched for.
@@ -563,8 +562,8 @@ impl<'a> Copies<'a> {
     /// Drop the holds of processes that have gone, each holder on its own. A process the table
     /// can't be read for keeps its holds: unknown is never gone. Returns what couldn't be done.
     fn release_gone(&mut self) -> Vec<SweepError> {
-        let holders: HashSet<Wrapper> = match self.store.holds() {
-            Ok(holds) => holds.into_iter().map(|hold| hold.holder).collect(),
+        let holders: HashSet<_> = match self.store.holds() {
+            Ok(holds) => holds.into_iter().map(|hold| hold.holder.process).collect(),
             Err(error) => return vec![SweepError::Holds(error)],
         };
         let mut problems = Vec::new();
@@ -599,18 +598,17 @@ impl<'a> Copies<'a> {
         let above = self.highest_on_disk(place).map_err(RecordError::Folders)?;
         let revision = plugin.revision();
         let own = self.own();
-        let home = place.codex_home();
-        let folder = |generation: Generation| match home {
+        let folder = |generation: Generation| match place.profile() {
             None => own
                 .join(revision.plugin().as_str())
                 .join(generation.folder(revision.pin().commit())),
-            Some(home) => {
+            Some((_, home)) => {
                 let marketplace = self.key.marketplace(generation);
-                CodexFolder::new(&Self::cache(home), &marketplace, &revision).0
+                Cached::new(&Self::cache(home), &marketplace, &revision).0
             }
         };
         self.store
-            .record_copy(plugin, home, contents, above, folder, (self.now)())
+            .record_copy(plugin, place, contents, above, folder, (self.now)())
             .map_err(RecordError::Store)
     }
 }
@@ -698,7 +696,7 @@ impl Shelf for Copies<'_> {
     ) -> Result<Option<Replica>, Box<dyn Error + Send + Sync>> {
         Ok(self
             .store
-            .newest_copy(&plugin.revision(), plugin.source(), place.codex_home())?
+            .newest_copy(&plugin.revision(), plugin.source(), place)?
             .map(|record| self.replica(record)))
     }
 
@@ -709,10 +707,10 @@ impl Shelf for Copies<'_> {
         if !replica.folder().is_dir() {
             return Ok(Some(Difference::Gone));
         }
-        // Codex loads whatever its copy's marketplace folder holds, such as a `<plugin>/local/`
+        // An agent loads whatever its copy's marketplace folder holds, such as a `<plugin>/local/`
         // it prefers, so anything there beside the copy is a change too.
-        if let Place::Codex(_) = replica.place() {
-            let beside = CodexFolder(replica.folder().to_path_buf()).beside()?;
+        if replica.place().profile().is_some() {
+            let beside = Cached(replica.folder().to_path_buf()).beside()?;
             if let Some(changes) = Changes::new(Vec::new(), Vec::new(), beside) {
                 return Ok(Some(Difference::Files(changes)));
             }
@@ -764,7 +762,7 @@ impl Shelf for Copies<'_> {
         from: &Replica,
         place: &Place,
     ) -> Result<Replica, Box<dyn Error + Send + Sync>> {
-        let Place::Codex(home) = place else {
+        let Place::Profile { folder: home, .. } = place else {
             unreachable!("TJ's own copies are fetched, never copied from another");
         };
         let write = |path: &Path| {
@@ -772,10 +770,10 @@ impl Shelf for Copies<'_> {
             move |source| WriteError { path, source }
         };
         let contents = self.store.contents(from.generation())?;
-        let scratch = self.codex_staging(home).new_stage()?;
+        let scratch = self.profile_staging(home).new_stage()?;
         // The copy's whole marketplace folder is built in staging and moved into the cache at
         // once, so the cache never holds part of it.
-        let staged = CodexFolder::new(scratch.path(), "marketplace", from.revision());
+        let staged = Cached::new(scratch.path(), "marketplace", from.revision());
         for (path, _) in contents.files() {
             let inside = |folder: &Path| {
                 path.split('/')
@@ -794,7 +792,7 @@ impl Shelf for Copies<'_> {
         let record = self.record(plugin, place, &contents)?;
         let cache = Self::cache(home);
         cache.create_private().map_err(write(&cache))?;
-        let placed = CodexFolder(record.folder.clone());
+        let placed = Cached(record.folder.clone());
         fs::rename(staged.marketplace(), placed.marketplace())
             .map_err(write(placed.marketplace()))?;
         Ok(self.replica(record))
@@ -919,11 +917,16 @@ impl str {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use newtype_uuid::TypedUuid;
+
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::domain::{
+        agent::Agent,
         forge::Repository,
         plugin::{Name, Pin},
+        session::Wrapper,
     };
 
     #[test]
@@ -939,7 +942,7 @@ mod tests {
     /// its one file, whose name is long.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_file_codex_s_profile_can_t_take_is_named_with_the_one_it_is_copied_from() {
+    fn a_file_an_agent_s_profile_can_t_take_is_named_with_the_one_it_is_copied_from() {
         let root = tempfile::tempdir().unwrap();
         let mut store = Store::open(root.path()).unwrap();
         let plugin = Plugin::new(
@@ -955,7 +958,14 @@ mod tests {
         let mut contents = Contents::default();
         contents.insert(name.clone(), File::new(Digest::of(b"text"), false));
         store
-            .record_copy(&plugin, None, &contents, 0, |_| own.clone(), Utc::now())
+            .record_copy(
+                &plugin,
+                &Place::Own,
+                &contents,
+                0,
+                |_| own.clone(),
+                Utc::now(),
+            )
             .unwrap();
         let mut home = root.path().to_path_buf();
         while home.as_os_str().len() < 3800 {
@@ -963,12 +973,22 @@ mod tests {
         }
         fs::create_dir_all(&home).unwrap();
         let archives = Archives::new(Url::parse(Archives::GITHUB).unwrap(), None);
-        let holder = Wrapper::new(1, Utc::now());
+        let holder = Holder {
+            process: Wrapper::new(1, Utc::now()),
+            launch: TypedUuid::new_v4(),
+        };
         let mut copies = Copies::new(&mut store, root.path(), "k", &archives, holder, Utc::now);
         let from = copies.newest(&Place::Own, &plugin).unwrap().unwrap();
 
         let error = copies
-            .copy(&plugin, &from, &Place::Codex(home.clone()))
+            .copy(
+                &plugin,
+                &from,
+                &Place::Profile {
+                    agent: Agent::named("ada"),
+                    folder: home.clone(),
+                },
+            )
             .unwrap_err()
             .to_string();
 

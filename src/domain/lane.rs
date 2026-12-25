@@ -264,6 +264,7 @@ mod tests {
             ids: Ids::Text,
             files: &[],
             markers: &[],
+            variables: &[],
             models,
             lanes: Some([
                 (large, "xhigh"),

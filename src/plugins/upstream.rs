@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use url::Url;
 
@@ -154,7 +155,13 @@ pub fn prepare(
     Runtime::of(state).reach_running();
     let worker = Worker::spawn(Store::open(state).map_err(PrepareError::Store)?)?;
     let connector = Runtime::of(state).connector()?;
-    let copies = Copies::new(connector, upstream.archives()).map_err(PrepareError::Store)?;
+    let copies = Copies::new(
+        connector,
+        upstream.archives(),
+        // No conversation uses them, only this process.
+        (std::process::id(), TypedUuid::new_v4()),
+    )
+    .map_err(PrepareError::Store)?;
     let pins = Followed::new(upstream.remote(), &worker);
     let ports = Ports {
         pins: &pins,

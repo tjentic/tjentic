@@ -1,11 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use diesel::{
     ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, Queryable,
     RunQueryDsl, Selectable, SelectableHelper, SqliteConnection, sqlite::Sqlite, upsert::excluded,
 };
-
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
@@ -14,12 +14,13 @@ use super::{
     schema::{copies, copy_files, loaded, marketplace},
 };
 use crate::domain::{
+    agent::Agent,
     forge::{Oid, Repository},
     plugin::{
         Name, Pin, Plugin, Revision, Source,
-        replica::{Contents, Digest, File, Generation},
+        replica::{Contents, Digest, File, Generation, Place},
     },
-    session::Wrapper,
+    session::{Launch, Wrapper},
 };
 use crate::folders::PathExt as _;
 
@@ -44,8 +45,8 @@ pub struct SavedCopy {
     pub revision: Revision,
     /// Where its files came from.
     pub source: Source,
-    /// The Codex profile whose cache holds it, or `None` for TJ's own folder.
-    pub codex_home: Option<PathBuf>,
+    /// Which folder of plugins it is in.
+    pub place: Place,
     /// The plugin's folder.
     pub folder: PathBuf,
 }
@@ -55,8 +56,18 @@ pub struct SavedCopy {
 pub struct Hold {
     /// The copy held.
     pub generation: Generation,
-    /// The holding process, by its ID and when it started, so a reused ID holds nothing.
-    pub holder: Wrapper,
+    /// Who holds it.
+    pub holder: Holder,
+}
+
+/// Who holds copies: a conversation, in the process that keeps it open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    /// The process, by its ID and when it started, so a reused ID holds nothing.
+    pub process: Wrapper,
+    /// The conversation's launch in that process, which may keep several open. A process that
+    /// opens none, such as a review's, gives an ID of its own.
+    pub launch: TypedUuid<Launch>,
 }
 
 /// A stored value no domain type takes.
@@ -73,7 +84,8 @@ struct CopyRow {
     revision: String,
     repository: String,
     subfolder: Option<String>,
-    codex_home: Option<String>,
+    host: Option<String>,
+    profile: Option<String>,
     folder: String,
 }
 
@@ -97,11 +109,19 @@ impl TryFrom<CopyRow> for SavedCopy {
             Some(folder) => Source::folder(repository, &folder)
                 .map_err(|e| ReadError::invalid("subfolder", e))?,
         };
+        // The table's check holds both or neither.
+        let place = match (row.host, row.profile) {
+            (Some(host), Some(profile)) => Place::Profile {
+                agent: Agent::parse(&host).map_err(|e| ReadError::invalid("host", e))?,
+                folder: PathBuf::from(profile),
+            },
+            _ => Place::Own,
+        };
         Ok(Self {
             generation,
             revision: Revision::new(plugin, pin),
             source,
-            codex_home: row.codex_home.map(PathBuf::from),
+            place,
             folder: PathBuf::from(row.folder),
         })
     }
@@ -169,13 +189,12 @@ impl Store {
             .collect()
     }
 
-    /// The newest copy of `revision` from `source` in `codex_home`'s cache, or in TJ's own
-    /// folder for `None`.
+    /// The newest copy of `revision` from `source` at `place`.
     pub fn newest_copy(
         &mut self,
         revision: &Revision,
         source: &Source,
-        codex_home: Option<&Path>,
+        place: &Place,
     ) -> Result<Option<SavedCopy>, ReadError> {
         let query = copies::table
             .select(CopyRow::as_select())
@@ -188,10 +207,10 @@ impl Store {
             None => query.filter(copies::subfolder.is_null()),
             Some(folder) => query.filter(copies::subfolder.eq(folder.to_owned())),
         };
-        let query = match codex_home {
-            None => query.filter(copies::codex_home.is_null()),
-            Some(home) => query.filter(
-                copies::codex_home.eq(home
+        let query = match place.profile() {
+            None => query.filter(copies::profile.is_null()),
+            Some((agent, folder)) => query.filter(copies::host.eq(agent.to_string())).filter(
+                copies::profile.eq(folder
                     .text()
                     .map_err(|error| StorageError::Constraint(error.into()))?
                     .to_owned()),
@@ -219,21 +238,23 @@ impl Store {
         Ok(contents)
     }
 
-    /// Record a new copy of `plugin` at its pin, from its source, holding `contents`, in
-    /// `codex_home`'s cache or in TJ's own folder for `None`, at the folder `folder` names for
+    /// Record a new copy of `plugin` at its pin, from its source, holding `contents`, at
+    /// `place`, in the folder `folder` names for
     /// its generation, in one transaction. Its generation is above `above`, the highest a folder in its place
     /// already has.
     pub fn record_copy(
         &mut self,
         plugin: &Plugin,
-        codex_home: Option<&Path>,
+        place: &Place,
         contents: &Contents,
         above: u64,
         folder: impl FnOnce(Generation) -> PathBuf,
         at: DateTime<Utc>,
     ) -> Result<SavedCopy, StorageError> {
-        let home = codex_home
-            .map(|home| {
+        let host = place.profile().map(|(agent, _)| agent.as_str());
+        let profile = place
+            .profile()
+            .map(|(_, home)| {
                 home.text()
                     .map_err(|error| StorageError::Constraint(error.into()))
             })
@@ -254,7 +275,8 @@ impl Store {
                         copies::revision.eq(revision.pin().commit().as_str()),
                         copies::repository.eq(&repository),
                         copies::subfolder.eq(source.subfolder()),
-                        copies::codex_home.eq(home),
+                        copies::host.eq(host),
+                        copies::profile.eq(profile),
                         copies::folder.eq(placeholder),
                         copies::written_at.eq(at.stamp()),
                     ))
@@ -302,7 +324,7 @@ impl Store {
                 generation,
                 revision: revision.clone(),
                 source: source.clone(),
-                codex_home: codex_home.map(Path::to_path_buf),
+                place: place.clone(),
                 folder,
             })
         })
@@ -322,17 +344,19 @@ impl Store {
     pub fn hold(
         &mut self,
         generations: &[Generation],
-        holder: Wrapper,
+        holder: Holder,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        let started = holder.started_at().timestamp();
+        let started = holder.process.started_at().timestamp();
+        let launch = holder.launch.to_string();
         self.connection.write(StorageError::from, |tx| {
             for generation in generations {
                 diesel::insert_into(loaded::table)
                     .values((
                         loaded::copy.eq(number(*generation)?),
-                        loaded::process.eq(i64::from(holder.pid())),
+                        loaded::process.eq(i64::from(holder.process.pid())),
                         loaded::started.eq(started),
+                        loaded::launch.eq(&launch),
                         loaded::held_at.eq(at.stamp()),
                     ))
                     .on_conflict_do_nothing()
@@ -345,10 +369,15 @@ impl Store {
     /// Every hold.
     pub fn holds(&mut self) -> Result<Vec<Hold>, ReadError> {
         loaded::table
-            .select((loaded::copy, loaded::process, loaded::started))
-            .load::<(i64, i64, i64)>(&mut self.connection)?
+            .select((
+                loaded::copy,
+                loaded::process,
+                loaded::started,
+                loaded::launch,
+            ))
+            .load::<(i64, i64, i64, String)>(&mut self.connection)?
             .into_iter()
-            .map(|(copy, process, started)| {
+            .map(|(copy, process, started, launch)| {
                 let generation = u64::try_from(copy)
                     .ok()
                     .and_then(|number| Generation::new(number).ok())
@@ -358,13 +387,18 @@ impl Store {
                     .ok_or_else(|| ReadError::invalid("started", Malformed("not a time")))?;
                 Ok(Hold {
                     generation,
-                    holder: Wrapper::new(process, started),
+                    holder: Holder {
+                        process: Wrapper::new(process, started),
+                        launch: launch
+                            .parse()
+                            .map_err(|e| ReadError::invalid("launch", e))?,
+                    },
                 })
             })
             .collect()
     }
 
-    /// Drop every hold of `holder`.
+    /// Drop every hold of the process `holder`, whichever conversations it kept open.
     pub fn release_holds(&mut self, holder: Wrapper) -> Result<(), StorageError> {
         diesel::delete(
             loaded::table

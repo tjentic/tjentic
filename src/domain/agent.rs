@@ -84,6 +84,9 @@ pub struct Known {
     pub files: &'static [&'static str],
     /// The variables it sets in every process it starts.
     pub markers: &'static [Marker],
+    /// How the names of the variables that belong to one of its sessions start, its markers' among
+    /// them.
+    pub variables: &'static [&'static str],
     /// Its models, by the names `config.toml` gives them. Empty when TJ can't know them.
     pub models: &'static [&'static str],
     /// The model and effort each lane gets, from L1 to L6, when no setting overrides it. `None`
@@ -326,6 +329,7 @@ mod tests {
         ids: Ids::Text,
         files: &[],
         markers: &[],
+        variables: &[],
         models: &["large", "small"],
         lanes: None,
     };

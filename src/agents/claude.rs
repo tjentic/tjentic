@@ -76,6 +76,7 @@ pub static KNOWN: Known = Known {
     ids: Ids::Uuid,
     files: &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md"],
     markers: &[Marker::Conversation(SESSION), Marker::Session("CLAUDECODE")],
+    variables: &["CLAUDECODE", "CLAUDE_CODE_"],
     models: &["opus", "sonnet", "haiku", "fable"],
     lanes: Some([
         ("fable", "xhigh"),

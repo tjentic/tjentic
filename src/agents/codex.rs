@@ -52,6 +52,7 @@ pub static KNOWN: Known = Known {
     ids: Ids::Uuid,
     files: &[".codex", ".agents", "AGENTS.md", "AGENTS.override.md"],
     markers: &[Marker::Conversation("CODEX_THREAD_ID")],
+    variables: &["CODEX_"],
     models: &["astra", "sol", "terra", "luna"],
     lanes: Some([
         ("astra", "xhigh"),

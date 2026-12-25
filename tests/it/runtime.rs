@@ -97,6 +97,7 @@ mod unix {
             session::Handle,
         },
         ipc::{
+            PROTOCOL,
             endpoint::Endpoint,
             link::{ConnectError, Connector, Link},
         },
@@ -434,7 +435,7 @@ mod unix {
         assert!(matches!(
             refused,
             ConnectError::Protocol {
-                ours: 2,
+                ours: PROTOCOL,
                 theirs: 99
             }
         ));

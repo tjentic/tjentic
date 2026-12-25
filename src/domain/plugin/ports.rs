@@ -80,14 +80,14 @@ pub enum HoldError {
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
 }
 
-/// The plugins' copies, which only the runtime writes, held for one process while it uses them.
+/// The plugins' copies, which only the runtime writes, held for one conversation of a process while it uses them.
 #[expect(
     async_fn_in_trait,
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
 )]
 pub trait Revisions {
     /// A copy at `place` of each of `plugins` at its pin, each holding exactly its pin's files,
-    /// recorded as this process's before it returns, so none is deleted while it runs.
+    /// recorded as the conversation's before it returns, so none is deleted while it runs.
     async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError>;
 }
 

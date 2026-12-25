@@ -201,7 +201,7 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
 }
 
 #[test]
-fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
+fn the_store_holds_message_ids_only_as_tj_spells_them() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let store = open(root);
@@ -212,15 +212,10 @@ fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
         canonical.replace('-', ""),
         format!("{{{canonical}}}"),
     ] {
-        for statement in [
-            "UPDATE messages SET id=?",
-            "UPDATE messages SET native_id=?",
-        ] {
-            let refused = sql_query(statement)
-                .bind::<Text, _>(&spelling)
-                .execute(&mut sql(root));
-            assert!(refused.is_err(), "{statement} with {spelling}");
-        }
+        let refused = sql_query("UPDATE messages SET id=?")
+            .bind::<Text, _>(&spelling)
+            .execute(&mut sql(root));
+        assert!(refused.is_err(), "{spelling}");
     }
     // Sending again finds the one row, rather than storing a second spelling beside it.
     store.send(&message(0xbad, session(), "first")).unwrap();

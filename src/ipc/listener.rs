@@ -17,17 +17,18 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::Endpoint,
-    wire::{Down, Frames, Held, PluginError, Refusal, Sink, Up},
+    wire::{Down, Frames, Held, PluginError, Profile, Refusal, Sink, Up},
 };
 use crate::{
     domain::{
+        agent::Agent,
         message::Message,
         plugin::{
             Plugin,
             ports::HoldError,
             replica::{Place, Replica},
         },
-        session::{Handle, HandleError},
+        session::{Handle, HandleError, Launch},
     },
     plugins::revisions::copies::Archives,
 };
@@ -275,8 +276,8 @@ pub enum RequestError {
     /// The session sent a second greeting.
     #[error("the session sent a second greeting")]
     OutOfOrder,
-    /// A receipt named something that isn't a message ID.
-    #[error("the session acknowledged {id:?}, which isn't a message ID")]
+    /// A receipt or a hold named something that isn't an ID of TJ's.
+    #[error("the session named {id:?}, which isn't an ID of TJ's")]
     Id {
         /// What it sent.
         id: String,
@@ -289,8 +290,11 @@ pub enum RequestError {
     /// A hold named something that isn't a plugin at a pin.
     #[error("the session asked to hold a plugin TJ can't read")]
     Plugin(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A hold named a Codex profile by a relative path, which the runtime's folder would resolve.
-    #[error("the session's Codex profile {} isn't an absolute path", path.display())]
+    /// A hold named something that isn't an agent.
+    #[error(transparent)]
+    Agent(crate::domain::agent::ParseError),
+    /// A hold named a profile by a relative path, which the runtime's folder would resolve.
+    #[error("the session's profile {} isn't an absolute path", path.display())]
     Profile {
         /// What it sent.
         path: PathBuf,
@@ -302,7 +306,7 @@ pub enum RequestError {
 pub enum Request {
     /// The session's driver has the message.
     Received(TypedUuid<Message>),
-    /// Hold these plugins at their pins for the session's process.
+    /// Hold these plugins at their pins for a conversation of the session's process.
     Hold(Box<Holding>),
     /// Keep the computer awake a little longer.
     Linger,
@@ -313,6 +317,8 @@ pub enum Request {
 pub struct Holding {
     /// The process that holds them.
     pub process: u32,
+    /// The conversation's launch in that process.
+    pub launch: TypedUuid<Launch>,
     /// Where they are wanted.
     pub place: Place,
     /// Where they are downloaded from.
@@ -390,7 +396,8 @@ impl Peer {
                 .map_err(|source| RequestError::Id { id, source }),
             Some(Ok(Up::Hold {
                 process,
-                codex_home,
+                launch,
+                profile,
                 api,
                 token,
                 plugins,
@@ -401,13 +408,23 @@ impl Peer {
                     .map(Plugin::try_from)
                     .collect::<Result<_, _>>()
                     .map_err(|error: PluginError| RequestError::Plugin(error.into()))?;
-                let place = match codex_home.map(PathBuf::from) {
+                let launch = launch
+                    .parse()
+                    .map_err(|source| RequestError::Id { id: launch, source })?;
+                let place = match profile {
                     None => Place::Own,
-                    Some(home) if home.is_absolute() => Place::Codex(home),
-                    Some(path) => return Err(RequestError::Profile { path }),
+                    Some(Profile { agent, folder }) => {
+                        let folder = PathBuf::from(folder);
+                        if !folder.is_absolute() {
+                            return Err(RequestError::Profile { path: folder });
+                        }
+                        let agent = Agent::parse(&agent).map_err(RequestError::Agent)?;
+                        Place::Profile { agent, folder }
+                    }
                 };
                 Ok(Request::Hold(Box::new(Holding {
                     process,
+                    launch,
                     place,
                     archives: Archives::new(api, token),
                     plugins,

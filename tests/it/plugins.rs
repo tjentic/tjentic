@@ -16,9 +16,11 @@ use std::{
 use chrono::Utc;
 use diesel::{Connection as _, RunQueryDsl as _, SqliteConnection, sql_query};
 use display_full_error::DisplayFullErrorExt;
+use newtype_uuid::TypedUuid;
 use tempfile::TempDir;
 use tj::{
     domain::{
+        agent::Agent,
         forge::Repository,
         plugin::{
             Name, Pin, Plugin, Revision, Source,
@@ -34,7 +36,7 @@ use tj::{
         revisions::copies::{Archives, Copies},
     },
     processes::Table,
-    sqlite::Store,
+    sqlite::{Store, plugins::Holder},
 };
 
 use crate::local_github::GitHub;
@@ -93,7 +95,7 @@ impl Rig {
 
     /// Hold every plugin of the marketplace at `place` for `holder`, as the runtime does: clear
     /// first, then hold.
-    fn hold(&self, place: &Place, holder: Wrapper) -> Result<Vec<Replica>, HoldError> {
+    fn hold(&self, place: &Place, holder: Holder) -> Result<Vec<Replica>, HoldError> {
         let mut store = self.store();
         let plugins = self.marketplace_plugins(&mut store);
         let state = self.state();
@@ -108,7 +110,7 @@ impl Rig {
         );
         let homes = match place {
             Place::Own => Vec::new(),
-            Place::Codex(home) => vec![home.clone()],
+            Place::Profile { folder, .. } => vec![folder.clone()],
         };
         assert!(copies.sweep(&homes).is_empty());
         service::hold(&mut copies, place, &plugins)
@@ -198,21 +200,35 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn me() -> Wrapper {
-    Wrapper::running(std::process::id(), &Table)
-        .unwrap()
-        .unwrap()
+fn me() -> Holder {
+    conversation_of(std::process::id())
+}
+
+/// A conversation that the running process `pid` keeps open.
+fn conversation_of(pid: u32) -> Holder {
+    Holder {
+        process: Wrapper::running(pid, &Table).unwrap().unwrap(),
+        launch: TypedUuid::new_v4(),
+    }
+}
+
+/// The plugin cache of the Codex profile `folder`.
+fn in_codex(folder: PathBuf) -> Place {
+    Place::Profile {
+        agent: Agent::named("codex"),
+        folder,
+    }
 }
 
 /// A process that runs until its input closes.
-fn holder_process() -> (Child, Wrapper) {
+fn holder_process() -> (Child, Holder) {
     let child = Command::new("git")
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let holder = Wrapper::running(child.id(), &Table).unwrap().unwrap();
+    let holder = conversation_of(child.id());
     (child, holder)
 }
 
@@ -367,7 +383,7 @@ fn a_codex_copy_has_its_own_marketplace_and_is_staged_outside_the_cache() {
     let crashed = codex.join(format!("plugins/tj-staging-{key}/copy-crashed/tree"));
     fs::create_dir_all(&crashed).unwrap();
 
-    let held = rig.hold(&Place::Codex(codex.clone()), me()).unwrap();
+    let held = rig.hold(&in_codex(codex.clone()), me()).unwrap();
 
     let replica = &held[0];
     let marketplace = format!("tj-{key}-{}", replica.generation());
@@ -410,7 +426,7 @@ fn a_codex_copy_has_its_own_marketplace_and_is_staged_outside_the_cache() {
 #[test]
 fn a_folder_beside_a_held_codex_copy_makes_a_new_copy_from_the_pin() {
     let rig = Rig::new();
-    let codex = Place::Codex(rig.codex());
+    let codex = in_codex(rig.codex());
     let first = rig.hold(&codex, me()).unwrap();
     let copy = first
         .iter()
@@ -439,7 +455,7 @@ fn another_state_folders_codex_copies_are_never_touched() {
     let theirs = codex.join("plugins/cache/tj-0123456789abcdef-0000000001/example/aaaaaaa");
     fs::create_dir_all(&theirs).unwrap();
 
-    rig.hold(&Place::Codex(codex.clone()), me()).unwrap();
+    rig.hold(&in_codex(codex.clone()), me()).unwrap();
     rig.sweep(&[codex]);
 
     assert!(theirs.is_dir());
@@ -626,7 +642,7 @@ fn a_new_copy_never_takes_the_number_of_a_folder_left_from_before_a_reset() {
     fs::create_dir_all(rig.codex().join(format!("plugins/cache/tj-{key}-50"))).unwrap();
 
     let own = rig.hold_uncleared(&Place::Own).unwrap();
-    let codex = rig.hold_uncleared(&Place::Codex(rig.codex())).unwrap();
+    let codex = rig.hold_uncleared(&in_codex(rig.codex())).unwrap();
 
     assert_eq!(own[0].generation().get(), 42);
     assert_eq!(codex[0].generation().get(), 51);
@@ -672,7 +688,7 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
     store
         .record_copy(
             &listed,
-            None,
+            &Place::Own,
             &Contents::default(),
             0,
             |_| folder.clone(),
@@ -682,13 +698,13 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
 
     assert!(
         store
-            .newest_copy(&revision, &corrected, None)
+            .newest_copy(&revision, &corrected, &Place::Own)
             .unwrap()
             .is_none()
     );
     assert_eq!(
         store
-            .newest_copy(&revision, &old, None)
+            .newest_copy(&revision, &old, &Place::Own)
             .unwrap()
             .unwrap()
             .source,
@@ -754,14 +770,14 @@ fn a_state_folder_moved_behind_a_link_keeps_its_copies_and_their_names() {
     let rig = Rig::new();
     let (session, holder) = holder_process();
     let own = rig.hold(&Place::Own, holder).unwrap();
-    let codex = rig.hold(&Place::Codex(rig.codex()), holder).unwrap();
+    let codex = rig.hold(&in_codex(rig.codex()), holder).unwrap();
     let before = rig.state();
     let moved = rig.root.path().join("state-moved");
     fs::rename(&before, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &before).unwrap();
     let marketplace = codex[0].marketplace().unwrap().to_owned();
 
-    let again = rig.hold(&Place::Codex(rig.codex()), me()).unwrap();
+    let again = rig.hold(&in_codex(rig.codex()), me()).unwrap();
 
     end(session);
     let own_now = moved.join(own[0].folder().strip_prefix(&before).unwrap());
@@ -790,7 +806,7 @@ mod runtime {
     use std::{ffi::OsString, os::unix::fs::MetadataExt, os::unix::fs::PermissionsExt};
 
     use tj::{
-        domain::plugin::ports::Revisions,
+        domain::{plugin::ports::Revisions, session::Launch},
         ipc::link::{Connector, Copies as Runtime},
     };
 
@@ -821,14 +837,19 @@ mod runtime {
         Connector::new(endpoint, script, arguments, state)
     }
 
+    /// A conversation this process keeps open.
+    fn conversation() -> (u32, TypedUuid<Launch>) {
+        (std::process::id(), TypedUuid::new_v4())
+    }
+
     #[test]
     fn two_sessions_asking_at_once_cause_one_download_through_the_runtime() {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
         let plugins = rig.marketplace_plugins(&mut rig.store());
-        let first = Runtime::new(connector(&rig), rig.archives()).unwrap();
-        let second = Runtime::new(connector(&rig), rig.archives()).unwrap();
-        let codex = Place::Codex(rig.codex());
+        let first = Runtime::new(connector(&rig), rig.archives(), conversation()).unwrap();
+        let second = Runtime::new(connector(&rig), rig.archives(), conversation()).unwrap();
+        let codex = in_codex(rig.codex());
 
         let (one, two, three) = crate::tokio().block_on(async {
             tokio::join!(
@@ -845,8 +866,8 @@ mod runtime {
         assert!(three[0].folder().starts_with(rig.codex()));
         assert_eq!(
             rig.store().holds().unwrap().len(),
-            2,
-            "one hold per copy for this process"
+            3,
+            "one hold per copy for each conversation of this process"
         );
     }
 
@@ -856,7 +877,7 @@ mod runtime {
         let _reaper = Reaper(rig.root.path());
         assert!(!rig.state().join("store.sqlite3").exists());
 
-        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let session = Runtime::new(connector(&rig), rig.archives(), conversation()).unwrap();
         let plugins = rig.marketplace_plugins(&mut rig.store());
         let held = crate::tokio()
             .block_on(session.hold(&Place::Own, &plugins))
@@ -873,7 +894,7 @@ mod runtime {
     #[test]
     fn a_session_keeps_the_store_from_being_reset_while_it_uses_its_copies() {
         let rig = Rig::new();
-        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let session = Runtime::new(connector(&rig), rig.archives(), conversation()).unwrap();
         let lock = fs::OpenOptions::new()
             .write(true)
             .open(rig.state().join("store.sqlite3.lock"))

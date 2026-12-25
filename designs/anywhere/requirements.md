@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted, 24 Dec 2026, on Tommy's go-ahead |
+| Status | Accepted by Tommy, 24 Dec 2026, in [#676](https://github.com/tjentic/tjentic/pull/676) |
 | Owner | Tommy |
 | Items | [#545](https://github.com/tjentic/tjentic/issues/545), [#642](https://github.com/tjentic/tjentic/issues/642), [#606](https://github.com/tjentic/tjentic/issues/606) and the file layout of [#592](https://github.com/tjentic/tjentic/issues/592) |
 | Level | Full: it changes the store, uses an app's access to open chats, and decides what an untrusted repository may load |

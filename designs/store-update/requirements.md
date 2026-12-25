@@ -58,7 +58,7 @@
 1. With sessions of an older build open and holding the store, a `tj` with a new schema runs `tj review`, `tj claude` and every other store command, and nobody ends a process.
 2. Afterwards every session, item link, wait, handoff, message, report and held plugin copy is in the new store. Requests to create a tracker item made before #611 lack fields it requires, so they stay in the old store, which is kept.
 3. The same holds for a store that missed one or more schema changes.
-4. A session of an older build keeps its conversation. Its writes to the store are refused, an agent waiting for news is woken, and the command that updated the store and `tj sessions` each name the session as one to restart.
+4. A session of an older build keeps its conversation. Its writes to the store are refused, an agent waiting for news is woken, and the command that updated the store names the session as one to restart, and you can list them again later.
 5. An update stopped at any point leaves one store in use, with every record, and the next `tj` finishes it. Pull requests are still watched afterwards, whichever command did the update.
 6. When the background runtime can't start, the terminal shows the runtime's own error.
 

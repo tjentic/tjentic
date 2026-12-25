@@ -44,10 +44,11 @@ src/sqlite.rs                     Store::open: opens this build's file, else ask
 src/sqlite/upgrade.rs             new: finds the older store, copies, migrates, seals and renames
 src/sqlite/upgrade/20261205.sql   new: turns the 5 Dec schema into the 20 Dec one
 src/sqlite/baseline.rs            the embedded migrations and their newest version
-migrations/                       only ever added to; CI fails a change to a merged migration
+migrations/                       only ever added to; CI fails a change to a merged migration, or a new one dated before the last on `main`
 src/ipc/link.rs                   the runtime's own error in place of the bare timeout
+src/cli/runtime.rs                puts its process ID on the line it fails with
 src/cli.rs, src/cli/*.rs          one way to open the store: update it, then retire the old runtime
-src/cli/sessions.rs               marks a session to restart
+src/cli/sessions.rs               new `tj sessions outdated`: the open sessions to restart, in every project
 src/update.rs                     its copy before each update stays, and takes the name of the store file it copies
 docs/, AGENTS.md                  what they say about resets
 ```
@@ -73,7 +74,7 @@ enum Found {
 pub(super) struct Current { path: PathBuf, updated: bool }
 
 impl Stores<'_> {
-    /// This build's store, updated from the newest older one if it isn't there yet.
+    /// This build's store, updated from the one store that isn't sealed if it isn't there yet.
     pub(super) fn current(&self) -> Result<Current, OpenError>;
 }
 
@@ -145,9 +146,10 @@ Three sessions are open on the 5 Dec schema when `tj review` updates `tj`.
    ```text
    tj: the store was updated. 3 open sessions run the previous tj; restart each when it suits you:
      tj recover 7c1e9a52-...   #611 Work item fields
+     a new Codex session in ~/code/shop: close it, then tj recover finds it
    ```
 
-4. **It reviews.** `tj sessions` marks the three until they are restarted.
+4. **It reviews.** `tj sessions outdated` lists the three again until they are restarted.
 5. **Each agent that was listening is woken.** Claude tells it that its listener failed, and the listener's output holds the reason. Started again, it listens to the new store.
 6. **You restart each session when it suits you.** Its links, waits and messages are in the new store.
 
@@ -157,16 +159,16 @@ Three sessions are open on the 5 Dec schema when `tj review` updates `tj`.
 
 | Step | Rule | Why |
 | --- | --- | --- |
-| Open | A build opens only the file named for its own list of migrations | It never meets another schema, even when a migration with an earlier date merges later |
+| Open | A build opens only the file named for its own list of migrations | It never meets another schema |
 | Order | Every command opens the store, then reaches the runtime if one runs. The command that updated the store always starts the new one | The update never runs inside the 5 seconds a session waits for the runtime, and the old runtime never outlives it, so waits are still polled |
 | Turns | One `tj` updates at a time, under `store.update.lock`; others wait up to a minute, then look again. It also holds the old `store.sqlite3.lock` shared, as open sessions do | Two that start together make one store, and an old build can't reset the store meanwhile |
-| Copy | `BEGIN IMMEDIATE` holds the old store while a second connection runs `VACUUM INTO` twice, for the draft and the backup | No write falls between the copies and the seal |
+| Copy | `BEGIN IMMEDIATE` holds the old store while a second connection runs `VACUUM INTO` twice, for the draft and the backup. The backup gets its name only once the seal commits | No write falls between the copies and the seal, and a failed update leaves no backup behind |
 | Migrate | A 5 Dec store first gets `20261205.sql`; then Diesel runs each migration the draft lacks, in order. Foreign keys are off meanwhile and checked after | A store that missed several changes takes each in turn |
-| Save | The draft is checked and synced before the seal commits | A sealed store always has a complete successor |
+| Save | Before the seal commits, the draft must have exactly a fresh store's tables, columns, indexes and triggers, pass SQLite's checks, and be synced | A sealed store always has a complete successor, and a migration that drops something by accident is caught first |
 | Finish | The draft is renamed after the seal. If `tj` stops in between, the next one reads the successor's name from the seal and renames it | At every point exactly one store takes writes |
-| Refuse | A build updates only from the 5 Dec store, or one whose every migration it has itself. It refuses any other, or its own once sealed. A sealed store whose successor is gone is refused, naming the backup | Records never split between two stores |
+| Refuse | A build updates only from the 5 Dec store, or one whose every migration it has itself. It refuses any other, naming the migration it lacks, or its own once sealed. A sealed store whose successor is gone is refused, naming the backup | Records never split between two stores |
 | Keep | `tj` deletes no sealed store and no backup | They are your records, and there is one pair for each schema change |
-| Tell | A session needs a restart when its launch came from the older store and its process still runs. From this build on, `tj watch` prints the message as an event when it meets the seal | Claude shows an agent a listener's output only from its events, not its errors |
+| Tell | A session needs a restart when its launch was recorded before the time on the older store's seal and its process still runs. When the runtime does the update, the list waits for `tj sessions outdated`. From this build on, `tj watch` prints the message as an event when it meets the seal | Claude shows an agent a listener's output only from its events, not its errors |
 
 Held plugin copies need no lock: their rows move with the rest, so the new runtime still sees which process uses each folder.
 
@@ -207,9 +209,10 @@ Held plugin copies need no lock: their rows move with the rest, so the new runti
 | `tj` is stopped after the seal | The next `tj` renames the finished draft |
 | An old session holds a write for over 10 seconds | The update fails, saying the store is locked, and the next `tj` tries again |
 | A leftover old `tj` opens the sealed store | It refuses it as newer. Without the version row it would reset it |
-| An old session ends after the update | It can't record that, and prints two store errors. The new runtime ends the launch once its process is gone |
+| An old session ends after the update | It can't record that, and prints two store errors. It then shows as `[interrupted]` in `tj recover`, which reopens it as usual |
 | An old Codex session was opened by a handoff | It can't take the item when it exits, so the handoff stays on offer and `tj item status` shows it. `tj` never offers it again by itself |
 | A session has no `tj watch` running | Your terminal and `tj sessions` name it, and its next `tj` tool call says so |
+| Another install's old runtime still runs | It isn't replaced, since its own program wasn't. Its writes are refused, and it goes when its sessions do or it is ended |
 | The runtime fails to start | The terminal shows that runtime's own line. One that loses its turn to another exits cleanly and isn't a failure |
 | A development build opens your real store | It updates and seals it, so scratch folders stay the rule |
 | The disk is full | The draft can't be written, and the old store stays in use |
@@ -222,17 +225,17 @@ All use real SQLite files and processes. **Old build** means a store made from t
 
 | Case | Done when |
 | --- | --- |
-| With an old build's store open and its lock held, `tj review`, `tj sessions` and `tj claude` with a stand-in client run at once | 1 |
+| With an old build's store open and its lock held, `tj review`, `tj sessions items` and `tj claude` with a stand-in client run at once | 1 |
 | A 5 Dec store with a row in every table keeps every row and its counters, apart from item requests; a held plugin copy survives the new runtime's sweep | 2 |
 | A 5 Dec store and a 20 Dec store each reach the newest schema, which equals a fresh store's | 3 |
 | A connection opened before the seal is refused each insert, update and delete | 4 |
 | A listening `tj watch` on the sealed store ends; one of this build prints the message as an event first | 4 |
-| The command that updates, and `tj sessions`, name each open older session, and neither names it once restarted | 4 |
-| After an update by `tj sessions`, the old runtime is gone and a waiting pull request is polled | 5 |
+| The command that updates, and `tj sessions outdated`, name each open older session, a new Codex one included, and neither names it once restarted | 4 |
+| After an update by `tj sessions items`, the old runtime is gone and a waiting pull request is polled. The old runtime is this build's own program, copied, started on the older store, then replaced at its path | 5 |
 | Reopening a sealed store as an older build does refuses it, and leaves its rows, also when that build was about to reset it | 4 |
 | Files left as a `tj` stopped before the seal, and between the seal and the rename, would leave them: the next one ends with one store and every row | 5 |
-| Two `tj`s starting together make one store. One whose list lacks a migration the store has refuses it; one with an extra earlier-dated migration updates it | 5 |
-| A migration that fails leaves the old store taking writes | 5 |
+| Two `tj`s starting together make one store. One whose list lacks a migration the store has refuses it | 5 |
+| A migration that fails, and one that loses a column a fresh store has, each leave the old store taking writes and no backup | 5 |
 | A runtime that can't start shows its own error in the terminal | 6 |
 
 By hand before merging, in scratch folders: a real `tj claude` of the 5 Dec build keeps its conversation through an update.
@@ -242,7 +245,7 @@ By hand before merging, in scratch folders: a real `tj claude` of the 5 Dec buil
 ## 7. Running it
 
 - **Rolling out:** nothing to do. The first new `tj` updates the store.
-- **Rolling back:** close `tj`, install the earlier build, move the newer `store-...` file aside, and put the `.bak` in place of the store it was taken from. The backup is the store as it was at the update; what was recorded since is lost.
+- **Rolling back:** close `tj`, install the earlier build, move the newer `store-...` file aside, and put the `.bak` in place of the store it was taken from. The backup is the store as it was at the update; what was recorded since is lost. The build must be one of the backup's own schema: `tj` from 5 to 23 Dec for a 5 Dec store, since later ones before this reset it.
 
 ---
 

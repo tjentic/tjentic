@@ -23,6 +23,8 @@ mod items;
 mod lanes;
 #[cfg(all(test, unix))]
 mod launch;
+#[cfg(all(test, unix))]
+mod limits;
 #[cfg(test)]
 mod local_github;
 #[cfg(test)]
@@ -187,7 +189,7 @@ fn cache(root: &Path) -> PathBuf {
 
 /// Put the stand-in program `tests/it/fixtures/<name>.rs` at `program`, in place of any file there.
 /// Each is compiled once for the whole run: a compile is a load the tests that time a runtime's
-/// start feel. No test may write to the file it gets, since on Unix they share one.
+/// start feel. On Unix the tests share one file, which is read-only so that a write to it fails.
 fn stand_in(name: &'static str, program: &Path) {
     static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
     let built = BUILT
@@ -218,6 +220,8 @@ fn stand_in(name: &'static str, program: &Path) {
 fn compiled(name: &str) -> PathBuf {
     let program = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("fixture-{name}{}", env::consts::EXE_SUFFIX));
+    // An earlier run's, which on Unix is read-only.
+    let _ = fs::remove_file(&program);
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/it/fixtures")
         .join(format!("{name}.rs"));
@@ -229,6 +233,12 @@ fn compiled(name: &str) -> PathBuf {
         .status()
         .expect("run rustc");
     assert!(status.success(), "compile {name}");
+    #[cfg(unix)]
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o555),
+    )
+    .expect("make the stand-in read-only");
     program
 }
 

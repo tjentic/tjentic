@@ -110,10 +110,29 @@ only the ITEM argument counts, in the same spellings. A task's text may mention
 an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj item status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
-reuses the recorded lane. Repeating the original command with a different lane
-or reason is refused.
+reuses the recorded lane, and asks again which model has room. Repeating the original command with a different lane,
+reason or `--own-model` is refused.
 
 A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+
+### When a model is at its limit
+
+Before it opens the tab, TJ asks the client which models are at a usage or spend limit. That takes a few seconds and uses no model. While the lane's model is at one, the tab opens on the first of these with room:
+
+1. The same lane on the other client, such as Codex's L1 for Claude's.
+2. The next lane down on your own client, then on the other, and so on to L6.
+3. The lanes above yours, the nearest first.
+
+- **You and the recipient both read which model runs, and why:** `tj: opening on codex astra (L1), because claude fable is at its limit until 30 Dec, 02:00`.
+- **The recipient gets the same task on either client.** A session named with `--to` stays on its own client, which holds its conversation.
+- **`--own-model` keeps the work on its lane's own model.** While that model is at its limit, TJ opens no tab and says when it resets. A retry keeps this choice.
+- **When every model is at its limit,** TJ opens no tab, and names each with the time it resets.
+- **When your own client can't say what it has left,** the tab opens on the lane's own model. TJ passes the other client over when it can't say, or doesn't offer the lane's model.
+- **TJ passes the other client over in a folder it would ask you to trust,** since nobody may be there to answer. Open that client there once with `tj claude` or `tj codex`, and TJ uses it from then on.
+- **A plan counts as having room** while you pay for use beyond it.
+- **Your `[lanes]` settings stay as they are,** and the next handoff asks again.
+
+A session that is already running stays on its model when that reaches a limit.
 
 ### Where the recipient opens
 
@@ -166,10 +185,18 @@ The lane comes from what the pull request changes:
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
 - **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
-- **Fable at its limit.** When Claude says Fable reached a usage or spend limit, TJ runs both passes again on Opus, at the same effort.
-  - The comment and the `review` status say that Opus did the review, and why.
-  - Your `[lanes]` settings stay as they are, and the next review tries Fable first.
-  - A limit on any other model, or on Opus too, ends the review in `error`, as any other failure does.
+- **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
+
+  | The lane's model | Then |
+  | --- | --- |
+  | Fable | Opus, then Sonnet |
+  | Opus | Sonnet |
+  | Sonnet | Opus |
+  | Haiku | Sonnet, then Opus |
+
+  - The comment and the `review` status name the model that did the review, and why.
+  - Your `[lanes]` settings stay as they are, and the next review tries the lane's model first.
+  - When each of them is at a limit, the review ends in `error`, as after any other failure.
 
 TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 

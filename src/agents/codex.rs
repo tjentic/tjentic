@@ -138,11 +138,6 @@ impl Program {
         }
     }
 
-    /// The program at `path`.
-    pub fn at(path: PathBuf) -> Self {
-        Self(path)
-    }
-
     /// Its path.
     pub fn path(&self) -> &Path {
         &self.0

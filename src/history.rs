@@ -150,19 +150,11 @@ pub struct Query {
     folded: String,
 }
 
-/// A search phrase must have visible text.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("a search phrase must have visible text")]
-pub struct QueryError;
-
 impl Query {
-    /// Accept a phrase with visible text, ignoring surrounding whitespace.
-    pub fn parse(text: &str) -> Result<Self, QueryError> {
+    /// The phrase without surrounding whitespace, or `None` when it has no visible text.
+    pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        if text.is_empty() {
-            return Err(QueryError);
-        }
-        Ok(Self {
+        (!text.is_empty()).then(|| Self {
             text: text.to_owned(),
             folded: text.to_lowercase(),
         })

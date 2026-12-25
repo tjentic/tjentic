@@ -30,11 +30,6 @@ pub enum HandError {
     HandOver(#[source] io::Error),
 }
 
-/// The terminal couldn't be taken back from a group.
-#[derive(Debug, Error)]
-#[error("cannot take back the terminal")]
-pub(super) struct TakeBackError(#[source] io::Error);
-
 /// The controlling terminal, `/dev/tty`, whatever standard input is, and TJ's process group,
 /// whose foreground TJ hands a child and takes back, with the settings the terminal had when TJ
 /// last handed it over, so they can be put back after a client leaves it in raw mode.
@@ -87,21 +82,20 @@ impl Foreground {
     /// saved when it was handed over, if TJ ever handed it over and `group` holds it, or the
     /// group holding it has emptied, as when `group` has exited: otherwise the terminal is the
     /// shell's or another job's, and TJ leaves it alone.
-    pub(super) fn take_back(&self, group: Group) -> Result<(), TakeBackError> {
+    pub(super) fn take_back(&self, group: Group) -> io::Result<()> {
         let Some(saved) = &self.saved else {
             return Ok(());
         };
-        let take_back = |errno: nix::Error| TakeBackError(errno.into());
-        let group = Pid::try_from(group).map_err(|error| TakeBackError(io::Error::other(error)))?;
-        let holder = tcgetpgrp(&self.terminal).map_err(take_back)?;
+        let group = Pid::try_from(group).map_err(io::Error::other)?;
+        let holder = tcgetpgrp(&self.terminal)?;
         if holder != group && killpg(holder, None) != Err(nix::Error::ESRCH) {
             return Ok(());
         }
         quietly(|| {
             tcsetpgrp(&self.terminal, self.ours)?;
             tcsetattr(&self.terminal, SetArg::TCSANOW, saved)
-        })
-        .map_err(take_back)
+        })?;
+        Ok(())
     }
 }
 

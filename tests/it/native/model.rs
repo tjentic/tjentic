@@ -203,11 +203,12 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
         // Only a streamed request is a turn of the conversation; one that isn't, such as a
         // title, never takes the scripted call.
         let streamed = request["stream"] == true;
+        let asked = request["model"].clone();
         let reply = reply(state, request, streamed);
         if streamed {
-            ("text/event-stream", events(&messages(&reply)))
+            ("text/event-stream", events(&messages(&reply, &asked)))
         } else {
-            ("application/json", message(&reply).to_string())
+            ("application/json", message(&reply, &asked).to_string())
         }
     } else if path.ends_with("/responses") {
         let reply = reply(state, request, true);
@@ -263,8 +264,8 @@ fn events(events: &[Value]) -> String {
     stream
 }
 
-/// A complete Messages reply, for a request that doesn't stream.
-fn message(reply: &Reply) -> Value {
+/// A complete Messages reply from the model `asked`, for a request that doesn't stream.
+fn message(reply: &Reply, asked: &Value) -> Value {
     let (content, stop) = match reply {
         Reply::Call(call) => (
             json!([{"type": "tool_use", "id": call.id, "name": call.claude, "input": call.arguments}]),
@@ -276,15 +277,15 @@ fn message(reply: &Reply) -> Value {
         "id": format!("msg_{}", serial()),
         "type": "message",
         "role": "assistant",
-        "model": "claude-fixture",
+        "model": asked,
         "content": content,
         "stop_reason": stop,
         "usage": {"input_tokens": 1, "output_tokens": 1},
     })
 }
 
-/// A streamed Messages reply.
-fn messages(reply: &Reply) -> Vec<Value> {
+/// A streamed Messages reply from the model `asked`.
+fn messages(reply: &Reply, asked: &Value) -> Vec<Value> {
     let (block, delta, stop) = match reply {
         Reply::Call(call) => (
             json!({"type": "tool_use", "id": call.id, "name": call.claude, "input": {}}),
@@ -297,7 +298,7 @@ fn messages(reply: &Reply) -> Vec<Value> {
             "end_turn",
         ),
     };
-    let mut start = message(&Reply::Done);
+    let mut start = message(&Reply::Done, asked);
     start["content"] = json!([]);
     start["stop_reason"] = Value::Null;
     vec![

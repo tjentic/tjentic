@@ -6,6 +6,10 @@
 //! Codex thread isn't listed, since Codex's `thread/list` leaves `exec` threads out by default;
 //! stage 6a's interactive sessions are.
 
+/// Restarting a session on its own screen, which `tmux` holds.
+#[cfg(unix)]
+mod restart;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

@@ -1125,6 +1125,10 @@ mod tests {
             unreachable!("no case here lists open items")
         }
 
+        fn closed_since(&self, _: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists closed items")
+        }
+
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
             Ok(())
         }
@@ -1195,6 +1199,10 @@ mod tests {
 
         fn open(&self) -> Result<Vec<Listed>, ListError> {
             unreachable!("no case here lists open items")
+        }
+
+        fn closed_since(&self, _: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+            unreachable!("no case here lists closed items")
         }
 
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {

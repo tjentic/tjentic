@@ -1141,6 +1141,11 @@ impl Request {
         &self.progress
     }
 
+    /// Whether an attempt to create the item was sent and not refused, so it may exist.
+    pub fn is_sent(&self) -> bool {
+        !matches!(self.progress, Progress::Requested { .. })
+    }
+
     /// The work item, open in its tracker, once the request created it.
     pub fn created(&self) -> Option<Item> {
         self.progress

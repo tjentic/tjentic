@@ -19,5 +19,7 @@ critical-paths = ["src/**", "migrations/**"]
 # The rules TJ holds every session here to, read from `main`: "refuse", "warn", the default, or
 # "off".
 [gates]
+# An item like one already in the tracker isn't filed until its filer says how it differs.
+likely-duplicates = "refuse"
 # A session doesn't take an item another open session owns.
 owned-items = "refuse"

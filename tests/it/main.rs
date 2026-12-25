@@ -14,6 +14,8 @@ mod conventions;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod duplicates;
+#[cfg(test)]
 mod github;
 #[cfg(all(test, unix))]
 mod install;

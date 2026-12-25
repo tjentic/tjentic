@@ -1,6 +1,6 @@
 //! A GitHub CLI stand-in serving GitHub's issue, sub-issue, label, type and issue field REST
 //! endpoints from files, for the item tests, and an issue's closing pull requests from
-//! `forge.json`, the GraphQL reply a wait reads. `once-create` or `once-link` beside the
+//! `forge.json`, the GraphQL reply a wait reads. `once-create`, `once-link` or `once-list` beside the
 //! executable makes the next request of that kind `deny`, `fail` (HTTP 502), `lose` (create,
 //! then lose the reply), `drop` (create without type, labels and fields, as GitHub does without
 //! push access) or `pause`. `repository.json` and `fields.json` replace what the repository and
@@ -158,8 +158,15 @@ fn main() {
         .find_map(|p| p.strip_prefix("page="))
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
-        // The open issues, two to a page, which starts after the issue the cursor names.
-        (_, ["graphql"]) if params.iter().any(|p| p.contains("issues(states:OPEN")) => {
+        // The issues in the state asked for, two to a page, which starts after the issue the
+        // cursor names.
+        (_, ["graphql"]) if params.iter().any(|p| p.starts_with("states[]=")) => {
+            match once(directory, "list").as_deref() {
+                Some("fail") => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
+                Some("pause") => pause(directory),
+                _ => {}
+            }
+            let closed = params.iter().any(|p| p == "states[]=CLOSED");
             let after = params
                 .iter()
                 .find_map(|p| p.strip_prefix("after="))
@@ -168,8 +175,8 @@ fn main() {
                 .into_iter()
                 .map(|(number, issue)| (number, Json::parse(&issue)))
                 .filter(|(number, issue)| {
-                    *number > after
-                        && issue.get("state").and_then(Json::as_str) != Some("closed")
+                    let state = issue.get("state").and_then(Json::as_str);
+                    *number > after && (state == Some("closed")) == closed
                 })
                 .collect();
             open.sort_by_key(|(number, _)| *number);
@@ -184,6 +191,7 @@ fn main() {
                         ("number", Json::Number(number.to_string())),
                         ("title", field("title")),
                         ("url", field("html_url")),
+                        ("closedAt", issue.get("closed_at").cloned().unwrap_or(Json::Null)),
                     ])
                     .to_string()
                 })

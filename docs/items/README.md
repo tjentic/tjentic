@@ -76,10 +76,49 @@ tj item create --title "Tag the release" --type Task --priority P3 --affects ci 
 | `--design PATH` | Its accepted design, a file on the main branch such as `designs/NAME/design.md` |
 | `--details` | Anything else |
 | `--owner` | The session that does its work: `self`, a session such as `claude:UUID`, or `none` |
+| `--differs ITEM=WHY` | How it differs from an item it is like, once TJ names that item. Repeat for each. [File an item once](#file-an-item-once) |
 
 `--description` is refused: a work item's description is its problem, when it is done and its details. A bare parent number refers to the selected tracker’s scope. GitHub also accepts a scoped parent in another repository under the same owner. TJ prints JSON with the item’s scoped `ref`, its `url` when available, and the request UUID.
 
 In a `tj claude` or `tj codex` session, ask the agent to create the item. It uses TJ's `create_item` tool with the same fields and rules, and the tool lists the repository's parts.
+
+## File an item once
+
+Before it files an item, TJ compares its title with those of the tracker's open items and of those closed in the last 14 days. A repository chooses what happens when one is like it. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
+
+```toml
+[gates]
+likely-duplicates = "refuse"
+```
+
+| Value | What TJ does |
+| --- | --- |
+| `refuse` | Files nothing, names each item it is like, and says how to go on |
+| `warn`, the default | Files it, and names each item it is like under `warning` |
+| `off` | Files it without looking |
+
+- **If it is the same work,** add what is new to the item TJ names, and reopen that one if it is closed. Where TJ only warned, also close the item it just filed.
+- **If it is other work and TJ refused it,** send the request again and say how it differs from each item named. With `--request-id`, give another UUID. TJ writes the reason under the new item's details. The tool's field is `differs`, such as `{"#505": "It adds Ghostty alone"}`.
+- **If it is other work and TJ only warned,** leave it. Sending it again with a reason files a second one.
+
+```sh
+tj item create ... --differs '#505=It adds Ghostty alone'
+```
+
+When two titles are alike:
+
+- They have the same words in the same order, or share at least six and at least half of all the words in either. Common words such as "the" don't count, and "opens" is the same word as "open".
+- Two titles that each name something the other doesn't, such as a version, number, address or file, are never alike.
+- Nor are two that say the opposite, such as "on" and "off", or where only one says "not".
+- Titles are read as English. In another language fewer of them match.
+
+What it doesn't catch:
+
+- **The same work in other words.** It asks for a close match, so that it seldom refuses new work.
+- **Items filed another way,** such as with `gh issue create`, and those `tj review` files, which looks for its own earlier item instead.
+- **Two like items filed at the same moment.**
+
+A repeat of a request that was already sent isn't compared again. When the tracker can't be searched, `refuse` files nothing and `warn` files the item and says so. On Azure Boards, a closed item counts for 14 days after its last change.
 
 ## Say who owns an item
 
@@ -200,7 +239,7 @@ tj item edit '#42' --priority P2 --design designs/login/design.md
 
 To associate an item with a session, use `tj sessions link`. [Link a session to a tracker item](../sessions/README.md#link-a-session-to-a-tracker-item)
 
-By default the destination and draft identify the request. Repeating it in the same TJ store returns the recorded item. To create two separate items with identical content, supply a different UUID for each with `--request-id` (tool field `request_id`). Reuse each UUID with its original draft and destination for retries. A Git clone carries the tracker selection. A different machine with a separate TJ database has its own request records.
+By default the destination and draft identify the request. Repeating it in the same TJ store returns the recorded item. To create two separate items with identical content, supply a different UUID for each with `--request-id` (tool field `request_id`), and where [the repository refuses likely duplicates](#file-an-item-once), say how the second differs. Reuse each UUID with its original draft and destination for retries. A Git clone carries the tracker selection. A different machine with a separate TJ database has its own request records.
 
 ## When creation does not finish
 

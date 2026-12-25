@@ -313,6 +313,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
         String::from_utf8(output.stdout).unwrap()
     };
 
+    let filing = project.calls("GET graphql ");
     let all = list(&["list"]);
     let row = all.lines().find(|line| line.starts_with("#1 ")).unwrap();
     for part in [
@@ -331,7 +332,7 @@ fn open_items_are_listed_with_their_owner_and_the_unowned_alone_on_request() {
     );
 
     // Two issues to a page, each page starting after the last issue read.
-    assert_eq!(project.calls("GET graphql "), 2);
+    assert_eq!(project.calls("GET graphql ") - filing, 2);
 
     let unowned = list(&["list", "--unowned"]);
     assert!(

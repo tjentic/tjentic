@@ -263,3 +263,37 @@ impl Subagents for Store {
             .map_err(unread)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::lane::{
+        judgement::{Call, Judgement, Work},
+        ports::Judgements,
+    };
+
+    #[test]
+    fn one_that_waits_for_a_tab_that_closed_is_the_tab_s_that_asks_again_until_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(root.path()).unwrap();
+        let now = Utc::now();
+        let asker = Handle::new(Client::Claude, Uuid::new_v4());
+        let work = Work::Task("Read the parser".to_owned());
+        let judgement = Judgement::ask(asker, work, Call::lane(), now);
+        Judgements::add(&mut store, &judgement).unwrap();
+        let [closed, open, later] = [1, 2, 3].map(|pid| Wrapper::new(pid, now));
+        let asked = |store: &mut Store, tab| {
+            let subagent = Subagent::new(&judgement, tab, root.path().to_owned());
+            Subagents::add(store, &subagent, now).unwrap()
+        };
+        asked(&mut store, closed);
+
+        let moved = asked(&mut store, open);
+
+        assert_eq!(moved.tab(), open);
+        assert!(store.waiting(closed).unwrap().is_empty());
+        assert_eq!(store.waiting(open).unwrap().len(), 1);
+        assert!(store.begin(moved.id()).unwrap());
+        assert_eq!(asked(&mut store, later).tab(), open);
+    }
+}

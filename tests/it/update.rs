@@ -173,21 +173,13 @@ impl Install {
         )
         .unwrap();
         let mut command = Command::new(self.program());
-        command
+        super::scratch(&mut command, self.folder.path())
             .current_dir(self.folder.path())
             .args(arguments)
             .env("PATH", path)
             .env("HOME", self.path("home"))
-            .env("XDG_CACHE_HOME", self.path("cache"))
-            .env("XDG_STATE_HOME", self.path("state"))
-            .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("LOCALAPPDATA", self.path("state"))
-            .env("APPDATA", self.path("config"))
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
             .env("CODEX_HOME", self.path("home/.codex"));
-        for marker in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] {
-            command.env_remove(marker);
-        }
         for (name, value) in extra {
             command.env(name, value);
         }
@@ -693,10 +685,8 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
 
 #[test]
 fn version_names_the_commit_built_from() {
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--version")
-        .output()
-        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let output = super::tj(folder.path()).arg("--version").output().unwrap();
     let printed = String::from_utf8(output.stdout).unwrap();
     let commit = Command::new("git")
         .current_dir(env!("CARGO_MANIFEST_DIR"))

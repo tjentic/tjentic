@@ -1165,7 +1165,7 @@ Until `tj open` is built there is nowhere to show the question, so a call that n
 
 The default policy, in order:
 
-1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox TJ launched its parent with, and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
+1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox its parent has at that moment ([lanes design](lanes/design.md#34-the-launcher)), and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
 2. **TJ's fixed answers.** TJ allows calls to its own tools. Commands TJ disallows at launch, such as `gh pr merge` and pattern kills, are refused by the client before they would ever ask.
 3. **Everything else waits for you.** TJ never answers "allow" itself, and no tool lets an agent answer.
    - With a `tj open` view attached, the view shows the prompt and you answer there.

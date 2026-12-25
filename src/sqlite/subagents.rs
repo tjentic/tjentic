@@ -291,7 +291,7 @@ mod tests {
         let moved = asked(&mut store, open);
 
         assert_eq!(moved.tab(), open);
-        assert!(store.waiting(closed).unwrap().is_empty());
+        assert_eq!(store.waiting(closed).unwrap(), Vec::<Subagent>::new());
         assert_eq!(store.waiting(open).unwrap().len(), 1);
         assert!(store.begin(moved.id()).unwrap());
         assert_eq!(asked(&mut store, later).tab(), open);

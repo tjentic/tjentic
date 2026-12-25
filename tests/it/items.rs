@@ -236,6 +236,10 @@ impl Tracker for Fake {
         unreachable!("no case here lists open items")
     }
 
+    fn closed_since(&self, _: DateTime<Utc>) -> Result<Vec<Listed>, ListError> {
+        unreachable!("no case here lists closed items")
+    }
+
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
         self.board.link_requests.fetch_add(1, Ordering::SeqCst);
         let mut failing = self.board.failing_links.lock().unwrap();

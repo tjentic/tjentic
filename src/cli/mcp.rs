@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use super::{
     Address, Invocation, Service, client, credential,
-    items::{Creation, DesignArg, Given, Spelling},
+    items::{Creation, DesignArg, Differs, Given, Spelling},
 };
 
 /// `tj mcp`'s arguments.
@@ -254,6 +254,13 @@ impl Name {
                                             If you don't know the sessions, leave it out: TJ \
                                             creates nothing and lists those running here.",
                         },
+                        "differs": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string", "minLength": 1},
+                            "description": "Only after TJ refuses the item as a likely \
+                                            duplicate and it is other work: each item TJ named, \
+                                            such as #42, with how this one differs from it",
+                        },
                     },
                     "required": [
                         "title", "type", "priority", "affects", "needs", "problem", "done_when"
@@ -326,6 +333,8 @@ struct CreateArguments {
     fields: BTreeMap<String, String>,
     parent: Option<String>,
     owner: Option<String>,
+    #[serde(default)]
+    differs: BTreeMap<String, String>,
 }
 
 /// `write_note`'s arguments.
@@ -394,6 +403,11 @@ impl CreateArguments {
             parent: self.parent,
             owner: self.owner,
             filer,
+            differs: self
+                .differs
+                .into_iter()
+                .map(|(item, why)| Differs { item, why })
+                .collect(),
         })
     }
 }

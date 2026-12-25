@@ -1,7 +1,9 @@
 //! `tj item` against a GitHub CLI stand-in, as TJ's CLI and injected tools run it.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -15,7 +17,7 @@ pub(super) const SELECTION: &str =
     "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n";
 
 /// The repository's parts, which every work item names.
-const PARTS: &str = "parts = [\"review\", \"ci\", \"items\"]\n";
+pub(super) const PARTS: &str = "parts = [\"review\", \"ci\", \"items\"]\n";
 
 /// `tj item create` with every field.
 const CREATE: [&str; 17] = [
@@ -50,7 +52,7 @@ fn without(option: &str) -> Vec<&'static str> {
 }
 
 /// [`CREATE`] with `value` for `option`.
-fn with<'a>(option: &str, value: &'a str) -> Vec<&'a str> {
+pub(super) fn with<'a>(option: &str, value: &'a str) -> Vec<&'a str> {
     let mut args: Vec<&str> = CREATE.to_vec();
     let at = args.iter().position(|arg| *arg == option).unwrap();
     args[at + 1] = value;
@@ -98,22 +100,27 @@ impl Project {
         Self { root }
     }
 
-    fn fixture(&self) -> PathBuf {
+    pub(super) fn fixture(&self) -> PathBuf {
         self.root.path().join("bin")
     }
 
-    fn checkout(&self) -> PathBuf {
+    pub(super) fn checkout(&self) -> PathBuf {
         self.root.path().join("checkout")
     }
 
-    pub(super) fn command(&self, args: &[&str]) -> Command {
+    /// `PATH` with the stand-in first.
+    pub(super) fn path(&self) -> OsString {
         let mut path = vec![self.fixture()];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        env::join_paths(path).unwrap()
+    }
+
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = super::tj(self.root.path());
         command
             .arg("item")
             .args(args)
-            .env("PATH", env::join_paths(path).unwrap())
+            .env("PATH", self.path())
             .current_dir(self.checkout())
             .stdin(Stdio::null());
         command
@@ -130,13 +137,13 @@ impl Project {
     }
 
     /// The issue numbered `number`, as the stand-in holds it.
-    fn issue(&self, number: u64) -> Value {
+    pub(super) fn issue(&self, number: u64) -> Value {
         let path = self.fixture().join(format!("issues/{number}.json"));
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
     /// How many item requests TJ's store records.
-    fn requests(&self) -> i64 {
+    pub(super) fn requests(&self) -> i64 {
         use diesel::{RunQueryDsl, dsl, sql_types::BigInt};
         let state = super::state(self.root.path());
         if !super::store_file(&state).exists() {
@@ -386,7 +393,7 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     assert!(error.contains("GitHub declares no field area"), "{error}");
     assert_eq!(none.calls(""), 0);
     assert_eq!(denied.calls(""), 0);
-    assert_eq!(fields.calls(""), 0);
+    assert_eq!(fields.calls(POST), 0);
 }
 
 #[test]

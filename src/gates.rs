@@ -3,13 +3,15 @@
 //!
 //! ```toml
 //! [gates]
-//! owned-items = "refuse"   # or "warn", the default, or "off"
+//! likely-duplicates = "refuse"   # or "warn", the default, or "off"
+//! owned-items = "refuse"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
 //! a key of [`Settings`] and a file here of the same name, which finds what breaks the rule and
 //! gives it to [`Mode::hold`].
 
+pub mod likely_duplicates;
 pub mod owned_items;
 
 use serde::Deserialize;
@@ -52,6 +54,7 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
+    likely_duplicates: Mode,
     owned_items: Mode,
 }
 
@@ -99,6 +102,11 @@ impl Settings {
             })
     }
 
+    /// Whether an item like one already in the tracker may be filed.
+    pub fn likely_duplicates(self) -> Mode {
+        self.likely_duplicates
+    }
+
     /// Whether a session may take an item another open session owns.
     pub fn owned_items(self) -> Mode {
         self.owned_items
@@ -134,9 +142,8 @@ mod tests {
     #[test]
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
-        assert_eq!(
-            Settings::parse(text, "the checkout").unwrap().owned_items(),
-            Mode::Refuse
-        );
+        let gates = Settings::parse(text, "the checkout").unwrap();
+        assert_eq!(gates.likely_duplicates(), Mode::Refuse);
+        assert_eq!(gates.owned_items(), Mode::Refuse);
     }
 }

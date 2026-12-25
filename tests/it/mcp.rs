@@ -24,7 +24,7 @@ const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID"
 const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
-struct Server {
+pub(super) struct Server {
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<Value>,
@@ -33,7 +33,7 @@ struct Server {
 
 impl Server {
     /// Start `command` as a client starts its server, and initialize the session.
-    fn start(command: &mut Command) -> Self {
+    pub(super) fn start(command: &mut Command) -> Self {
         // Its errors go to the test's own output, so a full pipe never stops it.
         let mut child = command
             .stdin(Stdio::piped())
@@ -93,7 +93,12 @@ impl Server {
     }
 
     /// Call `tool`: whether it failed, and its text.
-    fn call(&mut self, tool: &str, arguments: &Value, meta: Option<Value>) -> (bool, String) {
+    pub(super) fn call(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        meta: Option<Value>,
+    ) -> (bool, String) {
         let mut params = json!({"name": tool, "arguments": arguments});
         if let Some(meta) = meta {
             params["_meta"] = meta;
@@ -116,7 +121,7 @@ impl Drop for Server {
 }
 
 /// `tj mcp` with `arguments`, from `directory`, on scratch folders under `root`.
-fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
+pub(super) fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
     let mut command = super::tj(root);
     command
         .arg("mcp")
@@ -127,7 +132,7 @@ fn mcp(root: &Path, directory: &Path, arguments: &[&str]) -> Command {
 }
 
 /// `create_item`'s arguments with every field.
-fn item() -> Value {
+pub(super) fn item() -> Value {
     json!({
         "title": "Fix the login",
         "type": "Bug",

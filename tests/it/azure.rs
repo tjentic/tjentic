@@ -393,10 +393,11 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .contains("[System.Title]") =>
         {
             let query = seen.json()["query"].as_str().unwrap().to_owned();
+            let closed = !query.contains("NOT IN (");
             let found: Vec<Value> = state
                 .items
                 .iter()
-                .filter(|work| !query.contains(&format!("'{}'", work.state)))
+                .filter(|work| query.contains(&format!("'{}'", work.state)) == closed)
                 .map(|work| json!({ "id": work.id }))
                 .collect();
             json_reply(stream, 200, &json!({ "workItems": found }));
@@ -751,6 +752,24 @@ fn every_open_item_is_listed_with_its_title_and_a_finished_one_is_not() {
 
     h.fake.state().items[0].state = "Shipped";
     assert_eq!(titles(&h), [(h.reference(101), title())]);
+
+    let since = DateTime::parse_from_rfc3339("2026-12-11T09:30:00Z").unwrap();
+    let closed = h.boards.closed_since(since.to_utc()).unwrap();
+    let closed: Vec<String> = closed
+        .iter()
+        .map(|listed| listed.item.reference().to_string())
+        .collect();
+    assert_eq!(closed, [h.reference(100)]);
+    let asked = h.fake.requests().into_iter().rev();
+    let query = asked.filter(|seen| seen.target.contains("/wiql")).next();
+    let query = query.unwrap().json()["query"].to_string();
+    assert!(
+        query.contains(
+            "[System.State] IN ('Cut', 'Shipped'))) AND [System.ChangedDate] >= \
+             '2026-12-11T09:30:00Z'"
+        ),
+        "{query}"
+    );
 }
 
 #[test]

@@ -1,73 +1,7 @@
 # Run checks, hand off tasks and follow pull requests
 
-## Choose a lane
-
-A lane is the capability a piece of work needs. Work that starts in a session of its own takes
-a lane and the reason for it. TJ turns the lane into a model and effort, so nobody picks a model:
-
-- **L1:** critical design or an equally consequential evaluation.
-- **L2:** high-stakes judgment or review.
-- **L3:** investigation or an open local design choice.
-- **L4:** specified implementation or an ordinary review.
-- **L5:** mechanical work.
-- **L6:** clerical work.
-
-A change to the structure of code the project's instructions name as critical,
-adding, removing, renaming, moving or reshaping a module, type, error or public
-interface, uses L3 or a more capable lane unless the design or task already
-decides each part of it, its shape and where it lives.
-
-### How an agent judges a lane
-
-An agent that starts separate work is asked first, whichever way it starts it:
-
-1. **It says what the work is**, with the `lane` tool, `tj lane "WORK"` or `tj handoff`.
-   - Nothing starts. TJ returns a judgement's ID, the skill to judge by and what to call next.
-2. **It answers within 10 minutes**: who does the work, on which lane and why.
-   - TJ then opens the tab, on the lane's model and effort.
-
-```sh
-tj lane "Read the parser for dead code"
-# {"judgement":"3f0c…","next":"Nothing has started. …","skill":"# Capability lanes …"}
-tj lane --judgement 3f0c… --place tab --lane L4 --reason "Ordinary review" --tab-title "Parser review"
-# Opened "Parser review" on L4 · Sonnet, high.
-```
-
-- **An answer counts once.** The same answer again finds the same tab. Another answer, another
-  session's, a late one or one to a different call is refused, and the agent asks again.
-- **`tab` is the only place** an answer can name.
-- **A lane given before the question is ignored**, so an agent can't skip judging.
-- **You aren't asked.** From a plain shell, you give `--lane` and `--reason` yourself.
-
-A project names the skill its agents judge by in `.tjentic/config.toml`, as one of its selected
-plugins' skills:
-
-```toml
-[lanes]
-skill = "agent:lanes"
-```
-
-- TJ reads the setting from the main branch, so a session can't change what it is judged by.
-- A session reads the skill at the pin it started with. One whose plugins lack the skill doesn't
-  start, and TJ names the setting.
-- Without the setting, TJ gives the list of lanes above.
-
-### Change a lane's model or effort
-
-TJ's defaults for each lane live in its code, so TJ needs no settings file;
-`tj lanes` prints them. To change one, set its `model` family, its `effort` or
-both in the `[lanes]` table of `config.toml` in TJ's settings folder
-(`~/.config/tjentic`, under `$XDG_CONFIG_HOME`, or `%APPDATA%\tjentic`):
-
-```toml
-[lanes.claude.L4]
-model = "opus"
-effort = "high"
-```
-
-A family is `opus`, `sonnet`, `haiku` or `fable` for Claude, and `astra`, `sol`,
-`terra` or `luna` for Codex. For Codex, TJ reads Codex's model list as the session
-starts and runs the newest model of the family.
+Work that starts in a session of its own takes a lane, how capable an agent it needs, and TJ turns the
+lane into a model and effort. [How TJ decides who does work, and on which model](../lanes/README.md)
 
 `tj workflow`, which ran a task through a local check in a bound Codex session,
 isn't part of the Rust `tj`; [#334](https://github.com/tjentic/tjentic/issues/334)
@@ -76,7 +10,7 @@ decides what replaces it.
 ## Hand off a task
 
 From a Claude or Codex session in your Git worktree, in any terminal, the agent runs the command
-twice: first to [be asked](#how-an-agent-judges-a-lane), then with its answer.
+twice: first to [be asked](../lanes/README.md#1-the-agent-asks-then-answers), then with its answer.
 
 ```sh
 tj handoff "Review the parser change" --title "Parser change review"

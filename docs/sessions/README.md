@@ -17,6 +17,23 @@ From your project directory, run `tj claude` for Claude Code or `tj codex` for C
 
 To resume a **known session ID**, run `tj recover SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ finds which client has it and opens it in the directory that client recorded, with TJ's workflow tools and the project's selected standards.
 
+## Restart a session
+
+`tj restart` closes a session's client and opens the same conversation again in the same tab, with the project's skills and settings as they are now.
+
+```sh
+tj restart               # an agent, for its own session
+tj restart SESSION_UUID  # you, from any shell
+```
+
+- **It waits for the turn to end,** then takes a second or two. After its own restart an agent goes on by itself; after yours, the session waits for you.
+- **It keeps the model, effort and permissions the session has.** Only [a lane that an agent judged](../lanes/README.md#here) moves it to another model. A Claude that had to be killed comes back in plan mode, and its tab says so.
+- **You lose** a message half typed in it, and what it runs in the background. Its [subagents](../lanes/README.md#a-subagent) go on.
+- **It is refused** for a session that is closed or that TJ didn't open, and to another session's agent. `tj recover` opens a closed one.
+- **It is dropped, and says why,** when TJ can't prepare it, such as when a plugin can't be fetched, or can't tell for a minute what the client is doing. The client stays open as it was.
+- **It is dropped in Codex** too when you opened another conversation inside it, or while it is in its own Plan mode.
+- **Codex keeps the always-on skills' text it started with** until its next compaction.
+
 ## Claude's permission mode
 
 To open every `tj claude` session in one permission mode, set it in the `[claude]` table of `config.toml` in TJ's settings folder (`~/.config/tjentic`, under `$XDG_CONFIG_HOME` when that is set, or `%APPDATA%\tjentic` on Windows):
@@ -41,7 +58,8 @@ While TJ has work running, the computer doesn't go to sleep for being idle. Ther
 
 | Work | From | Until |
 | --- | --- | --- |
-| A Claude session's turn, its subagents included | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A Claude session's turn | The turn starts | 5 seconds after it ends, so a turn that starts at once is covered |
+| A [subagent](../lanes/README.md#a-subagent) | It starts | It ends |
 | A Codex session's turn | The turn starts | It ends. Codex holds it itself, since TJ turns on its `prevent_idle_sleep` feature, which Codex still calls experimental |
 | `tj review` | The review starts. When `tj` updates itself first, it also holds while it builds | It ends, and 15 seconds more when an agent ran it, whichever app the agent is in, so its next turn can take over |
 

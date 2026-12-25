@@ -1,0 +1,201 @@
+# How TJ decides who does work, and on which model
+
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    start(["An agent is about to<br>start a piece of work"])
+    asks["TJ starts nothing, and shows<br>the agent how to judge it"]
+    who{"Who should do the work?"}
+    running{"Does the conversation run<br>on that lane's model?"}
+    subagent("TJ runs one on the lane's<br>model, and it reports back")
+    tab("TJ opens a tab on the<br>lane's model, whose<br>session has the work")
+    stays("It goes on")
+    moves("TJ restarts it on that<br>model, with its history,<br>once the turn ends")
+
+    start --> asks
+    asks --> who
+    who -->|"this conversation"| running
+    who -->|"a subagent"| subagent
+    who -->|"a new tab"| tab
+    running -->|"yes"| stays
+    running -->|"no"| moves
+```
+
+<details>
+<summary>Diagram spec</summary>
+
+```toml
+kind = "decision-flow"
+start = { text = "An agent is about to start a piece of work", then = "asks" }
+steps.asks = { text = "TJ starts nothing, and shows the agent how to judge it", then = "who" }
+questions.who = { text = "Who should do the work?", answers = { "this conversation" = "running", "a subagent" = "subagent", "a new tab" = "tab" } }
+questions.running = { text = "Does the conversation run on that lane's model?", answers = { yes = "stays", no = "moves" } }
+outcomes.stays = { text = "It goes on" }
+outcomes.moves = { text = "TJ restarts it on that model, with its history, once the turn ends" }
+outcomes.subagent = { text = "TJ runs one on the lane's model, and it reports back" }
+outcomes.tab = { text = "TJ opens a tab on the lane's model, whose session has the work" }
+```
+
+</details>
+
+A **lane** is how capable an agent the work needs, from L1, the most, to L6, the least. The agent
+picks the lane. TJ's code decides when it must, turns the lane into a model and effort, and starts
+the work. Nobody picks a model.
+
+| Lane | For | On Claude | On Codex |
+| --- | --- | --- | --- |
+| L1 | Critical design, or judging one | Fable, xhigh | Astra, xhigh |
+| L2 | High-stakes judgment or review | Opus, xhigh | Sol, xhigh |
+| L3 | Investigation, or an open local design choice | Opus, high | Sol, high |
+| L4 | Building what is specified, or an ordinary review | Sonnet, high | Terra, high |
+| L5 | Mechanical work | Sonnet, medium | Luna, high |
+| L6 | Clerical work | Sonnet, low | Luna, medium |
+
+`tj lanes` prints this table with [your own changes](#change-a-lanes-model-or-effort).
+
+## 1. The agent asks, then answers
+
+1. **It says what the work is.** Nothing starts. TJ returns what to judge it by.
+
+   ```sh
+   tj lane "List what issues 497, 604 and 346 decide"
+   # {"judgement":"3f0c…","next":"Nothing has started. …","skill":"# Capability lanes …"}
+   ```
+2. **It answers within 10 minutes.** TJ does it.
+
+   ```sh
+   tj lane --judgement 3f0c… --place agents:l6 --reason "an inventory of three issues"
+   # Started agents:l6 on Sonnet, low: subagent 3f0c…. Go on with your own work, or call `wait` with it …
+   ```
+
+Agents have the same thing as a tool, `lane`. Every other way to start work asks first too:
+
+| The agent calls | The first call | The call again, with its answer |
+| --- | --- | --- |
+| `lane`, `tj lane` | Starts nothing | Does what it answered |
+| `create_item`, `tj item create` or `tj sessions link`, for an item it would own | Creates and links nothing | Does it, for this conversation or for a new tab's session |
+| `tj handoff` | Offers nothing | Opens the tab |
+| `tj fork` | Copies nothing | Opens the tab, or starts the subagent |
+
+- **An item another session gives this one** comes with a judgement in its notice. The agent calls `lane` with
+  it, and answers `here`.
+- **An answer counts once.** The same answer again finds the same item, tab, subagent or restart. A different
+  one, another session's or one to a different call is refused.
+- **You aren't asked.** From a plain shell, give `--lane` and `--reason` yourself.
+
+## 2. Where the work runs
+
+| Place | Choose it for | What it knows |
+| --- | --- | --- |
+| `here` | The item's main work, which needs what you said here | Everything |
+| `agents:l1` to `agents:l6` | A part that stands on its own, such as long reading. The name says its lane | Its task, or with `fork` everything |
+| `tab` | Separate work, with its own back-and-forth with you | Its task, or with `fork` everything |
+
+### Here
+
+The conversation goes on when it already runs on the lane's model and effort. Otherwise the agent is told to end its turn:
+
+```text
+End your turn: this conversation restarts on L4 · Opus, high · the design decides how
+```
+
+TJ then restarts it in the same tab, with its history, its permissions and the
+[skills as they are now](../sessions/README.md#restart-a-session). Until then no other work starts.
+
+### A subagent
+
+TJ runs the client again without a screen, on the lane's model. The clients' own subagent tools are off, because they
+let an agent pick a model.
+
+- **It may do what its session may**, and nobody answers for it. A call that needs your yes is refused, and its result
+  lists each one.
+- **The agent reads its answer with the `wait` tool**, and ends it with `stop`. A Claude session is also told when it
+  finishes.
+- **It goes on through a restart** of its session, and ends when the tab closes.
+- **It starts no other agent or tab.**
+
+### A copy of the conversation
+
+With `fork`, the subagent or tab starts as a copy of the conversation, for a task that needs what was said in it.
+
+```sh
+tj fork "Design the export format" --title "Export format"     # in a tab of its own
+tj fork "Read the parser" --subagent                           # does it, and reports back
+tj fork "Read the parser" --title "Parser" --from 5a9002d4-…   # you, from any shell
+```
+
+- The original goes on, never sees the copy's work and keeps its items. TJ refuses to give a copy one of them.
+- The copy may do what the original may, and is told to change files only in a worktree of its own.
+- It is as full as the original, so it is no way out of a full context.
+
+## 3. See what was judged, and what it cost
+
+```text
+$ tj lane
+judged                session         work                                       place      lane  model        reason
+2026-12-25T09:12:40Z  claude:3575e8…  List what issues 497, 604 and 346 decide  agents:l6  L6    Sonnet, low  an inventory of three issues
+2026-12-25T09:40:02Z  claude:3575e8…  Build the accepted design                 here       L4    Opus, high   the design decides how
+
+What each session's own turns spent, in thousands of tokens:
+
+session         name             model         read  read again  wrote
+claude:3575e8…  703 code lanes   Fable, xhigh   395        9198    161
+                                 Opus, high     512       14020    204
+claude:81b2c0…  agents:l6        Sonnet, low     61         410      9
+```
+
+- **`read again`** is what came from the model's cache, which costs less than a first read.
+- **A copy starts at nothing.** What its original spent is the original's.
+- **`not judged yet`** is an item another session gave, whose judgement its agent hasn't asked for.
+- It goes back 7 days. `--days 30` goes back further.
+
+## 4. Settings
+
+### What agents judge by
+
+A project names one of its selected plugins' skills in `.tjentic/config.toml`:
+
+```toml
+[lanes]
+skill = "agent:lanes"
+```
+
+- TJ reads the setting from the main branch, so a session can't change what it is judged by.
+- A session reads the skill at the pin it started with. One whose plugins lack the skill doesn't
+  start, and TJ names the setting.
+- Without the setting, TJ gives the lanes and places above.
+
+### Change a lane's model or effort
+
+Set its `model` family, its `effort` or both in `config.toml` in TJ's settings folder (`~/.config/tjentic`, under
+`$XDG_CONFIG_HOME`, or `%APPDATA%\tjentic`):
+
+```toml
+[lanes.claude.L4]
+model = "opus"
+effort = "high"
+```
+
+A family is `opus`, `sonnet`, `haiku` or `fable` for Claude, and `astra`, `sol`, `terra` or `luna` for Codex, where TJ
+runs the newest model of the family that Codex lists. When a lane's model is at its limit,
+[the next one takes the work](../workflows/README.md#when-a-model-is-at-its-limit).
+
+## 5. What TJ can't do yet
+
+- **An agent told to end its turn can still edit files** on the old model until it does ([#794](https://github.com/tjentic/tjentic/issues/794)).
+- **An agent can start a client from its shell** by the program's full path or through a script. TJ has Claude refuse
+  the plain commands, such as `claude -p` and `codex exec` ([#795](https://github.com/tjentic/tjentic/issues/795)).
+- **A Claude skill that says `context: fork`** runs in a subagent of Claude's own, on a model it picks
+  ([#796](https://github.com/tjentic/tjentic/issues/796)).
+- **An agent given an item can start it without judging it.** `tj lane` then lists it as `not judged yet`
+  ([#797](https://github.com/tjentic/tjentic/issues/797)).
+- **A subagent or copy can miss a permission mode you switched to seconds before**
+  ([#798](https://github.com/tjentic/tjentic/issues/798)).
+- **TJ clears a gateway's own mapping of a model family,** except on Bedrock, Vertex and Foundry
+  ([#799](https://github.com/tjentic/tjentic/issues/799)).
+- **A Codex session isn't told when its subagent finishes.** Its agent learns it from `wait`.

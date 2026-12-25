@@ -2,7 +2,7 @@
 
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -70,17 +70,7 @@ impl Project {
         let root = tempfile::tempdir().unwrap();
         let fixture = root.path().join("bin");
         fs::create_dir(&fixture).unwrap();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
-        assert!(
-            Command::new("rustc")
-                .arg("--edition=2024")
-                .arg(source)
-                .arg("-o")
-                .arg(fixture.join(executable("gh")))
-                .status()
-                .unwrap()
-                .success()
-        );
+        super::stand_in("gh", &fixture.join(executable("gh")));
         let checkout = root.path().join("checkout");
         assert!(
             Command::new("git")

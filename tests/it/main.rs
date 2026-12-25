@@ -72,8 +72,11 @@ mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
 use std::{
+    collections::BTreeMap,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -186,6 +189,61 @@ fn cache(root: &Path) -> PathBuf {
     } else {
         root.join("cache").join("tjentic")
     }
+}
+
+/// Put the stand-in program `tests/it/fixtures/<name>.rs` at `program`, in place of any file there.
+/// Each is compiled once for the whole run: a compile is a load the tests that time a runtime's
+/// start feel. On Unix the tests share one file, which is read-only so that a write to it fails.
+fn stand_in(name: &'static str, program: &Path) {
+    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
+    let built = BUILT
+        .lock()
+        .expect("every stand-in compiled")
+        .entry(name)
+        .or_insert_with(|| compiled(name))
+        .clone();
+    if cfg!(windows) {
+        fs::copy(built, program).expect("copy a stand-in");
+        return;
+    }
+    if program.exists() {
+        fs::remove_file(program).expect("remove what the stand-in replaces");
+    }
+    // A link, since macOS scans each new program file when it first runs, which takes longer than
+    // most tests' work.
+    if fs::hard_link(&built, program).is_err() {
+        // The temporary folder is on another file system. Copied by another process: a child
+        // another test starts meanwhile would inherit this process's handle to the copy, and
+        // Linux doesn't run a program that is open for writing.
+        let copied = Command::new("cp").arg(&built).arg(program).status();
+        assert!(copied.expect("run cp").success(), "copy {name}");
+    }
+}
+
+/// The program `rustc` makes of `tests/it/fixtures/<name>.rs`.
+fn compiled(name: &str) -> PathBuf {
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fixture-{name}{}", env::consts::EXE_SUFFIX));
+    // An earlier run's, which on Unix is read-only.
+    let _ = fs::remove_file(&program);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/it/fixtures")
+        .join(format!("{name}.rs"));
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg(source)
+        .arg("-o")
+        .arg(&program)
+        .status()
+        .expect("run rustc");
+    assert!(status.success(), "compile {name}");
+    #[cfg(unix)]
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o555),
+    )
+    .expect("make the stand-in read-only");
+    program
 }
 
 /// A single-threaded tokio runtime, to await the store's thread from a synchronous test.

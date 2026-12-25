@@ -23,8 +23,8 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    limits, scratch, state, stores,
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, eventually, exit_within},
+    limits, scratch, stand_in, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -596,7 +596,9 @@ fn started(state: &Path) -> usize {
 /// Another install's `tj`, as `tests/it/fixtures/older_runtime.rs` plays it in `role`, once it is
 /// ready.
 fn older_install(rig: &Rig, role: &str, socket: &str) -> Child {
-    let mut child = Command::new(compiled("older_runtime"))
+    let program = rig.path(&format!("older-{role}"));
+    stand_in("older_runtime", &program);
+    let mut child = Command::new(program)
         .arg(role)
         .arg(socket)
         .current_dir(state(rig.root.path()))
@@ -829,7 +831,7 @@ fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
 pub(super) fn forge(rig: &Rig, issue_closed_by: &str) {
-    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+    stand_in("gh", &rig.path("bin/gh"));
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&rig.project)

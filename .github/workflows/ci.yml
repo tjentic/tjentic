@@ -62,7 +62,7 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case $path in
-              designs/* | docs/* | plans/* | README.md | VISION.md) ;;
+              designs/* | docs/* | plans/* | README.md) ;;
               *)
                 echo "$path isn't only a document, so every gate runs."
                 exit 0

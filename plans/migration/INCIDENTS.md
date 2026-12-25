@@ -5,13 +5,13 @@
 | Kind | Part of the [migration plan](PLAN.md): a working page, deleted with it |
 | Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
 | Scope | Every failure hit while developing TJentic with agents, found by 5 Dec 2026, the few met since while updating this page, and those of 23 Dec 2026. Other later ones weren't collected |
-| Updated | 23 Dec 2026 |
+| Updated | 25 Dec 2026 |
 | Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, or a design or requirements page, even one still to be written or accepted, owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. |
 
 ### In 30 seconds
 
-- TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([vision principles](../../VISION.md#3-principles)).
-- 51 incidents. 22 have [no planned prevention](#1-gaps-no-planned-prevention), 24 are [planned or partly prevented](#2-planned), 5 are [prevented now](#3-prevented-now).
+- TJentic exists so these failures can't recur: each is a mistake that TJ's code, not an agent's memory, must prevent ([`tjentic:overview`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md)).
+- 51 incidents. 21 have [no planned prevention](#1-gaps-no-planned-prevention), 25 are [planned or partly prevented](#2-planned), 5 are [prevented now](#3-prevented-now).
 - What started this page: the publishers' hooks went before their replacement existed (G2), so from 30 Nov to 8 Dec sessions loaded no standards unless the agent opened a skill (P1).
 - Most of what is planned waits for core steps 3 to 9, or for Tommy to accept a design.
 - A new failure gets a row here and an acceptance case in the step that prevents it.
@@ -24,7 +24,6 @@
 | --- | --- | --- | --- | --- | --- |
 | G1 | 29 Nov | Tommy said TJ must control the clients without reaching into hooks. An agent wrote that publishers' SessionStart hooks "go" ([cb7d04c], [PR #26]), dropping the old plan's order of removing them last, and [55705af] tagged the bullet "(Tommy, 29 November 2026)". | Agent error; harness gap | Nothing records Tommy's decisions outside text agents write. [#406] records asks and answers; [#497] has him confirm a change's level himself. | No plan yet |
 | G2 | 30 Nov | Another agent deleted the hooks across the publishers ([tommystandards/python#12], [tommystandards/rust 57c10c8]) before TJ's replacement existed. | Agent error; harness gap | Nothing refuses removing a capability before its replacement ships. This replacement shipped on 8 Dec with [#356]. | No plan yet |
-| G3 | 29 Nov | A session worked without reading the vision, and treated plugin selection as global against it. The same day's other failures are N1, P4 and P18. | Harness gap | Case: every session starts with the vision ([core rebuild](PLAN.md#core-rebuild)). How TJ delivers it is an [open question](../../VISION.md#8-open-questions), so no step owns it. | No plan yet |
 | G4 | 1 Dec | A session rated a check L4, then sent it with `SendMessage` to a running L1 subagent, so the lane's model was never used. | Agent error | Case in the [delegation list](PLAN.md#core-rebuild); no step owns it | No plan yet |
 | G5 | 1 Dec | A subagent started its own reviewer with `claude -p` from its shell: a delegation with no lane. | Agent error | Case: a client started from an agent's shell is refused ([core rebuild](PLAN.md#core-rebuild)); no step owns it | No plan yet |
 | G6 | 1, 4, 5 and 23 Dec | Sessions edited a repository whose plugins they hadn't loaded. A subagent's `dev:review` reviewed the parent's checkout. The handoff for tommystandards/dev#38 ran in tjentic. On 5 Dec the handoff for tommystandards/documentation#31 ran in tjentic's `core-step-2a`. On 23 Dec a session started in the home folder did all its work in tjentic with none of its standards. | Harness gap | [#341], [#634]. [#265] would refuse writes outside the item's worktree, not the wrong selection. | No plan yet |
@@ -75,6 +74,7 @@
 | P22 | 1 Dec | `tj handoff` printed "Claude lane assessment failed." with no reason, then worked on retry ([#77]). | Harness gap | Since [PR #157] the lane is stated and no model call assesses it; [#77] is still open | Partly prevented |
 | P23 | 29 Nov | An agent wrote `request_id(&text)`, a free function, against the Rust standard. | Agent error | The required `tj review` applies every selected convention; `check-rust-standards` runs in CI. Both catch it after the work is done. [Roadmap item 2](PLAN.md#managed-workflow-roadmap) runs the checks before review. | Partly prevented |
 | P24 | Before 3 Dec | Standards rules copied from TJ Agents told agents to preserve old code and re-review only a delta. | Skill defect | Both rules are gone ([tommystandards/personal#18], [tommystandards/dev#28]). [#255] audits the other 273 rules that cite only TJ Agents. | Partly prevented |
+| P25 | 29 Nov | A session worked without reading the vision, and treated plugin selection as global against it. The same day's other failures are N1, P4 and P18. | Harness gap | Its rules moved into the `tjentic` skills, and TJ puts the always-on one that says what TJentic is in each session's instructions ([#511]). Nothing yet stops a plugin enabled for a whole profile ([#442]). | Partly prevented |
 
 ---
 
@@ -82,13 +82,13 @@
 
 | # | Date | What happened | Cause | Prevented by |
 | --- | --- | --- | --- | --- |
-| N1 | 29 Nov | A stale agent note made an agent propose TJ Agents' `.agents/repository.json`; a TJ Agents `tj approve` instruction failed against TJentic's `tj`. | Prompt wording | TJ Agents remnants deleted (29 Nov, 2 Dec); `AGENTS.md` and [vision §6](../../VISION.md#6-what-tj-never-does) forbid its configuration |
+| N1 | 29 Nov | A stale agent note made an agent propose TJ Agents' `.agents/repository.json`; a TJ Agents `tj approve` instruction failed against TJentic's `tj`. | Prompt wording | TJ Agents remnants deleted (29 Nov, 2 Dec); [`tjentic:legacy`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/legacy/SKILL.md) forbids its configuration |
 | N2 | 1 and 2 Dec | Designs kept landing in `docs/`, where they read as fact. | Skill defect; agent error | `check-docs` in CI fails a design under `docs/`; designs live in `designs/` |
 | N3 | 4 Dec | `AGENTS.md` told every agent to run the full local checks; with about 10 tabs, load reached 8 to 13 on 12 cores. | Prompt wording | Removed in [PR #325] |
 | N4 | 4 Dec | Sessions in tjentic edited skills without `template`'s rules and put a source line in `design:levels` ([tommystandards/design#17]). | Harness gap | tjentic selects `template` ([PR #343]) |
 | N5 | 5 Dec | `tj review` failed repeatedly under load: "Claude plugin list timed out" ([#405]). | Harness gap | `tj review` reads its own plugin copies, so it no longer calls that list ([#355]) |
 
-Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since, checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](../../VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues, and Claude transcripts since 30 Nov for P1.
+Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since, checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues, and Claude transcripts since 30 Nov for P1.
 
 [cb7d04c]: https://github.com/tjentic/tjentic/commit/cb7d04c
 [55705af]: https://github.com/tjentic/tjentic/commit/55705af
@@ -173,6 +173,7 @@ Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since
 [#436]: https://github.com/tjentic/tjentic/issues/436
 [#442]: https://github.com/tjentic/tjentic/issues/442
 [#497]: https://github.com/tjentic/tjentic/issues/497
+[#511]: https://github.com/tjentic/tjentic/issues/511
 [#534]: https://github.com/tjentic/tjentic/issues/534
 [#542]: https://github.com/tjentic/tjentic/issues/542
 [#631]: https://github.com/tjentic/tjentic/issues/631

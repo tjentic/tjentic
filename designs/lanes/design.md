@@ -239,13 +239,13 @@ docs/lanes/README.md           # new: how it works, written from the code as bui
 
 ### 1.2 Decisions
 
-Each is decided. Tommy accepted the design on 25 Dec 2026, and was told that day of the subagent's permissions and the saved tables, which its reviews added.
+Each is decided. Tommy accepted the design on 25 Dec 2026. The subagent's permissions and the saved tables came out of its reviews, and he accepted both that day too ("yep").
 
 | Decision | Instead of | Why | What it costs |
 | --- | --- | --- | --- |
 | Every start asks first: the first call returns the skill, the second does the work | A rule in the always-on text, which agents forgot | The skill is in front of the agent at that moment, every time | About 1,000 tokens a judgement |
 | The clients' own subagent tools are off, and TJ starts each subagent as a headless run | Real `agents:l1` to `agents:l6` agents inside each client. Claude can hold those to a model, though not a project's own agent files. Codex can't: its agent can still name another model | It forces the judgement and the lane's model in both clients | Subagents leave Claude's own list and show in `tj sessions`. No typing to a running one yet |
-| A subagent gets its parent's permissions. A call that would need your yes is refused, and its result names each one | Holding the call until you answer, which needs `tj open` | Until then there is nowhere to ask you | A subagent can come back with part of its work undone. In `bypassPermissions`, nothing is refused |
+| A subagent gets its parent's permissions. A call that would need your yes is refused, and its result names each one | Holding the call until you answer, which the [core design](../core.md#38-permission-prompts-in-subagents) keeps for when `tj open` is built | Until then there is nowhere to ask you | A subagent can come back with part of its work undone. In `bypassPermissions`, nothing is refused |
 | `here` on another model restarts the conversation between turns, through the module `tj restart` uses | A new tab, which loses the conversation, or typing `/model` for you, which TJ never does | The only outside way to change model and effort in both clients, and one way to restart for everything | About 1.5 s. The history is read once more. Claude loses a half-typed message and its background shells |
 | A tab or a subagent can start as a copy of the conversation, when the agent asks for it. The lanes skill should say when: the task needs what was said here, and a prompt would lose it | Always starting with only the task, or always copying | A side topic keeps what you already explained, and stops filling the original | The whole history is sent again, in full once when the copy is on another model. A copy shares the original's opinions, so an independent review starts with only its task |
 | The repository names the skill, read from the default branch | One text of TJ's own for everybody | Same shape as `[review]`, and a session can't swap its own judge | None named: TJ's own text |

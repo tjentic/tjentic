@@ -1154,7 +1154,7 @@ A subagent asks permission the way its client always does, and with no screen of
 | Claude, headless | A `can_use_tool` control request on stdout, because TJ starts it with `--permission-prompt-tool stdio`. It came for a command that writes (`touch`), not for `echo` ✔. |
 | Codex | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` or `item/permissions/requestApproval`, sent to the connection that started the thread, which is TJ's driver ✔ |
 
-Someone must answer, including when no `tj open` view is attached. The options:
+Until `tj open` is built there is nowhere to show the question, so a call that needs a person's yes is refused and the subagent's result names it ([lanes design](lanes/design.md#12-decisions), accepted by Tommy, 25 Dec 2026). From then on, someone must answer, including when no `tj open` view is attached. The options:
 
 | Who answers | Chosen | Rejected because |
 | --- | --- | --- |

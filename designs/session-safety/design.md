@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026 |
+| Status | Accepted by Tommy, 25 Dec 2026 |
 | Level | Full, as the [requirements](requirements.md) say |
 | Requirements | [requirements.md](requirements.md), accepted 24 Dec 2026 |
 | Item | [#643](https://github.com/tjentic/tjentic/issues/643) |
@@ -131,6 +131,7 @@ Session A works on `#706`. Session B, in another tab, works on `#620`.
 - **To attach,** ask the agent for its `TMUX_TMPDIR`, then run `TMUX_TMPDIR=<that folder> tmux attach`. A server an agent leaves running outlives the session, and its folder is found again when you recover the session. A new Codex thread has no ID yet, so its folder is named for the launch, and recovering it starts another. When none runs, TJ removes the folder as the session ends.
 - **`tj handoff`** finds the terminal with the variables the sender's `tj` started with, which it already opens the tab with. The `tmux` it asks runs with them too, and the store, which names that `tj`, is opened first. Outside a TJ session it reads its own variables, as today.
 - **Tab names** need no change: the session's `tj` asks the terminal itself.
+- **A finished session can still close its own tab** ([#150](https://github.com/tjentic/tjentic/issues/150)). Its `tj` keeps the terminal's address and ends by itself, so nothing here refuses it.
 
 ### 3.2 Who asked
 
@@ -204,6 +205,7 @@ Integration tests on Linux run the real `tj` with stand-in clients, under scratc
 | Another session's `kill` leaves a session's `tj` running, with one message naming it. The same for its `tj watch`, `tj mcp`, `tj review` and `tj update`, and for the runtime | 2 |
 | The same from `/usr/bin/kill`, from a shell that exits at once, from a command left in the background, and with `kill -HUP` | 2 |
 | A `kill` with no session ID ends the session, and so does closing its window | 3 |
+| A session's `tj` still has the terminal's address, and can close its own window with it | 1, 3 |
 | A running sender whose variables can't be read, with no ID above it, ends it (unit) | 3 |
 | An exited sender with empty variables under a session's client, or with only systemd above it, is refused (unit) | 2 |
 | A sender Linux no longer knows: `SIGTERM` refused, `SIGHUP` obeyed (unit) | 2, 3 |

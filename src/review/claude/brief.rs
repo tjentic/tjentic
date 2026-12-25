@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use easy_ext::ext;
+
 use super::{DIFF, SINCE_DIFF, WHOLE_DIFF};
 use crate::{
     domain::review::{
@@ -100,9 +102,9 @@ impl<'a> Brief<'a> {
                 format!(
                     "{} ({standing}), {}: {} {}",
                     tracked.id(),
-                    Quote(&wording.location().to_string()),
-                    Quote(wording.summary()),
-                    Quote(wording.consequence())
+                    wording.location().to_string().quoted(),
+                    wording.summary().quoted(),
+                    wording.consequence().quoted()
                 )
                 .replace('\n', " ")
                 .replace("</", "<\\/")
@@ -117,9 +119,7 @@ impl<'a> Brief<'a> {
         if paths.iter().any(|path| path == spelled) {
             return None;
         }
-        let mut matching = paths
-            .iter()
-            .filter(|path| Spelling(path).to_string() == spelled);
+        let mut matching = paths.iter().filter(|path| path.spelled() == spelled);
         match (matching.next(), matching.next()) {
             (Some(path), None) => Some(path.clone()),
             _ => None,
@@ -127,51 +127,39 @@ impl<'a> Brief<'a> {
     }
 }
 
-/// Text the pull request controls, as a brief carries it: each `@` shown as a full-width `＠`.
-/// Claude attaches the file that `@path` names in its prompt, outside its tools' confinement
-/// (tested 3 Dec 2026).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Quote<'a>(&'a str);
+/// Text the pull request controls, as a brief carries it.
+#[ext(StrExt)]
+impl str {
+    /// The text with each `@` shown as a full-width `＠`. Claude attaches the file that `@path`
+    /// names in its prompt, outside its tools' confinement (tested 3 Dec 2026).
+    fn quoted(&self) -> String {
+        self.replace('@', "＠")
+    }
 
-impl fmt::Display for Quote<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.replace('@', "＠"))
+    /// The path as a brief names it: its [`visible`](crate::escape::StrExt::visible) form,
+    /// quoted, on one line, so the reviewer can use it as it is except for `＠`.
+    fn spelled(&self) -> String {
+        self.visible().quoted()
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] of its
-/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Spelling<'a>(&'a str);
-
-impl fmt::Display for Spelling<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", Quote(&self.0.visible()))
-    }
-}
-
-/// Lines a brief lists, one to a line: at most [`LISTED`] of them when `capped`, for a list
-/// whose every entry the diff names too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Listing<'a> {
-    lines: &'a [String],
-    capped: bool,
-}
-
-impl fmt::Display for Listing<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown = if self.capped { LISTED } else { usize::MAX };
-        let lines: Vec<String> = self
-            .lines
+/// Lines a brief lists.
+#[ext(SliceExt)]
+impl [String] {
+    /// The lines, one to a line: at most [`LISTED`] of them when `capped`, for a list whose
+    /// every entry the diff names too.
+    fn listed(&self, capped: bool) -> String {
+        let shown = if capped { LISTED } else { usize::MAX };
+        let mut lines: Vec<String> = self
             .iter()
             .take(shown)
             .map(|line| format!("- {line}"))
             .collect();
-        f.write_str(&lines.join("\n"))?;
-        match self.lines.len().saturating_sub(shown) {
-            0 => Ok(()),
-            more => write!(f, "\n- and {more} more, which the diff names"),
+        let more = self.len().saturating_sub(shown);
+        if more > 0 {
+            lines.push(format!("- and {more} more, which the diff names"));
         }
+        lines.join("\n")
     }
 }
 
@@ -190,11 +178,7 @@ impl fmt::Display for Parts<'_> {
         )?;
         let mut followed: Vec<&Procedure> = Vec::new();
         for part in self.0 {
-            let paths: Vec<String> = part
-                .paths()
-                .iter()
-                .map(|path| Spelling(path).to_string())
-                .collect();
+            let paths: Vec<String> = part.paths().iter().map(|path| path.spelled()).collect();
             let procedure = match part.procedure() {
                 Some(procedure) => {
                     if !followed
@@ -212,10 +196,7 @@ impl fmt::Display for Parts<'_> {
                 "\n\nThe {} ({}), with {procedure}:\n{}",
                 part.subject(),
                 Counted(paths.len(), "path"),
-                Listing {
-                    lines: &paths,
-                    capped: true,
-                }
+                paths.listed(true)
             )?;
         }
         for procedure in followed {
@@ -223,7 +204,7 @@ impl fmt::Display for Parts<'_> {
             write!(
                 f,
                 "\n\n<procedure name=\"{name}\">\n{}\n</procedure>",
-                Quote(procedure.text().trim())
+                procedure.text().trim().quoted()
             )?;
         }
         Ok(())
@@ -236,7 +217,7 @@ impl fmt::Display for Brief<'_> {
             .change
             .paths()
             .iter()
-            .map(|path| Spelling(path).to_string())
+            .map(|path| path.spelled())
             .collect();
         match self.candidate.since() {
             Some(since) => write!(
@@ -272,12 +253,9 @@ impl fmt::Display for Brief<'_> {
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
-            Listing {
-                lines: &paths,
-                capped: true,
-            },
+            paths.listed(true),
             // The output quotes the pull request, which must not close the block in any spelling.
-            Quote(&self.native.trim().replace("</", "<\\/"))
+            self.native.trim().replace("</", "<\\/").quoted()
         )?;
         let earlier = self.earlier();
         if !earlier.is_empty() {
@@ -290,10 +268,7 @@ impl fmt::Display for Brief<'_> {
                  its verdict instead. Report any different problem as a new finding, even at the \
                  same line.\n<earlier-findings>\n{}\n\
                  </earlier-findings>",
-                Listing {
-                    lines: &earlier,
-                    capped: false,
-                }
+                earlier.listed(false)
             )?;
         }
         if !self.change.renderings().is_empty() {
@@ -304,8 +279,8 @@ impl fmt::Display for Brief<'_> {
                 .map(|rendering| {
                     format!(
                         "{} is in {}",
-                        Spelling(rendering.path()),
-                        Spelling(rendering.file())
+                        rendering.path().spelled(),
+                        rendering.file().spelled()
                     )
                 })
                 .collect();
@@ -320,10 +295,7 @@ impl fmt::Display for Brief<'_> {
                  the diff, and review what it holds: a file that is code or text is reviewed as \
                  such. For an image you may Read the file itself instead.\n{}",
                 // Every rendering, since the diff names none of them.
-                Listing {
-                    lines: &renderings,
-                    capped: false,
-                }
+                renderings.listed(false)
             )?;
         }
         if !self.change.held().is_empty() {
@@ -334,8 +306,8 @@ impl fmt::Display for Brief<'_> {
                 .map(|held| {
                     format!(
                         "{} is the same as {} in the base",
-                        Spelling(held.path()),
-                        Spelling(held.from())
+                        held.path().spelled(),
+                        held.from().spelled()
                     )
                 })
                 .collect();
@@ -345,10 +317,7 @@ impl fmt::Display for Brief<'_> {
                  moved or copied file does, so the diff's line for each is all there is to read: \
                  they are not unread. Review only where each one now is.\n{}",
                 // Every one, since the diff doesn't say which are held.
-                Listing {
-                    lines: &held,
-                    capped: false,
-                }
+                held.listed(false)
             )?;
         }
         if !self.change.unrendered().is_empty() {
@@ -356,17 +325,14 @@ impl fmt::Display for Brief<'_> {
                 .change
                 .unrendered()
                 .iter()
-                .map(|path| Spelling(path).to_string())
+                .map(|path| path.spelled())
                 .collect();
             write!(
                 f,
                 "\n\nTJ didn't write these changed binary files out, because each is over its {} \
                  KiB limit, so it counts them as unread:\n{}",
                 RENDERING_LIMIT / 1024,
-                Listing {
-                    lines: &unrendered,
-                    capped: true,
-                }
+                unrendered.listed(true)
             )?;
         }
         let conventions = self.standards.conventions().to_string();
@@ -375,7 +341,7 @@ impl fmt::Display for Brief<'_> {
                 f,
                 "\n\nThe repository selects these conventions.\n\n{}",
                 // A convention's `@me` would attach a file the pull request names `me`.
-                Quote(conventions.trim_end())
+                conventions.trim_end().quoted()
             )?;
         }
         write!(f, "{}", Parts(self.standards.parts()))?;

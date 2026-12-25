@@ -8,7 +8,6 @@ pub mod claude;
 use std::{
     collections::BTreeMap,
     env, fmt,
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -33,7 +32,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    command::Reading,
+    command::{Reading, Writing},
     domain::part::{self, NameError, Parts},
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
@@ -66,9 +65,10 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a finished or stopped pass gets to release its output.
 const RELEASE: Duration = Duration::from_secs(10);
 
-/// The shape of what the second pass returns, as a JSON schema, with no convention named, no
-/// earlier finding to give a verdict on and none to reopen. Every property is required.
-const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["verdicts","findings","dismissed","gaps","unread"],"properties":{"verdicts":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes","reopens","recommendation"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"},"reopens":{"type":["string","null"],"enum":[null]},"recommendation":{"type":"object","additionalProperties":false,"required":["action","reason"],"properties":{"action":{"type":"string","enum":["fix","waive","file"]},"reason":{"type":"string","minLength":1}}}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+/// The shape of what the second pass returns, as a JSON schema, with no convention or part
+/// named, no earlier finding to give a verdict on and none to reopen. Every property is
+/// required.
+const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["verdicts","findings","dismissed","gaps","unread"],"properties":{"verdicts":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes","reopens","recommendation","part"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"},"reopens":{"type":["string","null"],"enum":[null]},"recommendation":{"type":"object","additionalProperties":false,"required":["action","reason"],"properties":{"action":{"type":"string","enum":["fix","waive","file"]},"reason":{"type":"string","minLength":1}}},"part":{"type":"null"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
 
 /// What a finding's `part` holds, as the reviewer reads it.
 const PART: &str =
@@ -123,11 +123,6 @@ impl Schema {
                 "description": PART,
             })
         };
-        if let Some(required) = schema["properties"]["findings"]["items"]["required"].as_array_mut()
-        {
-            required.push("part".into());
-        }
-        let finding = &mut schema["properties"]["findings"]["items"]["properties"];
         let settled: Vec<serde_json::Value> = record
             .tracked()
             .iter()
@@ -137,9 +132,7 @@ impl Schema {
             .collect();
         finding["reopens"]["enum"] = serde_json::Value::Array(settled);
         let open: Vec<String> = record
-            .tracked()
-            .iter()
-            .filter(|tracked| tracked.is_open())
+            .open()
             .map(|tracked| tracked.id().to_string())
             .collect();
         // A verdict that says not fixed recommends what to do, as a new finding does.
@@ -302,12 +295,9 @@ impl Pass {
             source: source.into(),
         })?;
         if let Some(input) = input {
-            let mut stdin = child.stdin().take().expect("stdin is piped");
-            let input = input.to_owned();
+            let stdin = child.stdin().take().expect("stdin is piped");
             // A client that exits early stops reading; its exit status reports why.
-            thread::spawn(move || {
-                let _ = stdin.write_all(input.as_bytes());
-            });
+            drop(Writing::start(stdin, input.into()));
         }
         let stdout = Reading::start(child.stdout().take().expect("stdout is piped"));
         let stderr = Reading::start(child.stderr().take().expect("stderr is piped"));

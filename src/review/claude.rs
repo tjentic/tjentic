@@ -115,8 +115,8 @@ impl Claude {
     }
 
     /// Run `prompt`, the arguments after `-p`, reading `input` from standard input, and return
-    /// the JSON it printed once it reports success.
-    fn ask(&self, prompt: &[&str], input: Option<&str>) -> Result<String, PassError> {
+    /// how it ended once it reports success.
+    fn ask(&self, prompt: &[&str], input: Option<&str>) -> Result<Outcome, PassError> {
         let mut command = self.pass.command(PROGRAM);
         command
             .arg("-p")
@@ -145,7 +145,7 @@ impl Claude {
                 limited,
             });
         }
-        Ok(output)
+        Ok(result)
     }
 }
 
@@ -182,8 +182,7 @@ impl Passes for Claude {
             self.reviewer.effort().as_str(),
             candidate.reviewed_range()
         );
-        let output = self.ask(&[&prompt], None)?;
-        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("review"))?;
+        let result = self.ask(&[&prompt], None)?;
         // A Claude that stopped running `/code-review` as its command would answer as an
         // ordinary prompt, which is no built-in review.
         if result.local_command.as_deref() != Some(CODE_REVIEW) {
@@ -207,14 +206,14 @@ impl Passes for Claude {
     ) -> Result<Findings, PassError> {
         let brief = Brief::new(candidate, change, native, standards, record);
         let schema = Schema::new(standards.conventions(), record, self.pass.parts());
-        let output = self.ask(
+        let result = self.ask(
             &["--json-schema", &schema.to_string()],
             Some(&brief.to_string()),
         )?;
-        let structured: Structured =
-            serde_json::from_str(&output).map_err(unreadable("findings"))?;
-        let findings =
-            Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
+        let returned: Returned =
+            serde_json::from_value(result.structured_output.unwrap_or_default())
+                .map_err(unreadable("findings"))?;
+        let findings = Findings::try_from(returned).map_err(unreadable("findings"))?;
         schema.check(&findings).map_err(unreadable("findings"))?;
         // A reviewer names a path as the brief spells it.
         Ok(findings.spelled_as(|entry| brief.path(entry)))
@@ -231,6 +230,8 @@ struct Outcome {
     local_command: Option<String>,
     /// Claude's name for the API error that ended the pass, such as [`LIMIT_REACHED`].
     api_error: Option<String>,
+    /// A second pass's findings, as `--json-schema` adds them.
+    structured_output: Option<serde_json::Value>,
 }
 
 impl Outcome {
@@ -269,10 +270,4 @@ impl Outcome {
             limited,
         }
     }
-}
-
-/// A second pass's findings, as `--json-schema` adds them to the result.
-#[derive(Deserialize)]
-struct Structured {
-    structured_output: Returned,
 }

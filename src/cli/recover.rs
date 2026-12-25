@@ -153,6 +153,7 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
         saved: Some(conversation),
         title: None,
         items: Vec::new(),
+        handed: Vec::new(),
         had: Vec::new(),
         setting: None,
         prompt: None,

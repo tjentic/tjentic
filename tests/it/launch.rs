@@ -796,6 +796,20 @@ fn each_item_of_a_handoff_of_several_waits_for_its_own_pull_request() {
         assert!(registered.status.success(), "{}", stderr(&registered));
     }
     drop(held);
+    // Neither another session nor another issue gets in by the name of them all.
+    let other = register_issue(&rig, &Uuid::new_v4().to_string(), &item, 7);
+    assert!(!other.status.success());
+    assert!(
+        stderr(&other).contains("belongs to a different owner"),
+        "{}",
+        stderr(&other)
+    );
+    let ninth = register_issue(&rig, &recipient, &item, 9);
+    assert!(
+        stderr(&ninth).contains("is not one of the items"),
+        "{}",
+        stderr(&ninth)
+    );
 
     assert_eq!(rig.status(&item)["owner"], recipient.as_str());
     let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();

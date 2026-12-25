@@ -386,6 +386,12 @@ impl Transfer {
         &self.next_action
     }
 
+    /// Whether it offers `item` as a tracked item with an action of its own, rather than as a task
+    /// whose text is both.
+    pub fn is_of_an_item(&self, item: &Work) -> bool {
+        self.next_action != item.name()
+    }
+
     /// Where it stands.
     pub fn state(&self) -> State {
         self.state

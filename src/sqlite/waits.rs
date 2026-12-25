@@ -448,7 +448,7 @@ impl Store {
                         .execute(tx)?;
                     // Its work is done, so it is no session's any more.
                     if let Ok(issue) = Reference::parse(wait.issue().as_str(), None) {
-                        Tables(tx).disown(&issue)?;
+                        Tables(tx).finish_item(&issue)?;
                     }
                 }
             }

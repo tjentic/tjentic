@@ -21,7 +21,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use thiserror::Error;
 
-use self::comment::{Comment, Note, Tail};
+use self::comment::{Comment, Note, Pages, Tail};
 use super::api::{RequestError, Response, Stop, api, read, read_in};
 use crate::{
     domain::{
@@ -30,7 +30,7 @@ use crate::{
         part::Parts,
         review::{
             Base, Candidate, Report, Reviewer, Status,
-            ports::{Forge, ForgeError},
+            ports::{Cause, Forge, ForgeError},
             record::{self as kept, Posted, Settlement},
         },
     },
@@ -404,9 +404,73 @@ impl Pull {
             .map(drop)
     }
 
-    /// Post `body` as a new review comment. A failure carries `body` for the terminal, as
-    /// unconfirmed when the request reached GitHub, which may have posted it all the same.
-    fn comment(&self, body: &str) -> Result<kept::Comment, ForgeError> {
+    /// Post each of `pages` as a new comment, in order, returning the first. A comment is
+    /// posted whole or not at all: when GitHub refuses a part, TJ deletes the parts it posted
+    /// before it, so no reader meets findings a retry numbers again. When the reply to a part
+    /// is lost, TJ lists the comments once: a part that is there counts as posted, one that
+    /// isn't counts as refused, and when the list can't be read TJ deletes nothing and names
+    /// the parts posted. The failure carries the whole comment for the terminal.
+    fn post(&self, pages: &Pages) -> Result<kept::Comment, ForgeError> {
+        let texts = pages.texts();
+        let whole = || texts.join("\n");
+        let mut posted: Vec<kept::Comment> = Vec::new();
+        for text in texts {
+            let source = match self.create(text) {
+                Ok(comment) => {
+                    posted.push(comment);
+                    continue;
+                }
+                Err(source) => source,
+            };
+            let sent = source.sent();
+            let error = ForgeError::new("post the review comment", source.into());
+            if sent {
+                match self.find(text) {
+                    Ok(Some(comment)) => {
+                        posted.push(comment);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        let urls: Vec<&str> = posted.iter().map(kept::Comment::url).collect();
+                        return Err(error.unconfirmed(format!(
+                            "GitHub may have posted the part it didn't confirm, and TJ couldn't \
+                             check, so it deleted nothing. Parts posted before it: {}\n\n{}",
+                            if urls.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                urls.join(", ")
+                            },
+                            whole()
+                        )));
+                    }
+                }
+            }
+            let left: Vec<&str> = posted
+                .iter()
+                .filter(|part| self.delete(part).is_err())
+                .map(kept::Comment::url)
+                .collect();
+            return Err(error.unposted(if left.is_empty() {
+                whole()
+            } else {
+                format!(
+                    "TJ couldn't delete these parts it posted before GitHub refused the next, \
+                     so delete them yourself: {}\n\n{}",
+                    left.join(", "),
+                    whole()
+                )
+            }));
+        }
+        // The last part's ID, which holds the record, as a later run reads it, but the first
+        // part's address: a status links there.
+        let first = posted.first().expect("a comment's pages are never none");
+        let last = posted.last().expect("a comment's pages are never none");
+        Ok(kept::Comment::new(last.id(), first.url().to_owned()))
+    }
+
+    /// Post `body` as a new review comment.
+    fn create(&self, body: &str) -> Result<kept::Comment, RequestError> {
         let path = format!(
             "repos/{}/issues/{}/comments",
             self.repository(),
@@ -418,21 +482,41 @@ impl Pull {
             Stop::Apart(&AtomicBool::new(false)),
         )
         .map_err(RequestError::Exchange)
-        .and_then(Response::success)
-        .map_err(|source| {
-            let sent = source.sent();
-            let error = ForgeError::new("post the review comment", source.into());
-            if sent {
-                error.unconfirmed(body.to_owned())
-            } else {
-                error.unposted(body.to_owned())
-            }
-        })?;
+        .and_then(Response::success)?;
         Ok(kept::Comment::new(posted.id, posted.html_url))
     }
 
-    /// `report`'s comment, ending with its record when it finished.
-    fn body(&self, report: &Report<'_>) -> Result<String, ForgeError> {
+    /// The newest comment on the pull request whose text is `body`, after a request to post it
+    /// whose reply was lost.
+    fn find(&self, body: &str) -> Result<Option<kept::Comment>, RequestError> {
+        Ok(self
+            .comments()?
+            .into_iter()
+            .rev()
+            .find(|listed| listed.body.as_deref().map(str::trim_end) == Some(body.trim_end()))
+            .map(|listed| kept::Comment::new(listed.id, listed.html_url)))
+    }
+
+    /// Delete a part of a comment TJ posted.
+    fn delete(&self, comment: &kept::Comment) -> Result<(), RequestError> {
+        let path = format!(
+            "repos/{}/issues/comments/{}",
+            self.repository(),
+            comment.id()
+        );
+        // Finishes even after a stop, so no part is left behind.
+        api(
+            &["--method", "DELETE", &path],
+            None,
+            Stop::Apart(&AtomicBool::new(false)),
+        )
+        .map_err(RequestError::Exchange)?
+        .done()
+    }
+
+    /// `report`'s comment, as many parts as it needs, the last ending with its record when it
+    /// finished.
+    fn pages(&self, report: &Report<'_>) -> Result<Pages, ForgeError> {
         let tail = report
             .round()
             .filter(|_| report.status() != Status::Error)
@@ -442,21 +526,21 @@ impl Pull {
                 ForgeError::new("fit the review record in a comment", source.into())
                     .unposted(self.draft(report))
             })?;
-        let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
+        let mut pages = Comment::new(*report, &self.hidden, tail.as_ref()).pages();
         let reviewed = report.candidate().head();
         // Any review, one that ends in `error` too, says a push during it, as the terminal does.
         // After a stop the comment comes first, since TJ may be killed before GitHub answers.
         if !report.is_stopped()
             && let Some(now) = self.moved_on(reviewed)
         {
-            body = format!(
+            pages = pages.lead(&format!(
                 "**This pull request moved on to `{}` during the review.** This review and its \
-                 status are for `{}` only: the new head needs a new review.\n\n{body}",
+                 status are for `{}` only: the new head needs a new review.\n\n",
                 now.as_str(),
                 reviewed.as_str()
-            );
+            ));
         }
-        Ok(body)
+        Ok(pages)
     }
 
     /// Every comment on the pull request, oldest first.
@@ -521,7 +605,8 @@ impl Pull {
             |source: RequestError| ForgeError::new("read the review record", source.into());
         let mut known = HashMap::new();
         let mut skipped = 0;
-        for listed in self.comments().map_err(reading)?.into_iter().rev() {
+        let comments = self.comments().map_err(reading)?;
+        for (index, listed) in comments.iter().enumerate().rev() {
             let Some(found) = listed
                 .body
                 .as_deref()
@@ -537,7 +622,11 @@ impl Pull {
             }
             match found {
                 Ok((record, decisions)) => {
-                    let comment = kept::Comment::new(listed.id, listed.html_url);
+                    // The record's own ID, but the first part's address: a status links there.
+                    let comment = kept::Comment::new(
+                        listed.id,
+                        Listed::first_part(&comments, index).to_owned(),
+                    );
                     return Ok((
                         Some(Posted::new(record, decisions, comment).after_skipping(skipped)),
                         0,
@@ -570,7 +659,7 @@ impl Forge for Pull {
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<kept::Comment, ForgeError> {
-        let comment = self.comment(&self.body(report)?)?;
+        let comment = self.post(&self.pages(report)?)?;
         self.set(
             report.candidate().head(),
             report.status(),
@@ -582,20 +671,68 @@ impl Forge for Pull {
     }
 
     fn amend(&self, comment: &kept::Comment, report: &Report<'_>) -> Result<(), ForgeError> {
-        let path = format!(
-            "repos/{}/issues/comments/{}",
-            self.repository(),
-            comment.id()
-        );
-        api(
-            &["--method", "PATCH", &path, "-F", "body=@-"],
-            Some(&self.body(report)?),
-            Stop::Apart(&AtomicBool::new(false)),
-        )
-        .map_err(RequestError::Exchange)
-        .and_then(Response::success::<serde::de::IgnoredAny>)
-        .map(drop)
-        .map_err(|source| ForgeError::new("update the review comment", source.into()))
+        let failed = |source: Cause| ForgeError::new("update the review comment", source);
+        let pages = self.pages(report)?;
+        let comments = self.comments().map_err(|source| failed(source.into()))?;
+        let last = comments
+            .iter()
+            .position(|listed| listed.id == comment.id())
+            .ok_or_else(|| failed(AmendError::Gone.into()))?;
+        let parts = Listed::parts(&comments, last);
+        let texts = pages.texts();
+        if texts.len() != parts.len() {
+            return Err(failed(
+                AmendError::Parts {
+                    posted: parts.len(),
+                    needed: texts.len(),
+                }
+                .into(),
+            ));
+        }
+        let edit = |id: u64, text: &str| {
+            let path = format!("repos/{}/issues/comments/{id}", self.repository());
+            api(
+                &["--method", "PATCH", &path, "-F", "body=@-"],
+                Some(text),
+                Stop::Apart(&AtomicBool::new(false)),
+            )
+            .map_err(RequestError::Exchange)
+            .and_then(Response::success::<serde::de::IgnoredAny>)
+            .map(drop)
+        };
+        let changed: Vec<(&Listed, &str)> = parts
+            .iter()
+            .zip(texts)
+            .map(|(&index, text)| (&comments[index], text.as_str()))
+            .filter(|(listed, text)| {
+                listed.body.as_deref().unwrap_or_default().trim_end() != text.trim_end()
+            })
+            .collect();
+        let mut edited: Vec<&Listed> = Vec::new();
+        for &(listed, text) in &changed {
+            if let Err(source) = edit(listed.id, text) {
+                // One part changing alone is whole whichever text it has. Several can move a
+                // row between them, so a comment half edited could show it in neither or
+                // twice: put back the parts already edited, and this one when GitHub may have
+                // applied its edit, so it reads as first posted.
+                if changed.len() == 1 {
+                    return Err(failed(source.into()));
+                }
+                if source.sent() {
+                    edited.push(listed);
+                }
+                let restored = edited
+                    .iter()
+                    .all(|part| edit(part.id, part.body.as_deref().unwrap_or_default()).is_ok());
+                return Err(failed(if restored {
+                    source.into()
+                } else {
+                    AmendError::Mixed(source).into()
+                }));
+            }
+            edited.push(listed);
+        }
+        Ok(())
     }
 
     fn draft(&self, report: &Report<'_>) -> String {
@@ -623,8 +760,8 @@ impl Forge for Pull {
                 .map_err(|source| {
                     ForgeError::new("fit the review record in a comment", source.into())
                 })?;
-            let body = Note::new(*settlement, &self.hidden, &tail).to_string();
-            self.comment(&body)?.url().to_owned()
+            let pages = Note::new(*settlement, &self.hidden, &tail).pages();
+            self.post(&pages)?.url().to_owned()
         } else {
             settlement.previous().map_or_else(
                 || self.reference.to_string(),
@@ -808,6 +945,20 @@ struct Created {
     html_url: String,
 }
 
+/// Why TJ couldn't bring a comment it posted up to date.
+#[derive(Debug, Error)]
+enum AmendError {
+    /// The comment is no longer on the pull request.
+    #[error("the review comment is gone")]
+    Gone,
+    /// The update needs another number of parts than TJ posted, so it can't edit them in place.
+    #[error("the update needs {needed} comments, but TJ posted {posted}")]
+    Parts { posted: usize, needed: usize },
+    /// GitHub refused an edit, and TJ couldn't put back the parts it had already edited.
+    #[error("the review comment mixes edited and unedited parts, so a finding may show in none")]
+    Mixed(#[source] RequestError),
+}
+
 /// A comment as GitHub lists it.
 #[derive(Deserialize)]
 struct Listed {
@@ -815,6 +966,58 @@ struct Listed {
     html_url: String,
     body: Option<String>,
     user: Option<User>,
+}
+
+impl Listed {
+    /// The address of the first part of the comment whose last part is `comments[last]`, where
+    /// its heading, range and first findings are.
+    fn first_part(comments: &[Self], last: usize) -> &str {
+        comments[Self::parts(comments, last)[0]].html_url.as_str()
+    }
+
+    /// The index of each part of the comment whose last part is `comments[last]`, first to
+    /// last. Each part before the last ends by naming the next, from the same author; where
+    /// that chain breaks, only the last part.
+    fn parts(comments: &[Self], last: usize) -> Vec<usize> {
+        fn author(listed: &Listed) -> Option<&str> {
+            listed.user.as_ref().map(|user| user.login.as_str())
+        }
+        let Some((mut part, count)) = comments[last].part() else {
+            return vec![last];
+        };
+        let mut parts = vec![last];
+        let mut index = last;
+        while part > 1 {
+            let Some(earlier) = (0..index)
+                .rev()
+                .find(|&earlier| author(&comments[earlier]) == author(&comments[last]))
+            else {
+                return vec![last];
+            };
+            let continues = format!("**Continued in part {part} of {count}, the next comment.**");
+            if !comments[earlier]
+                .body
+                .as_deref()
+                .is_some_and(|body| body.trim_end().ends_with(&continues))
+            {
+                return vec![last];
+            }
+            parts.push(earlier);
+            index = earlier;
+            part -= 1;
+        }
+        parts.reverse();
+        parts
+    }
+
+    /// Which part of a continued comment this is, and of how many, from its heading.
+    fn part(&self) -> Option<(usize, usize)> {
+        let heading = self.body.as_deref()?.lines().next()?;
+        let rest = heading.strip_prefix("## TJ review of `")?;
+        let (_, numbers) = rest.split_once("`, part ")?;
+        let (part, count) = numbers.split_once(" of ")?;
+        Some((part.parse().ok()?, count.trim().parse().ok()?))
+    }
 }
 
 /// A comment's author.
@@ -854,6 +1057,72 @@ impl TryFrom<Returned> for Pull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A comment by `author` with `body`, at `#n`.
+    fn listed(n: u64, author: &str, body: &str) -> Listed {
+        serde_json::from_value(serde_json::json!({
+            "id": n,
+            "html_url": format!("#{n}"),
+            "body": body,
+            "user": {"login": author},
+        }))
+        .expect("a listed comment parses")
+    }
+
+    #[test]
+    fn the_first_part_is_found_by_following_each_part_back() {
+        let first = "## TJ review of `h`\n\n**Continued in part 2 of 3, the next comment.**\n";
+        let second =
+            "## TJ review of `h`, part 2 of 3\n\n**Continued in part 3 of 3, the next comment.**\n";
+        let last = "## TJ review of `h`, part 3 of 3\n\nrecord\n";
+        let cases: [(&str, Vec<Listed>, &str); 5] = [
+            (
+                "one comment",
+                vec![listed(1, "you", "## TJ review of `h`\n")],
+                "#1",
+            ),
+            (
+                "a whole chain",
+                vec![
+                    listed(1, "you", first),
+                    listed(2, "you", second),
+                    listed(3, "you", last),
+                ],
+                "#1",
+            ),
+            (
+                "another author between parts",
+                vec![
+                    listed(1, "you", first),
+                    listed(2, "someone", "thanks"),
+                    listed(3, "you", second),
+                    listed(4, "you", last),
+                ],
+                "#1",
+            ),
+            (
+                "a broken chain",
+                vec![
+                    listed(1, "you", first),
+                    listed(2, "you", "other"),
+                    listed(3, "you", last),
+                ],
+                "#3",
+            ),
+            (
+                "a part with no earlier part",
+                vec![listed(1, "you", second)],
+                "#1",
+            ),
+        ];
+        for (case, comments, expected) in cases {
+            assert_eq!(
+                Listed::first_part(&comments, comments.len() - 1),
+                expected,
+                "{case}"
+            );
+        }
+    }
 
     /// An open pull request at `address`, from base `a…` to head `b…`, as GitHub returns it.
     pub(super) fn open(address: &str) -> Returned {

@@ -145,7 +145,7 @@ owned-items = "refuse"
 
 - **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, `watch_pull_request`, and `tj register` when an agent runs it. `tj handoff` and `tj item create` always refuse an item another session owns.
 - **Which owners count as open:** all but `closed` ones. An `unknown` owner may be open, so its item is held too.
-- **What it lets through:** an item its owner gives away, one owned by another conversation of the same Claude screen, such as the one before `/clear`, and any change you make in your own terminal, outside a session.
+- **What it lets through:** an item its owner gives away, one that passes between a Claude conversation and the one `/clear` opened in its place, and any change you make in your own terminal, outside a session.
 - **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
 - **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
 

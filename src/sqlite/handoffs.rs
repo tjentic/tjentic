@@ -64,6 +64,8 @@ pub struct Handoff {
     pub transfer: Transfer,
     /// Its item.
     pub item: Work,
+    /// The client the recipient opens on.
+    pub client: Client,
     /// Its lane.
     pub decision: Option<Decision>,
     /// What the offer was asked with.
@@ -323,6 +325,20 @@ fn decision_of(
     .transpose()
 }
 
+/// The client the recipient of the transfer `id` opens on, or `None` for a transfer recorded
+/// without a launch. It is the item's own once the recipient takes it, but not before, since the
+/// recipient may open on another client than the sender's.
+fn recipient(tx: &mut SqliteConnection, id: &str) -> Result<Option<Client>, ReadError> {
+    recipient_launches::table
+        .find(id)
+        .select(recipient_launches::host)
+        .first::<String>(tx)
+        .optional()
+        .map_err(StorageError::from)?
+        .map(|host| Client::parse(&host).map_err(|error| invalid("recipient host", error)))
+        .transpose()
+}
+
 impl Store {
     /// The item named `name` in the worktree `worktree`, if TJ holds one.
     pub fn handoff_item(&mut self, worktree: &Path, name: &str) -> Result<Option<Work>, ReadError> {
@@ -375,6 +391,17 @@ impl Store {
                     ))
                     .execute(tx)?;
             }
+            // An item nobody owns that the other client had last is this sender's client's now.
+            diesel::update(
+                items::table
+                    .find(item.key())
+                    .filter(items::host.ne(item.client().as_str())),
+            )
+            .set((
+                items::host.eq(item.client().as_str()),
+                items::thread.eq(thread_text(item.owner())),
+            ))
+            .execute(tx)?;
             if let Some(title) = offer.title {
                 // The first title an offer records stays.
                 diesel::update(items::table.find(item.key()).filter(items::title.is_null()))
@@ -410,7 +437,7 @@ impl Store {
             diesel::insert_into(recipient_launches::table)
                 .values((
                     recipient_launches::transfer.eq(&id),
-                    recipient_launches::host.eq(item.client().as_str()),
+                    recipient_launches::host.eq(offer.decision.setting.family().client().as_str()),
                     recipient_launches::prompt.eq(offer.prompt),
                     recipient_launches::directory.eq(offer.directory.to_string_lossy()),
                     recipient_launches::history.eq(""),
@@ -436,7 +463,8 @@ impl Store {
             };
             let item = item(tx, item_row)?;
             let transfer = transfer(item.client(), transfer_row)?;
-            let decided = decision_of(tx, item.client(), &id)?;
+            let client = recipient(tx, &id)?.unwrap_or(item.client());
+            let decided = decision_of(tx, client, &id)?;
             let launch: Option<(String, String)> = recipient_launches::table
                 .find(&id)
                 .select((recipient_launches::prompt, recipient_launches::directory))
@@ -450,11 +478,38 @@ impl Store {
             Ok(Some(Handoff {
                 transfer,
                 item,
+                client,
                 decision,
                 input_hash,
                 prompt,
                 directory,
             }))
+        })
+    }
+
+    /// Open the recipient of the waiting transfer `id` with `setting` and the first prompt
+    /// `prompt`, in place of what its offer recorded.
+    pub fn place_offer(
+        &mut self,
+        id: TypedUuid<Transfer>,
+        setting: &Setting,
+        prompt: &str,
+    ) -> Result<(), StorageError> {
+        let id = id.to_string();
+        self.connection.write(StorageError::from, |tx| {
+            diesel::update(lane_decisions::table.find(&id))
+                .set((
+                    lane_decisions::model.eq(setting.family().to_string()),
+                    lane_decisions::effort.eq(setting.effort().as_str()),
+                ))
+                .execute(tx)?;
+            diesel::update(recipient_launches::table.find(&id))
+                .set((
+                    recipient_launches::host.eq(setting.family().client().as_str()),
+                    recipient_launches::prompt.eq(prompt),
+                ))
+                .execute(tx)?;
+            Ok(())
         })
     }
 
@@ -614,8 +669,9 @@ impl Store {
             let mut transfers = Vec::new();
             for row in rows {
                 let transfer = transfer(client, row)?;
-                let decision = decision_of(tx, client, &transfer.id().to_string())?
-                    .map(|(decision, _)| decision);
+                let id = transfer.id().to_string();
+                let opens_on = recipient(tx, &id)?.unwrap_or(client);
+                let decision = decision_of(tx, opens_on, &id)?.map(|(decision, _)| decision);
                 transfers.push((transfer, decision));
             }
             let waits = pr_waits::table

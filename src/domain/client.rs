@@ -87,7 +87,8 @@ impl Client {
         )
     }
 
-    fn families(self) -> impl Iterator<Item = Family> {
+    /// The model families it offers.
+    pub(crate) fn families(self) -> impl Iterator<Item = Family> {
         Family::VARIANTS
             .iter()
             .copied()
@@ -156,7 +157,8 @@ impl Family {
         }
     }
 
-    fn client(self) -> Client {
+    /// The client that offers it.
+    pub fn client(self) -> Client {
         match self {
             Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Client::Claude,
             Self::Astra | Self::Sol | Self::Terra | Self::Luna => Client::Codex,

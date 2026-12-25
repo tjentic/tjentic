@@ -8,11 +8,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    agents::prepare::RecipientClaim,
+    agents::{prepare::RecipientClaim, usage::Accounts},
     config,
     domain::{
         client::Client,
@@ -21,13 +22,14 @@ use tj::{
         session::Handle,
         tab::Items,
         tracker::Reference,
+        usage::{Asked, Place},
     },
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
     sqlite::{
         Store,
-        handoffs::{NewItem, Offer},
+        handoffs::{self, NewItem, Offer},
     },
     terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
     update::{gate, program},
@@ -98,6 +100,10 @@ pub(crate) struct Handoff {
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     reason: Option<String>,
+    /// Keep the work on its lane's own model: when that is at its usage limit, open nothing and
+    /// say when it resets, instead of using the next model.
+    #[arg(long, conflicts_with_all = ["retry", "cancel"])]
+    own_model: bool,
     /// The client, `claude` or `codex`, when starting a handoff from a plain shell.
     #[arg(long, value_name = "CLIENT", conflicts_with_all = ["retry", "cancel"])]
     host: Option<String>,
@@ -204,6 +210,7 @@ impl Handoff {
                     item.worktree(),
                     caller,
                 )?;
+                Self::place_again(invocation, &mut store, &handoff)?;
                 id
             }
             None => self.offer(invocation, &mut store, caller)?,
@@ -219,7 +226,7 @@ impl Handoff {
         let program = program::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
-            item.client().as_str().into(),
+            handoff.client.as_str().into(),
             "--handoff".into(),
             id.to_string().into(),
         ];
@@ -279,6 +286,7 @@ impl Handoff {
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
+                "client": handoff.client.as_str(),
                 "model": decision.setting.family().to_string(),
                 "effort": decision.setting.effort().as_str(),
                 "reason": decision.reason,
@@ -385,26 +393,7 @@ impl Handoff {
             }
             None => (None, None),
         };
-        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let decision = Decision {
-            lane,
-            setting: ladder.setting(lane, client).clone(),
-            reason: reason.to_owned(),
-        };
-        let asked = Sha256::digest(
-            [
-                lane.to_string().as_str(),
-                reason,
-                &next,
-                &to.map_or_default(|h| h.native_id().to_string()),
-            ]
-            .join("\0"),
-        );
-        let input_hash = asked.iter().fold(String::new(), |mut text, byte| {
-            // Writing to a `String` can't fail.
-            let _ = write!(text, "{byte:02x}");
-            text
-        });
+        let input_hash = Self::input_hash(lane, reason, &next, to, self.own_model);
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
             Some(item) => item.clone(),
@@ -440,7 +429,7 @@ impl Handoff {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item };
+        let item = if linked { item.released() } else { item }.offered_from(client);
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -457,17 +446,20 @@ impl Handoff {
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)
         {
-            let recorded = store.handoff(waiting.id())?.and_then(|h| h.input_hash);
-            if recorded.as_deref() != Some(input_hash.as_str()) {
+            let recorded = store
+                .handoff(waiting.id())?
+                .with_context(|| format!("no transfer {}", waiting.id()))?;
+            if recorded.input_hash.as_deref() != Some(input_hash.as_str()) {
                 bail!(
-                    "transfer {} offered this with another lane or reason; retry it with tj handoff --retry {}, or cancel it first",
+                    "transfer {} offered this with another lane, reason or --own-model; retry it with tj handoff --retry {}, or cancel it first",
                     waiting.id(),
                     waiting.id()
                 );
             }
+            Self::place_again(invocation, store, &recorded)?;
             return Ok(waiting.id());
         }
-        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
+        let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
             (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(
@@ -486,6 +478,19 @@ impl Handoff {
                 handoff::TabTitle::CHARACTERS
             ),
         };
+        let asked = Asked {
+            client,
+            lane,
+            own_model: self.own_model,
+            resumes: to.is_some(),
+        };
+        let place = Self::place(invocation, asked, item.worktree())?;
+        let prompt = Self::prompt(&transfer, &item, &place);
+        let decision = Decision {
+            lane,
+            setting: place.setting,
+            reason: reason.to_owned(),
+        };
         store.record_offer(&Offer {
             item: &item,
             new_item: existing.is_none().then(|| NewItem {
@@ -495,10 +500,103 @@ impl Handoff {
             decision: &decision,
             input_hash: &input_hash,
             title: title.as_ref().map(handoff::TabTitle::as_str),
-            prompt: &transfer.assignment(&item),
+            prompt: &prompt,
             directory: directory.as_deref().unwrap_or(item.worktree()),
         })?;
         Ok(transfer.id())
+    }
+
+    /// What an offer was asked with, hashed, so a rerun asking otherwise is told apart.
+    fn input_hash(
+        lane: Lane,
+        reason: &str,
+        next: &str,
+        to: Option<Handle>,
+        own_model: bool,
+    ) -> String {
+        let (lane, to) = (
+            lane.to_string(),
+            to.map_or_default(|h| h.native_id().to_string()),
+        );
+        let mut asked = vec![lane.as_str(), reason, next, &to];
+        if own_model {
+            asked.push("own-model");
+        }
+        Sha256::digest(asked.join("\0"))
+            .iter()
+            .fold(String::new(), |mut text, byte| {
+                // Writing to a `String` can't fail.
+                let _ = write!(text, "{byte:02x}");
+                text
+            })
+    }
+
+    /// Where the work opens now, telling the sender when that isn't its lane's own model or a
+    /// client can't be chosen.
+    fn place(invocation: &Invocation, asked: Asked, folder: &Path) -> Result<Place> {
+        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
+        let folders = &invocation.folders;
+        let accounts = Accounts {
+            claude: folders.claude()?.to_path_buf(),
+            codex: folders.codex()?.to_path_buf(),
+            state: folders.state()?.to_path_buf(),
+            folder: folder.to_path_buf(),
+        };
+        let place = asked.place(&ladder, &accounts)?;
+        if let Some(unusable) = &place.unusable {
+            eprintln!("tj: {}", unusable.display_full());
+        }
+        if let Some(notice) = place.notice() {
+            eprintln!("tj: opening on {notice}");
+        }
+        Ok(place)
+    }
+
+    /// The recipient's first prompt, which says when it isn't on its lane's own model.
+    fn prompt(transfer: &Transfer, item: &Work, place: &Place) -> String {
+        let assignment = transfer.assignment(item);
+        match place.notice() {
+            Some(notice) => format!("{assignment}\n\nTJ opened this on {notice}."),
+            None => assignment,
+        }
+    }
+
+    /// Choose again where the waiting offer `handoff` opens, since a limit may have been reached
+    /// or reset since it was made.
+    fn place_again(
+        invocation: &Invocation,
+        store: &mut Store,
+        handoff: &handoffs::Handoff,
+    ) -> Result<()> {
+        let Some(decision) = &handoff.decision else {
+            return Ok(());
+        };
+        let transfer = &handoff.transfer;
+        let id = transfer.id();
+        let kept = Self::input_hash(
+            decision.lane,
+            &decision.reason,
+            transfer.next_action(),
+            transfer.requested(),
+            true,
+        );
+        let asked = Asked {
+            // The item's client is the sender's until a recipient takes it.
+            client: handoff.item.client(),
+            lane: decision.lane,
+            own_model: handoff.input_hash.as_ref() == Some(&kept),
+            resumes: transfer.requested().is_some(),
+        };
+        let place = Self::place(invocation, asked, handoff.item.worktree())?;
+        let prompt = Self::prompt(transfer, &handoff.item, &place);
+        if place.setting == decision.setting && handoff.prompt.as_ref() == Some(&prompt) {
+            return Ok(());
+        }
+        let Some(_claim) = RecipientClaim::take(invocation.folders.state()?, id)? else {
+            bail!("a recipient is opening transfer {id}, so it can't move to another model now");
+        };
+        store.place_offer(id, &place.setting, &prompt)?;
+        Ok(())
     }
 }
 

@@ -389,7 +389,10 @@ mod unix {
         };
         let deadline = Instant::now() + Duration::from_secs(30);
         while !polling() {
-            assert!(Instant::now() < deadline, "the poller never opened the store");
+            assert!(
+                Instant::now() < deadline,
+                "the poller never opened the store"
+            );
             thread::sleep(Duration::from_millis(20));
         }
         crate::stores::outdate(&rig.state());

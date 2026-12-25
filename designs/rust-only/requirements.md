@@ -88,7 +88,7 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 
 ## 8. Links
 
-[#330](https://github.com/tjentic/tjentic/issues/330), [#331](https://github.com/tjentic/tjentic/issues/331), [#334](https://github.com/tjentic/tjentic/issues/334); [tommystandards/personal#27](https://github.com/tommystandards/personal/pull/27), the replacement rule; the [core design](../core.md) and [self-update](../self-update.md); the [vision](../../VISION.md); [PR #195](https://github.com/tjentic/tjentic/pull/195), which this replaces.
+[#330](https://github.com/tjentic/tjentic/issues/330), [#331](https://github.com/tjentic/tjentic/issues/331), [#334](https://github.com/tjentic/tjentic/issues/334); [tommystandards/personal#27](https://github.com/tommystandards/personal/pull/27), the replacement rule; the [core design](../core.md) and [self-update](../self-update.md); the [vision](https://github.com/tjentic/tjentic/blob/33a7f20e5dc1b5f57b895342a7333a26d16b955d/VISION.md); [PR #195](https://github.com/tjentic/tjentic/pull/195), which this replaces.
 
 ---
 

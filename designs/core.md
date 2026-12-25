@@ -1494,7 +1494,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](../VISION.md#5-how-work-happens)).
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design is written and Tommy has accepted it: when TJ marks a pull request ready for a person's review, or merges it. The second gate this step had, how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), was withdrawn on 12 Dec 2026: TJ requires no plugin and holds no design level or stage ([vision](https://github.com/tjentic/tjentic/blob/33a7f20e5dc1b5f57b895342a7333a26d16b955d/VISION.md#5-how-work-happens)).
 
 `tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 

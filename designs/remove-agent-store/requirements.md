@@ -69,7 +69,7 @@ TJentic still ships a one-time importer for TJ Agents' Agent Store database. Nob
 
 ## 7. Blast radius and proposed level
 
-**Full.** It changes the structure of the Rust core and a store schema that installed builds depend on. The vision puts both [at least full](../../VISION.md#5-how-work-happens). The replacement is one-way for the installed database: its records move to the copy, and an older build needs that copy restored.
+**Full.** It changes the structure of the Rust core and a store schema that installed builds depend on. The vision puts both [at least full](https://github.com/tjentic/tjentic/blob/33a7f20e5dc1b5f57b895342a7333a26d16b955d/VISION.md#5-how-work-happens). The replacement is one-way for the installed database: its records move to the copy, and an older build needs that copy restored.
 
 ---
 

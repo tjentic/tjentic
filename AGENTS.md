@@ -1,20 +1,18 @@
 # Working on TJentic
 
-Read the [vision](VISION.md) first. It says what TJentic is, who it's for, who owns what, what TJ never does and how work happens.
+The skills of the `tjentic` plugin say what TJentic is, who it's for, who owns what and what TJ never does. Every session started with `tj` here loads them. In any other session, read [`tjentic:overview`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
 
 ## Principles
 
-The vision's [principles](VISION.md#3-principles) govern every change. The rules below stay here only until TJ's code or a skill holds them. Add no new rule to this file: a step with one right result goes in TJ's code or CI, a judgement only about developing TJentic in the `tjentic` plugin of [tjentic/standards](https://github.com/tjentic/standards), and any other judgement in the publisher that owns its subject.
+The rules below stay here only until TJ's code or a skill holds them. Add no new rule to this file: a step with one right result goes in TJ's code or CI, a judgement only about developing TJentic in the `tjentic` plugin of [tjentic/standards](https://github.com/tjentic/standards), and any other judgement in the publisher that owns its subject.
 
 - **Nobody edits a plugin pin by hand.** Until TJentic opens pin pull requests itself, Renovate moves the pins of the marketplace this repository declares, about every four hours. The [plan](plans/migration/PLAN.md#full-control-of-claude-and-codex) records that gap. Source: Tommy, 2026-11-29; the declared marketplace, 2026-12-12 and 2026-12-13.
 - **TJentic requires the lane for delegated work and chooses the model and effort.** The agent states each delegation's lane and its reason, and TJentic turns the lane into a model and effort and refuses a delegation that has no lane, so no agent picks a model. When you delegate, `tj handoff` enforces this today: pass `--lane` and `--reason`, and TJ sets the model and effort. Until TJentic's Claude driver does the same ([plan](plans/migration/PLAN.md#full-control-of-claude-and-codex), step 2), you pass a native subagent the model and effort `tj lanes` prints for its lane. Source: Tommy, 2026-11-30. The Rust crate `tj`, at the repository's root, is the critical core, built to the selected standards and the plan by a capable model: a change to its structure, adding, removing, renaming, moving or reshaping a module, type, error or public interface, is L3 or a more capable lane unless the design or task already decides each part of it, its shape and where it lives (Tommy, 2026-12-01).
 - **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority. TJentic builds its merge tool and `tj approve` in step 3 of the [core design](designs/core.md#63-step-3-codex-driver-and-relay), and this line stays until the tool ships (Tommy, 2026-11-30).
 
-Source: Tommy, 2026-11-29, except where a principle gives its own.
-
 ## Migrating from TJ Agents
 
-For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Keep the checkpoint, evidence and next action in the tracked plan so another contributor can continue from a fresh clone, and each decision in the document that owns it: the vision, a design or the rule it sets.
+For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Keep the checkpoint, evidence and next action in the tracked plan so another contributor can continue from a fresh clone, and each decision in the document that owns it: a skill, a design or the item it is about.
 
 ## Verify a contribution
 

@@ -5,16 +5,15 @@
 | Status | Accepted by Tommy, 25 Dec 2026, with his addition the same day: one restart module and `tj restart` |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
-| Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building) |
-| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 Dec 2026. [What was not](#7-open-questions) |
+| Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building), and the folders of [TJ with any agent, anywhere](https://github.com/tjentic/tjentic/pull/676) |
+| Tested | Claude Code 2.1.332 and Codex 0.172.0, on macOS, against a fake model, 24 Dec 2026. [What was not](#9-open-questions) |
 
 ### In 30 seconds
 
-- An agent asks TJ's `lane` tool about a piece of work. TJ answers with the text of the skill the repository names.
-- The agent answers with a place (`here`, `subagent` or `tab`), a lane and a reason. TJ saves the answer and acts on it.
-- `subagent` starts a headless run of the same client on the lane's model. `tab` opens a tab on it. `here` on another lane restarts the conversation, between turns, on that lane's model.
+- Every way an agent starts work asks first. The first call returns the text of the skill the repository names, and starts nothing.
+- The agent calls again with a place (`here`, `subagent` or `tab`), a lane and a reason. TJ saves the answer and acts on it.
+- `subagent` starts a headless run of the same client on the lane's model. `tab` opens a tab on it. `here` restarts the conversation, between turns, when it isn't on that lane's model already.
 - Every restart goes through one module, which `tj restart` also uses.
-- The clients' own subagent tools are off, and an agent's `tj handoff` is refused, so `lane` is the only door.
 
 ---
 
@@ -43,34 +42,14 @@ The agent can also choose a new tab, or carry on as it is: [every choice](./requ
 
 ### 1.1 Key code
 
-```text
-src/
-├── domain/
-│   ├── lane.rs              # changed: declares the three modules below
-│   ├── lane/judgement.rs    # new: a judgement, its answer, and the rule that turns it into an outcome
-│   ├── lane/ports.rs        # new: where judgements are saved, and the text to judge from
-│   ├── lane/service.rs      # new: ask and answer, the one path every door calls
-│   ├── subagent.rs          # new: a subagent TJ started, and its state
-│   ├── subagent/ports.rs    # new: start, wait for and stop one
-│   ├── session.rs           # changed: a session knows its lane
-│   ├── session/restart.rs   # new: a restart, why, and what the client starts with next
-│   ├── session/ports.rs     # changed: a driver says whether its client is between turns
-│   └── item/handoff.rs      # changed: its lane decision becomes a judgement; the hint describes `lane`
-├── cli/
-│   ├── lane.rs              # new: `tj lane`, the same two steps from a shell
-│   ├── mcp.rs               # changed: the lane, wait and stop tools; create_item asks first
-│   ├── handoff.rs           # changed: refuses an agent, works for a person as today
-│   ├── restart.rs           # new: `tj restart`
-│   └── launch.rs            # changed: restarts the client when one is due, the only code that does
-├── claude.rs                # changed: switches off Claude's subagent tools; reads its idle state
-├── codex/settings.rs        # changed: switches off Codex's subagent tools; holds TJ's calls open
-├── codex/driver.rs          # changed: reads its idle state
-├── headless/claude.rs       # changed: runs a subagent, beside the review passes
-├── headless/codex.rs        # new: runs a subagent on Codex
-├── project/lanes.rs         # new: reads `[lanes] skill` at the default branch's tip
-├── sqlite/judgements.rs     # new: the judgements and subagents tables, in place of lane_decisions
-└── sqlite/restarts.rs       # new: the restarts sessions are due
-docs/lanes/README.md         # new: how it works, written from the code as built
+**What an agent calls**
+
+```json
+{"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
+{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "subagent", "lane": "L6",
+ "reason": "inventory of three issues"}}
+{"tool": "wait", "arguments": {"agent": "a_41", "seconds": 600}}
+{"tool": "stop", "arguments": {"agent": "a_41"}}
 ```
 
 **The answer, and the one rule code decides**
@@ -78,34 +57,34 @@ docs/lanes/README.md         # new: how it works, written from the code as built
 ```rust
 // src/domain/lane/judgement.rs
 
+pub struct Answer {
+    pub place: Place,
+    pub lane: Lane,
+    pub reason: Reason, // for you to read; never empty
+}
+
 pub enum Place {
     Here,
     Subagent,
     Tab { title: Title },
 }
 
-pub struct Answer {
-    pub place: Place,
-    pub lane: Lane,
-    pub reason: Reason, // never empty
-}
-
 /// What TJ's code does with an answer. No agent chooses it.
 pub enum Outcome {
-    /// It stays in the conversation, on its own lane.
+    /// It stays in the conversation, which already runs on the lane's model and effort.
     Stay,
-    /// It stays in the conversation, which moves to this model and effort before its next turn.
+    /// It stays in the conversation, which restarts on this model and effort before its next turn.
     Move(Setting),
     Subagent(Setting),
     Tab { setting: Setting, title: Title },
 }
 
 impl Answer {
-    /// `own` is the conversation's lane: `None` when a person started it with no lane.
-    fn outcome(self, own: Option<Lane>, ladder: &Ladder, client: Client) -> Outcome {
+    /// `running` is what the conversation runs on now, as its client last recorded it.
+    fn outcome(self, running: Option<&Setting>, ladder: &Ladder, client: Client) -> Outcome {
         let setting = ladder.setting(self.lane, client).clone();
         match self.place {
-            Place::Here if own == Some(self.lane) => Outcome::Stay,
+            Place::Here if running == Some(&setting) => Outcome::Stay,
             Place::Here => Outcome::Move(setting),
             Place::Subagent => Outcome::Subagent(setting),
             Place::Tab { title } => Outcome::Tab { setting, title },
@@ -115,118 +94,7 @@ impl Answer {
 ```
 
 - The agent gives a lane, never a model. `Ladder` is today's table, from your own settings.
-- `here` on another lane is how a design becomes a build in the same tab.
-
-**A judgement is asked once and answered once**
-
-```rust
-// src/domain/lane/judgement.rs
-
-pub struct Judgement {
-    id: TypedUuid<Judgement>,
-    asker: session::Handle,
-    work: Work,
-    state: State,
-}
-
-pub enum Work {
-    /// Work a conversation wants done.
-    Task(String),
-    /// A work item the session is taking.
-    Item(item::Name),
-    /// An item's next stage, which another command declares, such as a design's build.
-    Stage { item: item::Name, stage: Stage },
-}
-
-pub enum State {
-    Asked { at: DateTime<Utc> },
-    Answered { answer: Answer, outcome: Outcome, at: DateTime<Utc> },
-}
-
-impl Judgement {
-    pub fn ask(asker: session::Handle, work: Work, now: DateTime<Utc>) -> Self { … }
-
-    pub fn answer(
-        &mut self,
-        by: &session::Handle,
-        answer: Answer,
-        own: Option<Lane>,
-        ladder: &Ladder,
-        now: DateTime<Utc>,
-    ) -> Result<&Outcome, AnswerError> { … }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AnswerError {
-    #[error("another session asked for this judgement")]
-    NotYours,
-    #[error("this judgement was already answered")]
-    Answered,
-    #[error("this judgement is more than 10 minutes old; ask again")]
-    Expired,
-}
-```
-
-- An answer counts only from the conversation that was shown the skill, and only while that text is recent.
-
-**The one path every door calls**
-
-```rust
-// src/domain/lane/service.rs
-
-/// Saves what was asked and returns the text to judge from.
-pub fn ask(
-    judgements: &impl Judgements,
-    skill: &impl Skill,
-    asker: session::Handle,
-    work: Work,
-    now: DateTime<Utc>,
-) -> Result<Asked, AskError> { … }
-
-pub struct Asked {
-    pub judgement: TypedUuid<Judgement>,
-    pub skill: String,
-}
-
-/// Saves the answer and returns what TJ does with it.
-pub fn answer(
-    judgements: &impl Judgements,
-    ladder: &Ladder,
-    by: &session::Handle,
-    judgement: TypedUuid<Judgement>,
-    answer: Answer,
-    now: DateTime<Utc>,
-) -> Result<Outcome, AnswerError> { … }
-```
-
-```rust
-// src/domain/lane/ports.rs
-pub trait Judgements {
-    fn save(&self, judgement: &Judgement) -> Result<(), SaveError>;
-    fn find(&self, id: TypedUuid<Judgement>) -> Result<Option<Judgement>, FindError>;
-}
-
-/// The text an agent judges from: the repository's named skill, or TJ's own.
-pub trait Skill {
-    fn text(&self) -> Result<String, SkillError>;
-}
-
-// src/domain/subagent/ports.rs: one adapter for each client, in src/headless
-pub trait Runner {
-    fn start(&self, parent: &session::Handle, work: &str, setting: &Setting)
-        -> Result<Subagent, StartError>;
-    fn wait(&self, id: TypedUuid<Subagent>, at_most: Duration) -> Result<Waited, WaitError>;
-    fn stop(&self, id: TypedUuid<Subagent>) -> Result<(), StopError>;
-}
-
-pub enum Waited {
-    Done(String),
-    Running,
-}
-```
-
-- The four doors are the `lane` tool, `tj lane`, `create_item` with `owner: "self"`, and `tj design`, which calls `ask` with `Work::Stage`.
-- TJ's background runtime owns each subagent's process, so it outlives the tool call and a restart of its parent.
+- The rule compares what is running, not what TJ last set, because `tj recover` or `/model` may have changed it.
 
 **Restarting a session, one way for everything**
 
@@ -250,46 +118,16 @@ pub enum Reason {
 }
 
 impl Restart {
-    /// What the client starts with next: `last`, with only what the reason changes.
-    pub fn start(&self, last: Start) -> Start {
+    /// What the client starts with next: `fresh`, prepared again from the repository as it is
+    /// now, with only what the reason changes.
+    pub fn start(&self, fresh: Start) -> Start {
         let (setting, prompt) = match &self.reason {
             Reason::Lane(setting) => (Some(setting.clone()), Some(CONTINUE.to_owned())),
-            Reason::Agent => (last.setting.clone(), Some(CONTINUE.to_owned())),
-            Reason::Person => (last.setting.clone(), None),
+            Reason::Agent => (fresh.setting.clone(), Some(CONTINUE.to_owned())),
+            Reason::Person => (fresh.setting.clone(), None),
         };
-        Start { conversation: Conversation::Resume(self.conversation), setting, prompt, ..last }
+        Start { conversation: Conversation::Resume(self.conversation), setting, prompt, ..fresh }
     }
-}
-
-/// The restarts sessions are due. Whoever wants one asks here; only the launcher does it.
-pub trait Restarts {
-    fn ask(&self, restart: &Restart) -> Result<(), AskError>;
-    fn due(&self, conversation: &Handle) -> Result<Option<Restart>, FindError>;
-    fn done(&self, restart: TypedUuid<Restart>) -> Result<(), DoneError>;
-}
-```
-
-```rust
-// src/cli/launch.rs: today the launcher starts the client once and waits for its exit.
-loop {
-    start.plugins = self.plugins()?; // at the pins as they are now, so a restart loads merged skills
-    let screen = driver.start(&start).await?;
-    match self.foreground(runtime, &screen, &folder, wrapper, endings, conversation)? {
-        Ended::Exit(code) => break Ok(code),
-        // One was due and the client was idle, so TJ ended it.
-        Ended::Restart(restart) => {
-            start = restart.start(start);
-            restarts.done(restart.id())?;
-        }
-    }
-}
-
-// src/domain/session/ports.rs
-pub trait Driver {
-    // … today's items …
-    type IdleError: std::error::Error + Send + Sync + 'static;
-    /// Whether the client is between turns.
-    async fn idle(&mut self, conversation: &Handle) -> Result<bool, Self::IdleError>;
 }
 ```
 
@@ -298,50 +136,238 @@ tj restart              # this session, when its turn ends
 tj restart 5a9002d4-…   # another session of yours, from any shell
 ```
 
-```text
-Claude idle:  <profile>/sessions/<pid>.json has "status":"idle"; any other value counts as busy
-Codex idle:   the rollout's open turn_id has an event_msg whose payload type is task_complete or turn_aborted
-```
-
-- Nothing else in TJ ends a client to start it again. A new need, such as reloading after a skill merges ([#716](https://github.com/tjentic/tjentic/issues/716)), adds a `Reason`.
+- Nothing else in TJ ends a client to start it again. A new need, such as reloading after a skill merges ([#614](https://github.com/tjentic/tjentic/pull/614), [#716](https://github.com/tjentic/tjentic/issues/716)), adds a `Reason`.
+- `tj restart` takes no lane: an agent changes lane only through a judgement.
 - TJ tells every session about `tj restart`, as it does `tj handoff`, so an agent never ends its own client.
-- `tj restart` takes no lane: an agent changes lane only through a judgement. It refuses a session TJ didn't start or that is closed, and names `tj recover`.
-- TJ never ends a client mid-turn. Until it has restarted, that conversation's other TJ tools are refused.
 
-**What an agent calls**
+**File layout**
 
-```json
-{"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
-{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "subagent", "lane": "L6",
- "reason": "inventory of three issues"}}
-{"tool": "wait", "arguments": {"agent": "a_41", "seconds": 600}}
-{"tool": "stop", "arguments": {"agent": "a_41"}}
+```text
+src/
+├── domain/
+│   ├── lane/judgement.rs      # new: a judgement, its answer and the rule above
+│   ├── lane/service.rs        # new: ask and answer, the one path every door calls
+│   ├── lane/ports.rs          # new: where judgements are saved, and the text to judge from
+│   ├── subagent.rs            # new: a subagent TJ started, and its state
+│   ├── subagent/ports.rs      # new: where subagents are saved, and what runs one
+│   ├── session/restart.rs     # new: the module above
+│   └── session/ports.rs       # changed: a driver says what its client does now
+├── cli/
+│   ├── lane.rs                # new: `tj lane`: asks, answers, and lists judgements
+│   ├── restart.rs             # new: `tj restart`
+│   ├── subagent.rs            # new: the hidden command that runs one subagent to its end
+│   ├── mcp.rs                 # changed: the lane, wait and stop tools; create_item asks first
+│   └── items.rs, sessions.rs, handoff.rs   # changed: ask first when an agent calls them
+├── agents/
+│   ├── prepare.rs             # changed: restarts the client when one is due, the only code that does
+│   ├── claude.rs, codex/      # changed: the launch arguments, and what the client does now
+│   └── claude/subagent.rs, codex/subagent.rs   # new: runs a subagent on each client
+├── project/lanes.rs           # new: reads `[lanes] skill` at the default branch's tip
+└── sqlite/judgements.rs, subagents.rs, restarts.rs   # new: a table each
+docs/lanes/README.md           # new: how it works, written from the code as built
 ```
 
-```sh
-tj lane 'Read #497, #604 and #346 and list what each decides'    # prints the skill and an id
-tj lane j_a771 --place subagent --lane L6 --reason 'inventory of three issues'
+### 1.2 Decisions
+
+| Decision | Why | What it costs |
+| --- | --- | --- |
+| Every start asks first: the first call returns the skill, the second does the work | The skill is in front of the agent at that moment, every time | About 1,000 tokens a judgement |
+| The clients' own subagent tools are off, and TJ starts each subagent as a headless run | The only way that forces the judgement and the lane's model in both clients | Subagents leave Claude's own list and show in `tj sessions`. No typing to a running one yet |
+| A subagent gets its parent's permissions. A call that would need your yes is refused, and its result names each one | Until TJ can open a subagent for you, there is nowhere to ask you | A subagent can come back with part of its work undone. In `bypassPermissions`, nothing is refused |
+| `here` on another model restarts the conversation between turns, through the module `tj restart` uses | The only outside way to change model and effort in both clients, and one way to restart for everything | About 1.5 s. The history is read once more. Claude loses a half-typed message and its background shells |
+| The repository names the skill, read from the default branch | Same shape as `[review]`, and a session can't swap its own judge | None named: TJ's own text |
+| The agent chooses between `here` and a subagent for a build. The lanes skill should say: `here` for an item's main build, a subagent for a self-contained part | A main build needs what you said while designing, and your feedback in the same tab. `here` also takes the design's model out of it | The new model carries the design conversation through the build |
+| Work an agent does itself is counted and shown, not stopped | Stopping it needs code inside the client | It can still happen |
+
+---
+
+## 2. Worked example: 24 December's failure
+
+1. **A session on Sonnet takes "design #497".** The first call creates nothing.
+
+   ```json
+   {"tool": "create_item", "arguments": {"title": "Design tj design", "owner": "self", "type": "Task"}}
+   ```
+   ```json
+   {"judgement": "j_9f2c", "skill": "…the named skill's text…",
+    "next": "Call create_item again with the same arguments and judgement, place, lane and reason."}
+   ```
+2. **It calls again with its answer.** TJ creates the item, and restarts the session on Fable once its turn ends.
+
+   ```json
+   {"tool": "create_item", "arguments": {"title": "Design tj design", "owner": "self", "type": "Task",
+    "judgement": "j_9f2c", "place": "here", "lane": "L1", "reason": "consequential design"}}
+   ```
+   ```text
+   Created #731, which this session owns.
+   End your turn: this conversation restarts on L1 · Fable, xhigh · consequential design.
+   ```
+3. **It needs three long issues read.** It asks, and answers `subagent`, `L6`.
+
+   ```text
+   Started a_41 on L6 · Sonnet, low · inventory of three issues.
+   ```
+4. **Tommy accepts the design.** `tj design` declares the build, and TJ asks again. The agent answers `here`, `L4`.
+   - TJ restarts the same conversation on L4's model, in the same tab. Fable builds nothing.
+
+---
+
+## 3. The rest of the code
+
+### 3.1 The doors
+
+| Door | First call | Second call, with `judgement`, `place`, `lane` and `reason` |
+| --- | --- | --- |
+| The `lane` tool, `tj lane` | Asks | Does it |
+| `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`: creates it and hands it off. `subagent` is refused, because a subagent does only part of an item |
+| An agent's `tj handoff`, with every option it has today | Asks. Offers nothing | `tab`: makes the offer on that lane |
+| `tj design`, when a design is accepted | Asks, with `Work::Stage` | As the `lane` tool |
+
+- A person's `tj handoff`, `--retry` and `--cancel` ask nothing. Nor does a tab's new session: its handoff was judged.
+- Work for another repository goes through `tj handoff` in that repository's folder, as today.
+- A subagent is refused at every door, and by `tj restart`: TJ knows its conversation. One level deep, as the core design says.
+
+### 3.2 A judgement, asked once and answered once
+
+```rust
+// src/domain/lane/judgement.rs
+pub struct Judgement {
+    id: TypedUuid<Judgement>,
+    asker: session::Handle, // the conversation its client has open now, also after /clear
+    work: Work,
+    state: State,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Work {
+    Task(String),
+    /// A work item the session would own, by its title.
+    Item(String),
+    /// An item's next stage, which another command declares, such as a design's build.
+    Stage { item: item::Name, stage: Stage },
+}
+
+pub enum State {
+    Asked { at: DateTime<Utc> },
+    Answered { answer: Answer, outcome: Outcome, at: DateTime<Utc> },
+}
+
+// src/domain/lane/service.rs
+pub fn ask(judgements: &impl Judgements, skill: &impl Skill, asker: session::Handle, work: Work,
+    now: DateTime<Utc>) -> Result<Asked, AskError> { … }
+
+pub struct Asked { pub judgement: TypedUuid<Judgement>, pub skill: String }
+
+pub fn answer(judgements: &impl Judgements, ladder: &Ladder, by: &session::Handle,
+    running: Option<&Setting>, judgement: TypedUuid<Judgement>, answer: Answer,
+    now: DateTime<Utc>) -> Result<Outcome, AnswerError> { … }
+
+#[derive(Debug, thiserror::Error)]
+pub enum AnswerError {
+    #[error("no such judgement; ask again")]
+    Unknown,
+    #[error("another session asked for this judgement")]
+    NotYours,
+    #[error("this judgement was for other work; ask again")]
+    OtherWork,
+    #[error("this judgement was already answered")]
+    Answered,
+    #[error("this judgement is more than 10 minutes old; ask again")]
+    Expired,
+    #[error("cannot read the judgement")]
+    Find(#[source] FindError),
+    #[error("cannot save the answer")]
+    Save(#[source] SaveError),
+}
+
+// src/domain/lane/ports.rs
+pub trait Judgements {
+    fn add(&self, judgement: &Judgement) -> Result<(), SaveError>;
+    fn find(&self, id: TypedUuid<Judgement>) -> Result<Option<Judgement>, FindError>;
+    /// Saves the answer in one transaction, only while there is none: `false` when there is.
+    fn answer(&self, judgement: &Judgement) -> Result<bool, SaveError>;
+}
+
+/// The text an agent judges from: the repository's named skill, or TJ's own.
+pub trait Skill {
+    fn text(&self) -> Result<String, SkillError>;
+}
 ```
 
-- A subagent's own tools offer none of `lane`, `wait` or `stop`: one level deep, as the core design says.
+### 3.3 A subagent
 
-**Settings**
+```rust
+// src/domain/subagent/ports.rs
+pub trait Runner {
+    /// Runs `start` headless to its end. `start` is prepared as a session's is, so it holds the
+    /// same plugins at their pins, the always-on standards, and its parent's permissions.
+    async fn run(&mut self, start: &Start) -> Result<Finished, RunError>;
+}
 
-```toml
-# .tjentic/config.toml, this repository's own, read at the default branch's tip
-[lanes]
-skill = "agent:lanes"
+pub struct Finished {
+    pub message: String,
+    /// Each call the client refused because it needed your yes.
+    pub refused: Vec<String>,
+}
 ```
 
-- With no `skill`, or no `.tjentic/` folder, TJ uses its own text: each lane's purpose and one line for each place.
-- A named skill the session's plugins don't hold stops the session from starting, naming it.
+- Each subagent has a small TJ process of its own, `tj subagent <id>`, which runs the client and saves the result. So it outlives the tool call, its parent's restart, and an update of TJ's background runtime.
+- `wait` reads the saved result. `stop` ends that process and its client.
+- When the session ends for good, its launcher stops its subagents. If the launcher was killed, the runtime does, as it ends the client today.
 
-**What each client is started with**
+### 3.4 The launcher
+
+```rust
+// src/domain/session/ports.rs
+pub trait Driver {
+    // … today's items …
+    type ActivityError: std::error::Error + Send + Sync + 'static;
+    /// What the client does now; `None` before its first message.
+    async fn activity(&mut self) -> Result<Option<Activity>, Self::ActivityError>;
+}
+
+/// Today's `history::claude::Activity`, for either client.
+pub struct Activity {
+    /// The conversation it has open now, which `/clear` and `/new` change.
+    pub conversation: Handle,
+    pub working: bool,
+}
+
+pub trait Restarts {
+    /// Saves one for its conversation. A `Lane` one replaces a plain one, never the reverse.
+    fn ask(&self, restart: &Restart) -> Result<(), AskError>;
+    fn due(&self, conversation: &Handle) -> Result<Option<Restart>, FindError>;
+    fn done(&self, restart: TypedUuid<Restart>) -> Result<(), DoneError>;
+    /// Drops what a closed session was still due.
+    fn clear(&self, conversation: &Handle) -> Result<(), ClearError>;
+}
+```
+
+```rust
+// src/agents/prepare.rs, once a second while the client runs
+let Some(activity) = driver.activity().await? else { continue };
+if activity.working { continue }
+let Some(restart) = restarts.due(&activity.conversation)? else { continue };
+// Everything is prepared again before the client ends: plugins, always-on text, skill list and
+// notes. If that fails, the client stays open and the failure is reported.
+let next = driver.start(&restart.start(prepare(&folder, setting).await?)).await?;
+client.end().await?;
+// `next` runs in the same tab. The restart is done once `next` has the conversation open.
+```
+
+| Client | The conversation it has open | Working |
+| --- | --- | --- |
+| Claude | `sessionId` in `<profile>/sessions/<pid>.json` | Unless `status` is `idle`, or `shell`, which a session resting beside `tj watch` reads |
+| Codex | The newest thread that carries this launch's label, found while it runs, as a handoff's recipient is today | Unless its latest turn has a `task_complete` or `turn_aborted` event |
+
+- TJ never ends a client mid-turn. While a restart is due, every door is refused, and TJ's other tools still work.
+
+### 3.5 What each client is started with
 
 ```sh
 # Claude, every session
-claude … --disallowedTools Agent Workflow 'Bash(claude *)' 'Bash(*/claude *)'
-# Claude, a subagent, with CLAUDE_CODE_EFFORT_LEVEL removed from its environment
+claude … --disallowedTools Agent Workflow 'Bash(claude -p *)' 'Bash(claude --print *)' 'Bash(codex exec *)'
+# Claude, a subagent
 claude -p --model <family> --effort <effort> --disallowedTools Agent Workflow …
 # Claude, a restart
 claude --resume <session-id> --model <family> --effort <effort> "<prompt>"
@@ -357,106 +383,103 @@ codex exec -m <model> -c model_reasoning_effort=<effort> -c agents.enabled=false
 codex resume --no-daemon <id> -m <model> -c model_reasoning_effort=<effort> '<prompt>'
 ```
 
+- A subagent, and a restart on a lane, run without the ten variables `tj review` already removes (`OVERRIDES`), such as `ANTHROPIC_DEFAULT_OPUS_MODEL`, which would change the model or effort behind the lane.
 - The two `codex_tui` settings claim that name, so the model is not sent its `create_thread` tool, which takes a model.
-
 - `--disable multi_agent` and `--disable multi_agent_v2` alone, as the plan records, leave current Codex models their subagent tools ([#714](https://github.com/tjentic/tjentic/issues/714)).
 
-### 1.2 Decisions
+### 3.6 Settings, and what you see
 
-| Decision | Why | What it costs |
+```toml
+# .tjentic/config.toml, this repository's own, read at the default branch's tip
+[lanes]
+skill = "agent:lanes"
+```
+
+```text
+$ tj lane
+SESSION                WORK                        WHERE     LANE  RAN ON         WHY
+703 code decides lanes design tj design            here      L1    Fable, xhigh   consequential design
+703 code decides lanes read #497, #604 and #346    a_41      L6    Sonnet, low    inventory of three issues
+703 code decides lanes its own turns                               Fable, xhigh   42 calls, 310k tokens
+```
+
+- With no `skill`, no `.tjentic/` folder, or a folder you don't trust, whose plugins TJ doesn't load, TJ uses its own text: each lane's purpose and one line for each place.
+- A named skill that the plugins a session did load don't hold stops the session from starting, naming it.
+
+### 3.7 In an app, such as T3 Code
+
+TJ's part sits between the app and the agent there, so there is no terminal screen to restart. The doors, the rule and `Restart` are the same. Only the last step differs:
+
+| | In a terminal | In an app |
 | --- | --- | --- |
-| Every start goes through `lane`: asking returns the skill, answering starts the work | The skill is in front of the agent at that moment, every time | About 1,000 tokens a judgement |
-| The clients' own subagent tools are off, and TJ starts each subagent as a headless run | The only way that forces the judgement and the lane's model in both clients | Subagents leave Claude's own list and show in `tj status`. No typing to a running one yet |
-| `here` on another lane restarts the conversation between turns, through one restart module that `tj restart` also uses | The only outside way to change model and effort in both clients, and one way to restart for everything that needs it | About 1.5 s. The history is read once more. A half-typed message is lost in Claude |
-| The repository names the skill, read from the default branch | Same shape as `[review]`, and a session can't swap its own judge | None named: TJ's own text |
-| One `judgements` table replaces `lane_decisions` | One thing, one type | The development baseline is rewritten |
-| The agent chooses between `here` and a subagent for a build. The lanes skill should say: `here` for an item's main build, a subagent for a self-contained part | A main build needs what you said while designing, and your feedback in the same tab. `here` also takes the design's model out of it | The new model carries the design conversation through the build |
-| Work an agent does itself is counted and shown, not stopped | Stopping it needs code inside the client | It can still happen |
+| Claude, `here` on another model | Resume in the same tab | `set_model`, then `apply_flag_settings {"effortLevel": …}`, in the same chat |
+| Codex, `here` on another model | Resume in the same tab | `thread/settings/update` with the model and effort, in the same chat |
+| `tj restart` | Resume in the same tab | Resume in a new process behind the same chat |
+| `tab` | A new terminal tab | A new chat, opened as a handoff is |
 
 ---
 
-## 2. Worked example: today's failure
-
-1. **A session on Sonnet takes "design #497".** TJ asks before the item is its own.
-
-   ```json
-   {"tool": "create_item", "arguments": {"title": "Design tj design", "owner": "self"}}
-   ```
-   ```json
-   {"judgement": "j_9f2c", "skill": "…the named skill's text…"}
-   ```
-   ```json
-   {"tool": "lane", "arguments": {"judgement": "j_9f2c", "place": "here", "lane": "L1",
-    "reason": "consequential design"}}
-   ```
-   ```text
-   End your turn: this conversation moves to L1 · Fable, xhigh · consequential design.
-   ```
-
-2. **It needs three long issues read.** It asks, and answers `subagent`, `L6`.
-
-   ```text
-   Started a_41 on L6 · Sonnet, low · inventory of three issues.
-   ```
-
-3. **Tommy accepts the design.** `tj design` declares the build, and TJ asks again.
-
-   ```json
-   {"tool": "lane", "arguments": {"judgement": "j_c310", "place": "here", "lane": "L4",
-    "reason": "building an agreed design"}}
-   ```
-   - TJ restarts the same conversation on L4's model, in the same tab. Fable builds nothing.
-
----
-
-## 3. What could go wrong
+## 4. What could go wrong
 
 | Risk | What is done |
 | --- | --- |
-| The agent keeps working after `end your turn` | TJ restarts only when the client is idle, and refuses that conversation's other TJ tools until it has moved |
-| A half-typed message is lost in Claude on a restart | A known limit, said in the docs |
-| A restart ends the shells Claude runs in the background | The conversation is told they stopped, as the core design found ([Claude driver](../core.md#33-claude-driver)). TJ's subagents are not touched |
-| Two restarts are asked for at once | One is due for each conversation, and a lane's setting is kept over a plain restart |
-| A subagent needs a permission prompt it can't show | That call fails and its result says so. Prompts in subagents stay with the core design's [section 3.8](../core.md#38-permission-prompts-in-subagents) |
-| The client restarts while a subagent runs | The background runtime owns the run, so it carries on and `wait` still answers |
-| An agent starts a client from its shell through a script, or a skill forks its own subagent | Not closed. Each is a work item naming the client, its version and the case that would close it |
+| The agent keeps working after `End your turn` | Not closed: until its turn ends it can still edit files on the old model. Every door is refused, and the listing shows what the turn spent. A work item records it |
+| An agent starts a client from its shell | Claude refuses the direct forms above. Codex's default sandbox has no network, so a client in it can't reach a model. A script, or Codex with full access, is not closed: a work item each |
+| A skill forks its own subagent on its own model | Not closed in Claude: a work item |
 | An agent describes work to get the lane it wants | The reason is saved and shown beside the lane |
-| A usage limit on the lane's model | Unchanged: nothing falls back today |
+| A restart can't be prepared, such as when a plugin can't be fetched | The client is not ended. `tj report` has the failure, and the next door says so |
+| The session closes with a restart still due | The restart is dropped, so nothing surprises you when you reopen it |
+| Codex keeps the always-on standards it started with after a restart | Codex applies new ones at its next compaction, a gap the [plan](../../plans/migration/PLAN.md#current-checkpoint) records. On-demand skills are new at once |
+| A structural change to critical code is judged below L3 ([#346](https://github.com/tjentic/tjentic/issues/346)) | TJ can't tell that from a description. The named skill's rule on it is in front of the agent each time. #346 stays open |
+| A usage limit on the lane's model | Unchanged: [#617](https://github.com/tjentic/tjentic/issues/617) falls back to the next best model |
 
 ---
 
-## 4. Tests
+## 5. Tests
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
-| The rule | `here` on the own lane stays, and on another lane moves. A second answer, another session's or a late one is refused | Unit, `judgement.rs` | 3, 5 |
-| Ask before start | `lane` with only `work`, and `create_item` with `owner: "self"`, return the skill's text and start nothing | Integration, `tests/it/lanes.rs` | 3 |
-| Named skill | The text is the named skill's at its pin, and TJ's own with none named or no `.tjentic/` | Integration | 4 |
-| An agent's handoff | `tj handoff --lane` from a session is refused. From a shell it opens a tab | Integration | 8 |
-| A subagent's lane | Its requests carry the lane's model and effort when its task asks for another | Native, both clients | 1 |
+| The rule | `here` stays on the lane's own model and moves from any other, also after `tj recover` or `/model` | Unit, `judgement.rs` | 5 |
+| One answer | A second answer, another session's, one for other work and a late one are refused. Two at once start one subagent | Integration, on the real store | 3 |
+| Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once | Integration, `tests/it/lanes.rs` | 3, 8 |
+| Named skill | The text is the named skill's at its pin, and TJ's own with none named, no `.tjentic/` or an untrusted folder | Integration | 4 |
+| A subagent's lane | Its requests carry the lane's model and effort when its task asks for another, and with each `OVERRIDES` variable set | Native, both clients | 1 |
+| A subagent's standards | Its first request lists the project's skills and carries the always-on text | Native, both clients | 1 |
+| A subagent's life | It finishes through its parent's restart and a runtime update. It ends when the tab closes. A refused call is named in its result. Its own `tj lane` and `tj restart` are refused | Integration, a dummy client; native for the refused call | 1, 6 |
 | No native subagents | The model is sent no subagent tool, and a forced call fails | Native, both clients, on a model that has `multi_agent_v2` | 2 |
-| Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history | Native, `tmux`, both clients | 5, 6, 7 |
-| Restart | `tj restart` from an agent waits for its turn to end, then the same conversation carries on in the same tab, with a skill merged since it started. From a person it opens idle. Mid-turn, nothing ends | Native, `tmux`, both clients | 11 |
-| Shown | `tj status` lists each judgement with its work, place, lane, model, effort and reason | Integration | 9 |
+| Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history. Also in a new `tj codex`, beside `tj watch`, and after `/clear` | Native, `tmux`, both clients | 5, 6, 7 |
+| Restart | `tj restart` from an agent waits for its turn to end, then the conversation carries on in the same tab with a skill merged since it started, always-on ones included in Claude. From a person it opens at rest. When preparing fails, the client stays open | Native, `tmux`, both clients | 11 |
+| Shown | `tj lane` lists each judgement, and what each session's own turns spent | Integration | 9 |
 
 ---
 
-## 5. Delivery
+## 6. Running it
 
-One pull request, in this order. Each step leaves the checks passing.
+- **Needs:** [#722](https://github.com/tjentic/tjentic/pull/722), whose folders it uses.
+- **Update:** `tj` updates itself as usual. The three new tables change the store's development baseline, so the first run copies the store beside itself and starts a new one, as every baseline change does today. `lane_decisions` stays, and handoffs keep using it.
+- **Sessions already open** keep their client's own subagent tool until they restart. `tj recover` is the way for these, because they have no launcher that knows `tj restart`.
+- **Rollback:** revert the pull request. The older build starts a new store in the same way, and the copy keeps the judgements.
 
-1. The judgement, its service and store, `[lanes] skill`, the `lane` tool for `here` and `tab`, and the handoff refusal.
-2. Subagents on Claude: the runner, `wait`, `stop`, and the launch arguments.
-3. Subagents on Codex, and its launch settings.
-4. Restarting: the restart module, `idle()`, the launcher's loop and `tj restart`, for both clients. Then `here` on another lane, which asks for one.
-5. `create_item` asks first. `tj status` shows judgements and what each session's turns spent.
+---
+
+## 7. Delivery
+
+One pull request, based on [#722](https://github.com/tjentic/tjentic/pull/722), in this order. Each step leaves the checks passing.
+
+1. The judgement, its service and table, `[lanes] skill`, `tj lane` and the `lane` tool for `tab`, and the handoff asking first.
+2. Restarting: the module, `activity()`, the launcher and `tj restart`, for both clients. Then `here`.
+3. Subagents on Claude, then on Codex, with `wait`, `stop` and the launch arguments that switch off the clients' own.
+4. The other doors: `create_item`, `tj item create` and `tj sessions link`.
+5. The listing, with what each session's own turns spent.
 6. `docs/lanes/README.md`, the plan's lines, a work item for each way round left open, and one in the lanes skill's publisher for its text on the three places.
 
+Apps come in a second pull request, once TJ's part between an app and the agent is merged ([#676](https://github.com/tjentic/tjentic/pull/676)). Until then an app's chats are as they are today.
+
 ---
 
-## 6. Rust checklist
+## 8. Rust checklist
 
-The key code answers modules, names, state, behaviour, ports and error enums.
+The code above answers modules, names, state, behaviour, ports and error enums.
 
 <details>
 <summary>The other items</summary>
@@ -470,8 +493,8 @@ The key code answers modules, names, state, behaviour, ports and error enums.
 | Entities | `Judgement`, `Subagent` and `Restart`, each with a `TypedUuid<Self>`, private fields and `restore` |
 | Aggregates | A `Subagent` holds its judgement by id |
 | Events | None |
-| Wire and row types | The tools' argument structs in `cli::mcp` and the rows in `sqlite::judgements`; no domain type derives serde |
-| Storage | Diesel on SQLite. `answer` owns one transaction. A missing judgement is `None` |
+| Wire and row types | The tools' argument structs in `cli::mcp` and the rows in `sqlite`; no domain type derives serde |
+| Storage | Diesel on SQLite. `Judgements::answer` is one conditional write in one transaction |
 | Panics | None new |
 | Crates compared | None added |
 | Toolchain | Unchanged, no `unsafe` |
@@ -480,8 +503,8 @@ The key code answers modules, names, state, behaviour, ports and error enums.
 
 ---
 
-## 7. Open questions
+## 9. Open questions
 
-- [ ] How `tj status` lays out a session's judgements (owner: the build).
+- [ ] When you pick a model yourself, does the next judgement on another lane change it? (owner: Tommy) *Recommendation, and what is built until he says otherwise:* yes, and TJ says so. One manual pick would otherwise switch lanes off for the rest of the conversation.
 
-Not verified: subscription accounts, Linux and Windows, a permission prompt in a subagent, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, and a resume of a conversation that began on Claude's screen (the one tested began headless). Code read at `411a3766`, 24 Dec 2026.
+Not verified: subscription accounts, Linux and Windows, the narrower `Bash(claude -p *)` and `Bash(codex exec *)` rules (the wider `Bash(claude *)` was tested), a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, how a model switch shows in T3 Code, and a resume of a conversation that began on Claude's screen (the one tested began headless). Code read at `030c9f3`, 25 Dec 2026.

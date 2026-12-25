@@ -137,7 +137,7 @@ flowchart TB
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
 - **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
-- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
+- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). TJ's code decides when work is judged, and the agent judges where it runs and its lane ([lanes design](lanes/design.md)). Native spawning is off in both clients, and TJ's own tools replace it. You can open any subagent, watch it and type to it from its own view.
 
 ### Decisions before building
 
@@ -228,7 +228,7 @@ The principles say TJ "draws the conversation itself", and only option C fixes t
 <details>
 <summary>D6. Does "TJ decides when to delegate" stay a principle?</summary>
 
-**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* The options as they were weighed:
+**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. *Since 12 Dec 2026, by TJ's own lane descriptions.* *Since 25 Dec 2026, the [lanes design](lanes/design.md) is that design, and the gate is met.* The options as they were weighed:
 
 The vision says TJ decides when work is delegated, and the plan requires the design to say how. It doesn't: nothing in steps 1 to 8 does it.
 
@@ -1050,7 +1050,7 @@ A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in tommyst
 
 The agent can't skip the lane, and never picks a model. The agent states the lane and its reason, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)):
 
-1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the lanes TJ itself describes, as `tj handoff` and its hint do, not from a standards task.
+1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane from the skill the repository names, or from TJ's own description of the lanes when it names none ([lanes design](lanes/design.md)).
 2. TJ refuses a call with no lane, no reason or an unknown lane, naming the lanes. It records the `Assessment`: the lane and the reason.
 3. TJ starts the subagent on the lane's model and effort from the `Ladder`.
 4. TJ shows the lane, model, effort and reason wherever the subagent appears, for example `L3 · Opus, high · open choice of how to split skills`: in the delegate call's result in your conversation, in `list_agents`, in `tj status` and in the title of the `tj open` view.
@@ -1578,6 +1578,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 **Gate met:** the [lanes design](lanes/design.md), accepted by Tommy on 25 Dec 2026, says when work is judged ([decision D6](#decisions-before-building)) and what this step and step 7 build first. The failure of 29 Nov 2026, a main conversation reading files across several repositories itself, is counted and shown, not stopped.
 
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on `delegate`, its companion tools and showing a lane. The rows on opening a subagent and on waiting prompts stand, for when `tj open` is built.
+
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | TJ's lane | The subagent runs on the given lane's model and effort, even when the task text asks for another model | Native |
@@ -1611,6 +1613,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool and "Reviewed before ready" cases, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
+
+The lanes design's [tests](lanes/design.md#5-tests) replace the rows below on offering `delegate`, stray spawning and TJ's lane.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

@@ -171,6 +171,12 @@ struct Session {
 }
 
 impl Session {
+    /// Have the agent ask the processes `pids` to end. Its shell outlives the `kill`, as Claude's
+    /// does, so whose it is can be seen on a busy computer too.
+    fn kills(&self, pids: &str) {
+        self.runs(&format!("kill {pids}; sleep 0.5"));
+    }
+
     /// Have the agent run `script`, and return what it said.
     fn runs(&self, script: &str) -> String {
         self.starts(script);
@@ -312,7 +318,7 @@ fn an_agent_can_t_end_another_session_and_is_told_whose_it_is() {
     );
     let pids = others.map(|pid| pid.to_string()).join(" ");
 
-    two.runs(&format!("kill {pids}"));
+    two.kills(&pids);
 
     let name = one.handle.to_string();
     eventually("the agent was never told", || {
@@ -325,7 +331,8 @@ fn an_agent_can_t_end_another_session_and_is_told_whose_it_is() {
         format!("sh -c 'kill {pids}' & exit 0"),
         format!("(sleep 0.3; kill {pids}) > /dev/null 2>&1 & exit 0"),
         format!("setsid sh -c 'sleep 0.3; kill {pids}' > /dev/null 2>&1 & exit 0"),
-        format!("kill -HUP {pids}"),
+        // One whose shell has gone is obeyed, as a terminal's is.
+        format!("kill -HUP {pids}; sleep 0.5"),
         format!("kill -INT {pids}"),
         format!("kill -QUIT {pids}"),
         format!("tmux new-session -d \"kill {pids}\""),
@@ -342,10 +349,10 @@ fn an_agent_can_t_end_another_session_and_is_told_whose_it_is() {
 
     // Its own agent may.
     for pid in &others[1..4] {
-        one.runs(&format!("kill {pid}"));
+        one.kills(&pid.to_string());
         eventually("a session's own command never ended", || !is_running(*pid));
     }
-    one.starts(&format!("kill {}", one.tj));
+    one.starts(&format!("kill {}; sleep 5", one.tj));
     eventually("a session never ended at its own agent's request", || {
         !is_running(one.tj)
     });
@@ -391,14 +398,14 @@ fn agents_end_what_they_started_in_their_own_tmux_and_not_each_other_s() {
     });
     thread::sleep(ENDS_WITHIN);
 
-    sessions[0].runs(&format!("kill {} {}", started[0], started[1]));
+    sessions[0].kills(&format!("{} {}", started[0], started[1]));
 
     eventually("the agent couldn't end its own command", || {
         !is_running(started[0])
     });
     thread::sleep(ENDS_WITHIN);
     assert!(is_running(started[1]));
-    sessions[1].runs(&format!("kill {}", started[1]));
+    sessions[1].kills(&started[1].to_string());
     eventually("the agent couldn't end its own command", || {
         !is_running(started[1])
     });

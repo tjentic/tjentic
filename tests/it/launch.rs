@@ -12,6 +12,7 @@ use std::{
 };
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -23,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    scratch, sql, state,
+    scratch, signal, sql, state,
 };
 
 /// What `tj` printed to standard error.
@@ -366,10 +367,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_marketplace_without_waiting_for_it_or_
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
     let _ = launch.kill();
@@ -399,10 +397,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_the_trust_question() {
         fs::read_to_string(&asked).is_ok_and(|text| text.contains("Do you trust"))
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     let _ = launch.kill();
     drop(terminal.master);
@@ -942,7 +937,7 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     // Stopping `tj` for longer than any pause is what it sees of a sleep.
     record("busy");
     thread::sleep(Duration::from_secs(2));
-    signal(session.id(), "-STOP");
+    signal(session.id(), Signal::SIGSTOP);
     let error = json!({
         "type": "assistant", "sessionId": cleared, "isApiErrorMessage": true,
         "message": {"content": [{"type": "text", "text": "API Error"}]},
@@ -951,19 +946,12 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     fs::write(transcript, format!("{error}\n")).unwrap();
     record("shell");
     thread::sleep(Duration::from_secs(12));
-    signal(session.id(), "-CONT");
+    signal(session.id(), Signal::SIGCONT);
     after_waking(&rig, watched);
 
-    signal(session.id(), "-TERM");
+    signal(session.id(), Signal::SIGTERM);
     session.wait().unwrap();
     told(&rig, watched)
-}
-
-fn signal(process: u32, name: &str) {
-    let sent = Command::new("kill")
-        .args([name, &process.to_string()])
-        .status();
-    assert!(sent.unwrap().success());
 }
 
 /// The messages waiting for the conversation `id`.

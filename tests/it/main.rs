@@ -120,6 +120,14 @@ impl Drop for Reaper<'_> {
     }
 }
 
+/// Send `signal` to the process `pid` from this one, which still runs when `tj` looks at who asked
+/// it to end. `/usr/bin/kill` may have gone by then, and `tj` refuses what it can't see.
+#[cfg(all(test, unix))]
+fn signal(pid: u32, signal: nix::sys::signal::Signal) {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+    nix::sys::signal::kill(pid, signal).unwrap();
+}
+
 const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
 const NEXT: &str = "019a0000-0000-7000-8000-000000000002";
 const ISSUE: &str = "https://github.com/paper/widget/issues/7";

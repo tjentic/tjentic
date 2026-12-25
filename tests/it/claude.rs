@@ -12,12 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use nix::sys::signal::Signal;
 use serde_json::Value;
 use tempfile::TempDir;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, state};
+use super::{Reaper, local_github::GitHub, scratch, signal, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -1230,10 +1231,7 @@ fn a_launch_asked_to_end_while_it_starts_never_starts_claude() {
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-TERM", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGTERM);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall = false;
     let _ = launch.kill();
@@ -1268,10 +1266,7 @@ fn ctrl_c_ends_a_launch_that_waits_on_a_plugin_download_without_waiting_for_it()
         rig.github.state().stalled > 0
     });
 
-    Command::new("kill")
-        .args(["-INT", &launch.id().to_string()])
-        .status()
-        .unwrap();
+    signal(launch.id(), Signal::SIGINT);
     let ended = exit_within(&mut launch, ENDS_WITHIN);
     rig.github.state().stall_archives = false;
     let _ = launch.kill();

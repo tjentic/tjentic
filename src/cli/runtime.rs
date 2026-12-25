@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use file_id::FileId;
 use tj::{
     awake::{self, Awake},
@@ -36,7 +36,7 @@ use tj::{
     },
     plugins::revisions::copies::Copies,
     processes::{Table, signals::Endings},
-    sqlite::{Store, worker::Worker},
+    sqlite::{Store, Superseded, worker::Worker},
     update::program,
 };
 use tokio::{
@@ -88,6 +88,7 @@ impl Service {
         };
         let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        let opened = Utc::now();
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
             // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
@@ -148,6 +149,7 @@ impl Service {
                             retire: Rc::clone(&retire),
                             presence: Rc::clone(&presence),
                             signals: signals.clone(),
+                            opened,
                         };
                         sessions.spawn_local(attendant.attend(peer));
                     }
@@ -240,7 +242,13 @@ impl Service {
                         match none_waiting {
                             Ok(Ok(true)) if still_idle => break,
                             Ok(Ok(_)) => {}
-                            Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
+                            Ok(Err(error)) => {
+                                let error = anyhow::Error::from(error);
+                                eprintln!("reading the waits: {error:#}");
+                                if Superseded::among(error.chain()).is_some() {
+                                    break;
+                                }
+                            }
                             Err(error) => eprintln!("reading the waits: {error}"),
                         }
                         presence.restart();
@@ -572,6 +580,8 @@ struct Attendant {
     retire: Rc<watch::Sender<bool>>,
     presence: Rc<Presence>,
     signals: mpsc::Sender<Signal>,
+    /// When this runtime opened its store.
+    opened: DateTime<Utc>,
 }
 
 impl Attendant {
@@ -601,14 +611,18 @@ impl Attendant {
                 .await;
             return;
         }
-        if peer.welcome(std::process::id()).await.is_err() || greeting.protocol != PROTOCOL {
+        if peer.welcome(std::process::id(), self.opened).await.is_err()
+            || greeting.protocol != PROTOCOL
+        {
             // A session of another protocol runs without a runtime; this one stays.
             return;
         }
         self.presence.arrive();
         // The session may have registered a wait: read it now. A session the runtime retires for
         // gets here never, so a retiring runtime starts no new round of polling.
-        let _ = self.signals.send(Signal::Poll);
+        if !greeting.quiet {
+            let _ = self.signals.send(Signal::Poll);
+        }
         if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
             eprintln!("serving a session: {error:#}");
         }

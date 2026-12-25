@@ -456,6 +456,10 @@ impl Service {
             let mut interval = FIRST_INTERVAL;
             loop {
                 if let Err(error) = self.observe(&mut db) {
+                    // Its store's successor has the waits, for that build's runtime to poll.
+                    if Superseded::among(error.chain()).is_some() {
+                        return Err(error);
+                    }
                     eprintln!("{error:#}");
                 }
                 sending.retain(|_, worker| !worker.is_finished());
@@ -591,10 +595,7 @@ impl Service {
                 Ok(false) => thread::sleep(Duration::from_secs(1)),
                 Err(error) => {
                     // The client shows its agent what a watch prints, and not why it failed.
-                    if let Some(superseded) = error
-                        .chain()
-                        .find_map(|cause| cause.downcast_ref::<Superseded>())
-                    {
+                    if let Some(superseded) = Superseded::among(error.chain()) {
                         writeln!(io::stdout(), "{superseded}")?;
                     }
                     return Err(error);

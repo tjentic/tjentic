@@ -4,9 +4,10 @@
 
 use std::{
     fs::{self, File},
-    io::ErrorKind,
+    io::{BufRead as _, BufReader, ErrorKind},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
 };
@@ -576,6 +577,121 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     });
 }
 
+/// The runtimes that logged a start in the state folder `state`.
+fn started(state: &Path) -> usize {
+    fs::read_to_string(state.join("store-runtime.log"))
+        .unwrap_or_default()
+        .matches(" started on ")
+        .count()
+}
+
+/// Another install's `tj`, as `tests/it/fixtures/older_runtime.rs` plays it in `role`, once it is
+/// ready.
+fn older_install(rig: &Rig, role: &str, socket: &str) -> Child {
+    let mut child = Command::new(compiled("older_runtime"))
+        .arg(role)
+        .arg(socket)
+        .current_dir(state(rig.root.path()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert!(
+        !ready.is_empty(),
+        "the other install's {role} never started"
+    );
+    child
+}
+
+#[test]
+fn another_install_s_runtime_on_the_replaced_store_is_ended_and_its_session_is_not() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    drop(Reaper(rig.root.path()));
+    stores::outdate(&state);
+    let mut runtime = older_install(&rig, "runtime", socket);
+    let mut session = older_install(&rig, "session", socket);
+    // The `tj` that updated the store stopped before it reached the runtime.
+    drop(Store::open(&state).unwrap());
+    merge(&rig);
+
+    let launched = rig.claude(&rig.project, None);
+
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert_eq!(
+        launched.status.code(),
+        Some(EXIT),
+        "{}\n{log}",
+        stderr(&launched)
+    );
+    assert!(runtime.try_wait().unwrap().is_some());
+    assert!(session.try_wait().unwrap().is_none());
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+    session.kill().unwrap();
+    session.wait().unwrap();
+}
+
+#[test]
+fn an_update_with_no_runtime_running_starts_one() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+
+    let updated = tj(&rig, &["sessions", "items"]);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_that_needs_nothing_of_the_runtime_has_it_read_no_wait() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    fs::rename(rig.path("bin/gh"), rig.path("bin/gh-answers")).unwrap();
+    fs::write(
+        rig.path("bin/gh"),
+        "#!/bin/sh\necho >> \"${0%/*}/reads\"\nexec \"${0%/*}/gh-answers\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(rig.path("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let reads = || fs::read(rig.path("bin/reads")).map_or(0, |lines| lines.len());
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    // `register`'s own, then the runtime's first round.
+    eventually("the runtime never polled", || reads() >= 2);
+    thread::sleep(Duration::from_secs(1));
+    let before = reads();
+
+    for _ in 0..4 {
+        let listed = tj(&rig, &["sessions", "items"]);
+        assert!(listed.status.success(), "{}", stderr(&listed));
+        // Long enough for a round the command asked for.
+        thread::sleep(Duration::from_millis(700));
+    }
+
+    // One round of the runtime's own, 15 seconds after its first, may fall in between.
+    let more = reads() - before;
+    assert!(more <= 1, "{more} reads for 4 commands");
+}
+
 /// Whether `process` runs, rather than having ended.
 fn runs(process: u32) -> bool {
     let state = Command::new("ps")
@@ -628,7 +744,8 @@ fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
 
     assert!(updated.status.success(), "{}", stderr(&updated));
     let ended = watch.wait_with_output().unwrap();
-    let message = "tj was updated: restart this session with tj recover";
+    let message =
+        "tj was updated: restart this session with tj recover, or update this tj if it is older";
     assert_eq!(
         String::from_utf8(ended.stdout.clone()).unwrap().trim(),
         message

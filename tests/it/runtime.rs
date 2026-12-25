@@ -330,6 +330,45 @@ mod unix {
     }
 
     #[test]
+    fn a_runtime_leaves_once_its_store_is_replaced() {
+        use std::{io::Write, os::unix::net::UnixStream};
+
+        let rig = Rig::new();
+        let link = tokio().block_on(rig.connector().connect(None)).unwrap();
+        crate::stores::outdate(&rig.state());
+        Store::open(&rig.state()).unwrap();
+
+        // A session of that build's own has it poll, and doesn't end it.
+        let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
+        stream
+            .write_all(b"{\"hello\":{\"protocol\":2,\"build\":\"0.1.0\",\"session\":null}}\n")
+            .unwrap();
+
+        assert!(gone_within(link.process(), Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_runtime_that_fails_in_silence_is_not_given_an_earlier_one_s_reason() {
+        use std::{fs::File, io::Write};
+
+        let rig = Rig::new();
+        let mut log = File::create(rig.state().join("store-runtime.log")).unwrap();
+        for process in 1..100_000 {
+            writeln!(log, "runtime {process} failed: long ago").unwrap();
+        }
+        let connector = Connector::new(
+            rig.endpoint.clone(),
+            PathBuf::from("/bin/sh"),
+            vec!["-c".into(), "exit 3".into()],
+            rig.state(),
+        );
+
+        let failed = tokio().block_on(connector.connect(None)).err().unwrap();
+
+        assert!(failed.to_string().contains("exit status: 3"), "{failed}");
+    }
+
+    #[test]
     fn a_runtime_that_cannot_start_shows_its_own_error_in_the_terminal() {
         let rig = Rig::new();
         // Its lock can't be opened, which only a runtime does.

@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
+use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -30,6 +31,9 @@ pub(super) enum Up {
         protocol: u32,
         build: String,
         session: Option<String>,
+        /// Whether it has nothing new for the runtime to poll.
+        #[serde(default)]
+        quiet: bool,
     },
     /// The session's driver has the message, so the runtime records its receipt.
     Received { id: String },
@@ -97,6 +101,8 @@ pub(super) enum Down {
         protocol: u32,
         build: String,
         process: u32,
+        /// When it opened its store, which the builds before 25 Dec 2026 don't say.
+        opened: Option<DateTime<Utc>>,
     },
     /// The runtime is exiting for a newer build; the session connects again.
     Retiring,

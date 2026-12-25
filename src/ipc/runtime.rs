@@ -199,8 +199,14 @@ impl Runtime {
         });
     }
 
+    /// Reach the runtime for a command that needs nothing of it, so it polls no wait for this.
+    fn greet(&self) -> Result<(), EnsureError> {
+        tokio()?.block_on(self.connector()?.quietly().connect(None))?;
+        Ok(())
+    }
+
     /// Open this state folder's store, as every command that uses it does, and then reach the
-    /// runtime, so an older build's retires. The store comes first, since updating it from an
+    /// runtime, so an older build's retires or is ended. The store comes first, since updating it from an
     /// earlier build's may take longer than a session waits for its runtime. The command that
     /// updated it starts the new runtime, so waits are still polled, and names the sessions to
     /// restart. With no socket none runs, and any other command that needs one starts it itself.
@@ -212,11 +218,10 @@ impl Runtime {
             .endpoint()
             .map_err(|error| EnsureError::Connector(error.into()))
             .and_then(|endpoint| {
-                if store.was_updated()
-                    || endpoint.socket().as_path().exists()
-                    || endpoint.recorded().is_some()
-                {
+                if store.was_updated() {
                     self.ensure()
+                } else if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
+                    self.greet()
                 } else {
                     Ok(())
                 }

@@ -6,6 +6,7 @@ use std::{
     path::PathBuf,
 };
 
+use chrono::{DateTime, Utc};
 use interprocess::local_socket::{
     GenericFilePath, ListenerOptions, ToFsName,
     tokio::{Listener as Socket, Stream, prelude::*},
@@ -239,6 +240,8 @@ pub struct Greeting {
     pub build: String,
     /// The conversation it holds, once its client gave one.
     pub session: Option<Handle>,
+    /// Whether it has nothing new for the runtime to poll.
+    pub quiet: bool,
 }
 
 /// A session's greeting couldn't be read.
@@ -331,6 +334,7 @@ impl Peer {
                 protocol,
                 build,
                 session,
+                quiet,
             })) => {
                 let session = session
                     .map(|text| {
@@ -344,6 +348,7 @@ impl Peer {
                     protocol,
                     build,
                     session,
+                    quiet,
                 })
             }
             Some(Ok(Up::Received { .. } | Up::Hold { .. } | Up::Linger)) => {
@@ -352,12 +357,14 @@ impl Peer {
         }
     }
 
-    /// Answer the greeting with this runtime's protocol, build and process ID.
-    pub async fn welcome(&mut self, process: u32) -> Result<(), ReplyError> {
+    /// Answer the greeting with this runtime's protocol, build and process ID, and when it
+    /// `opened` its store, by which a session tells whether an update has replaced that store.
+    pub async fn welcome(&mut self, process: u32, opened: DateTime<Utc>) -> Result<(), ReplyError> {
         let hello = Down::Hello {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
             process,
+            opened: Some(opened),
         };
         self.writer.send(&hello).await.map_err(ReplyError::Write)
     }

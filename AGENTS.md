@@ -1,6 +1,6 @@
 # Working on TJentic
 
-The skills of the `tjentic` plugin say what TJentic is, who it's for, who owns what and what TJ never does. Every session started with `tj` here loads them. In any other session, read [`tjentic:overview`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
+The skills of the `tjentic` plugin say what TJentic is, who it's for, who owns what and what TJ never does. If `tjentic:overview` isn't already in your instructions, read [it](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
 
 ## Principles
 

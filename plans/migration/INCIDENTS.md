@@ -5,7 +5,7 @@
 | Kind | Part of the [migration plan](PLAN.md): a working page, deleted with it |
 | Owner | Tommy. Agents add rows; only Tommy decides a prevention. |
 | Scope | Every failure hit while developing TJentic with agents, found by 5 Dec 2026, the few met since while updating this page, and those of 23 Dec 2026. Other later ones weren't collected |
-| Updated | 23 Dec 2026 |
+| Updated | 25 Dec 2026 |
 | Statuses | **No plan yet**: an issue at most, no step or design owns it. **Planned**: a core step, or a design or requirements page, even one still to be written or accepted, owns it. **Partly prevented**: something holds today, the rest is planned. **Prevented now**: holds today. |
 
 ### In 30 seconds

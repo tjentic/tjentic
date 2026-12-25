@@ -1727,6 +1727,36 @@ fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_
 }
 
 #[test]
+fn a_failing_round_names_the_review_of_each_kind_of_file_a_fix_may_change() {
+    let mut forge = Forge::new();
+    forge.configure("[review]\ncode = \"example:review\"\ncritical-paths = [\"app.txt\"]\n");
+    forge.plugin(
+        "example",
+        'a',
+        &[("skills/tasks/review/SKILL.md", "Code review.")],
+    );
+    forge.answer(
+        "findings.json",
+        &rated(&[("HIGH", "change", false)]).replace(r#""part":"app""#, r#""part":null"#),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    // Critical code takes code's skill, and no path here is a design.
+    let said = format!(
+        "check {}..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs \
+         another round. Check each kind of file the fixes change as follows, and run your client's \
+         built-in review too where a skill doesn't run it:\n\
+         - critical code: example:review\n\
+         - code: example:review\n\
+         - documents: your client's built-in review\n",
+        &forge.head[..12]
+    );
+    assert!(stdout(&output).ends_with(&said), "{}", stdout(&output));
+}
+
+#[test]
 fn a_base_branch_that_lists_no_parts_files_nothing_and_says_why() {
     let forge = Forge::new();
     forge.answer(

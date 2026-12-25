@@ -20,7 +20,7 @@ use brush_parser::{
     word::{self, Parameter, ParameterExpr, TildeExpr, WordPiece, WordPieceWithSource},
 };
 
-use crate::worktree::PathExt as _;
+use crate::{domain::standards::step::StrExt as _, worktree::PathExt as _};
 
 /// A word of a command, or `None` where only the shell could tell it.
 pub type Word = Option<String>;
@@ -35,8 +35,11 @@ pub struct Reading {
     pub writes: Vec<PathBuf>,
     /// Each command it runs, in order.
     pub runs: Vec<Run>,
-    /// Each folder it runs `git commit` in.
+    /// Each folder it runs `git commit` in, or the one it starts in where only the shell could
+    /// tell.
     pub commits: Vec<PathBuf>,
+    /// Whether any of its text is not Bash that TJ can read, so what that does is not here.
+    pub unread: bool,
 }
 
 /// A command that is run.
@@ -48,12 +51,41 @@ pub struct Run {
     pub words: Vec<Word>,
 }
 
+impl Run {
+    /// The path `word` names from the folder it runs in.
+    pub fn path(&self, word: &str) -> Option<PathBuf> {
+        resolved(self.folder.as_deref(), word)
+    }
+}
+
+/// The path `word` names from `folder`, where Git Bash on Windows writes `C:\work` as `/c/work`.
+fn resolved(folder: Option<&Path>, word: &str) -> Option<PathBuf> {
+    if cfg!(windows)
+        && let Some(path) = word.strip_prefix('/')
+        && let (drive, rest) = path.split_once('/').unwrap_or((path, ""))
+        && drive.len() == 1
+        && drive.starts_with(|drive: char| drive.is_ascii_alphabetic())
+    {
+        return Some(PathBuf::from(format!("{drive}:/{rest}")));
+    }
+    let path = Path::new(word);
+    if word.is_empty() {
+        None
+    } else if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        folder.map(|folder| folder.join(path))
+    }
+}
+
 impl Reading {
     /// Read `command` as Bash would run it in `folder`, for the user whose home is `home`. A
-    /// command that isn't Bash gives nothing.
+    /// command that isn't Bash is only [`Self::unread`].
     pub fn of(command: &str, folder: &Path, home: Option<&Path>) -> Self {
         let mut reader = Reader {
             home,
+            started: folder,
+            made: HashSet::new(),
             options: ParserOptions::default(),
             scope: Scope {
                 folder: Some(folder.to_path_buf()),
@@ -85,6 +117,8 @@ struct Scope {
     functions: HashMap<String, FunctionBody>,
     /// A function's arguments, `$1` first.
     arguments: Vec<Word>,
+    /// The variables the function made its own with `local`.
+    locals: HashSet<String>,
 }
 
 impl Scope {
@@ -94,6 +128,10 @@ impl Scope {
         if self.folder != other.folder {
             self.folder = None;
         }
+        if self.arguments != other.arguments {
+            self.arguments.clear();
+        }
+        self.locals.extend(other.locals.iter().cloned());
         let names: HashSet<String> = self
             .variables
             .keys()
@@ -110,19 +148,16 @@ impl Scope {
 
     /// The path `word` names from the folder the shell is in.
     fn path(&self, word: &str) -> Option<PathBuf> {
-        let path = Path::new(word);
-        if word.is_empty() {
-            None
-        } else if path.is_absolute() {
-            Some(path.to_path_buf())
-        } else {
-            self.folder.as_ref().map(|folder| folder.join(path))
-        }
+        resolved(self.folder.as_deref(), word)
     }
 }
 
 struct Reader<'a> {
     home: Option<&'a Path>,
+    /// The folder the text starts in.
+    started: &'a Path,
+    /// The folders the text makes.
+    made: HashSet<PathBuf>,
     options: ParserOptions,
     scope: Scope,
     /// How many more commands are read.
@@ -133,10 +168,12 @@ struct Reader<'a> {
 impl Reader<'_> {
     /// Read `text` as commands of the current shell.
     fn text(&mut self, text: &str) {
-        if let Ok(program) = Parser::new(text.as_bytes(), &self.options).parse_program() {
-            for list in &program.complete_commands {
-                self.list(list);
-            }
+        match Parser::new(text.as_bytes(), &self.options).parse_program() {
+            Ok(program) => program
+                .complete_commands
+                .iter()
+                .for_each(|list| self.list(list)),
+            Err(_) => self.reading.unread = true,
         }
     }
 
@@ -212,27 +249,26 @@ impl Reader<'_> {
                 self.apart(|reader| reader.list(&subshell.list));
             }
             CompoundCommand::ForClause(clause) => {
-                let values: Option<Vec<String>> = clause
+                let values: Vec<Word> = clause
                     .values
                     .iter()
                     .flatten()
                     .map(|value| self.expand(&value.value))
                     .collect();
                 let name = &clause.variable_name;
-                match values.filter(|values| !values.is_empty()) {
-                    Some(values) => {
-                        for value in values {
-                            if self.left == 0 {
-                                return;
-                            }
-                            self.scope.variables.insert(name.clone(), Some(value));
-                            self.list(&clause.body.list);
-                        }
+                for value in values.iter().flatten() {
+                    if self.left == 0 {
+                        return;
                     }
-                    None => self.perhaps(|reader| {
+                    let value = Some(value.clone());
+                    self.scope.variables.insert(name.clone(), value);
+                    self.list(&clause.body.list);
+                }
+                if values.is_empty() || values.contains(&None) {
+                    self.perhaps(|reader| {
                         reader.scope.variables.insert(name.clone(), None);
                         reader.list(&clause.body.list);
-                    }),
+                    });
                 }
             }
             CompoundCommand::ArithmeticForClause(clause) => {
@@ -322,6 +358,7 @@ impl Reader<'_> {
         let mut input = None;
         let mut words = Vec::new();
         let mut assigned = Vec::new();
+        let alone = command.word_or_name.is_none();
         let mut item =
             |reader: &mut Self, item: &CommandPrefixOrSuffixItem, before: bool| match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
@@ -331,7 +368,13 @@ impl Reader<'_> {
                 }
                 CommandPrefixOrSuffixItem::Word(word) => words.push(reader.expand(&word.value)),
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
-                    assigned.push(reader.assignment(assignment));
+                    let (name, value) = reader.assignment(assignment);
+                    if alone {
+                        // The next assignment sees it. One before a command is that command's.
+                        reader.scope.variables.insert(name, value);
+                    } else {
+                        assigned.push((name, value));
+                    }
                     if !before {
                         words.push(reader.expand(&word.value));
                     }
@@ -350,14 +393,17 @@ impl Reader<'_> {
         for suffix in command.suffix.iter().flat_map(|suffix| &suffix.0) {
             item(self, suffix, false);
         }
-        // An assignment before a command is that command's alone.
-        let declares = match words.first() {
-            None => true,
-            Some(program) => program.as_deref().is_some_and(|program| {
-                ["export", "declare", "typeset", "local", "readonly"].contains(&program)
-            }),
-        };
-        if declares {
+        let program = words.first().and_then(Option::as_deref);
+        if program == Some("local") {
+            let names = words[1..].iter().flatten();
+            let unset = names.filter(|name| !name.contains('='));
+            assigned.extend(unset.map(|name| (name.clone(), None)));
+            let names = assigned.iter().map(|(name, _)| name.clone());
+            self.scope.locals.extend(names);
+        }
+        if program.is_some_and(|program| {
+            ["export", "declare", "typeset", "local", "readonly"].contains(&program)
+        }) {
             self.scope.variables.extend(assigned);
         }
         self.run(&words, input.as_deref());
@@ -461,12 +507,20 @@ impl Reader<'_> {
         let Some(body) = self.scope.functions.remove(name) else {
             return false;
         };
-        let outer = mem::replace(&mut self.scope.arguments, arguments.to_vec());
+        let outer = self.scope.clone();
+        self.scope.arguments = arguments.to_vec();
+        self.scope.locals.clear();
         for redirect in body.1.iter().flat_map(|list| &list.0) {
             self.redirect(redirect);
         }
         self.compound(&body.0);
-        self.scope.arguments = outer;
+        self.scope.arguments = outer.arguments;
+        for name in mem::replace(&mut self.scope.locals, outer.locals) {
+            match outer.variables.get(&name) {
+                Some(value) => self.scope.variables.insert(name, value.clone()),
+                None => self.scope.variables.remove(&name),
+            };
+        }
         self.scope.functions.insert(name.to_owned(), body);
         true
     }
@@ -584,6 +638,20 @@ fn takes_code(word: &str) -> bool {
         })
 }
 
+/// Whether `word` is `program`'s option before inline code, as `-c`, `-e` and `-ne` are.
+fn precedes_code(program: &str, word: &str) -> bool {
+    let code: &[char] = match program {
+        "perl" => &['e', 'E'],
+        "node" | "ruby" => &['e'],
+        _ => &['c'],
+    };
+    word == "--eval"
+        || letters(word).is_some_and(|letters| {
+            // Those that hold their value, which may end in the same letter.
+            letters.ends_with(code) && !letters.starts_with(['I', 'M', 'W', 'X', 'm', 'r'])
+        })
+}
+
 /// The files an `apply_patch` patch adds, updates, deletes or moves to.
 fn patched(patch: &str) -> impl Iterator<Item = &str> {
     const HEADERS: [&str; 4] = [
@@ -624,6 +692,20 @@ fn changed(diff: &str) -> impl Iterator<Item = &str> {
 /// reads only by running it, so a script that writes counts as writing each.
 fn scripted<'c>(program: &str, code: &'c str) -> Vec<&'c str> {
     const MODES: [&str; 10] = ["w", "wb", "wt", "w+", "a", "ab", "a+", "x", ">", ">>"];
+    // As calls, since text is copied and replaced too.
+    const CALLS: [&str; 11] = [
+        "write",
+        "appendFile",
+        "copyFile",
+        "cpSync(",
+        "shutil.copy",
+        "shutil.move(",
+        "FileUtils.cp",
+        "FileUtils.mv(",
+        "rename(",
+        "renameSync(",
+        "os.replace(",
+    ];
     let quotes: Vec<(usize, char)> = code
         .char_indices()
         .filter(|(_, char)| matches!(char, '\'' | '"') || *char == '`' && program == "node")
@@ -638,7 +720,9 @@ fn scripted<'c>(program: &str, code: &'c str) -> Vec<&'c str> {
     let written = prints
         .iter()
         .fold(code.to_owned(), |code, print| code.replace(print, ""));
-    if !written.contains("write") && !quoted.iter().any(|text| MODES.contains(text)) {
+    if !CALLS.iter().any(|call| written.contains(call))
+        && !quoted.iter().any(|text| MODES.contains(text))
+    {
         return Vec::new();
     }
     quoted
@@ -662,7 +746,7 @@ impl Reader<'_> {
         if self.call(program, arguments) {
             return;
         }
-        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        let name = program.program();
         self.reading.runs.push(Run {
             folder: self.scope.folder.clone(),
             words: words.to_vec(),
@@ -670,6 +754,29 @@ impl Reader<'_> {
         match name {
             "cd" | "pushd" => self.enter(arguments),
             "popd" => self.scope.folder = None,
+            "mkdir" => {
+                let folders = operands(arguments, |option| option == "-m");
+                let folders = folders.into_iter().flatten();
+                self.made
+                    .extend(folders.filter_map(|folder| self.scope.path(folder)));
+            }
+            "set" => {
+                if let Some(at) = arguments
+                    .iter()
+                    .position(|word| word.as_deref() == Some("--"))
+                {
+                    // zsh's `${=words}`, which Bash lacks, comes as text.
+                    let known = |word: &Word| word.clone().filter(|word| !word.starts_with('$'));
+                    self.scope.arguments = arguments[at + 1..].iter().map(known).collect();
+                }
+            }
+            "shift" => {
+                let count = arguments.first().map_or(Some(1), |count| {
+                    count.as_deref().and_then(|count| count.parse().ok())
+                });
+                let held = &mut self.scope.arguments;
+                held.drain(..count.unwrap_or(held.len()).min(held.len()));
+            }
             "read" | "unset" | "mapfile" | "readarray" => {
                 for variable in operands(arguments, |_| false).into_iter().flatten() {
                     self.scope.variables.insert(variable.to_owned(), None);
@@ -784,7 +891,12 @@ impl Reader<'_> {
         let Some(path) = self.scope.path(target) else {
             return;
         };
-        if into || named.len() > 1 || target.ends_with('/') || path.is_dir() {
+        if into
+            || named.len() > 1
+            || target.ends_with('/')
+            || path.is_dir()
+            || self.made.contains(&path)
+        {
             let files = named.iter().flatten().filter_map(|source| {
                 let name = Path::new(source).file_name()?;
                 Some(path.join(name))
@@ -809,7 +921,8 @@ impl Reader<'_> {
                 }
                 Some(option) if option.starts_with('-') => {}
                 Some("commit") => {
-                    self.reading.commits.extend(self.scope.folder.clone());
+                    let folder = self.scope.folder.as_deref().unwrap_or(self.started);
+                    self.reading.commits.push(folder.to_path_buf());
                     break;
                 }
                 Some("mv") => {
@@ -845,10 +958,8 @@ impl Reader<'_> {
     /// Python, Node, Ruby or Perl: the code after `-c` or `-e`, or its input without a script.
     fn script(&mut self, program: &str, arguments: &[Word], input: Option<&str>) {
         let given = arguments.iter().position(|word| {
-            word.as_deref().is_some_and(|word| {
-                word == "--eval"
-                    || letters(word).is_some_and(|word| word.ends_with(['c', 'e', 'E']))
-            })
+            word.as_deref()
+                .is_some_and(|word| precedes_code(program, word))
         });
         let code = match given {
             Some(at) => arguments.get(at + 1).and_then(Option::as_deref),
@@ -909,6 +1020,8 @@ mod tests {
             ("cp a/x.rs y.rs src/", &["src/x.rs", "src/y.rs"]),
             ("mv -t src a/x.rs", &["src/x.rs"]),
             ("git -C sub mv a.rs b.rs", &["sub/b.rs"]),
+            ("mkdir -p a/new && cp x.rs a/new", &["a/new/x.rs"]),
+            ("bash.exe -c 'echo > x.rs'", &["x.rs"]),
         ]);
     }
 
@@ -967,6 +1080,22 @@ mod tests {
                 &["x.rs"],
             ),
             ("python3 tool.py <<'EOF'\n'x.rs' 'w'\nEOF", &[]),
+            ("python3 -E -Wignore -c \"open('x.rs', 'w')\"", &["x.rs"]),
+            (
+                "perl -MFile::Basename -e 'open(F, \">\", \"x.pl\")'",
+                &["x.pl"],
+            ),
+            ("ruby -rdate -e 'File.write(\"x.rb\", \"\")'", &["x.rb"]),
+            ("node -e \"fs.appendFileSync('x.js', '')\"", &["x.js"]),
+            (
+                "python3 -c \"shutil.copy('a.rs', 'b.rs')\"",
+                &["a.rs", "b.rs"],
+            ),
+            (
+                "python3 -c \"os.replace('a.rs', 'b.rs')\"",
+                &["a.rs", "b.rs"],
+            ),
+            ("python3 -c \"print('x.rs'.replace('.rs', ''))\"", &[]),
         ]);
     }
 
@@ -982,6 +1111,7 @@ mod tests {
                 &["src/x.rs", "src/x.rs.bak"],
             ),
             ("export D=src; echo > ${D}/x.rs", &["src/x.rs"]),
+            ("D=src F=$D/x.rs; echo > $F", &["src/x.rs"]),
             (
                 "bash -c 'cd src; echo > x.rs'; echo > y.rs",
                 &["src/x.rs", "y.rs"],
@@ -1008,6 +1138,7 @@ mod tests {
             ("F='a.rs b.rs'; touch $F", &[]),
             ("F=x.rs; F=y.rs make; echo > $F", &["x.rs"]),
             ("echo 'unclosed > x.rs", &[]),
+            ("X='a b'; set -- ${=X}; echo > $1", &[]),
         ]);
     }
 
@@ -1019,6 +1150,10 @@ mod tests {
                 &["a.rs", "b.rs"],
             ),
             ("for f in $(ls); do echo > $f; echo > x.rs; done", &["x.rs"]),
+            (
+                "for f in $(ls) a.rs $(echo > b.rs); do sed -i s/a/b/ $f; done",
+                &["b.rs", "a.rs"],
+            ),
             ("while read f; do echo > x.rs; done", &["x.rs"]),
             (
                 "if true; then echo > a.rs; elif true; then echo > b.rs; else echo > c.rs; fi",
@@ -1033,6 +1168,16 @@ mod tests {
                 &["a.rs", "b.rs"],
             ),
             ("f() { echo > a.rs; }", &[]),
+            ("f() { shift; echo > $1; }; f a.rs b.rs", &["b.rs"]),
+            ("f() { shift 2; echo > $1; }; f a.rs b.rs c.rs", &["c.rs"]),
+            ("f() { if x; then shift; fi; echo > $1; }; f a b", &[]),
+            ("set -- a.rs b.rs; echo > $2", &["b.rs"]),
+            (
+                "F=a.rs; f() { local F=b.rs; echo > $F; }; f; echo > $F",
+                &["b.rs", "a.rs"],
+            ),
+            ("F=a.rs; f() { local F; F=$(ls); }; f; echo > $F", &["a.rs"]),
+            ("F=a.rs; f() { F=b.rs; }; f; echo > $F", &["b.rs"]),
             ("echo \"$(echo > a.rs)\" `echo > b.rs`", &["a.rs", "b.rs"]),
             ("{ echo > a.rs; } > b.rs &", &["b.rs", "a.rs"]),
         ]);
@@ -1090,10 +1235,36 @@ mod tests {
             ("git commit -m x", vec![work.to_path_buf()]),
             ("git -C sub -c a=b commit", vec![work.join("sub")]),
             ("cd sub && git add . && git commit", vec![work.join("sub")]),
-            ("git -C \"$(pwd)\" commit", vec![]),
+            // Where only the shell could tell, the folder it starts in stands for it.
+            ("git -C \"$(pwd)\" commit", vec![work.to_path_buf()]),
+            ("pushd sub; popd; git commit", vec![work.to_path_buf()]),
+            ("git.exe -C sub commit", vec![work.join("sub")]),
             ("git log --grep commit", vec![]),
         ] {
             assert_eq!(read(command).commits, folders, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_not_bash_is_told_from_one_that_does_nothing() {
+        for (command, unread) in [
+            ("true", false),
+            ("ls *.md(N); echo > x.rs", true),
+            ("bash -c 'if'", true),
+        ] {
+            assert_eq!(read(command).unread, unread, "{command}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_of_git_bash_is_on_its_drive() {
+        for (command, path) in [
+            ("echo > /c/work/x.rs", "C:\\work\\x.rs"),
+            ("cd /d && echo > x.rs", "D:\\x.rs"),
+            ("echo > C:/work/x.rs", "C:\\work\\x.rs"),
+        ] {
+            assert_eq!(read(command).writes, [Path::new(path)], "{command}");
         }
     }
 }

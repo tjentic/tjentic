@@ -22,6 +22,10 @@ impl Hook {
     /// Answer the call on standard input. Whatever fails, it succeeds and says nothing, so the
     /// call goes ahead.
     pub(crate) fn run(&self) -> ExitCode {
+        // Before any child starts, so none inherits this process's standard handles and keeps the
+        // client waiting for them. A hook that can't withhold them still answers.
+        #[cfg(windows)]
+        let _ = tj::processes::withhold_standard_handles();
         let folders = Folders::from_environment();
         let mut input = Vec::new();
         if let [carrier, launch] = self.arguments.as_slice()

@@ -259,22 +259,60 @@ fn a_tool_of_tj_s_counts_as_its_command() {
 #[test]
 fn a_skill_the_agent_opened_or_read_stops_nothing() {
     let session = Session::new("refuse");
-    let page = session.page();
-    let read = format!(
-        "cat {}",
-        session.root.path().join("skills/pages/SKILL.md").display()
-    );
-    assert_eq!(
-        session.stopped("Skill", &json!({ "skill": "notes:pages" })),
-        [""; 0]
-    );
-    assert_eq!(
-        session.stopped_for(Some("a1"), "Bash", &json!({ "command": read })),
-        [""; 0]
-    );
+    let file = session.root.path().join("skills/pages/SKILL.md");
+    let file = file.to_str().unwrap();
+    for (agent, tool, input) in [
+        ("a1", "Skill", json!({ "skill": "notes:pages" })),
+        ("a2", "Bash", json!({ "command": format!("cat '{file}'") })),
+        (
+            "a3",
+            "Bash",
+            json!({ "command": format!("cat '{}'", file.replace('\\', "/")) }),
+        ),
+    ] {
+        assert_eq!(session.stopped_for(Some(agent), tool, &input), [""; 0]);
 
-    assert_eq!(session.stopped("Write", &page), [""; 0]);
-    assert_eq!(session.stopped_for(Some("a1"), "Write", &page), [""; 0]);
+        let stopped = session.stopped_for(Some(agent), "Write", &session.page());
+        assert_eq!(stopped, [""; 0], "{input}");
+    }
+}
+
+#[test]
+fn a_skill_read_in_the_call_that_needs_it_or_in_one_that_is_stopped_is_still_unread() {
+    let session = Session::new("refuse");
+    let read = session.root.path().join("skills/pages/SKILL.md");
+    let read = format!("cat '{}'", read.display());
+
+    let both = json!({ "command": format!("{read}; echo x > docs/a.md") });
+    assert_eq!(session.stopped("Bash", &both), ["pages"]);
+
+    let other = json!({ "command": format!("{read} && git commit -m x") });
+    let stopped = session.stopped_for(Some("a1"), "Bash", &other);
+    assert_eq!(stopped, ["commits"]);
+    let stopped = session.stopped_for(Some("a1"), "Write", &session.page());
+    assert_eq!(stopped, ["pages"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_link_counts_under_both_names() {
+    let session = Session::new("refuse");
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(target, session.repository().join(name)).unwrap();
+    };
+    session.write("docs/real.md", "x");
+    link("docs/real.md", "to-page.txt");
+    link("docs/new.md", "to-no-file-yet.txt");
+    link("../plain.txt", "docs/from-page.md");
+
+    for name in ["to-page.txt", "to-no-file-yet.txt", "docs/from-page.md"] {
+        let input = json!({ "file_path": session.repository().join(name) });
+        assert_eq!(
+            session.stopped_for(Some(name), "Write", &input),
+            ["pages"],
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -305,6 +343,29 @@ fn a_commit_writes_every_file_its_repository_changed_whatever_wrote_it() {
     session.write("docs/page.md", "written by a program no call names");
 
     assert_eq!(session.stopped("Bash", &commit), ["pages"]);
+}
+
+#[test]
+fn a_commit_writes_what_differs_from_the_last_one_however_it_stands() {
+    let session = Session::new("refuse");
+    session.write("docs/kept.md", "x");
+    session.git(&["add", "."]);
+    session.git(&["commit", "--quiet", "--message=Page"]);
+    let commit = json!({ "command": "cd \"$(pwd)\" && git commit --message x" });
+    let stopped = |agent: &str| session.stopped_for(Some(agent), "Bash", &commit);
+    assert_eq!(stopped("unchanged"), ["commits"]);
+
+    session.write("docs/kept.md", "changed");
+    assert_eq!(stopped("changed"), ["pages", "commits"]);
+    session.git(&["add", "."]);
+    assert_eq!(stopped("staged"), ["pages", "commits"]);
+    session.git(&["reset", "--quiet", "--hard"]);
+    fs::remove_file(session.repository().join("docs/kept.md")).unwrap();
+    assert_eq!(stopped("deleted"), ["pages", "commits"]);
+
+    session.git(&["reset", "--quiet", "--hard"]);
+    session.git(&["checkout", "--quiet", "--orphan", "first"]);
+    assert_eq!(stopped("no commit before it"), ["pages", "commits"]);
 }
 
 #[test]
@@ -383,6 +444,26 @@ fn a_commit_s_check_runs_no_program_the_repository_s_settings_name() {
     let said = said.unwrap().to_string();
     let files = "docs/clean.md, docs/edited.md, docs/equals.md, docs/process.md\\n";
     assert!(said.contains(&format!("pages covers {files}")), "{said}");
+}
+
+#[test]
+fn a_commit_in_a_folder_that_can_not_be_read_leaves_the_rest_checked() {
+    let session = Session::new("refuse");
+    // Its folder comes with the command itself.
+    let new = json!({ "command": "echo x > docs/a.md; git worktree add ../new && cd ../new && git commit -m x" });
+    assert_eq!(session.stopped("Bash", &new), ["pages", "commits"]);
+    assert!(
+        !session.report().contains("tj hook"),
+        "{}",
+        session.report()
+    );
+
+    fs::create_dir(session.repository().join("broken")).unwrap();
+    session.write("broken/.git", "not a repository's");
+    let broken = json!({ "command": "echo x > docs/a.md; git -C broken commit -m x" });
+    let stopped = session.stopped_for(Some("a1"), "Bash", &broken);
+    assert_eq!(stopped, ["pages", "commits"]);
+    assert!(session.report().contains("tj hook"), "{}", session.report());
 }
 
 #[test]
@@ -465,6 +546,30 @@ fn a_skill_whose_file_is_gone_lets_the_call_through_and_is_reported() {
     assert_eq!(session.says(Carrier::Reason, &call), None);
 
     assert!(session.report().contains("notes:pages"));
+}
+
+#[test]
+fn a_skill_whose_file_is_gone_keeps_no_other_from_the_agent() {
+    let session = Session::new("refuse");
+    fs::remove_dir_all(session.root.path().join("skills/pages")).unwrap();
+    let both = json!({ "command": "echo x > docs/a.md && git commit -m x" });
+
+    assert_eq!(session.stopped("Bash", &both), ["commits"]);
+    assert_eq!(session.stopped("Bash", &both), [""; 0]);
+
+    assert!(session.report().contains("notes:pages"));
+}
+
+#[test]
+fn a_command_that_can_not_be_read_goes_ahead_and_is_reported_without_it() {
+    let session = Session::new("refuse");
+    let command = json!({ "command": "ls secret*.md(N); echo x > docs/a.md" });
+
+    assert_eq!(session.stopped("Bash", &command), [""; 0]);
+
+    let report = session.report();
+    assert!(report.contains("tj hook"), "{report}");
+    assert!(!report.contains("secret"), "{report}");
 }
 
 #[test]

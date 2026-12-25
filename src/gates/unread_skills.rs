@@ -41,6 +41,12 @@ impl<'a> Unread<'a> {
         self.0.iter().map(|(skill, _)| *skill)
     }
 
+    /// Only those that `keep`s, or `None` when it keeps none.
+    pub fn only(mut self, mut keep: impl FnMut(&'a Covered) -> bool) -> Option<Self> {
+        self.0.retain(|(skill, _)| keep(skill));
+        (!self.0.is_empty()).then_some(self)
+    }
+
     /// Hold the step to the gate as the repository `launched` is in sets it: the refusal, or
     /// else the warning, if any. Where TJ can't tell how it is set, it warns, and says why it
     /// can't.

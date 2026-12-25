@@ -2,6 +2,18 @@
 
 use std::collections::BTreeSet;
 
+use easy_ext::ext;
+
+/// A word of a command.
+#[ext(StrExt)]
+pub(crate) impl str {
+    /// The name of the program it starts, whatever folder it names it in.
+    fn program(&self) -> &str {
+        let name = self.rsplit(['/', '\\']).next().unwrap_or(self);
+        name.strip_suffix(".exe").unwrap_or(name)
+    }
+}
+
 /// A command as words, the program first. A word is `None` where only the shell could tell it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Command(Vec<Option<String>>);
@@ -15,8 +27,7 @@ impl Command {
     /// The program's name, whatever folder it was named in, and the words after it.
     pub(super) fn split(&self) -> Option<(&str, &[Option<String>])> {
         let (program, words) = self.0.split_first()?;
-        let name = program.as_deref()?.rsplit(['/', '\\']).next()?;
-        Some((name.strip_suffix(".exe").unwrap_or(name), words))
+        Some((program.as_deref()?.program(), words))
     }
 }
 

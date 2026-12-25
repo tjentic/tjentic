@@ -42,7 +42,10 @@ use crate::{
             step::{Command, Step},
         },
     },
-    gates::unread_skills::Unread,
+    gates::{
+        owned_items::ModeError,
+        unread_skills::{Refusal, Unread},
+    },
     ipc::runtime::{Runtime, tokio},
     plugins::revisions::{self, TextError},
     shell::{Reading, Run},
@@ -260,6 +263,11 @@ enum HookError {
     },
     #[error(transparent)]
     Twice(#[from] TwiceError),
+    #[error(transparent)]
+    Gate(ModeError),
+    /// The command isn't in the message, since a user files it and it may hold anything.
+    #[error("a command isn't Bash that TJ can read, so what it does wasn't checked")]
+    Unread,
     #[error("cannot tell which repository {} commits to", .folder.display())]
     Repository {
         folder: PathBuf,
@@ -280,10 +288,13 @@ enum HookError {
     Thread(#[source] io::Error),
 }
 
-/// What the hook says to its client, and what went wrong for `tj report`.
+/// What the hook says to its client, and what goes with that.
 #[derive(Default)]
 struct Answer {
     printed: Option<Value>,
+    /// The skills the agent has had once it gets this, by name, with their record.
+    given: Option<(Had, Vec<String>)>,
+    /// The first thing that went wrong, for `tj report`.
     failure: Option<Box<dyn StdError + Send + Sync>>,
 }
 
@@ -314,9 +325,17 @@ pub fn answer(
         },
         Err(error) => Err(HookError::Thread(error)),
     }
+    .and_then(|answer| {
+        // Only now that it is in time, and before the call is stopped: one that couldn't be
+        // recorded would be stopped for ever.
+        if let Some((had, skills)) = &answer.given {
+            had.add(skills).map_err(HookError::Record)?;
+        }
+        Ok(answer)
+    })
     .unwrap_or_else(|error| Answer {
-        printed: None,
         failure: Some(Box::new(error)),
+        ..Answer::default()
     });
     if let (Some(failure), Some(state)) = (answer.failure, state) {
         // Nothing is left to tell of a failure that can't be recorded.
@@ -331,7 +350,7 @@ fn record(
     state: &Path,
     conversation: Option<Uuid>,
     failure: &(dyn StdError + Send + Sync),
-) -> Result<(), Box<dyn StdError>> {
+) -> Result<(), Box<dyn StdError + Send + Sync>> {
     let marker = launch.with_extension("failed");
     // One already there, or no folder since the launch ended: nothing more to record.
     File::create_new(&marker)?;
@@ -382,64 +401,88 @@ fn decide(
         let opened = launch
             .skills
             .iter()
-            .filter(|skill| skill.to_string() == *opened);
-        had.add(opened).map_err(HookError::Record)?;
-        return Ok(Answer::default());
+            .map(ToString::to_string)
+            .filter(|skill| skill == opened)
+            .collect();
+        return Ok(Answer {
+            given: Some((had, opened)),
+            ..Answer::default()
+        });
     }
     let command = arguments.command.as_deref().unwrap_or_default();
     let reading = call.reading(&arguments, home);
-    let read = launch
+    // Those it reads itself, which the agent has had only if it runs.
+    let mut given: Vec<String> = launch
         .skills
         .iter()
-        .filter(|skill| reading.names(command, skill.file()));
-    had.add(read).map_err(HookError::Record)?;
-    let step = step(reading)?;
+        .filter(|skill| reading.names(command, skill.file()))
+        .map(ToString::to_string)
+        .collect();
+    let mut failures = Vec::new();
+    let step = step(reading, &mut failures);
     let known = had.read().map_err(HookError::Had)?;
-    let Some(unread) = Unread::find(&launch.skills, &step, |skill| {
+    let mut said = None;
+    if let Some(unread) = Unread::find(&launch.skills, &step, |skill| {
         known.contains(&skill.to_string())
-    }) else {
-        return Ok(Answer::default());
-    };
-    let skills: Vec<&Covered> = unread.skills().collect();
-    let (held, failure) = unread.hold(&launch.folder);
-    let mut said = json!({ "hookEventName": "PreToolUse" });
-    match held {
-        Ok(None) => return Ok(Answer::default()),
-        Ok(Some(warning)) => said["additionalContext"] = json!(warning.to_string()),
-        Err(refusal) => {
-            let text = text(&skills)?;
-            let refusal = refusal.to_string();
-            said["permissionDecision"] = json!("deny");
-            match carrier {
-                Carrier::Reason => {
-                    said["permissionDecisionReason"] = json!(format!("{refusal}\n\n{text}"));
-                }
-                Carrier::Context => {
-                    said["permissionDecisionReason"] = json!(refusal);
-                    said["additionalContext"] = json!(text.to_string());
+    }) {
+        let (held, failure) = unread.hold(&launch.folder);
+        failures.extend(failure.map(HookError::Gate));
+        match held {
+            Ok(None) => {}
+            Ok(Some(warning)) => {
+                given.extend(warning.0.skills().map(ToString::to_string));
+                said = Some(json!({ "additionalContext": warning.to_string() }));
+            }
+            Err(Refusal(unread)) => {
+                let mut texts = Skills::new([]);
+                // One whose text can't be given would stop the call for nothing.
+                let unread = unread.only(|skill| {
+                    let text = texts.give(skill);
+                    text.map_err(|error| failures.push(error)).is_ok()
+                });
+                if let Some(unread) = unread {
+                    given = unread.skills().map(ToString::to_string).collect();
+                    said = Some(carrier.refuse(&Refusal(unread), &texts));
                 }
             }
         }
     }
-    // Before the call is stopped: one that couldn't be recorded would be stopped for ever.
-    had.add(skills).map_err(HookError::Record)?;
     Ok(Answer {
-        printed: Some(json!({ "hookSpecificOutput": said })),
-        failure: failure.map(Into::into),
+        printed: said.map(|mut said| {
+            said["hookEventName"] = json!("PreToolUse");
+            json!({ "hookSpecificOutput": said })
+        }),
+        given: Some((had, given)),
+        failure: failures.into_iter().next().map(Into::into),
     })
 }
 
-/// The text of `skills`, each in its tag.
-fn text(skills: &[&Covered]) -> Result<Skills, HookError> {
-    let mut texts = Skills::new([]);
-    for skill in skills {
+impl Carrier {
+    /// The answer that stops a call as `refusal` says, with the skills' `texts`.
+    fn refuse(self, refusal: &Refusal, texts: &Skills) -> Value {
+        match self {
+            Self::Reason => json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!("{refusal}\n\n{texts}"),
+            }),
+            Self::Context => json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": refusal.to_string(),
+                "additionalContext": texts.to_string(),
+            }),
+        }
+    }
+}
+
+impl Skills {
+    /// Add the text of `skill`, read from its file.
+    fn give(&mut self, skill: &Covered) -> Result<(), HookError> {
         let text = revisions::text(skill).map_err(|source| HookError::Text {
             skill: skill.to_string(),
             source: Box::new(source),
         })?;
-        texts.add([text])?;
+        Ok(self.add([text])?)
     }
-    Ok(texts)
 }
 
 impl Call {
@@ -461,7 +504,7 @@ impl Call {
                             words: words.iter().map(|word| Some((*word).to_owned())).collect(),
                         })
                         .collect(),
-                    commits: Vec::new(),
+                    ..Reading::default()
                 }
             }
         }
@@ -473,36 +516,33 @@ impl Reading {
     fn names(&self, command: &str, file: &Path) -> bool {
         file.to_str().is_some_and(|file| command.contains(file))
             || self.runs.iter().any(|run| {
-                let folder = run.folder.as_deref().unwrap_or(Path::new(""));
                 let mut words = run.words.iter().flatten();
-                words.any(|word| folder.join(word) == file)
+                words.any(|word| run.path(word).is_some_and(|path| path == file))
             })
     }
 }
 
 /// The step `reading` makes. A commit writes every file its repository has changed, so that
-/// nothing is committed before its skills were read, whatever wrote it.
-fn step(reading: Reading) -> Result<Step, HookError> {
+/// nothing is committed before its skills were read, whatever wrote it. What can't be read adds
+/// to `failures`, and the rest still counts.
+fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
+    if reading.unread {
+        failures.push(HookError::Unread);
+    }
     let mut files: Vec<String> = reading
         .writes
         .iter()
-        .filter_map(|file| file.in_repository())
+        .flat_map(|file| [Some(file.clone()), file.linked()])
+        .filter_map(|file| file?.in_repository())
         .collect();
     for folder in reading.commits {
-        let worktree =
-            Worktree::discover_if_in_git(&folder).map_err(|source| HookError::Repository {
-                folder: folder.clone(),
-                source,
-            })?;
-        if let Some(worktree) = worktree {
-            let changed = worktree
-                .changed()
-                .map_err(|source| HookError::Changed { folder, source })?;
-            files.extend(changed);
+        match folder.uncommitted() {
+            Ok(changed) => files.extend(changed),
+            Err(error) => failures.push(error),
         }
     }
     let commands = reading.runs.into_iter().map(|run| Command::new(run.words));
-    Ok(Step::new(files, commands))
+    Step::new(files, commands)
 }
 
 /// A path that may not exist yet.
@@ -528,6 +568,32 @@ impl Path {
             })
             .collect::<Option<Vec<_>>>()?;
         (parts.first() != Some(&".git")).then(|| parts.join("/"))
+    }
+
+    /// The file it is a link to, which writing it writes, whether or not that exists yet.
+    fn linked(&self) -> Option<PathBuf> {
+        let target = self.parent()?.join(fs::read_link(self).ok()?);
+        Some(dunce::canonicalize(&target).unwrap_or(target))
+    }
+
+    /// The files its repository has changed since the last commit. None for a folder outside any,
+    /// or one that doesn't exist, such as one the command makes itself.
+    fn uncommitted(&self) -> Result<Vec<String>, HookError> {
+        if matches!(self.try_exists(), Ok(false)) {
+            return Ok(Vec::new());
+        }
+        let folder = || self.to_path_buf();
+        let worktree =
+            Worktree::discover_if_in_git(self).map_err(|source| HookError::Repository {
+                folder: folder(),
+                source,
+            })?;
+        worktree.map_or(Ok(Vec::new()), |worktree| {
+            worktree.changed().map_err(|source| HookError::Changed {
+                folder: folder(),
+                source,
+            })
+        })
     }
 }
 
@@ -557,15 +623,11 @@ impl Had {
     }
 
     /// Add `skills` in one write, since an agent's calls can run together.
-    fn add<'a>(&self, skills: impl IntoIterator<Item = &'a Covered>) -> io::Result<()> {
-        let mut lines = String::new();
-        for skill in skills {
-            lines.push_str(&skill.to_string());
-            lines.push('\n');
-        }
-        if lines.is_empty() {
+    fn add(&self, skills: &[String]) -> io::Result<()> {
+        if skills.is_empty() {
             return Ok(());
         }
+        let lines = skills.join("\n") + "\n";
         let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
         file.write_all(lines.as_bytes())
     }

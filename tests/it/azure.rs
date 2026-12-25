@@ -760,9 +760,9 @@ fn every_open_item_is_listed_with_its_title_and_a_finished_one_is_not() {
         .map(|listed| listed.item.reference().to_string())
         .collect();
     assert_eq!(closed, [h.reference(100)]);
-    let asked = h.fake.requests().into_iter().rev();
-    let query = asked.filter(|seen| seen.target.contains("/wiql")).next();
-    let query = query.unwrap().json()["query"].to_string();
+    let mut asked = h.fake.requests().into_iter().rev();
+    let asked = asked.find(|seen| seen.target.contains("/wiql")).unwrap();
+    let query = asked.json()["query"].to_string();
     assert!(
         query.contains(
             "[System.State] IN ('Cut', 'Shipped'))) AND [System.ChangedDate] >= \

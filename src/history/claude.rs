@@ -166,6 +166,9 @@ struct LiveProcess {
 /// rather than `idle` while `tj watch` runs beside it, so only this one means work.
 const BUSY: &str = "busy";
 
+/// The model of a message Claude wrote itself, such as an error's.
+const OWN_MESSAGE: &str = "<synthetic>";
+
 /// The statuses of a session at rest, whose next turn hasn't begun. One that asks the user
 /// something, such as for a permission, is in the middle of a turn.
 const RESTING: [&str; 2] = ["idle", "shell"];
@@ -266,13 +269,11 @@ impl Transcript {
         let Some(message) = entry.message else {
             return;
         };
-        // Claude's own messages, such as an error's, name no model of its families.
-        if let Some(family) = message
-            .model
-            .and_then(|model| Family::of_model(&model, Client::Claude))
-            && let Some(effort) = entry.effort.and_then(|effort| Effort::new(effort).ok())
-        {
-            self.last.setting = Some(Setting::new(family, effort));
+        if let Some(model) = message.model.filter(|model| model != OWN_MESSAGE) {
+            let effort = entry.effort.and_then(|effort| Effort::new(effort).ok());
+            self.last.setting = Family::of_model(&model, Client::Claude)
+                .zip(effort)
+                .map(|(family, effort)| Setting::new(family, effort));
         }
         let Some(content) = message.content else {
             return;
@@ -721,5 +722,14 @@ mod tests {
 
         assert_eq!(last.setting.unwrap().to_string(), "Opus, xhigh");
         assert_eq!(last.permission_mode.as_deref(), Some("default"));
+        // What it switched to since isn't what it ran with before.
+        for (model, effort) in [("claude-opus-5-6", json!(null)), ("another", json!("high"))] {
+            let mut later = reply(model, "", false);
+            later["effort"] = effort;
+            let path = format!("projects/a/{ID}.jsonl");
+            write(&root.path().join(path), &format!("{text}{later}\n"));
+
+            assert_eq!(profile.last(id).unwrap().unwrap().setting, None, "{model}");
+        }
     }
 }

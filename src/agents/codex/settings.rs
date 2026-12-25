@@ -202,8 +202,10 @@ impl Screen {
             // own subagent tools (0.172.0).
             ("agents.enabled".to_owned(), false.into()),
             ("features.multi_agent_v2".to_owned(), false.into()),
-            // Codex's screen serves a tool that starts threads on a model of the agent's choice,
-            // under this name unless another server has it.
+            // WORKAROUND(codex 0.172.0,
+            // https://learn.chatgpt.com/docs/config-file/config-reference): Codex's screen serves
+            // a tool that starts threads on a model of the agent's choice, which no setting turns
+            // off, but only while no other server has this name. Remove when a setting does.
             (
                 "mcp_servers.codex_tui.command".to_owned(),
                 "/usr/bin/true".into(),

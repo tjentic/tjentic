@@ -600,7 +600,7 @@ impl Driver {
         let latest = rollout
             .latest()
             .map_err(|source| ActivityError::Rollout { thread, source })?;
-        if latest.in_turn {
+        if latest.in_turn(client.since) {
             return Ok(Activity::Working);
         }
         if latest.planning {

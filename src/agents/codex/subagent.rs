@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use display_full_error::DisplayFullErrorExt as _;
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -25,7 +26,9 @@ use crate::domain::{
 };
 
 /// How Codex words each refusal of a call that needed the user's yes, in what it answers the
-/// model: `codex exec --json` prints none of them (codex 0.172.0).
+/// model.
+// WORKAROUND(codex 0.172.0, https://learn.chatgpt.com/docs/non-interactive-mode): `codex exec
+// --json` prints no refused call, so its rollout's text tells. Remove when it prints one.
 const REFUSALS: [&str; 5] = [
     // To leave the sandbox, or for more permissions in it.
     "; reject command \u{2014} you cannot ",
@@ -47,14 +50,16 @@ pub enum FinishError {
     /// It printed no last message.
     #[error("Codex printed no answer{}{}", if .0.is_empty() { "" } else { ": " }, .0)]
     Nothing(String),
-    /// Codex's app-server failed.
-    #[error("cannot read what Codex refused the subagent")]
+}
+
+/// Which calls a run was refused couldn't be read.
+#[derive(Debug, Error)]
+enum RefusedError {
+    #[error("Codex's app-server failed")]
     Server(#[from] server::Error),
-    /// The thread's rollout couldn't be read.
-    #[error("cannot read what Codex refused the subagent")]
+    #[error("cannot read what Codex saved of it")]
     Rollout(#[source] io::Error),
-    /// Codex has no rollout of the thread it named.
-    #[error("Codex kept no record of what it refused the subagent")]
+    #[error("Codex kept no record of it")]
     Unrecorded,
 }
 
@@ -164,9 +169,30 @@ impl Driver {
 
     fn said(&self, output: Output<'_>) -> Result<Finished, FinishError> {
         let (thread, message) = Printed::answer(output)?;
-        let rollout = self.rollout_of(thread)?.ok_or(FinishError::Unrecorded)?;
-        let refused = Line::refused(rollout.path()).map_err(FinishError::Rollout)?;
-        Ok(Finished { message, refused })
+        Ok(match self.refused(thread) {
+            Ok(refused) => Finished { message, refused },
+            Err(error) => Finished {
+                message: error.told_after(&message),
+                refused: Vec::new(),
+            },
+        })
+    }
+
+    /// Each call the run of `thread` was refused.
+    fn refused(&self, thread: Uuid) -> Result<Vec<String>, RefusedError> {
+        let rollout = self.rollout_of(thread)?.ok_or(RefusedError::Unrecorded)?;
+        Line::refused(rollout.path()).map_err(RefusedError::Rollout)
+    }
+}
+
+impl RefusedError {
+    /// What the run said, `message`, which counts all the same, with this for its reader.
+    fn told_after(&self, message: &str) -> String {
+        format!(
+            "{message}\n\nTJ couldn't read whether a call was refused for want of the user's yes: \
+             {}.",
+            self.display_full()
+        )
     }
 }
 
@@ -268,6 +294,14 @@ mod tests {
                 .map_err(str::to_owned);
             assert_eq!(answer, expected, "{printed}");
         }
+    }
+
+    #[test]
+    fn what_a_run_said_counts_when_its_refused_calls_can_t_be_read() {
+        let told = RefusedError::Unrecorded.told_after("Read it.");
+
+        assert!(told.starts_with("Read it.\n"), "{told}");
+        assert!(told.contains("no record"), "{told}");
     }
 
     #[test]

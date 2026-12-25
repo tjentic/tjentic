@@ -55,8 +55,13 @@ impl Variables {
     /// settings' `env`, which is `own`, or in the shell: never one that a repository gives it.
     pub(super) fn fix(&self, own: Option<&Value>) -> Value {
         let given = |name: &str| {
-            let own = own.and_then(|own| own.get(name)).and_then(Value::as_str);
-            own.or_else(|| self.0.get(name).map(String::as_str))
+            let own = own.and_then(|own| own.get(name)).and_then(|own| match own {
+                Value::String(text) => Some(text.clone()),
+                // Claude takes these as their text.
+                Value::Number(_) | Value::Bool(_) => Some(own.to_string()),
+                Value::Null | Value::Array(_) | Value::Object(_) => None,
+            });
+            own.or_else(|| self.0.get(name).cloned())
         };
         let on = |name: &str| {
             given(name).is_some_and(|value| {
@@ -98,6 +103,13 @@ mod tests {
             (shell(&[(opus, "mine")]), json!({}), ""),
             (shell(&[(opus, "mine"), (bedrock, "1")]), json!({}), "mine"),
             (shell(&[(opus, "mine"), (bedrock, "0")]), json!({}), ""),
+            (shell(&[(opus, "mine")]), json!({bedrock: 1}), "mine"),
+            (shell(&[(opus, "mine")]), json!({bedrock: true}), "mine"),
+            (
+                shell(&[(opus, "mine"), (bedrock, "1")]),
+                json!({bedrock: 0}),
+                "",
+            ),
             // Claude takes its settings' over the shell's.
             (
                 shell(&[(opus, "mine")]),

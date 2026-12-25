@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_with::{DefaultOnError, serde_as};
 use uuid::Uuid;
@@ -38,8 +39,8 @@ pub(super) struct Rollout {
 /// What a rollout last said.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct Latest {
-    /// Whether a turn has begun and not ended.
-    pub(super) in_turn: bool,
+    /// When the turn began that hasn't ended.
+    turn: Option<DateTime<Utc>>,
     /// The model and effort the thread runs with, a switch at rest included. `None` when it
     /// leaves the effort to the model, or the model is of no family TJ knows.
     pub(super) setting: Option<Setting>,
@@ -49,6 +50,15 @@ pub(super) struct Latest {
     pub(super) permissions: Option<Permissions>,
     /// What its own replies used.
     pub(super) spent: Spent,
+}
+
+/// One of its lines.
+#[derive(Deserialize)]
+struct Entry {
+    /// When Codex wrote it.
+    timestamp: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    line: Line,
 }
 
 #[derive(Deserialize)]
@@ -138,9 +148,15 @@ impl Settings {
 }
 
 impl Latest {
-    /// Take in `line` of the rollout of `thread`.
-    fn add(&mut self, line: Line, thread: Uuid) {
-        match line {
+    /// Whether a turn goes on in the Codex that has run `since` then. One that began before was
+    /// cut off with the Codex it ran in, which wrote no end of it.
+    pub(super) fn in_turn(&self, since: DateTime<Utc>) -> bool {
+        self.turn.is_some_and(|began| began >= since)
+    }
+
+    /// Take in `entry` of the rollout of `thread`.
+    fn add(&mut self, entry: Entry, thread: Uuid) {
+        match entry.line {
             Line::TurnContext { payload: settings }
             | Line::EventMsg {
                 payload:
@@ -156,10 +172,13 @@ impl Latest {
             }
             Line::EventMsg {
                 payload: Event::TaskStarted,
-            } => self.in_turn = true,
+            } => {
+                // One whose time isn't known may go on now.
+                self.turn = Some(entry.timestamp.unwrap_or(DateTime::<Utc>::MAX_UTC));
+            }
             Line::EventMsg {
                 payload: Event::TaskComplete | Event::TurnAborted,
-            } => self.in_turn = false,
+            } => self.turn = None,
             Line::TokenUsageRecord { payload } if payload.thread_id == thread => {
                 self.spent.add(self.setting.clone(), payload.usage.tokens());
             }
@@ -218,8 +237,8 @@ impl Rollout {
             }
             self.read += length as u64;
             // A line of a kind TJ can't read says nothing it needs.
-            if let Ok(line) = serde_json::from_slice(&line) {
-                self.latest.add(line, self.thread);
+            if let Ok(entry) = serde_json::from_slice(&line) {
+                self.latest.add(entry, self.thread);
             }
         }
     }
@@ -229,6 +248,7 @@ impl Rollout {
 mod tests {
     use std::io::Write as _;
 
+    use chrono::TimeDelta;
     use serde_json::json;
 
     use super::*;
@@ -237,7 +257,8 @@ mod tests {
     fn a_rollout_says_whether_its_turn_ended_and_what_was_switched_since() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let mut rollout = Rollout::new(Uuid::new_v4(), file.path().to_path_buf());
-        let event = |kind: &str| json!({"type": "event_msg", "payload": {"type": kind}});
+        let since = Utc::now();
+        let event = |kind: &str| json!({"timestamp": since, "type": "event_msg", "payload": {"type": kind}});
         let turn = |model: &str, effort: serde_json::Value| {
             json!({"type": "turn_context", "payload": {"model": model, "effort": effort,
                 "collaboration_mode": {"mode": "default"}}})
@@ -252,8 +273,8 @@ mod tests {
                 writeln!(file, "{line}").unwrap();
             }
             let latest = rollout.latest().unwrap().clone();
-            let setting = latest.setting.map(|setting| setting.to_string());
-            (latest.in_turn, setting, latest.planning)
+            let setting = latest.setting.as_ref().map(ToString::to_string);
+            (latest.in_turn(since), setting, latest.planning)
         };
 
         assert_eq!(says(&[]), (false, None, false));
@@ -274,20 +295,28 @@ mod tests {
         let begun = [event("task_started"), turn("gpt-6.2-sol", json!(null))];
         assert_eq!(says(&begun), (true, None, false));
         assert_eq!(says(&[event("turn_aborted")]), (false, None, false));
+        // Cut off with the Codex before this one, which wrote no end of it.
+        let mut cut = event("task_started");
+        cut["timestamp"] = json!(since - TimeDelta::seconds(1));
+        assert_eq!(says(&[cut]), (false, None, false));
     }
 
     #[test]
     fn a_line_codex_is_still_writing_is_read_once_it_is_whole() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let mut rollout = Rollout::new(Uuid::new_v4(), file.path().to_path_buf());
-        let line = json!({"type": "event_msg", "payload": {"type": "task_started"}}).to_string();
+        let since = Utc::now();
+        let line = json!({"timestamp": since, "type": "event_msg",
+            "payload": {"type": "task_started"}})
+        .to_string();
         let (start, end) = line.split_at(20);
 
         write!(file, "{start}").unwrap();
-        assert!(!rollout.latest().unwrap().in_turn);
+        assert!(!rollout.latest().unwrap().in_turn(since));
         writeln!(file, "{end}").unwrap();
-        assert!(rollout.latest().unwrap().in_turn);
+        assert!(rollout.latest().unwrap().in_turn(since));
     }
+
     #[test]
     fn a_thread_spent_its_own_replies_on_what_each_ran_with() {
         let mut file = tempfile::NamedTempFile::new().unwrap();

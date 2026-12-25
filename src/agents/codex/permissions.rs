@@ -14,6 +14,10 @@ const WORKSPACE: &str = "workspace-write";
 const AUTO_REVIEW: &str = "auto_review";
 /// The approval policy that has the model ask.
 const ON_REQUEST: &str = "on-request";
+/// The approval policy that asked about every command Codex didn't know to be safe. An older
+/// thread may have recorded it, but Codex takes it no more (0.172.0), and none it takes asks as
+/// often.
+const UNTRUSTED: &str = "untrusted";
 
 /// What a thread may do without asking, as its rollout last recorded it.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +93,9 @@ struct Policy {
 impl Recorded {
     /// The permissions these are; the strictest where they name none TJ can give another thread.
     pub(super) fn permissions(self) -> Permissions {
+        if self.approval_policy.as_deref() == Some(UNTRUSTED) {
+            return Permissions::default();
+        }
         let sandbox = match (self.active_permission_profile, self.sandbox_policy) {
             (Some(active), _) => Sandbox::Profile(active.id),
             (None, Some(policy)) if policy.mode == WORKSPACE => {
@@ -205,6 +212,11 @@ mod tests {
             (
                 json!({"permission_profile": {"type": "external"},
                     "sandbox_policy": {"type": "external-sandbox"}}),
+                strictest,
+            ),
+            (
+                json!({"approval_policy": "untrusted",
+                    "active_permission_profile": {"id": ":workspace"}}),
                 strictest,
             ),
             (json!({"active_permission_profile": 7}), strictest),

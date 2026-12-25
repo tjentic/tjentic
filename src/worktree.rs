@@ -13,8 +13,8 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
+    collections::{BTreeSet, HashMap, HashSet},
+    env, fs,
     hash::{Hash, Hasher},
     io,
     num::ParseIntError,
@@ -539,24 +539,81 @@ impl Worktree {
     }
 
     /// Every file the checkout changes from its last commit, staged or not, and every new file it
-    /// doesn't ignore, each from the root with `/` between its folders.
+    /// doesn't ignore, each from the root with `/` between its folders. A file written again as it
+    /// was may be among them.
+    ///
+    /// It is asked before the user has allowed anything in the repository, whose settings may come
+    /// from someone else, so it runs no program they name: no file monitor, no filter, and
+    /// nothing in a submodule. `git status` would run all three.
     pub(crate) fn changed(&self) -> Result<Vec<String>, GitError> {
-        let status = self
-            .git(&[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
+        let unfiltered = self.unfiltered()?;
+        let ask = |arguments: &[&str]| {
+            let mut git = self.command();
+            git.args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+                .envs(unfiltered.iter().map(|(name, value)| (name, value)));
+            Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())?.printed()
+        };
+        let started = self
+            .git(&["rev-parse", "--verify", "--quiet", "HEAD"])?
+            .found()?
+            .is_some();
+        let staged: &[&str] = if started {
+            &[
+                "diff-index",
+                "--cached",
+                "--name-only",
                 "-z",
-                "--untracked-files=all",
                 "--no-renames",
-            ])
-            .and_then(Answer::printed)?;
-        // Each entry is its two-letter state, a space and its path.
-        Ok(String::from_utf8_lossy(&status)
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ]
+        } else {
+            &["ls-files", "--cached", "-z"]
+        };
+        let edited = [
+            "diff-files",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=dirty",
+        ];
+        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let mut files = Vec::new();
+        for arguments in [staged, &edited, &new] {
+            let listed = ask(arguments)?;
+            let listed = String::from_utf8_lossy(&listed);
+            let names = listed.split('\0').filter(|name| !name.is_empty());
+            files.extend(names.map(str::to_owned));
+        }
+        Ok(files)
+    }
+
+    /// The variables that turn every filter the settings name off for one Git command, after any
+    /// settings the environment already gives. Git compares a file whose recorded time and size
+    /// tell it nothing by its content, through the file's filter, in `git diff-files` too.
+    fn unfiltered(&self) -> Result<Vec<(String, String)>, GitError> {
+        let named = self
+            .git(&["config", "--name-only", "-z", "--get-regexp", r"^filter\."])?
+            .found()?
+            .unwrap_or_default();
+        // A name TJ would misspell is a filter left on.
+        let named = String::from_utf8(named).map_err(GitError::Encoding)?;
+        let filters: BTreeSet<&str> = named
             .split('\0')
-            .filter_map(|entry| entry.get(3..))
-            .map(str::to_owned)
-            .collect())
+            .filter_map(|setting| Some(setting.rsplit_once('.')?.0))
+            .collect();
+        let given = env::var("GIT_CONFIG_COUNT").ok();
+        let mut count: usize = given.and_then(|count| count.parse().ok()).unwrap_or(0);
+        let mut variables = Vec::new();
+        // Not as `-c`, which would end a name at its first `=`.
+        for filter in filters {
+            for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+                variables.push((format!("GIT_CONFIG_KEY_{count}"), format!("{filter}.{key}")));
+                variables.push((format!("GIT_CONFIG_VALUE_{count}"), value.to_owned()));
+                count += 1;
+            }
+        }
+        variables.push(("GIT_CONFIG_COUNT".to_owned(), count.to_string()));
+        Ok(variables)
     }
 
     /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
@@ -570,13 +627,23 @@ impl Worktree {
     /// Run a query of this repository's history. It ignores replacement objects, and a partial
     /// clone must not contact its promisor remote just to answer it.
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        Answer::ask(
+            self.command(),
+            arguments,
+            LOCAL_TIMEOUT,
+            self.stop.as_deref(),
+        )
+    }
+
+    /// Git in this repository, as [`Self::git`] runs it.
+    fn command(&self) -> Command {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "");
-        Answer::ask(git, arguments, LOCAL_TIMEOUT, self.stop.as_deref())
+        git
     }
 
     /// The commit that `revision` names, if it names one.

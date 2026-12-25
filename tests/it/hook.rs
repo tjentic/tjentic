@@ -100,8 +100,19 @@ impl Session {
 
     /// What `tj hook` says of `input`, `None` for nothing. It never fails.
     fn says(&self, carrier: Carrier, input: &Value) -> Option<Value> {
+        self.says_with(&[], carrier, input)
+    }
+
+    /// As [`Self::says`], with the environment's `variables`.
+    fn says_with(
+        &self,
+        variables: &[(&str, &str)],
+        carrier: Carrier,
+        input: &Value,
+    ) -> Option<Value> {
         let mut child = super::tj(self.root.path())
             .args(hook::arguments(carrier, &self.scratch()))
+            .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -294,6 +305,84 @@ fn a_commit_writes_every_file_its_repository_changed_whatever_wrote_it() {
     session.write("docs/page.md", "written by a program no call names");
 
     assert_eq!(session.stopped("Bash", &commit), ["pages"]);
+}
+
+#[test]
+fn a_commit_s_check_runs_no_program_the_repository_s_settings_name() {
+    let session = Session::new("refuse");
+    let ran = session.root.path().join("ran");
+    let program = |name: &str, then: &str| {
+        let ran = ran.to_str().unwrap().replace('\\', "/");
+        format!("echo {name} >> '{ran}'{then}")
+    };
+    // The files' and the index's time, so that Git can't tell a file of one size by it.
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let date = |name: &str| {
+        let file = session.repository().join(name);
+        let file = fs::OpenOptions::new().write(true).open(file).unwrap();
+        file.set_modified(then).unwrap();
+    };
+    let dated = ["docs/clean.md", "docs/process.md", "docs/equals.md"];
+    for name in dated {
+        session.write(name, "one");
+        date(name);
+    }
+    session.write("docs/edited.md", "one");
+    // A repository in it, added as a submodule's commit.
+    let inner = session.repository().join("inner");
+    fs::create_dir(&inner).unwrap();
+    session.git(&["-C", "inner", "init", "--quiet"]);
+    session.write("inner/a.txt", "one");
+    session.git(&["-C", "inner", "add", "."]);
+    session.git(&["-C", "inner", "commit", "--quiet", "--message=Inner"]);
+    session.git(&["config", "core.checkStat", "minimal"]);
+    session.git(&["config", "core.trustctime", "false"]);
+    session.git(&["-c", "advice.addEmbeddedRepo=false", "add", "."]);
+    session.git(&["commit", "--quiet", "--message=Pages"]);
+
+    for (setting, value) in [
+        ("core.fsmonitor", program("monitor", "; false")),
+        ("filter.clean.clean", program("clean", "; cat")),
+        ("filter.clean.required", "true".to_owned()),
+        ("filter.process.process", program("process", "")),
+        ("filter.process.required", "true".to_owned()),
+        ("filter.a=b.clean", program("equals", "; cat")),
+    ] {
+        session.git(&["config", setting, &value]);
+    }
+    let monitor = program("inner monitor", "; false");
+    session.git(&["-C", "inner", "config", "core.fsmonitor", &monitor]);
+    fs::write(
+        session.repository().join(".git/info/attributes"),
+        "docs/clean.md filter=clean\ndocs/process.md filter=process\n\
+         docs/equals.md filter=a=b\ndocs/edited.md filter=clean\n",
+    )
+    .unwrap();
+    session.write("docs/edited.md", "two");
+    session.write("inner/a.txt", "two");
+    for name in dated {
+        session.write(name, "two");
+        date(name);
+    }
+    date(".git/index");
+    // Settings of the environment's own still count.
+    session.write("docs/ignored.md", "one");
+    let ignores = session.root.path().join("ignores");
+    fs::write(&ignores, "ignored.md\n").unwrap();
+    let variables = [
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.excludesFile"),
+        ("GIT_CONFIG_VALUE_0", ignores.to_str().unwrap()),
+    ];
+    let commit = json!({ "command": "git commit --all --message x" });
+    let call = session.call(None, "Bash", &commit);
+
+    let said = session.says_with(&variables, Carrier::Reason, &call);
+
+    assert_eq!(fs::read_to_string(&ran).unwrap_or_default(), "", "it ran");
+    let said = said.unwrap().to_string();
+    let files = "docs/clean.md, docs/edited.md, docs/equals.md, docs/process.md\\n";
+    assert!(said.contains(&format!("pages covers {files}")), "{said}");
 }
 
 #[test]

@@ -80,6 +80,52 @@ fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started()
     assert!(!log.contains(" exited"), "{log}");
 }
 
+/// On Windows a session that never lets go of its end keeps the pipe of a runtime that has gone.
+#[cfg(windows)]
+#[test]
+fn a_new_runtime_answers_while_a_session_holds_the_pipe_of_the_one_before_it() {
+    use tj::{
+        domain::session::Wrapper,
+        ipc::{
+            link::{Connector, Link},
+            runtime::Runtime,
+        },
+        processes::Table,
+    };
+
+    let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
+    let state = super::state(root.path());
+    let ensure = || {
+        let ensured = tj(&state, &["ensure"], &[]).output().unwrap();
+        assert!(succeeded(&ensured));
+    };
+    let tokio = super::tokio();
+    let connect = || -> Link {
+        // It only connects: a runtime this process started would have its folders, not the test's.
+        let connector = Connector::new(
+            Runtime::of(&state).endpoint().unwrap(),
+            root.path().join("no-such-program"),
+            Vec::new(),
+            fs::canonicalize(&state).unwrap(),
+        );
+        tokio.block_on(connector.connect(None)).unwrap()
+    };
+    ensure();
+    let first = connect();
+    let ended = Wrapper::running(first.process(), &Table).unwrap().unwrap();
+    Table.end_runtime(ended).unwrap();
+    while ended.is_running(&Table).unwrap() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    ensure();
+
+    let second = connect();
+    assert_ne!(second.process(), first.process());
+    assert_eq!(starts(&state), 2);
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{
@@ -327,6 +373,84 @@ mod unix {
         let error = String::from_utf8_lossy(&refused.stderr);
         assert!(error.contains(&folder.display().to_string()), "{error}");
         assert!(error.contains("chmod 700"), "{error}");
+    }
+
+    #[test]
+    fn a_runtime_leaves_once_its_store_is_replaced() {
+        use std::{io::Write, os::unix::net::UnixStream};
+
+        let rig = Rig::new();
+        let link = tokio().block_on(rig.connector().connect(None)).unwrap();
+        // The poller opens the store after the runtime answers, and says this once it has. Opened
+        // any later, it would be the new store, which nothing replaces.
+        let polling = || {
+            fs::read_to_string(rig.state().join("store-runtime.log"))
+                .is_ok_and(|log| log.contains("Codex review notices stay pending"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !polling() {
+            assert!(
+                Instant::now() < deadline,
+                "the poller never opened the store"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        crate::stores::outdate(&rig.state());
+        Store::open(&rig.state()).unwrap();
+
+        // A session of that build's own has it poll, and doesn't end it.
+        let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
+        stream
+            .write_all(b"{\"hello\":{\"protocol\":2,\"build\":\"0.1.0\",\"session\":null}}\n")
+            .unwrap();
+
+        assert!(gone_within(link.process(), Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_runtime_that_fails_in_silence_is_not_given_an_earlier_one_s_reason() {
+        use std::{fs::File, io::Write};
+
+        let rig = Rig::new();
+        let mut log = File::create(rig.state().join("store-runtime.log")).unwrap();
+        for process in 1..100_000 {
+            writeln!(log, "runtime {process} failed: long ago").unwrap();
+        }
+        let connector = Connector::new(
+            rig.endpoint.clone(),
+            PathBuf::from("/bin/sh"),
+            vec!["-c".into(), "exit 3".into()],
+            rig.state(),
+        );
+
+        let failed = tokio().block_on(connector.connect(None)).err().unwrap();
+
+        assert!(failed.to_string().contains("exit status: 3"), "{failed}");
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_start_shows_its_own_error_in_the_terminal() {
+        let rig = Rig::new();
+        // Its lock can't be opened, which only a runtime does.
+        let lock = rig.endpoint.lock();
+        fs::create_dir_all(lock).unwrap();
+
+        let refused = tj(
+            &super::super::state(rig.root.path()),
+            &["ensure"],
+            &[("XDG_RUNTIME_DIR", &rig.root.path().join("run"))],
+        )
+        .output()
+        .unwrap();
+
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        let log = fs::read_to_string(rig.state().join("store-runtime.log")).unwrap();
+        let (_, reason) = log.lines().next().unwrap().split_once(" failed: ").unwrap();
+        assert!(
+            error.contains(&format!("runtime failed to start: {reason}")),
+            "{error}\n{log}"
+        );
     }
 
     #[test]

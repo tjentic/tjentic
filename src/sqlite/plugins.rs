@@ -262,7 +262,7 @@ impl Store {
                     .get_result::<i64>(tx)
             };
             let mut generation = insert(tx, None)?;
-            // A reset starts the numbers again, so one a folder still has is passed over. The
+            // A store made anew starts the numbers again, so one a folder still has is passed over. The
             // explicit number moves `SQLite`'s own sequence past it too.
             if generation <= above {
                 diesel::delete(copies::table.filter(copies::generation.eq(generation)))

@@ -30,7 +30,7 @@ use tj::{
             service::{self, Asked, Given},
         },
         session::{
-            Handle, Launch, Role,
+            Handle, Role,
             restart::{self, Restart, ports::Restarts as _},
         },
         subagent::{Subagent, ports::Subagents},
@@ -108,7 +108,10 @@ pub(super) impl Session {
     /// opened with that one, or opened it itself since, as `/clear` does, which TJ knows by having
     /// opened it in no tab, and by no client having it open now.
     fn left(&self, conversation: Handle, folders: &Folders, store: &mut Store) -> Result<bool> {
-        if self.launch().and_then(Launch::session) == Some(conversation) {
+        let Some(launch) = self.launch() else {
+            return Ok(false);
+        };
+        if launch.session() == Some(conversation) {
             return Ok(true);
         }
         let recorded = store.session(conversation)?;

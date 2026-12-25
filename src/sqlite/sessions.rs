@@ -19,6 +19,7 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
+    rows::ReferenceColumns,
     schema::{
         item_requests, launches, session_links, session_resumes, sessions, tracker_references,
         worktree_claims,
@@ -26,7 +27,7 @@ use super::{
 };
 use crate::domain::{
     item::assignment::Assignment,
-    message::ports::SendError,
+    message::{Message, ports::SendError},
     session::{
         self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
         Link, Resume, Role, Session, TakeOverError, ports::Processes,
@@ -489,6 +490,16 @@ impl Tables<'_> {
         Ok(())
     }
 
+    /// Leave `item`, whose work is done, with no owner, and withdraw what TJ was still to tell the
+    /// session that owned it.
+    pub(super) fn finish_item(&mut self, item: &Reference) -> Result<(), StorageError> {
+        // An owner that can't be read doesn't keep the item from finishing.
+        if let Ok(Some(owner)) = self.owner(item) {
+            self.withdraw_assignment(item, owner)?;
+        }
+        self.disown(item)
+    }
+
     /// Link the session `handle` to each of `items` as its owner, and return those that another
     /// session owns, which stay its own.
     pub(super) fn own(
@@ -527,7 +538,11 @@ impl Tables<'_> {
     }
 
     /// Withdraw what TJ was still to tell `former` of `item`, which it no longer owns.
-    fn withdraw_assignment(&mut self, item: &Reference, former: Handle) -> Result<(), WriteError> {
+    fn withdraw_assignment(
+        &mut self,
+        item: &Reference,
+        former: Handle,
+    ) -> Result<(), StorageError> {
         let request: Option<String> = item_requests::table
             .inner_join(
                 tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
@@ -537,14 +552,38 @@ impl Tables<'_> {
             .filter(tracker_references::native_id.eq(item.native_id().as_str()))
             .select(item_requests::id.assume_not_null())
             .first(self.0)
-            .optional()
-            .map_err(WriteError::storage)?;
+            .optional()?;
         // TJ tells only of the items it filed itself, under the request's ID.
         if let Some(request) = request.and_then(|id| id.parse().ok()) {
-            self.withdraw(Assignment::message_id(request, former))
-                .map_err(WriteError::storage)?;
+            self.withdraw(Assignment::message_id(request, former))?;
         }
         Ok(())
+    }
+
+    /// Whether `message` tells its session of an item that TJ filed for it and that it no longer
+    /// owns.
+    pub(super) fn tells_of_a_lost_item(&mut self, message: &Message) -> Result<bool, DieselError> {
+        let filed: Vec<(String, ReferenceColumns)> = item_requests::table
+            .inner_join(
+                tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
+            )
+            .select((
+                item_requests::id.assume_not_null(),
+                ReferenceColumns::as_select(),
+            ))
+            .load(self.0)?;
+        // The message's ID is made from the request's, which is the only way back to the item.
+        let item = filed.into_iter().find_map(|(request, item)| {
+            let request = request.parse().ok()?;
+            (Assignment::message_id(request, message.recipient()) == message.id())
+                .then(|| Option::<Reference>::try_from(item).ok().flatten())
+                .flatten()
+        });
+        // An owner that can't be read doesn't take the message from its session.
+        Ok(item.is_some_and(|item| {
+            self.owner(&item)
+                .is_ok_and(|owner| owner != Some(message.recipient()))
+        }))
     }
 
     /// The running launches whose conversation isn't known yet, oldest first.
@@ -750,7 +789,7 @@ impl Store {
                 {
                     tables
                         .withdraw_assignment(&item, former)
-                        .map_err(LinkError::Write)?;
+                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 if role == Role::owner() {
                     tables

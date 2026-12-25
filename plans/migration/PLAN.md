@@ -50,7 +50,7 @@ Gaps this leaves, with the step that owes each:
 
 - Claude still loads an installed plugin that an old checkout's settings enable after the selection drops it. Step 6: a headless session loads only the selection.
 - Waking a closed Codex session waits for a signed-in Codex to spike against ([Rust-only design, question 2](../../designs/rust-only/design.md#9-open-questions)). Until then, a Codex notice is held for the session's next turn, as Tommy chose on 5 December 2026: TJ adds it to the session's first prompt when the session is next opened through TJ, so it is never lost and never sent blindly. An open session gets it only then. Step 3: the relay wakes the thread on TJ's selection.
-- TJ doesn't name a Codex handoff recipient's thread, and `tj recover` doesn't give a resumed session the name TJ recorded for it ([#447](https://github.com/tjentic/tjentic/issues/447)). Python named Codex threads with `thread/name/set`.
+- TJ doesn't name a Codex thread, a handoff recipient's or a resumed one ([#447](https://github.com/tjentic/tjentic/issues/447)). Python named Codex threads with `thread/name/set`.
 - A `-c` setting skips Codex's project trust, so TJ reads the trust records in Codex's user settings itself. Step 3: keep that check wherever the Codex driver enables a plugin. The Rust-only switch's stage 5b replaces it: TJ asks the trust question itself (R14).
 - Codex shows a plugin's hooks for review only where a folder's own settings enable it. The `tommystandards` plugins ship none, and the core design removes publisher hooks.
 

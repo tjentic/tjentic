@@ -7,7 +7,11 @@ use std::{
     time::Duration,
 };
 
+use easy_ext::ext;
 use thiserror::Error;
+
+/// How often a wait for a flag looks at it.
+const POLL: Duration = Duration::from_millis(100);
 
 /// The handler for the ending signals couldn't be installed, as when one already is.
 #[derive(Debug, Error)]
@@ -63,5 +67,16 @@ impl Endings {
             let _ = self.arrivals.recv_timeout(timeout);
         }
         self.asked()
+    }
+}
+
+/// Waiting for a flag.
+#[ext(AtomicBoolExt)]
+pub(crate) impl AtomicBool {
+    /// Waits until this flag is set, for a `select!` that gives up on slow work then.
+    async fn until_set(&self) {
+        while !self.load(Ordering::SeqCst) {
+            tokio::time::sleep(POLL).await;
+        }
     }
 }

@@ -8,82 +8,23 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
+    agents::prepare::{Presence, Snapshot},
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::{ParseError, Provider, Reference, Selection},
+        tracker::Reference,
     },
     escape::StrExt,
     folders::Folders,
-    history::{
-        Conversation, claude,
-        codex::{AppServer, ServerError},
-    },
+    history::Profiles,
     processes::Table as ProcessTable,
-    project::{Destination, Purpose, SelectError},
+    project::items::reference,
     sqlite::{Store, sessions::LinkedItem},
     worktree::Worktree,
 };
 use uuid::Uuid;
 
-use super::{
-    Invocation, TableExt,
-    presence::{Presence, Snapshot},
-};
-
-/// Where each client keeps its saved conversations: its profile, as `main` resolved it, and the
-/// `codex` on PATH, whose app server reads Codex's.
-pub(crate) struct Profiles<'a> {
-    folders: &'a Folders,
-}
-
-impl<'a> Profiles<'a> {
-    pub(crate) fn new(folders: &'a Folders) -> Self {
-        Self { folders }
-    }
-
-    pub(crate) fn claude(&self) -> Result<claude::Profile> {
-        Ok(claude::Profile::new(self.folders.claude()?.to_path_buf()))
-    }
-
-    /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
-    /// PATH.
-    pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
-        let profile = self.folders.codex()?;
-        // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
-        let program = match tj::codex::Program::find() {
-            Ok(program) => program,
-            Err(tj::codex::FindError::Missing) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        match AppServer::start(
-            &[program.path().as_os_str().to_owned()],
-            profile,
-            env!("CARGO_PKG_VERSION"),
-        ) {
-            Ok(server) => Ok(Some(server)),
-            // The caller says what it does without Codex's history.
-            Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(None)
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// The saved conversation for an exact handle.
-    fn find(&self, handle: Handle) -> Result<Option<Conversation>> {
-        Ok(match handle.client() {
-            Client::Claude => self.claude()?.find(handle.native_id())?,
-            Client::Codex => match self.codex()? {
-                Some(mut server) => server.find(handle.native_id())?,
-                None => bail!(
-                    "Codex is required to find Codex session {}",
-                    handle.native_id()
-                ),
-            },
-        })
-    }
-}
+use super::{Invocation, TableExt};
 
 /// A worktree to claim for a session and its exact launch.
 #[derive(Args)]
@@ -212,98 +153,6 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     };
     println!("{}", output.for_terminal());
     Ok(())
-}
-
-/// The tracker items `text` is made of, such as `#620` or `#620 and #622`, in the project of
-/// `directory`; none when it is something else, such as a task, or a number where the project
-/// has no tracker. Text that names an item beside other words, or one that can't be told, is
-/// refused.
-pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>> {
-    let mut items = Vec::new();
-    let mut other = None;
-    let mut untold = None;
-    let mut mentions = false;
-    for word in text
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|word| !["", "and", "&"].contains(word))
-    {
-        let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        let short = word.rsplit_once('#').is_some_and(|(_, id)| number(id));
-        let written = short || word.contains("://");
-        match reference(word, Some(directory)) {
-            Ok(item)
-                if [Provider::GITHUB, Provider::AZURE_DEVOPS]
-                    .contains(&item.provider().as_str()) =>
-            {
-                mentions |= written;
-                if !items.contains(&item) {
-                    items.push(item);
-                }
-            }
-            Err(error)
-                if (written || number(word))
-                    && !matches!(error.downcast_ref(), Some(ParseError::NeedsTracker(_))) =>
-            {
-                mentions |= written;
-                untold = untold.or(Some(
-                    error.context(format!("cannot tell which item {word} is")),
-                ));
-            }
-            _ => other = Some(word),
-        }
-    }
-    match (other, untold) {
-        (Some(_), _) if !mentions => Ok(Vec::new()),
-        (_, Some(error)) => Err(error),
-        (Some(word), None) => bail!(
-            "{text:?} names tracker items beside {word:?}: give only the items, such as '#1 #2'"
-        ),
-        (None, None) => Ok(items),
-    }
-}
-
-/// The tracker the project of `directory` uses unless told otherwise, if it has one.
-pub(super) fn tracker(directory: &Path) -> Option<Selection> {
-    let selected = Destination::select_for(directory, None, Purpose::Read).ok()?;
-    Some(selected.tracker.selection())
-}
-
-/// The item `text` names, as the tracker that has it spells it, so it is the same reference the
-/// tracker's own items have. A bare number is an item of the tracker the current folder's project
-/// uses unless told otherwise, and any address may be of any tracker the project lists.
-fn reference(text: &str, directory: Option<&Path>) -> Result<Reference> {
-    let plain = Reference::parse(text, None);
-    let address = match &plain {
-        Ok(item) if item.provider().as_str() == Provider::URL => true,
-        Err(ParseError::NeedsTracker(_)) => false,
-        // It names its tracker, or nothing any tracker could.
-        _ => return Ok(plain?),
-    };
-    let Some(directory) = directory else {
-        return Ok(plain?);
-    };
-    let listed = if address {
-        Destination::all(directory)
-    } else {
-        Destination::select_for(directory, None, Purpose::Read).map(|selected| vec![selected])
-    };
-    let listed = match listed {
-        Ok(listed) => listed,
-        Err(SelectError::Worktree { .. } | SelectError::Missing { .. }) => return Ok(plain?),
-        Err(SelectError::Ambiguous { names }) => bail!(
-            "this project selects several trackers ({}) and no default, so {text} could be in \
-             any: give the item's address, or provider:scope:id",
-            names.join(", ")
-        ),
-        Err(error) => return Err(error.into()),
-    };
-    for destination in listed {
-        let item = Reference::parse(text, Some(&destination.tracker.selection()))?;
-        if item.provider().as_str() != Provider::URL {
-            return Ok(item);
-        }
-    }
-    Ok(plain?)
 }
 
 /// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title

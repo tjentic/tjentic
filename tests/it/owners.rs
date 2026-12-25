@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use tj::{
     domain::{
         client::Client,
+        delivery::{Failure, Receipt},
         item::{Created, assignment::Assignment},
-        session::{Handle, Launch, Placement, Title, Wrapper},
+        session::{Handle, Launch, Placement, Role, Title, Wrapper},
         tracker::Reference,
     },
     processes::Table,
@@ -30,6 +31,7 @@ use super::{
     Reaper,
     github::{Project, SELECTION, failure, json},
     sessions::{self, Bench},
+    waits,
 };
 
 const FILER: &str = "019a0000-0000-7000-8000-0000000000f1";
@@ -57,7 +59,13 @@ const FIELDS: [&str; 15] = [
 
 /// Record that `client`'s session `id` runs in `folder` in a tab named `title`. This process
 /// stands in for its `tj`.
-fn running(state: &Path, client: Client, id: &str, folder: &Path, title: &str) -> Handle {
+pub(super) fn running(
+    state: &Path,
+    client: Client,
+    id: &str,
+    folder: &Path,
+    title: &str,
+) -> Handle {
     let handle = Handle::new(client, id.parse().unwrap());
     launched(state, client, Some(handle), folder, title);
     handle
@@ -480,8 +488,32 @@ fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
 }
 
 #[test]
+fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
+    let (project, owner) = project();
+    let _reaper = Reaper(project.root.path());
+    file(&project, &["--owner", &owner.to_string()]);
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let message = store.pending_messages(owner).unwrap().remove(0);
+    let not_started = || Err::<Receipt, _>(Failure::Unsubmitted(std::io::Error::other("no")));
+
+    assert!(store.claim_message(&message).unwrap());
+    store.finish_message(&message, &not_started()).unwrap();
+    // It still owns the item.
+    assert_eq!(waiting(&project, owner), 1);
+
+    assert!(store.claim_message(&message).unwrap());
+    let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
+    let other = Handle::new(Client::Claude, FILER.parse().unwrap());
+    store.link(other, item, Role::owner(), Utc::now()).unwrap();
+    store.finish_message(&message, &not_started()).unwrap();
+
+    assert_eq!(waiting(&project, owner), 0);
+}
+
+#[test]
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
+    let _reaper = Reaper(project.root.path());
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
     let give = |session: Handle| {
         let named = session.to_string();
@@ -581,6 +613,31 @@ fn sessions_of_another_bare_repository_are_not_offered() {
     let error = failure(&refused);
     assert!(error.contains(sessions[0]), "{error}");
     assert!(!error.contains(sessions[1]), "{error}");
+}
+
+#[test]
+fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    assert_eq!(waiting(&project, owner), 1);
+    let root = project.root.path().join("finished");
+    fs::create_dir(&root).unwrap();
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let item = store.items().unwrap().remove(0).item;
+    let issue = format!(
+        "https://github.com/paper/widget/issues/{}",
+        item.native_id().as_str()
+    );
+    let waiter = waits::owner(Client::Claude, &root, OWNER);
+    let mut wait =
+        waits::register(&mut store, &root, &waiter, &issue, super::PR, super::SHA).unwrap();
+
+    wait.observe(&waits::links(waits::merged(), super::SHA))
+        .unwrap();
+    store.save(&mut wait).unwrap();
+
+    assert_eq!(store.item_owner(&item).unwrap(), None);
+    assert_eq!(waiting(&project, owner), 0);
 }
 
 #[test]

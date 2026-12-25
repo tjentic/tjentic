@@ -14,6 +14,7 @@ use newtype_uuid::TypedUuid;
 use serde::Serialize;
 use thiserror::Error;
 use tj::{
+    agents::prepare::{Presence, Snapshot},
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -36,17 +37,13 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
-    github::{self, issues::Issues},
+    github::issues::Issues,
     project::{self, Purpose, design, parts::Settings},
     sqlite::Store,
     worktree::Worktree,
 };
 
-use super::{
-    Invocation, Service, TableExt as _,
-    presence::{Presence, Snapshot},
-    sessions,
-};
+use super::{Invocation, Service, TableExt as _, sessions};
 
 /// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
 /// folder.
@@ -926,11 +923,7 @@ fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
     let Ok(profile) = folders.claude() else {
         return Ok(false);
     };
-    let service = Service {
-        state: folders.state()?.to_path_buf(),
-        github: github::Client,
-    };
-    Ok(service.subscribed(&Owner::new(
+    Ok(Service::at(folders.state()?).subscribed(&Owner::new(
         Client::Claude,
         profile.to_path_buf(),
         handle.native_id(),

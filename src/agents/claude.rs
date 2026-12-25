@@ -1,12 +1,9 @@
 //! Claude Code's own screen, as TJ starts it: the Claude adapter of the session's driver port.
 
-/// Claude's record of its own installs, which holds the personal layer's plugins of other
-/// marketplaces.
-mod installs;
-/// Claude's memory notes, its own and TJ's.
-pub mod memory;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// A session's notices and messages as events of its monitor.
+pub mod watch;
 
 use std::{
     collections::BTreeMap,
@@ -30,9 +27,12 @@ use crate::{
     },
     escape::StrExt as _,
     folders::NotUnicodeError,
-    revisions::{self, Install},
+    notes::claude as memory,
+    plugins::{
+        claude::{self as installs, Installs},
+        revisions::{self, Install},
+    },
 };
-use installs::Installs;
 use monitor::Monitor;
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
@@ -317,6 +317,8 @@ impl Driver {
             // The session list and cross-session messages show the tab's name. The `=` form
             // keeps a title that starts with `-` a value.
             arguments.push(format!("--name={}", title.as_str()).into());
+        }
+        if start.tab_named {
             // The tab keeps the title TJ gave it.
             environment.push(("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()));
         }
@@ -399,7 +401,7 @@ fn listing_fraction(listing: usize) -> f64 {
 }
 
 /// A Claude settings file, which may enable plugins.
-struct SettingsFile(PathBuf);
+pub(crate) struct SettingsFile(pub(crate) PathBuf);
 
 impl SettingsFile {
     /// Its settings; `null` when there is no such file, or it isn't settings Claude would read.
@@ -411,7 +413,7 @@ impl SettingsFile {
     }
 
     /// Its settings, as [`Self::read`] gives them.
-    fn value(&self) -> io::Result<Value> {
+    pub(crate) fn value(&self) -> io::Result<Value> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
             Err(error)
@@ -493,6 +495,7 @@ mod tests {
                 }),
                 setting: None,
                 title: None,
+                tab_named: false,
                 prompt: None,
                 scratch: self.path("scratch"),
             }
@@ -641,6 +644,13 @@ mod tests {
             Effort::new("high".to_owned()).unwrap(),
         ));
         start.title = Some(Title::parse("-fix the tabs").unwrap());
+        // As on Windows, where a recovered session's tab keeps the title Claude gives it.
+        let titles = |screen: &Screen| {
+            let set = ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into());
+            !screen.environment.contains(&set)
+        };
+        assert!(titles(&rig.screen(&start)));
+        start.tab_named = true;
 
         let screen = rig.screen(&start);
 
@@ -648,11 +658,7 @@ mod tests {
         assert_eq!(after(&arguments, "--model"), "opus");
         assert_eq!(after(&arguments, "--effort"), "high");
         assert!(arguments.contains(&"--name=-fix the tabs".to_owned()));
-        assert!(
-            screen
-                .environment
-                .contains(&("CLAUDE_CODE_DISABLE_TERMINAL_TITLE".into(), "1".into()))
-        );
+        assert!(!titles(&screen));
     }
 
     #[test]

@@ -165,8 +165,8 @@ impl Store {
             .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
     }
 
-    /// Record what became of a claimed `message`: delivered, pending again when nothing reached
-    /// the session, or uncertain.
+    /// Record what became of a claimed `message`: delivered, uncertain, or when nothing reached
+    /// the session, pending again unless it tells of an item the session has lost since.
     pub fn finish_message<E>(
         &mut self,
         message: &Message,
@@ -177,7 +177,17 @@ impl Store {
             .filter(receipts::state.eq(Receipt::Claimed.as_str()));
         match submission {
             Ok(_) => return self.record_receipt(message.recipient(), message.id()),
-            Err(Failure::Unsubmitted(_)) => delete(claim).execute(&mut self.connection),
+            Err(Failure::Unsubmitted(_)) => self.connection.write(
+                |e| e,
+                |tx| {
+                    let mut tables = Tables(tx);
+                    delete(claim).execute(tables.0)?;
+                    if tables.tells_of_a_lost_item(message)? {
+                        tables.withdraw(message.id())?;
+                    }
+                    Ok(1)
+                },
+            ),
             Err(Failure::Uncertain(_)) => update(claim)
                 .set(receipts::state.eq(Receipt::Uncertain.as_str()))
                 .execute(&mut self.connection),

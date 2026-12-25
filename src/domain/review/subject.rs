@@ -1,14 +1,14 @@
 use easy_ext::ext;
 use std::{collections::BTreeMap, path::Path};
 
-use strum::Display;
+use strum::{Display, EnumIter};
 use thiserror::Error;
 
 use crate::domain::lane::Lane;
 
 /// What a changed path is, which decides the lane its review gets. A pull request is reviewed
 /// on the most capable lane of its subjects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display, EnumIter)]
 pub enum Subject {
     /// A path one of the repository's `design-paths` patterns matches, such as its requirements
     /// and designs.
@@ -73,6 +73,17 @@ pub struct Paths {
     pub design: PathPatterns,
     /// The paths that are critical code.
     pub critical: PathPatterns,
+}
+
+impl Paths {
+    /// Whether a path can be `subject`: a design and critical code each need a pattern.
+    pub fn hold(&self, subject: Subject) -> bool {
+        match subject {
+            Subject::Design => !self.design.0.is_empty(),
+            Subject::CriticalCode => !self.critical.0.is_empty(),
+            Subject::Code | Subject::Documents => true,
+        }
+    }
 }
 
 /// Path patterns, each matching case-sensitively against the whole `/`-separated path: `*`

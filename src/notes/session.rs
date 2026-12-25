@@ -11,28 +11,90 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, Result};
 use chrono::Utc;
-use tj::{
-    claude::memory::{self, Own},
+use display_full_error::DisplayFullErrorExt as _;
+use thiserror::Error;
+use tokio::task::JoinError;
+
+use super::{
+    Folder, PrepareError, ReadError,
+    claude::{self as memory, NamedError, Own},
+};
+use crate::{
     domain::note::{Briefing, Checked, service},
     escape::StrExt as _,
-    folders::Folders,
+    folders::{Folders, UnknownError},
     github::replacements::Replacements,
-    notes::Folder,
-    processes::signals::Endings,
-    worktree::Worktree,
+    processes::signals::{AtomicBoolExt as _, Endings},
+    worktree::{GitError, Worktree},
 };
-
-use super::plugins::AtomicBoolExt as _;
 
 /// How long a launch waits for GitHub to say what became of the notes' replacements.
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// Where a repository's notes are can't be told.
+#[derive(Debug, Error)]
+pub enum LocateError {
+    /// TJ's state folder isn't known.
+    #[error(transparent)]
+    State(#[from] UnknownError),
+    /// Git couldn't tell the clone's own folder.
+    #[error("cannot find where this repository's memory notes go")]
+    Clone(#[source] GitError),
+}
+
+/// A repository's notes couldn't be made.
+#[derive(Debug, Error)]
+pub enum ReadyError {
+    /// Whether they are made already couldn't be told.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// Git couldn't tell the clone's main worktree.
+    #[error(transparent)]
+    Git(#[from] GitError),
+    /// Claude's profile isn't known.
+    #[error(transparent)]
+    Profile(#[from] UnknownError),
+    /// Claude's settings, which may name its own notes, couldn't be read.
+    #[error("cannot look for the memory notes Claude keeps for this repository")]
+    Named(#[source] NamedError),
+    /// Claude's own couldn't be copied.
+    #[error(transparent)]
+    Prepare(#[from] PrepareError),
+    /// What was copied couldn't be said.
+    #[error(transparent)]
+    Print(#[from] io::Error),
+}
+
+/// A repository has no notes to save into.
+#[derive(Debug, Error)]
+pub enum FolderError {
+    /// Where they are can't be told.
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    /// They couldn't be made.
+    #[error("cannot make this repository's memory notes ready")]
+    Ready(#[source] ReadyError),
+}
+
+/// A session can't be told of its notes.
+#[derive(Debug, Error)]
+pub enum BriefError {
+    /// What is wrong with them couldn't be said.
+    #[error(transparent)]
+    Print(#[from] io::Error),
+    /// Checking them ended without an answer.
+    #[error(transparent)]
+    Check(#[from] JoinError),
+}
+
 /// The notes of `worktree`'s clone, or of `directory` outside Git.
-fn locate(worktree: Option<&Worktree>, directory: &Path, folders: &Folders) -> Result<Folder> {
-    Folder::of(worktree, directory, folders.state()?)
-        .context("cannot find where this repository's memory notes go")
+fn locate(
+    worktree: Option<&Worktree>,
+    directory: &Path,
+    folders: &Folders,
+) -> Result<Folder, LocateError> {
+    Folder::of(worktree, directory, folders.state()?).map_err(LocateError::Clone)
 }
 
 /// Make `notes` where they aren't made yet: a copy of those Claude kept for the repository in its
@@ -42,7 +104,7 @@ fn ready(
     worktree: Option<&Worktree>,
     directory: &Path,
     folders: &Folders,
-) -> Result<()> {
+) -> Result<(), ReadyError> {
     if notes.made()? {
         return Ok(());
     }
@@ -53,8 +115,7 @@ fn ready(
         None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
     let profile = folders.claude()?;
-    let named = memory::named(profile)
-        .context("cannot look for the memory notes Claude keeps for this repository")?;
+    let named = memory::named(profile).map_err(ReadyError::Named)?;
     let (own, unknown) = match memory::own(profile, &root) {
         Own::Folder(folder) => (Some(folder), false),
         Own::Missing => (None, false),
@@ -95,14 +156,13 @@ fn ready(
 
 /// The notes of `worktree`'s clone, or of `directory` outside Git, made where they weren't, for
 /// TJ's tool to save into.
-pub(super) fn folder(
+pub fn folder(
     worktree: Option<&Worktree>,
     directory: &Path,
     folders: &Folders,
-) -> Result<Folder> {
+) -> Result<Folder, FolderError> {
     let notes = locate(worktree, directory, folders)?;
-    ready(&notes, worktree, directory, folders)
-        .context("cannot make this repository's memory notes ready")?;
+    ready(&notes, worktree, directory, folders).map_err(FolderError::Ready)?;
     Ok(notes)
 }
 
@@ -110,19 +170,20 @@ pub(super) fn folder(
 /// the session: TJ says what failed, and the session starts without what couldn't be read. A
 /// folder that isn't `admitted`, one you don't trust, gives the session none of its notes' text.
 /// `None` when TJ can't tell where the notes are.
-pub(super) fn brief(
+pub fn brief(
     worktree: Option<&Worktree>,
     directory: &Path,
     folders: &Folders,
     admitted: bool,
     runtime: &tokio::runtime::Runtime,
     endings: &Endings,
-) -> Result<Option<Briefing>> {
+) -> Result<Option<Briefing>, BriefError> {
     let notes = match locate(worktree, directory, folders) {
         Ok(notes) => notes,
         Err(error) => {
             say(&format!(
-                "this session starts without memory notes: {error:#}"
+                "this session starts without memory notes: {}",
+                error.display_full()
             ))?;
             return Ok(None);
         }
@@ -133,7 +194,8 @@ pub(super) fn brief(
     if let Err(error) = ready(&notes, worktree, directory, folders) {
         say(&format!(
             "could not make this repository's memory notes ready, so this session starts without \
-             them: {error:#}"
+             them: {}",
+            error.display_full()
         ))?;
         return Ok(Some(notes.briefing(Checked::default())));
     }
@@ -141,8 +203,8 @@ pub(super) fn brief(
     match notes.index() {
         Ok(index) => briefing.index = index,
         Err(error) => say(&format!(
-            "this session starts without the memory notes' index: {:#}",
-            anyhow::Error::new(error)
+            "this session starts without the memory notes' index: {}",
+            error.display_full()
         ))?,
     }
     for part in briefing.checked.found() {
@@ -153,7 +215,11 @@ pub(super) fn brief(
 
 /// Check `notes` before a session loads them, asking GitHub for at most [`LIMIT`] or until this
 /// process is asked to end.
-fn check(notes: &Folder, runtime: &tokio::runtime::Runtime, endings: &Endings) -> Result<Checked> {
+fn check(
+    notes: &Folder,
+    runtime: &tokio::runtime::Runtime,
+    endings: &Endings,
+) -> Result<Checked, BriefError> {
     let stop = Arc::new(AtomicBool::new(false));
     let checked = runtime.block_on(async {
         let (notes, stopped) = (notes.clone(), Arc::clone(&stop));
@@ -173,8 +239,8 @@ fn check(notes: &Folder, runtime: &tokio::runtime::Runtime, endings: &Endings) -
         Ok(checked) => Ok(checked),
         Err(error) => {
             say(&format!(
-                "could not check the memory notes: {:#}",
-                anyhow::Error::new(error)
+                "could not check the memory notes: {}",
+                error.display_full()
             ))?;
             Ok(Checked::default())
         }

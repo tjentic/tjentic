@@ -2,8 +2,13 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
+use uuid::Uuid;
 
-use crate::domain::session::Handle;
+use crate::{
+    agents::codex::{FindError, Program},
+    domain::{client::Client, session::Handle},
+    folders::{Folders, UnknownError},
+};
 
 /// Claude Code transcripts and its live-session records.
 pub mod claude;
@@ -60,6 +65,81 @@ impl Conversation {
     /// When the conversation last changed.
     pub fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
+    }
+}
+
+/// A client's saved conversations couldn't be read.
+#[derive(Debug, Error)]
+pub enum ProfileError {
+    /// The client's profile isn't known.
+    #[error(transparent)]
+    Folder(#[from] UnknownError),
+    /// Codex's program couldn't be found.
+    #[error(transparent)]
+    Program(FindError),
+    /// Codex's app server failed.
+    #[error(transparent)]
+    Server(#[from] codex::ServerError),
+    /// Claude's history couldn't be read.
+    #[error(transparent)]
+    Claude(#[from] claude::ReadError),
+    /// No Codex is on PATH to ask for this session.
+    #[error("Codex is required to find Codex session {0}")]
+    NoCodex(Uuid),
+}
+
+/// Where each client keeps its saved conversations: its profile, as `main` resolved it, and the
+/// `codex` on PATH, whose app server reads Codex's.
+pub struct Profiles<'a> {
+    folders: &'a Folders,
+}
+
+impl<'a> Profiles<'a> {
+    /// The profiles `folders` names.
+    pub fn new(folders: &'a Folders) -> Self {
+        Self { folders }
+    }
+
+    /// Claude's profile.
+    pub fn claude(&self) -> Result<claude::Profile, ProfileError> {
+        Ok(claude::Profile::new(self.folders.claude()?.to_path_buf()))
+    }
+
+    /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
+    /// PATH.
+    pub fn codex(&self) -> Result<Option<codex::AppServer>, ProfileError> {
+        let profile = self.folders.codex()?;
+        // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
+        let program = match Program::find() {
+            Ok(program) => program,
+            Err(FindError::Missing) => return Ok(None),
+            Err(error) => return Err(ProfileError::Program(error)),
+        };
+        match codex::AppServer::start(
+            &[program.path().as_os_str().to_owned()],
+            profile,
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            Ok(server) => Ok(Some(server)),
+            // The caller says what it does without Codex's history.
+            Err(codex::ServerError::Start(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The saved conversation for an exact handle.
+    pub fn find(&self, handle: Handle) -> Result<Option<Conversation>, ProfileError> {
+        Ok(match handle.client() {
+            Client::Claude => self.claude()?.find(handle.native_id())?,
+            Client::Codex => match self.codex()? {
+                Some(mut server) => server.find(handle.native_id())?,
+                None => return Err(ProfileError::NoCodex(handle.native_id())),
+            },
+        })
     }
 }
 

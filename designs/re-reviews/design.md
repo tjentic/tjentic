@@ -260,7 +260,7 @@ What each state looks like, and what you do:
 
 - `failure` while a blocker is open, otherwise `success`.
 - A small finding still open doesn't fail the status, so an agent can merge with one. It stays on the comment with its boxes, unless TJ filed it.
-- After a failing round, `tj review` tells the author to run the client's built-in review on the fixes alone before the next round, since most of #611's later blockers were in code added to fix the round before. TJ can't tell whether the author did ([#627](https://github.com/tjentic/tjentic/issues/627)).
+- After a failing round, `tj review` tells the author to check the fixes alone before the next round, since most of #611's later blockers were in code added to fix the round before. Each kind of file gets the review skill the `[review]` table names for it, so a fix that breaks one of the repository's rules shows too, and the client's built-in review where the skill doesn't run it or none is named ([#743](https://github.com/tjentic/tjentic/issues/743)). TJ can't tell whether the author did ([#627](https://github.com/tjentic/tjentic/issues/627)).
 
 ### 4.5 The cap and the handover
 
@@ -445,7 +445,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 - The record is never cut. Settled findings leave it first when it gets large. If the open ones alone pass GitHub's limit, the review ends in `error` and posts nothing. That takes about 40 or more open findings of ordinary length. Stopping after 6 failing rounds makes that rare, the findings still reach the terminal, and cutting what the record stores would lose the wording that the handover's recommendations and a filed item quote. Cutting each stored string, as the table cells are cut, is the fix if it happens in practice.
 - Only comments by users with write access are read. A record that doesn't parse is skipped, `skipped` counts it, and the one before counts.
 
-The boxes sit between `<!-- tj-review-decisions -->` and `<!-- /tj-review-decisions -->`, and only the newest comment's final block is read.
+The boxes sit between `<!-- tj-review-decisions -->` and `<!-- /tj-review-decisions -->`, and only the newest comment's final block is read. A comment continued in more puts the record and its boxes in its last part, the newest, so the parts before it hold neither.
 
 </details>
 

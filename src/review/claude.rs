@@ -6,7 +6,7 @@ use thiserror::Error;
 use self::brief::Brief;
 use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
-    client::{Client, Effort},
+    client::{Client, Effort, Family},
     lane::Lane,
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
@@ -27,6 +27,10 @@ const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole f
 const PROGRAM: &str = "claude";
 /// What Claude's result names as its command when `/code-review` ran (Claude Code 2.1.335).
 const CODE_REVIEW: &str = "code_review";
+/// What Claude's result gives as `api_error` when the account's plan or spend limit refused the
+/// model, whichever limit it was. A passing rate limit or an overload has none (Claude Code
+/// 2.1.332 and 2.1.358).
+const LIMIT_REACHED: &str = "usage_limit_reached";
 /// Settings and tools for both passes.
 ///
 /// No settings load: not the developer's, so their plugins stay out, and not the checkout's,
@@ -90,14 +94,14 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Claude running `model`, as Claude names it, at `effort`, the setting of `lane`.
+    /// Claude running `model`'s newest release at `effort`, the setting of `lane`.
     ///
     /// # Errors
     ///
     /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
     pub fn new(
         pass: Pass,
-        model: String,
+        model: Family,
         effort: Effort,
         lane: Lane,
     ) -> Result<Self, UnsupportedEffort> {
@@ -117,7 +121,7 @@ impl Claude {
         command
             .arg("-p")
             .args(prompt)
-            .args(["--model", self.reviewer.model()])
+            .args(["--model", &self.reviewer.model().to_string()])
             .args(["--effort", self.reviewer.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
@@ -127,6 +131,7 @@ impl Claude {
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {
+            let limited = result.is_limited();
             // A result can report an error under the subtype `success`.
             let status = if result.subtype == "success" {
                 "is_error".to_owned()
@@ -137,6 +142,7 @@ impl Claude {
                 program: PROGRAM.to_owned(),
                 status,
                 said: Said::new(result.result.unwrap_or_default()),
+                limited,
             });
         }
         Ok(output)
@@ -146,6 +152,13 @@ impl Claude {
 impl Passes for Claude {
     fn reviewer(&self) -> &Reviewer {
         &self.reviewer
+    }
+
+    fn stand_in(&self) -> Option<Self> {
+        Some(Self {
+            pass: self.pass.clone(),
+            reviewer: self.reviewer.stand_in()?,
+        })
     }
 
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
@@ -216,32 +229,44 @@ struct Outcome {
     result: Option<String>,
     /// The built-in command the prompt ran, such as [`CODE_REVIEW`].
     local_command: Option<String>,
+    /// Claude's name for the API error that ended the pass, such as [`LIMIT_REACHED`].
+    api_error: Option<String>,
 }
 
 impl Outcome {
-    /// A failure whose last line is Claude's JSON result, saying the result's text instead.
+    /// Whether the model reached a usage or spend limit.
+    fn is_limited(&self) -> bool {
+        self.api_error.as_deref() == Some(LIMIT_REACHED)
+    }
+
+    /// A failure whose last line is Claude's JSON result, saying the result's text instead, and
+    /// whether a limit caused it.
     fn explain(error: PassError) -> PassError {
         let PassError::Failed {
             program,
             status,
             said,
+            limited,
         } = error
         else {
             return error;
         };
-        let said = match serde_json::from_str::<Self>(said.as_str()) {
-            Ok(outcome) => Said::new(
-                outcome
+        let (said, limited) = match serde_json::from_str::<Self>(said.as_str()) {
+            Ok(outcome) => {
+                let limited = outcome.is_limited();
+                let text = outcome
                     .result
                     .filter(|text| !text.trim().is_empty())
-                    .unwrap_or(outcome.subtype),
-            ),
-            Err(_) => said,
+                    .unwrap_or(outcome.subtype);
+                (Said::new(text), limited)
+            }
+            Err(_) => (said, limited),
         };
         PassError::Failed {
             program,
             status,
             said,
+            limited,
         }
     }
 }

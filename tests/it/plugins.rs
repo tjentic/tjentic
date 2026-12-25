@@ -29,9 +29,11 @@ use tj::{
         session::Wrapper,
     },
     ipc::endpoint::Endpoint,
-    marketplace::remote::Remote,
+    plugins::{
+        marketplace::remote::Remote,
+        revisions::copies::{Archives, Copies},
+    },
     processes::Table,
-    revisions::copies::{Archives, Copies},
     sqlite::Store,
 };
 

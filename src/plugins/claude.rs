@@ -17,7 +17,7 @@ use crate::{domain::plugin::Identity, worktree::Worktree};
 /// Claude's record, `plugins/installed_plugins.json` in its profile: each plugin's installs,
 /// in the order Claude lists them.
 #[derive(Debug, Default, Deserialize)]
-pub(super) struct Installs {
+pub(crate) struct Installs {
     #[serde(default)]
     plugins: BTreeMap<String, Vec<Record>>,
 }
@@ -74,7 +74,7 @@ pub enum ReadError {
 
 impl Installs {
     /// Claude's record in its `profile`, empty when Claude has installed nothing.
-    pub(super) fn read(profile: &Path) -> Result<Self, ReadError> {
+    pub(crate) fn read(profile: &Path) -> Result<Self, ReadError> {
         let path = profile.join("plugins").join("installed_plugins.json");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -88,7 +88,7 @@ impl Installs {
     /// else the first that applies there, at user scope or made in the same repository. A
     /// project or local install applies throughout the repository it was made in, every
     /// worktree included, and not at all once its folder is gone.
-    pub(super) fn find(&self, plugin: &Identity, folder: &Path) -> Option<&Path> {
+    pub(crate) fn find(&self, plugin: &Identity, folder: &Path) -> Option<&Path> {
         let records = self.plugins.get(&plugin.to_string())?;
         let repository = folder.repository();
         let applies = |record: &&Record| match record.scope {

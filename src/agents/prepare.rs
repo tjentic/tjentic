@@ -1,10 +1,14 @@
 //! Opening a client's own screen, the session service every launcher runs: `tj claude`,
-//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port.
+//! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
+//! the claim that recipient holds on its transfer; and whether something has a session open.
 
 #[cfg(unix)]
 use std::io::IsTerminal as _;
 use std::{
-    fs,
+    collections::HashMap,
+    error::Error as StdError,
+    fmt,
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write as _},
     mem,
     ops::ControlFlow,
@@ -18,10 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, TimeDelta, Utc};
-use newtype_uuid::{GenericUuid as _, TypedUuid};
-use tj::{
+use display_full_error::DisplayFullErrorExt as _;
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
+use url::Url;
+use uuid::Uuid;
+
+use super::codex::{self, Program, binding, server::Server};
+use crate::{
     awake::{self, Sleeps, turns::Turns},
     domain::{
         client::Client,
@@ -29,102 +38,301 @@ use tj::{
         item::handoff::{State, TabTitle, Transfer},
         lane,
         message::{Body, Message, ports::Messages as _},
-        owner::Owner,
+        owner::{Owner, ProfileError},
         plugin::{
             Selection,
-            service::{Ports, Prepared, prepare},
+            service::{self, Ports, Prepared, prepare},
         },
         report::{Failure, ports::Reports as _},
         session::{
-            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Start, Title,
-            Wrapper, ports::Driver,
+            Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Session, Start,
+            State as Recorded, Title, Wrapper,
+            ports::{Driver, ProcessTableError, Processes},
         },
         standards::Skills,
         tab::{self, Items},
         tracker::{self, Reference},
     },
-    github,
+    folders::{Folders, PathExt as _, UnknownError},
     history::{self, claude::Profile as ClaudeProfile},
-    ipc::link::{Copies, Link},
-    marketplace::remote::Followed,
-    processes::{
-        Ancestor, Table,
-        child::{Child, Seat},
-        ending,
-        signals::Endings,
+    ipc::{
+        link::{ConnectError, Copies, Link},
+        runtime::{ConnectorError, Runtime, TokioError, tokio},
     },
-    project::selection::Checkout,
-    revisions::Tree,
+    notes::session::{self as notes, BriefError},
+    plugins::{
+        marketplace::remote::Followed,
+        revisions::{Tree, TreeSkillsError},
+        upstream::{AddressError, Upstream},
+    },
+    processes::{
+        Ancestor, CodexScreens, Table,
+        child::{self, Child, Seat, WaitError},
+        ending,
+        signals::{AtomicBoolExt as _, Endings, EndingsError},
+    },
+    project::{
+        items,
+        pinned::{PrintError, print_notes},
+        selection::{self, Checkout},
+    },
     sqlite::{
-        StorageError, Store,
-        waits::{Claim, Claimed},
-        worker::Worker,
+        self, Store, lock, sessions,
+        waits::{self, Claim, Claimed},
+        worker::{SpawnError, Stopped, Worker},
     },
     terminal::{self, Called, Renames},
-    worktree::{LOCATION_VARIABLES, Worktree},
-};
-
-use super::handoff::{Holder, RecipientClaim};
-use super::{
-    Invocation, Service, notes,
-    plugins::{AtomicBoolExt as _, GitHubApi},
-    selection, sessions, tokio, update,
+    update::gate,
+    worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
 const ENDED: u8 = 128 + 15;
 
-/// `tj claude`'s and `tj codex`'s arguments.
-#[derive(clap::Args)]
-pub(super) struct Arguments {
-    #[command(flatten)]
-    pub(super) api: GitHubApi,
-    /// Open as the recipient of this transfer, as the tab `tj handoff` opens does.
-    #[arg(long, hide = true, value_name = "TRANSFER_ID")]
-    handoff: Option<uuid::Uuid>,
+/// A failure of any kind, kept with its causes.
+type Cause = Box<dyn StdError + Send + Sync>;
+
+/// A session couldn't be opened.
+#[derive(Debug, Error)]
+pub enum OpenError {
+    /// One of TJ's folders or the client's profile isn't known.
+    #[error(transparent)]
+    Folders(#[from] UnknownError),
+    /// The folder it would start in is no folder.
+    #[error("cannot start {} in {}, which is not a folder", .client.product(), .folder.display())]
+    NotFolder {
+        /// The client.
+        client: Client,
+        /// The folder.
+        folder: PathBuf,
+    },
+    /// The signals that end this process couldn't be taken.
+    #[error(transparent)]
+    Endings(#[from] EndingsError),
+    /// This process can't wait for the runtime and the store.
+    #[error(transparent)]
+    Tokio(#[from] TokioError),
+    /// What reaches the background runtime couldn't be made.
+    #[error(transparent)]
+    Connector(#[from] ConnectorError),
+    /// The background runtime didn't answer.
+    #[error("cannot reach TJ's background runtime")]
+    Runtime(#[source] ConnectError),
+    /// The store couldn't be opened, or another process was still building or resetting it.
+    #[error(transparent)]
+    Store(#[from] sqlite::OpenError),
+    /// The store's thread couldn't be started.
+    #[error(transparent)]
+    Worker(#[from] SpawnError),
+    /// The store's thread ended.
+    #[error(transparent)]
+    Stopped(#[from] Stopped),
+    /// The transfer couldn't be held while its recipient opens.
+    #[error(transparent)]
+    Claim(#[from] ClaimError),
+    /// Another recipient holds the transfer.
+    #[error("transfer {0} already has a recipient opening it")]
+    Claimed(TypedUuid<Transfer>),
+    /// What it opens couldn't be read from the store, or can't be opened.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    /// Whether its folder is in a Git worktree couldn't be told.
+    #[error("cannot identify the Git worktree of {}", .folder.display())]
+    Worktree {
+        /// The folder.
+        folder: PathBuf,
+        /// Why.
+        source: DiscoverError,
+    },
+    /// The client's driver couldn't be made, or couldn't tell whether the folder is trusted.
+    #[error(transparent)]
+    Driver(Cause),
+    /// What the project selects couldn't be read.
+    #[error(transparent)]
+    Selection(#[from] selection::ReadError),
+    /// What the selection leaves out couldn't be said.
+    #[error(transparent)]
+    Print(#[from] PrintError),
+    /// GitHub can't be read at the address given.
+    #[error(transparent)]
+    Address(#[from] AddressError),
+    /// The plugins couldn't be held at their pins.
+    #[error(transparent)]
+    Prepare(#[from] service::PrepareError),
+    /// That the pins are older ones couldn't be said.
+    #[error(transparent)]
+    Stale(io::Error),
+    /// A plugin's skills couldn't be read.
+    #[error(transparent)]
+    Skills(#[from] TreeSkillsError),
+    /// The session can't be told of the memory notes.
+    #[error(transparent)]
+    Notes(#[from] BriefError),
+    /// The launch's own folder couldn't be created.
+    #[error("cannot create {}", .folder.display())]
+    Scratch {
+        /// The folder.
+        folder: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The client's profile can't name the session's notices.
+    #[error(transparent)]
+    Owner(#[from] ProfileError),
+    /// The notices and messages waiting for the session couldn't be claimed.
+    #[error(transparent)]
+    Notices(#[from] waits::ClaimError),
+    /// The client couldn't be run.
+    #[error(transparent)]
+    Run(#[from] RunError),
 }
 
-impl Arguments {
-    /// What these arguments open: a new conversation in the current folder, or a handoff's.
-    pub(super) fn opening(&self, invocation: &Invocation) -> Result<Opening> {
-        match self.handoff {
-            Some(id) => Opening::handoff(invocation, TypedUuid::from_untyped_uuid(id)),
-            None => Opening::new(invocation),
-        }
-    }
+/// What a launch opens couldn't be read from the store, or can't be opened.
+#[derive(Debug, Error)]
+pub enum ResolveError {
+    /// The store's thread ended.
+    #[error(transparent)]
+    Stopped(#[from] Stopped),
+    /// The transfer or the saved session couldn't be read.
+    #[error(transparent)]
+    Read(#[from] sqlite::ReadError),
+    /// The store has no such transfer.
+    #[error("no transfer {0}")]
+    Unknown(TypedUuid<Transfer>),
+    /// The transfer was taken or withdrawn.
+    #[error("transfer {id} is {state}, not waiting for a recipient")]
+    NotOffered {
+        /// The transfer.
+        id: TypedUuid<Transfer>,
+        /// What became of it.
+        state: State,
+    },
+    /// The transfer is for the other client.
+    #[error("transfer {id} is for a {} session", .client.product())]
+    OtherClient {
+        /// The transfer.
+        id: TypedUuid<Transfer>,
+        /// The client it is for.
+        client: Client,
+    },
+}
+
+/// A client couldn't be run.
+#[derive(Debug, Error)]
+pub enum RunError {
+    /// Its driver couldn't make its screen ready.
+    #[error(transparent)]
+    Start(Cause),
+    /// The process table couldn't be read.
+    #[error(transparent)]
+    Processes(#[from] ProcessTableError),
+    /// This process isn't in the process table.
+    #[error("cannot find tj's own process")]
+    NoProcess,
+    /// The store's thread ended.
+    #[error(transparent)]
+    Stopped(#[from] Stopped),
+    /// The launch couldn't be recorded.
+    #[error(transparent)]
+    Record(#[from] sessions::OpenError),
+    /// The client's program couldn't be started.
+    #[error(transparent)]
+    Child(#[from] child::StartError),
+    /// Whether the client has exited couldn't be told.
+    #[error(transparent)]
+    Wait(#[from] WaitError),
+}
+
+/// A transfer couldn't be held for its recipient.
+#[derive(Debug, Error)]
+pub enum ClaimError {
+    /// The folder of the claims couldn't be created.
+    #[error("cannot create {}", .path.display())]
+    Create {
+        /// The folder.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The claim's lock file couldn't be opened.
+    #[error("cannot open {}", .path.display())]
+    Open {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The claim's lock file couldn't be locked.
+    #[error("cannot lock {}", .path.display())]
+    Lock {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// What an earlier holder recorded couldn't be removed.
+    #[error("cannot clear {}", .path.display())]
+    Clear {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The holder couldn't record itself.
+    #[error("cannot write {}", .path.display())]
+    Record {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+}
+
+/// Which Codex thread a launch started first couldn't be told.
+#[derive(Debug, Error)]
+pub enum FirstThreadError {
+    /// Codex's program couldn't be found.
+    #[error(transparent)]
+    Program(#[from] codex::FindError),
+    /// Codex's app server couldn't be started.
+    #[error("cannot start Codex to read its threads")]
+    Server(#[source] codex::server::Error),
+    /// Its threads couldn't be read.
+    #[error("cannot find the launch's first Codex thread")]
+    Threads(#[source] binding::SearchError),
 }
 
 /// What a launch opens: which conversation, in which folder, and how the tab is named.
-pub(super) struct Opening {
+pub struct Opening {
     /// The conversation.
-    pub(super) conversation: Conversation,
+    pub conversation: Conversation,
     /// The folder the client starts in.
-    pub(super) folder: PathBuf,
+    pub folder: PathBuf,
     /// What the tab says the work is, if TJ names it.
-    pub(super) title: Option<Title>,
+    pub title: Option<Title>,
     /// The tracker items the conversation works on, which start the tab's name.
-    pub(super) items: Vec<Reference>,
+    pub items: Vec<Reference>,
     /// Those of them a handoff gives it, which it comes to own once it takes the handoff.
-    pub(super) handed: Vec<Reference>,
+    pub handed: Vec<Reference>,
     /// Every tracker item the conversation has had, which a name it has may start with.
-    pub(super) had: Vec<Reference>,
+    pub had: Vec<Reference>,
     /// The saved conversation `tj recover` found.
-    pub(super) saved: Option<history::Conversation>,
+    pub saved: Option<history::Conversation>,
     /// The model family and effort of the lane a handoff chose; `None` keeps the client's own.
-    pub(super) setting: Option<lane::Setting>,
+    pub setting: Option<lane::Setting>,
     /// The first prompt, as a handoff's assignment.
-    pub(super) prompt: Option<String>,
+    pub prompt: Option<String>,
     /// The handoff this launch is the recipient of, which fills in the rest from the store.
-    pub(super) transfer: Option<TypedUuid<Transfer>>,
+    pub transfer: Option<TypedUuid<Transfer>>,
 }
 
 impl Opening {
-    /// A new conversation in the current folder.
-    pub(super) fn new(invocation: &Invocation) -> Result<Self> {
-        Ok(Self {
+    /// A new conversation in `folder`.
+    pub fn new(folder: &Path) -> Self {
+        Self {
             conversation: Conversation::New,
-            folder: invocation.directory()?.to_path_buf(),
+            folder: folder.to_path_buf(),
             title: None,
             items: Vec::new(),
             handed: Vec::new(),
@@ -133,16 +341,25 @@ impl Opening {
             setting: None,
             prompt: None,
             transfer: None,
-        })
+        }
     }
 
-    /// The recipient of the transfer `id`, opened in the item's worktree on the lane's model
-    /// and effort with the assignment, once [`Self::resolve`] reads the offer from the store.
-    pub(super) fn handoff(invocation: &Invocation, id: TypedUuid<Transfer>) -> Result<Self> {
-        Ok(Self {
+    /// The conversation `saved`, in the folder it was recorded in.
+    pub fn resume(saved: history::Conversation) -> Self {
+        let mut opening = Self::new(saved.directory());
+        opening.conversation = Conversation::Resume(saved.handle());
+        opening.saved = Some(saved);
+        opening
+    }
+
+    /// The recipient of the transfer `id`, started from `folder` but opened in the item's
+    /// worktree on the lane's model and effort with the assignment, once [`Self::resolve`] reads
+    /// the offer from the store.
+    pub fn handoff(folder: &Path, id: TypedUuid<Transfer>) -> Self {
+        Self {
             transfer: Some(id),
-            ..Self::new(invocation)?
-        })
+            ..Self::new(folder)
+        }
     }
 
     /// Claim the review notices and messages waiting for the Codex thread this opening resumes in
@@ -153,15 +370,15 @@ impl Opening {
         &mut self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
-        invocation: &Invocation,
+        folders: &Folders,
         client: Client,
-    ) -> Result<Held> {
+    ) -> Result<Held, OpenError> {
         let (Client::Codex, Conversation::Resume(handle)) = (client, self.conversation) else {
             return Ok(Held::default());
         };
         let owner = Owner::new(
             Client::Codex,
-            invocation.folders.codex()?.to_path_buf(),
+            folders.codex()?.to_path_buf(),
             handle.native_id(),
         )?;
         let Claimed { notices, messages } =
@@ -192,24 +409,24 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         client: Client,
-    ) -> Result<Self> {
+    ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
             return self.recorded(runtime, worker);
         };
         let handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
-            .with_context(|| format!("no transfer {id}"))?;
+            .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
-            bail!(
-                "transfer {id} is {}, not waiting for a recipient",
-                handoff.transfer.state()
-            );
+            return Err(ResolveError::NotOffered {
+                id,
+                state: handoff.transfer.state(),
+            });
         }
         if handoff.item.client() != client {
-            bail!(
-                "transfer {id} is for a {} session",
-                handoff.item.client().product()
-            );
+            return Err(ResolveError::OtherClient {
+                id,
+                client: handoff.item.client(),
+            });
         }
         // A named recipient keeps the items it owns, and comes to own these too.
         let requested = handoff.transfer.requested();
@@ -221,7 +438,7 @@ impl Opening {
         let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
         let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
         // A task's text that mentions an item is no item's name.
-        let handed = sessions::offered(&handoff.transfer, &handoff.item);
+        let handed = items::offered(&handoff.transfer, &handoff.item);
         for item in &handed {
             for list in [&mut items, &mut had] {
                 if !list.contains(item) {
@@ -248,7 +465,11 @@ impl Opening {
     /// This opening of a saved conversation with the items its session owns, and named when TJ
     /// named it before or it has any: by the name it was given, or else the title TJ recorded, or
     /// else the start of what its client calls it.
-    fn recorded(mut self, runtime: &tokio::runtime::Runtime, worker: &Worker) -> Result<Self> {
+    fn recorded(
+        mut self,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+    ) -> Result<Self, ResolveError> {
         let Conversation::Resume(handle) = self.conversation else {
             return Ok(self);
         };
@@ -261,7 +482,7 @@ impl Opening {
         if session.title().is_none() && self.items.is_empty() {
             return Ok(self);
         }
-        let had = Items::new(&self.had, sessions::tracker(&self.folder).as_ref());
+        let had = Items::new(&self.had, items::tracker(&self.folder).as_ref());
         let saved = self.saved.as_ref();
         let words = saved
             .and_then(history::Conversation::name)
@@ -393,7 +614,7 @@ fn others(
     conversation: Option<Handle>,
     called: &str,
     tracker: Option<&tracker::Selection>,
-) -> Result<Items> {
+) -> Result<Items, Cause> {
     let mut found = Vec::new();
     for linked in store.items()? {
         let Some(owner) = linked.owner().filter(|owner| Some(*owner) != conversation) else {
@@ -605,60 +826,54 @@ impl Naming {
 }
 
 /// Open `opening` in the client of the driver `make` builds on the launch's store and the flag
-/// that says this process was asked to end, from the
-/// command `command` (`tj <command>`): make sure this build is current, reach the runtime,
+/// that says this process was asked to end, from the command `command` (`tj <command>`), which
+/// `caller` runs with `folders`, reading GitHub through `api` where a development build is given
+/// one: make sure this build is current, reach the runtime,
 /// hold the selected plugins at their pins, record the launch, and run the client's own screen
 /// in the foreground until it exits, ending everything it started. Returns the client's exit
 /// code, or 128 plus the signal that ended it.
-pub(super) fn open<D: Driver>(
-    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D>,
+pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
+    make: impl FnOnce(Arc<Worker>, Arc<AtomicBool>) -> Result<D, E>,
     opening: Opening,
     command: &str,
-    invocation: &Invocation,
-    api: &GitHubApi,
-) -> Result<ExitCode> {
-    let state = invocation.folders.state()?;
+    caller: &Caller,
+    folders: &Folders,
+    api: Option<&Url>,
+) -> Result<ExitCode, OpenError> {
+    let state = folders.state()?;
     if let ControlFlow::Break(code) =
-        update::require_current(invocation, command, ExitCode::FAILURE)
+        gate::require_current(caller, folders, command, ExitCode::FAILURE)
     {
         return Ok(code);
     }
     if !opening.folder.is_dir() {
-        bail!(
-            "cannot start {} in {}, which is not a folder",
-            D::CLIENT.product(),
-            opening.folder.display()
-        );
+        return Err(OpenError::NotFolder {
+            client: D::CLIENT,
+            folder: opening.folder,
+        });
     }
     // Taken before anything starts, so a closed tab still ends what this launch started.
     let endings = Endings::take()?;
-    let service = Service {
-        state: state.to_path_buf(),
-        github: github::Client,
-    };
+    let background = Runtime::of(state);
     let runtime = tokio()?;
     // Held while the session runs, so the runtime polls its waits, and sweeps whatever it leaves
     // when this process is killed. It is reached first, so an older build's runtime has retired
     // before the store is opened.
     let link: Link = runtime
-        .block_on(service.connector()?.connect(None))
-        .context("cannot reach TJ's background runtime")?;
+        .block_on(background.connector()?.connect(None))
+        .map_err(OpenError::Runtime)?;
     let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
     let claim = opening
         .transfer
-        .map(|id| {
-            RecipientClaim::take(state, id)?
-                .with_context(|| format!("transfer {id} already has a recipient opening it"))
-        })
+        .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
     let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
-        bail!(
-            "cannot start {} in {}, which is not a folder",
-            D::CLIENT.product(),
-            opening.folder.display()
-        );
+        return Err(OpenError::NotFolder {
+            client: D::CLIENT,
+            folder: opening.folder,
+        });
     }
     let launch = TypedUuid::<Launch>::new_v4();
     // Which launch and folder hold the claim, so only the client's first conversation takes the
@@ -672,14 +887,16 @@ pub(super) fn open<D: Driver>(
     }
     // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
     // metadata, may hold a repository's rules the session would skip.
-    let worktree = Worktree::discover_if_in_git(&opening.folder).with_context(|| {
-        format!(
-            "cannot identify the Git worktree of {}",
-            opening.folder.display()
-        )
-    })?;
-    let mut driver = make(Arc::clone(&worker), endings.shared_flag())?;
-    let admitted = runtime.block_on(driver.admits(&opening.folder))?;
+    let worktree =
+        Worktree::discover_if_in_git(&opening.folder).map_err(|source| OpenError::Worktree {
+            folder: opening.folder.clone(),
+            source,
+        })?;
+    let mut driver = make(Arc::clone(&worker), endings.shared_flag())
+        .map_err(|error| OpenError::Driver(error.into()))?;
+    let admitted = runtime
+        .block_on(driver.admits(&opening.folder))
+        .map_err(|error| OpenError::Driver(Box::new(error)))?;
     // Asked to end while starting: nothing has started that needs ending.
     if endings.asked() {
         return Ok(ExitCode::from(ENDED));
@@ -690,13 +907,13 @@ pub(super) fn open<D: Driver>(
         // loads no plugin of TJ's selection.
         _ => Selection::default(),
     };
-    selection::print_notes(&selection)?;
+    print_notes(&selection)?;
     let personal = selection
         .personal()
         .map(|(identity, _)| identity.clone())
         .collect();
-    let upstream = api.upstream(&selection, &endings.shared_flag())?;
-    let copies = Copies::new(service.connector()?, upstream.archives())?;
+    let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
+    let copies = Copies::new(background.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
     // this process is asked to end, which is no failure.
@@ -731,7 +948,8 @@ pub(super) fn open<D: Driver>(
              couldn't be asked: {}",
             stale.commit.as_str(),
             stale.reason
-        )?;
+        )
+        .map_err(OpenError::Stale)?;
     }
     let skills = prepared
         .replicas
@@ -743,20 +961,23 @@ pub(super) fn open<D: Driver>(
     let notes = notes::brief(
         worktree.as_ref(),
         &opening.folder,
-        &invocation.folders,
+        folders,
         admitted,
         &runtime,
         &endings,
     )?;
     let scratch = state.join("launches").join(launch.to_string());
-    fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
+    fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
+        folder: scratch.clone(),
+        source,
+    })?;
     if endings.asked() {
         return Ok(ExitCode::from(ENDED));
     }
     let mut opening = opening;
-    let held = opening.hold_notices(&runtime, &worker, invocation, D::CLIENT)?;
+    let held = opening.hold_notices(&runtime, &worker, folders, D::CLIENT)?;
     let naming = Naming {
-        tracker: sessions::tracker(&opening.folder),
+        tracker: items::tracker(&opening.folder),
         words: opening.title,
         items: opening.items,
         handed: opening.handed,
@@ -776,8 +997,7 @@ pub(super) fn open<D: Driver>(
         _claim: claim,
         recorded_in: (D::CLIENT == Client::Claude)
             .then(|| {
-                invocation
-                    .folders
+                folders
                     .claude()
                     .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
             })
@@ -806,7 +1026,7 @@ pub(super) fn open<D: Driver>(
     );
     drop(link);
     opened.settle_held(&runtime, false);
-    ran
+    Ok(ran?)
 }
 
 /// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
@@ -826,7 +1046,7 @@ impl Held {
     /// again. Each is recorded on its own, so one that can't be keeps none of the others claimed,
     /// but once the store stays locked for longer than `patience`, no more are tried. Returns the
     /// failures.
-    fn settle(&self, store: &mut Store, started: bool, patience: Duration) -> Vec<anyhow::Error> {
+    fn settle(&self, store: &mut Store, started: bool, patience: Duration) -> Vec<Cause> {
         let outcome = || -> Submission<NotStarted> {
             if started {
                 Ok(Receipt::Prompted)
@@ -839,15 +1059,15 @@ impl Held {
         let notices = self.notices.iter().map(Kept::Notice);
         let mut failed = Vec::new();
         for kept in notices.chain(self.messages.iter().map(Kept::Message)) {
-            let recorded = super::outlast_lock(Some(limit), || {
+            let recorded = lock::outlast(Some(limit), || {
                 match kept {
                     Kept::Notice(claim) => store.finish(claim, &outcome())?,
                     Kept::Message(message) => store.finish_message(message, &outcome())?,
                 }
-                Ok(())
+                Ok::<_, Cause>(())
             });
             if let Err(error) = recorded {
-                let locked = error.chain().any(StorageError::is_lock);
+                let locked = lock::is_held(&*error);
                 failed.push(error);
                 if locked {
                     break;
@@ -933,10 +1153,11 @@ impl Opened {
         start: &Start,
         worktree: Option<PathBuf>,
         endings: &Endings,
-    ) -> Result<ExitCode> {
-        let screen = runtime.block_on(driver.start(start))?;
-        let wrapper = Wrapper::running(std::process::id(), &Table)?
-            .ok_or_else(|| anyhow!("cannot find tj's own process"))?;
+    ) -> Result<ExitCode, RunError> {
+        let screen = runtime
+            .block_on(driver.start(start))
+            .map_err(|error| RunError::Start(Box::new(error)))?;
+        let wrapper = Wrapper::running(std::process::id(), &Table)?.ok_or(RunError::NoProcess)?;
         let placement = Placement {
             client: D::CLIENT,
             cwd: start.folder.clone(),
@@ -967,14 +1188,18 @@ impl Opened {
         let reason = EndReason::parse(match &ran {
             Ok(_) => "closed",
             Err(_) => "not-started",
-        })?;
+        })
+        .expect("both reasons are lowercase words joined by hyphens");
         let launch = self.launch;
         let ended = runtime.block_on(
             self.worker
                 .run(move |store| store.end_launch(launch, &reason, Utc::now())),
         );
         if let Err(error) = settled(ended) {
-            report(&error.context("recording the launch's end"));
+            report(&format!(
+                "recording the launch's end: {}",
+                error.display_full()
+            ));
         }
         ran
     }
@@ -1000,13 +1225,14 @@ impl Opened {
             }
             // The client was closed before it opened any conversation.
             Ok(None) => Ok(()),
-            Err(error) => Err(anyhow::Error::new(error)),
+            Err(error) => Err(error.into()),
         };
         if let Err(error) = bound {
-            let error = error.context(format!(
-                "the launch {launch} couldn't be bound to its {} conversation",
-                D::CLIENT.product()
-            ));
+            let error = format!(
+                "the launch {launch} couldn't be bound to its {} conversation: {}",
+                D::CLIENT.product(),
+                error.display_full()
+            );
             report(&error);
             let failure = Failure {
                 at: Utc::now(),
@@ -1014,10 +1240,10 @@ impl Opened {
                 tj_version: env!("CARGO_PKG_VERSION").to_owned(),
                 client_version: None,
                 command: format!("tj {}", D::CLIENT.as_str()),
-                output: format!("{error:#}"),
+                output: error,
             };
             if let Err(error) = runtime.block_on(self.worker.record(&failure)) {
-                report(&anyhow::Error::new(error).context("recording the failure"));
+                report(&format!("recording the failure: {}", error.display_full()));
             }
         }
     }
@@ -1037,10 +1263,10 @@ impl Opened {
         match failed {
             Ok(failed) => {
                 for error in failed {
-                    report(&error.context(what));
+                    report(&format!("{what}: {}", error.display_full()));
                 }
             }
-            Err(error) => report(&anyhow::Error::from(error).context(what)),
+            Err(error) => report(&format!("{what}: {}", error.display_full())),
         }
     }
 
@@ -1065,13 +1291,16 @@ impl Opened {
             Ok(kept) => {
                 for item in kept {
                     let item = item.short(self.naming.tracker.as_ref());
-                    report(&anyhow!(
+                    report(&format!(
                         "another session came to own {item} while this offer waited, so this session doesn't own it"
                     ));
                 }
             }
             Err(error) => {
-                report(&error.context(format!("the recipient couldn't take transfer {id}")));
+                report(&format!(
+                    "the recipient couldn't take transfer {id}: {}",
+                    error.display_full()
+                ));
             }
         }
     }
@@ -1118,14 +1347,15 @@ impl Opened {
                 Ok(false) => unreadable = 0,
                 Err(error) => {
                     unreadable += 1;
-                    let error = anyhow::Error::new(error);
                     if last {
-                        report(&error.context(format!(
-                            "TJ can't tell whether the recipient started, so transfer {id} is still offered; check what it did before you retry or cancel it"
-                        )));
+                        report(&format!(
+                            "TJ can't tell whether the recipient started, so transfer {id} is still offered; check what it did before you retry or cancel it: {}",
+                            error.display_full()
+                        ));
                     } else if unreadable == UNREADABLE_POLLS {
-                        report(&error.context(
-                            "cannot read Claude's history, so the recipient takes the item without it",
+                        report(&format!(
+                            "cannot read Claude's history, so the recipient takes the item without it: {}",
+                            error.display_full()
                         ));
                         return self.take(runtime, id, handle);
                     }
@@ -1165,7 +1395,7 @@ impl Opened {
             let Some(activity) = activity.filter(|_| due) else {
                 continue;
             };
-            let told = || -> Result<bool> {
+            let told = || -> Result<bool, Cause> {
                 if !profile.turn_failed(activity.conversation)? {
                     return Ok(false);
                 }
@@ -1181,7 +1411,10 @@ impl Opened {
                     // Once, since it lands on Claude's screen.
                     if !reported {
                         reported = true;
-                        report(&error.context("telling the session that the computer slept"));
+                        report(&format!(
+                            "telling the session that the computer slept: {}",
+                            error.display_full()
+                        ));
                     }
                 }
             }
@@ -1200,7 +1433,7 @@ impl Opened {
         wrapper: Wrapper,
         endings: &Endings,
         conversation: Option<Handle>,
-    ) -> Result<ExitCode> {
+    ) -> Result<ExitCode, RunError> {
         let mut command = Command::new(&screen.program);
         command.args(&screen.arguments).current_dir(folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
@@ -1238,7 +1471,10 @@ impl Opened {
                 .run(move |store| store.record_group(wrapper, group)),
         );
         if let Err(error) = settled(recorded) {
-            report(&error.context("recording the client's process group"));
+            report(&format!(
+                "recording the client's process group: {}",
+                error.display_full()
+            ));
         }
         let stopped = AtomicBool::new(false);
         let (waited, renamed) = std::thread::scope(|scope| {
@@ -1287,11 +1523,17 @@ impl Opened {
             (waited, renamed)
         });
         if let Err(error) = ending::end(vec![child]) {
-            report(&anyhow::Error::new(error).context("ending what the client started"));
+            report(&format!(
+                "ending what the client started: {}",
+                error.display_full()
+            ));
         }
         let forgot = runtime.block_on(self.worker.run(move |store| store.forget_group(group)));
         if let Err(error) = settled(forgot) {
-            report(&error.context("forgetting the client's process group"));
+            report(&format!(
+                "forgetting the client's process group: {}",
+                error.display_full()
+            ));
         }
         if let (Some(terminal), Some(renamed)) = (terminal, renamed) {
             self.naming
@@ -1310,32 +1552,33 @@ impl Drop for Opened {
         if let Err(error) = fs::remove_dir_all(&self.scratch)
             && error.kind() != io::ErrorKind::NotFound
         {
-            report(&anyhow::Error::new(error).context(format!(
-                "cannot remove the launch's folder {}",
-                self.scratch.display()
-            )));
+            report(&format!(
+                "cannot remove the launch's folder {}: {}",
+                self.scratch.display(),
+                error.display_full()
+            ));
         }
     }
 }
 
 /// The client never started, so a held notice didn't reach it.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Error)]
 #[error("the client never started")]
 struct NotStarted;
 
 /// The value of work run on the store's worker, or why the work or the worker failed.
-fn settled<T, E, W>(worked: Result<Result<T, E>, W>) -> Result<T>
+fn settled<T, E, W>(worked: Result<Result<T, E>, W>) -> Result<T, Cause>
 where
-    E: std::error::Error + Send + Sync + 'static,
-    W: std::error::Error + Send + Sync + 'static,
+    E: StdError + Send + Sync + 'static,
+    W: StdError + Send + Sync + 'static,
 {
-    worked?.map_err(anyhow::Error::new)
+    worked?.map_err(Into::into)
 }
 
 /// Tell the developer about a failure that doesn't change how the session ended.
-fn report(error: &anyhow::Error) {
+fn report(failure: &str) {
     // A failed write is ignored, because nothing is left to report it to.
-    let _ = writeln!(io::stderr().lock(), "tj: {error:#}");
+    let _ = writeln!(io::stderr().lock(), "tj: {failure}");
 }
 
 /// The exit code `tj` passes on for a client that exited with `status`: its own, or 128 plus the
@@ -1354,13 +1597,287 @@ fn exit_code(status: ExitStatus) -> ExitCode {
         .map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
+/// A recipient's hold on a transfer while its session opens: one recipient at a time, and no
+/// cancel meanwhile. The system's file lock is released when the recipient's `tj` ends, however
+/// it ends.
+pub struct RecipientClaim {
+    /// The locked file, held to keep the lock.
+    _lock: File,
+    /// Where the holder records itself, a file of its own since a lock keeps other processes
+    /// from reading the locked file on Windows.
+    record: PathBuf,
+}
+
+/// What the launch holding a claim records of itself, for the session that runs under it to
+/// find, as one line in the claim's record file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Holder {
+    /// The launch's `tj` process.
+    process: u32,
+    /// The launch, whose label names its Codex threads' instructions.
+    launch: TypedUuid<Launch>,
+    /// When the launch recorded this, in seconds since the Unix epoch, before it started its
+    /// client.
+    since: i64,
+    /// The folder the client runs in.
+    folder: PathBuf,
+}
+
+impl Holder {
+    /// The record of the launch of this process, `launch`, that starts its client in `folder`.
+    fn new(launch: TypedUuid<Launch>, since: i64, folder: PathBuf) -> Self {
+        Self {
+            process: std::process::id(),
+            launch,
+            since,
+            folder,
+        }
+    }
+
+    /// The record `text` holds, if it holds one.
+    fn parse(text: &str) -> Option<Self> {
+        // The folder is last and may end in a space, so nothing is trimmed: the record has no
+        // line ending.
+        let mut fields = text.splitn(4, ' ');
+        Some(Self {
+            process: fields.next()?.parse().ok()?,
+            launch: fields.next()?.parse().ok()?,
+            since: fields.next()?.parse().ok()?,
+            folder: PathBuf::from(fields.next()?),
+        })
+    }
+
+    /// Whether `thread` is the first conversation the launch started: no subagent, fork or
+    /// later `/new` thread of it is.
+    pub fn started(&self, thread: Uuid) -> Result<bool, FirstThreadError> {
+        let program = Program::find()?;
+        let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))
+            .map_err(FirstThreadError::Server)?;
+        let first = binding::first(&mut server, &self.folder, self.since, self.launch)
+            .map_err(FirstThreadError::Threads)?;
+        server.close();
+        Ok(first == Some(thread))
+    }
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} {} {} {}",
+            self.process,
+            self.launch,
+            self.since,
+            self.folder.display()
+        )
+    }
+}
+
+impl RecipientClaim {
+    /// The claim on transfer `id` in TJ's state folder `state`, or `None` while another process
+    /// holds it. The holder says who it is with [`RecipientClaim::record`].
+    pub fn take(state: &Path, id: TypedUuid<Transfer>) -> Result<Option<Self>, ClaimError> {
+        let folder = state.join("transfers");
+        folder
+            .create_private()
+            .map_err(|source| ClaimError::Create {
+                path: folder.clone(),
+                source,
+            })?;
+        let path = folder.join(format!("{id}.lock"));
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|source| ClaimError::Open {
+                path: path.clone(),
+                source,
+            })?;
+        match file.try_lock() {
+            Ok(()) => {
+                let record = folder.join(format!("{id}.holder"));
+                // What an earlier holder recorded isn't this one's.
+                match fs::remove_file(&record) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(source) => {
+                        return Err(ClaimError::Clear {
+                            path: record,
+                            source,
+                        });
+                    }
+                }
+                Ok(Some(Self {
+                    _lock: file,
+                    record,
+                }))
+            }
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(source)) => Err(ClaimError::Lock { path, source }),
+        }
+    }
+
+    /// Record who holds the claim, for the session that runs under this process to find.
+    fn record(&self, holder: &Holder) -> Result<(), ClaimError> {
+        fs::write(&self.record, holder.to_string()).map_err(|source| ClaimError::Record {
+            path: self.record.clone(),
+            source,
+        })
+    }
+
+    /// The launch holding transfer `id`'s claim in the state folder `state`, when this process
+    /// runs under it and its lock is still held. A record whose launch was killed without
+    /// clearing it holds nothing: the system released the lock.
+    pub fn holder(state: &Path, id: TypedUuid<Transfer>) -> Option<Holder> {
+        let folder = state.join("transfers");
+        let holder = Holder::parse(&fs::read_to_string(folder.join(format!("{id}.holder"))).ok()?)?;
+        // Before the lock is asked about, since asking holds it for a moment, which would
+        // refuse a recipient that takes the claim just then.
+        if !runs_under(holder.process) {
+            return None;
+        }
+        let file = File::open(folder.join(format!("{id}.lock"))).ok()?;
+        // A shared lock is refused only while the launch holds the claim exclusively. Any other
+        // failure leaves the claim unconfirmed, which counts as gone.
+        match file.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => Some(holder),
+            Ok(()) | Err(TryLockError::Error(_)) => None,
+        }
+    }
+}
+
+impl Drop for RecipientClaim {
+    /// The record goes with the claim, while the lock is still held.
+    fn drop(&mut self) {
+        // A record that stays is refused anyway, once the lock is released.
+        let _ = fs::remove_file(&self.record);
+    }
+}
+
+/// Whether this process runs under the process `pid`, as a Codex session's `tj mcp` runs under
+/// the `tj` that launched Codex.
+fn runs_under(pid: u32) -> bool {
+    Ancestor::all().iter().any(|ancestor| ancestor.pid == pid)
+}
+
+/// Whether something has a recorded session open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// Its `tj` runs, or it runs this command.
+    Running,
+    /// Its client has it open with no `tj`.
+    Outside,
+    /// Nothing has it open.
+    Closed,
+    /// TJ can't tell: its process can't be read, or it is a Codex session no `tj` is recorded for
+    /// and a Codex runs that ran when TJ recorded it, or that was opened with `codex resume` and
+    /// no session ID.
+    Unknown,
+}
+
+impl Presence {
+    /// How TJ writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Outside => "outside TJ",
+            Self::Closed => "closed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// What the clients have open at one moment, read once for all the sessions a command shows.
+pub struct Snapshot {
+    /// The session that runs this command.
+    caller: Option<Handle>,
+    /// The conversations Claude has open, by its own record, each with whether its process could
+    /// be read. `None` when the record couldn't be.
+    claude: Option<HashMap<Uuid, bool>>,
+    /// The Codex screens, `None` when the process table couldn't be read.
+    codex: Option<CodexScreens>,
+}
+
+impl Snapshot {
+    /// Read what runs now. What can't be read leaves the sessions it would tell of unknown.
+    pub fn read(folders: &Folders, caller: Option<Handle>) -> Self {
+        Self {
+            caller,
+            claude: folders
+                .claude()
+                .ok()
+                .and_then(|profile| ClaudeProfile::new(profile.to_path_buf()).open(&Table).ok()),
+            codex: Table.codex_screens().ok(),
+        }
+    }
+
+    /// Whether something has `session` open.
+    pub fn of(&self, session: &Session) -> Presence {
+        self.with(session, &Table)
+    }
+
+    fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
+        if self.caller == Some(session.id()) {
+            return Presence::Running;
+        }
+        let active = *session.state() == Recorded::Active;
+        let wrapper = session.wrapper().filter(|_| active);
+        let ran = wrapper.map(|wrapper| wrapper.is_running(processes));
+        if let Some(Ok(true)) = ran {
+            return Presence::Running;
+        }
+        let id = session.id().native_id();
+        let open = match session.id().client() {
+            Client::Claude => match &self.claude {
+                Some(open) => open.get(&id).map(|read| {
+                    if *read {
+                        Presence::Outside
+                    } else {
+                        Presence::Unknown
+                    }
+                }),
+                None => Some(Presence::Unknown),
+            },
+            Client::Codex => match &self.codex {
+                Some(screens) if screens.name(id) => Some(Presence::Outside),
+                // A new Codex session is bound to its `tj` only once its screen exits.
+                Some(screens)
+                    if active && wrapper.is_none() && screens.may_show(session.started_at()) =>
+                {
+                    Some(Presence::Unknown)
+                }
+                Some(_) => None,
+                None => Some(Presence::Unknown),
+            },
+        };
+        open.unwrap_or(match ran {
+            Some(Err(_)) => Presence::Unknown,
+            _ => Presence::Closed,
+        })
+    }
+
+    /// Whether `launch`, whose conversation isn't known yet, still runs.
+    pub fn of_launch(launch: &Launch) -> Presence {
+        Self::of_wrapper(launch.wrapper(), &Table)
+    }
+
+    fn of_wrapper(wrapper: Wrapper, processes: &impl Processes) -> Presence {
+        match wrapper.is_running(processes) {
+            Ok(true) => Presence::Running,
+            Ok(false) => Presence::Closed,
+            Err(ProcessTableError(_)) => Presence::Unknown,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use diesel::{Connection as _, connection::SimpleConnection as _};
-    use tj::domain::{
-        item::{Created, Title, assignment::Assignment},
-        tracker::Reference,
-    };
+    use tempfile::TempDir;
+
+    use crate::domain::item::{Created, Title as ItemTitle, assignment::Assignment};
 
     use super::*;
 
@@ -1433,7 +1950,7 @@ mod tests {
         let assignment = Assignment::filed(
             TypedUuid::new_v4(),
             &Created::new(Reference::parse(item, None).unwrap(), None),
-            &Title::parse("Review never settles").unwrap(),
+            &ItemTitle::parse("Review never settles").unwrap(),
             session,
             None,
         );
@@ -1483,5 +2000,174 @@ mod tests {
         let failed = held.settle(&mut store, false, Duration::from_secs(1));
 
         assert_eq!(failed.len(), 1);
+    }
+
+    fn transfer() -> TypedUuid<Transfer> {
+        TypedUuid::new_v4()
+    }
+
+    fn holder() -> Holder {
+        Holder::new(TypedUuid::new_v4(), 7, PathBuf::from("/work/with space"))
+    }
+
+    #[test]
+    fn a_claim_held_by_a_launch_this_process_runs_under_names_it() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        let record = holder();
+        held.record(&record).unwrap();
+
+        let found = RecipientClaim::holder(state.path(), id).unwrap();
+
+        assert_eq!(found, record);
+    }
+
+    /// Where `id`'s holder records itself in `state`.
+    fn record_of(state: &TempDir, id: TypedUuid<Transfer>) -> PathBuf {
+        state.path().join("transfers").join(format!("{id}.holder"))
+    }
+
+    #[test]
+    fn a_record_whose_lock_is_gone_names_no_launch() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        // A launch that was killed leaves its record, and the system releases its lock.
+        drop(RecipientClaim::take(state.path(), id).unwrap().unwrap());
+        std::fs::write(record_of(&state, id), holder().to_string()).unwrap();
+
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
+    }
+
+    #[test]
+    fn a_claim_that_ends_takes_its_record_with_it_and_the_next_holder_starts_clean() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        held.record(&holder()).unwrap();
+        drop(held);
+        assert!(!record_of(&state, id).exists());
+
+        std::fs::write(record_of(&state, id), holder().to_string()).unwrap();
+        let next = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
+        drop(next);
+    }
+
+    #[test]
+    fn a_launch_this_process_doesn_t_run_under_names_no_launch() {
+        let state = TempDir::new().unwrap();
+        let id = transfer();
+        let held = RecipientClaim::take(state.path(), id).unwrap().unwrap();
+        let mut other = holder();
+        // No process has this number, so none of this process's ancestors does.
+        other.process = u32::MAX;
+        held.record(&other).unwrap();
+
+        assert!(RecipientClaim::holder(state.path(), id).is_none());
+    }
+
+    #[test]
+    fn a_record_reads_back_whole_even_when_its_folder_ends_in_a_space() {
+        let record = Holder::new(TypedUuid::new_v4(), 7, PathBuf::from("/work/proj "));
+
+        assert_eq!(Holder::parse(&record.to_string()), Some(record));
+    }
+
+    #[test]
+    fn a_record_that_isn_t_a_launch_s_names_none() {
+        assert!(Holder::parse("").is_none());
+        assert!(Holder::parse("42").is_none());
+        assert!(Holder::parse("x 019a0000-0000-7000-8000-0000000000aa 0 /work").is_none());
+    }
+
+    /// A process table that can't read any process, as Windows can't one of another account.
+    struct Unreadable;
+
+    impl Processes for Unreadable {
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            Err(ProcessTableError("access is denied".into()))
+        }
+    }
+
+    /// A process table that holds nothing.
+    struct Empty;
+
+    impl Processes for Empty {
+        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+            Ok(None)
+        }
+    }
+
+    fn nothing_open() -> Snapshot {
+        Snapshot {
+            caller: None,
+            claude: Some(HashMap::new()),
+            codex: Some(CodexScreens::default()),
+        }
+    }
+
+    /// The Claude session a launch under this process's ID opened in `folder`.
+    fn opened(folder: &Path) -> Session {
+        let handle = Handle::parse("claude:019a0000-0000-7000-8000-0000000000a1").unwrap();
+        let wrapper = Wrapper::running(std::process::id(), &Table)
+            .unwrap()
+            .unwrap();
+        let placement = Placement {
+            client: Client::Claude,
+            cwd: folder.to_path_buf(),
+            worktree: None,
+            terminal: None,
+            title: None,
+            item: None,
+            parent: None,
+        };
+        let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
+        let mut store = Store::open(folder).unwrap();
+        store
+            .open_launch(launch, Some(handle), &Table, Utc::now())
+            .unwrap();
+        store.session(handle).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_session_whose_process_cannot_be_read_is_unknown_and_stops_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let session = opened(folder.path());
+        let snapshot = nothing_open();
+
+        assert_eq!(snapshot.with(&session, &Unreadable), Presence::Unknown);
+        let wrapper = session.wrapper().unwrap();
+        assert_eq!(
+            Snapshot::of_wrapper(wrapper, &Unreadable),
+            Presence::Unknown
+        );
+        assert_eq!(snapshot.with(&session, &Table), Presence::Running);
+    }
+
+    #[test]
+    fn a_session_claude_has_open_without_tj_is_open_outside_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let session = opened(folder.path());
+        let id = session.id().native_id();
+        let claude = |read| Snapshot {
+            claude: Some(HashMap::from([(id, read)])),
+            ..nothing_open()
+        };
+
+        assert_eq!(claude(true).with(&session, &Empty), Presence::Outside);
+        assert_eq!(claude(false).with(&session, &Empty), Presence::Unknown);
+        assert_eq!(nothing_open().with(&session, &Empty), Presence::Closed);
+        let unread = Snapshot {
+            claude: None,
+            ..nothing_open()
+        };
+        assert_eq!(unread.with(&session, &Empty), Presence::Unknown);
+        let its_own = Snapshot {
+            caller: Some(session.id()),
+            ..nothing_open()
+        };
+        assert_eq!(its_own.with(&session, &Empty), Presence::Running);
     }
 }

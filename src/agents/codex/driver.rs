@@ -32,7 +32,7 @@ use crate::{
     },
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
-    revisions::{Skills, SkillsError},
+    plugins::revisions::{Skills, SkillsError},
     sqlite::{Store, worker::Worker},
     worktree::{GitError, Worktree},
 };

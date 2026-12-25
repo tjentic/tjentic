@@ -11,7 +11,7 @@ use tj::{
         plugin::{Name, Pin, Revision},
         standards::Skills,
     },
-    revisions::{ConventionsError, MissingError, SkillFileError, Tree},
+    plugins::revisions::{ConventionsError, MissingError, SkillFileError, Tree},
 };
 
 use super::SHA;

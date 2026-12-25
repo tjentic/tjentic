@@ -2,14 +2,15 @@
 //! named pipe on Windows.
 //!
 //! [`endpoint`] says where the runtime listens and where its lock is, [`listener`] is the
-//! runtime's side and [`link`] a session's. Each side's first frame says which protocol it speaks
-//! and which build it is.
+//! runtime's side, [`link`] a session's and [`runtime`] how a command reaches a state folder's.
+//! Each side's first frame says which protocol it speaks and which build it is.
 
 use thiserror::Error;
 
 pub mod endpoint;
 pub mod link;
 pub mod listener;
+pub mod runtime;
 mod wire;
 
 /// The number both sides send first, raised on any change a build of the other side can't read.

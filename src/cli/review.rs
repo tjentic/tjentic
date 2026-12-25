@@ -55,7 +55,7 @@ use tj::{
         claude::{self, Claude},
     },
     update::gate,
-    worktree::{Detached, Worktree},
+    worktree::{Detached, FetchError, Worktree},
 };
 
 use super::{Invocation, arguments::GitHubApi};
@@ -226,15 +226,39 @@ impl Review {
                 None => pull,
             }
         };
-        let (candidate, checkout) = Detached::fetch(
-            &pull.clone_url(),
-            pull.reference(),
-            pull.base(),
-            pull.head(),
-            &scratch.path().join("checkout"),
-            Path::new(claude::DIFF),
-            &interrupted,
-        )?;
+        let folder = scratch.path().join("checkout");
+        // GitHub updates a pull request's reported head and its `refs/pull/N/head` apart, so
+        // the two can differ for a moment, after a push or without one: read both again
+        // before refusing.
+        let mut waits = MOVED_WAITS.iter();
+        let mut pull = pull;
+        let (candidate, checkout) = loop {
+            match Detached::fetch(
+                &pull.clone_url(),
+                pull.reference(),
+                pull.base(),
+                pull.head(),
+                &folder,
+                Path::new(claude::DIFF),
+                &interrupted,
+            ) {
+                Ok(fetched) => break fetched,
+                Err(moved @ FetchError::Moved { .. }) => {
+                    let Some(&wait) = waits.next() else {
+                        return Err(anyhow::Error::new(moved).context(
+                            "GitHub's reported head and the fetched one still differed after 15 \
+                             seconds of reading them again",
+                        ));
+                    };
+                    pause(wait, &interrupted)?;
+                    fs::remove_dir_all(&folder).with_context(|| {
+                        format!("cannot empty {} to fetch again", folder.display())
+                    })?;
+                    pull = Pull::read(&named, clone.root(), &interrupted)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
         let pull = hide(pull.hiding(checkout.root(), pull::CHECKOUT));
@@ -628,6 +652,30 @@ impl Plugins {
 /// The file a review holds locked in its folder while it runs, and in the folder of all reviews
 /// while it removes ended reviews' folders and makes its own.
 const LOCK: &str = "lock";
+
+/// How long TJ waits before reading a pull request's head again, each time its two reads differ:
+/// 15 seconds in all, then it refuses the run.
+const MOVED_WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+
+/// Wait `wait`, ending early with an error when `interrupted` is set.
+fn pause(wait: Duration, interrupted: &AtomicBool) -> Result<()> {
+    let step = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    while waited < wait {
+        ensure!(
+            !interrupted.load(Ordering::SeqCst),
+            "the review was stopped before it started"
+        );
+        std::thread::sleep(step);
+        waited += step;
+    }
+    Ok(())
+}
 
 /// This review's folder, for its checkout, files and TJ state, removed when dropped, its lock
 /// file last. It is in TJ's cache folder, since a checkout can be large. It holds a locked file

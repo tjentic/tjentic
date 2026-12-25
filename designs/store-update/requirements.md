@@ -12,7 +12,7 @@
 
 - `tj` updates itself. When the new build's store has a different schema, that build updates the store too, keeps your records and carries on.
 - Open sessions never hold it up, and nobody closes anything first.
-- A session still running the old build keeps its conversation, and is told to restart.
+- A session still running the old build keeps its conversation, and you're told which ones to restart.
 
 ---
 
@@ -31,7 +31,7 @@
 1. An update that changes the schema updates the store by itself, whichever earlier schema the store has.
 2. No open session delays it, and it ends none.
 3. Your records are still there afterwards.
-4. A session left on the old build is told to restart. It never waits in silence for news that can't reach it.
+4. You're told which sessions are left on the old build. None waits in silence for news that can't reach it.
 5. When `tj` can't start, the terminal says why.
 
 ---
@@ -49,7 +49,7 @@
 - It works with the builds already running, which can't be changed.
 - An old build never changes the new store.
 - A failed update leaves the old store in use and whole.
-- Linux, macOS and Windows.
+- Linux, macOS and Windows. On Windows `tj` can't replace itself while any `tj` runs, so sessions are closed for the program's own update, as today.
 
 ---
 
@@ -58,8 +58,8 @@
 1. With sessions of an older build open and holding the store, a `tj` with a new schema runs `tj review`, `tj claude` and every other store command, and nobody ends a process.
 2. Afterwards every session, item link, wait, handoff, message, report and held plugin copy is in the new store. Requests to create a tracker item made before #611 lack fields it requires, so they stay in the old store, which is kept.
 3. The same holds for a store that missed one or more schema changes.
-4. A session of an older build keeps its conversation. Its writes to the store are refused, and an agent waiting for news is told to restart the session.
-5. An update stopped at any point leaves one store in use, with every record, and the next `tj` finishes it.
+4. A session of an older build keeps its conversation. Its writes to the store are refused, an agent waiting for news is woken, and the command that updated the store and `tj sessions` each name the session as one to restart.
+5. An update stopped at any point leaves one store in use, with every record, and the next `tj` finishes it. Pull requests are still watched afterwards, whichever command did the update.
 6. When the background runtime can't start, the terminal shows the runtime's own error.
 
 ---

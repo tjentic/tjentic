@@ -3,12 +3,14 @@
 # commit CI uses when it is missing. Every check runs, and one that can't run counts as failed.
 # On Windows, run it from Git Bash.
 #
-#   ./check.sh                       every check, with the full test suite
-#   ./check.sh --lib github::        every check, with only the tests `cargo test` selects so
+#   ./check.sh                       every check, with the unit tests
+#   ./check.sh --test it github::    every check, with the tests `cargo test` selects so
+#
+# CI runs the full test suite, on Linux and Windows.
 set -u
 
 case ${1-} in
-    -h | --help) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 cd "$(dirname "$0")" || exit 1
 
@@ -62,7 +64,8 @@ check 'Clippy' cargo clippy --locked --all-targets --all-features -- -D warnings
 if workflows_changed; then
     check 'Workflow lint' workflows
 fi
-check 'Tests' cargo test --locked --all-features "$@"
+[ $# -gt 0 ] || set -- --lib
+check 'Tests' cargo test --locked --all-features --no-fail-fast "$@"
 
 if [ -n "$failed" ]; then
     printf '\ncheck.sh: failed or could not run:%s\n' "$failed" >&2

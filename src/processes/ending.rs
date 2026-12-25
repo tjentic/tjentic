@@ -825,6 +825,13 @@ mod tests {
         }
         let outcome = imp::end_recorded(vec![recorded], &Table, DateTime::UNIX_EPOCH);
         let ended = end(vec![other]);
+        // macOS lists no exited process, so there TJ can't tell whose group it is.
+        #[cfg(target_os = "macos")]
+        assert!(
+            matches!(outcome[..], [Err(EndError::Table { .. })]),
+            "{outcome:?}"
+        );
+        #[cfg(not(target_os = "macos"))]
         assert!(matches!(outcome[..], [Ok(Ended::Gone)]), "{outcome:?}");
         // The child was still there to end.
         assert!(matches!(ended.unwrap()[..], [Ended::Terminated]));

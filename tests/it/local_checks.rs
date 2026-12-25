@@ -99,7 +99,7 @@ fn a_missing_checker_is_installed_and_run() {
     assert!(
         checkout
             .calls()
-            .contains("test --locked --all-features --lib github::\n"),
+            .contains("test --locked --all-features --no-fail-fast --lib github::\n"),
         "{}",
         checkout.calls()
     );

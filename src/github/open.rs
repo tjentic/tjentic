@@ -1,31 +1,43 @@
 //! What is open in the GitHub repository a clone belongs to: its pull requests, with the files
 //! each changes, and its issues, with their text.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use super::api::{Stop, read_in};
+use super::{
+    api::{Failure, RequestError, Stop, read_in},
+    pages::{self, Page, PageError},
+};
 use crate::domain::{
-    forge::{Oid, OidError},
+    forge::{Oid, OidError, PullRef, ReferenceError},
     item::ports::Cause,
 };
 
-/// Each pull request with its first files. A page starts after a pull request, not at a page
-/// number, so one closed while the pages are read moves no other off them.
-const PULLS: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){page:pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title body headRefName headRefOid baseRefName isCrossRepository files(first:100){nodes{path}pageInfo{hasNextPage endCursor}}}pageInfo{hasNextPage endCursor}}}}";
+/// Each pull request with its first files.
+const PULLS: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){page:pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{url title body headRefName headRefOid baseRefName isCrossRepository changedFiles closingIssuesReferences(first:20){nodes{url}}files(first:100){nodes{path changeType}pageInfo{hasNextPage endCursor}}}pageInfo{hasNextPage endCursor}}}}";
 
-/// Each issue with its text, paged as [`PULLS`] is.
+/// Each issue with its text.
 const ISSUES: &str = "query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){page:issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url body}pageInfo{hasNextPage endCursor}}}}";
 
 /// The most files GitHub lists on one page.
 const FILES: usize = 100;
 
+/// How long one reader goes on sending requests.
+const WITHIN: Duration = Duration::from_secs(30);
+
+/// What `gh` says of a clone with no remote on a GitHub host it knows.
+const ELSEWHERE: &str = "known GitHub host";
+
 /// An open pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pull {
-    pub(crate) number: u32,
+    pub(crate) reference: PullRef,
     pub(crate) title: String,
     pub(crate) description: String,
     pub(crate) branch: String,
@@ -34,8 +46,12 @@ pub(crate) struct Pull {
     pub(crate) base: String,
     /// Whether its branch is in a fork, where no other pull request can be based on it.
     pub(crate) forked: bool,
-    /// The path of every file it changes.
+    /// The address of each issue it closes.
+    pub(crate) closes: Vec<String>,
+    /// The path of each file it changes, and the old path of each it moves.
     pub(crate) files: Vec<String>,
+    /// Whether that is every file: GitHub lists only the first few thousand.
+    pub(crate) complete: bool,
 }
 
 /// An open issue.
@@ -51,157 +67,162 @@ pub(crate) struct Issue {
 /// GitHub didn't list everything that is open.
 #[derive(Debug, Error)]
 pub(crate) enum ListError {
+    /// The clone belongs to no repository on GitHub.
+    #[error("the clone has no remote on GitHub")]
+    Elsewhere,
+    /// The list took too long.
+    #[error("GitHub took more than {} seconds", WITHIN.as_secs())]
+    Slow,
     /// A request failed.
     #[error(transparent)]
     Request(Cause),
-    /// It refused the query, or part of it.
-    #[error("GitHub refused the query: {0}")]
-    Refused(String),
-    /// The repository isn't there, or this sign-in can't see it.
-    #[error("GitHub shows no such repository")]
-    Missing,
-    /// It has more pages and doesn't say where the next starts.
-    #[error("GitHub didn't say where its next page starts")]
-    Unfinished,
+    /// A reply held no page of the list.
+    #[error(transparent)]
+    Page(#[from] PageError),
     /// A pull request's head is no commit.
     #[error("GitHub gave a pull request's head in another form")]
     Head(#[source] OidError),
+    /// A pull request's address is none.
+    #[error("GitHub gave a pull request's address in another form")]
+    Address(#[source] ReferenceError),
 }
 
-/// Every open pull request of the repository the clone at `clone` belongs to, oldest first.
-pub(crate) fn pulls(clone: &Path) -> Result<Vec<Pull>, ListError> {
-    all::<Returned>(clone, PULLS)?
-        .into_iter()
-        .map(|pull| {
-            let files = if pull.files.page_info.has_next_page {
-                files(clone, pull.number)?
-            } else {
-                let listed = pull.files.nodes.into_iter();
-                listed.map(|file| file.path).collect()
-            };
-            Ok(Pull {
-                number: pull.number,
-                title: pull.title,
-                description: pull.body,
-                branch: pull.head_ref_name,
-                head: Oid::parse(&pull.head_ref_oid).map_err(ListError::Head)?,
-                base: pull.base_ref_name,
-                forked: pull.is_cross_repository,
-                files,
-            })
+/// Reads what is open in the repository of a clone, for a limited time.
+pub(crate) struct Reader<'a> {
+    clone: &'a Path,
+    stop: Option<&'a AtomicBool>,
+    until: Instant,
+}
+
+impl<'a> Reader<'a> {
+    /// A reader for the clone at `clone`, whose requests end once `stop` is set, or without one
+    /// with the terminal's Ctrl-C.
+    pub(crate) fn new(clone: &'a Path, stop: Option<&'a AtomicBool>) -> Self {
+        Self {
+            clone,
+            stop,
+            until: Instant::now() + WITHIN,
+        }
+    }
+
+    /// Every open pull request, oldest first.
+    pub(crate) fn pulls(&self) -> Result<Vec<Pull>, ListError> {
+        let pulls = self.all::<Returned>(PULLS)?;
+        pulls.into_iter().map(|pull| self.pull(pull)).collect()
+    }
+
+    /// Every open issue, oldest first.
+    pub(crate) fn issues(&self) -> Result<Vec<Issue>, ListError> {
+        self.all(ISSUES)
+    }
+
+    fn pull(&self, pull: Returned) -> Result<Pull, ListError> {
+        let reference = PullRef::parse(&pull.url).map_err(ListError::Address)?;
+        // GraphQL doesn't say where a moved file was.
+        let moved = pull.files.nodes.iter().any(|f| f.change_type == "RENAMED");
+        let (listed, files) = if moved || pull.files.page_info.has_next_page {
+            let files = self.files(reference.number())?;
+            let listed = files.len();
+            let paths = files
+                .into_iter()
+                .flat_map(|file| [Some(file.filename), file.previous_filename]);
+            (listed, paths.flatten().collect())
+        } else {
+            let files: Vec<String> = pull.files.nodes.into_iter().map(|f| f.path).collect();
+            (files.len(), files)
+        };
+        Ok(Pull {
+            reference,
+            title: pull.title,
+            description: pull.body,
+            branch: pull.head_ref_name,
+            head: Oid::parse(&pull.head_ref_oid).map_err(ListError::Head)?,
+            base: pull.base_ref_name,
+            forked: pull.is_cross_repository,
+            closes: pull
+                .closing_issues_references
+                .nodes
+                .into_iter()
+                .map(|issue| issue.url)
+                .collect(),
+            files,
+            complete: listed >= pull.changed_files,
         })
-        .collect()
-}
-
-/// Every open issue of the repository the clone at `clone` belongs to, oldest first.
-pub(crate) fn issues(clone: &Path) -> Result<Vec<Issue>, ListError> {
-    all(clone, ISSUES)
-}
-
-/// Every file the pull request `number` changes.
-fn files(clone: &Path, number: u32) -> Result<Vec<String>, ListError> {
-    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/files");
-    let size = format!("per_page={FILES}");
-    let mut files = Vec::new();
-    for page in 1.. {
-        let page = format!("page={page}");
-        let args = ["--method", "GET", &path, "-f", &size, "-f", &page];
-        let listed: Vec<File> = request(clone, &args)?;
-        let last = listed.len() < FILES;
-        files.extend(listed.into_iter().map(|file| file.path));
-        if last {
-            break;
-        }
     }
-    Ok(files)
-}
 
-/// Every entry of `query`'s pages.
-fn all<T: DeserializeOwned>(clone: &Path, query: &str) -> Result<Vec<T>, ListError> {
-    let query = format!("query={query}");
-    let mut entries = Vec::new();
-    let mut after: Option<String> = None;
-    loop {
+    /// Each file the pull request `number` changes that GitHub lists.
+    fn files(&self, number: u32) -> Result<Vec<Changed>, ListError> {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/files");
+        let size = format!("per_page={FILES}");
+        let mut files = Vec::new();
+        for page in 1.. {
+            let page = format!("page={page}");
+            let args = ["--method", "GET", &path, "-f", &size, "-f", &page];
+            let listed: Vec<Changed> = self.read(&args)?;
+            let last = listed.len() < FILES;
+            files.extend(listed);
+            if last {
+                break;
+            }
+        }
+        Ok(files)
+    }
+
+    fn all<T: DeserializeOwned>(&self, query: &str) -> Result<Vec<T>, ListError> {
         // `gh` fills in the clone's own repository, only in an `-F` field.
-        let mut args = vec!["graphql", "-f", &query];
-        args.extend(["-F", "owner={owner}", "-F", "repo={repo}"]);
-        if let Some(after) = &after {
-            args.extend(["-f", after]);
-        }
-        let reply: Reply<T> = request(clone, &args)?;
-        if !reply.errors.is_empty() {
-            let said: Vec<String> = reply.errors.into_iter().map(|e| e.message).collect();
-            return Err(ListError::Refused(said.join("; ")));
-        }
-        let Page { nodes, page_info } = reply
-            .data
-            .and_then(|data| data.repository)
-            .ok_or(ListError::Missing)?
-            .page;
-        entries.extend(nodes);
-        if !page_info.has_next_page {
-            return Ok(entries);
-        }
-        let cursor = page_info.end_cursor.ok_or(ListError::Unfinished)?;
-        after = Some(format!("after={cursor}"));
+        let repository = ["-F", "owner={owner}", "-F", "repo={repo}"];
+        pages::all(query, repository, |args| self.read(args))
     }
-}
 
-fn request<T: DeserializeOwned>(clone: &Path, args: &[&str]) -> Result<T, ListError> {
-    read_in(clone, args, Stop::WithTerminal).map_err(|error| ListError::Request(error.into()))
-}
-
-#[derive(Deserialize)]
-struct Reply<T> {
-    #[serde(default)]
-    errors: Vec<Refusal>,
-    data: Option<Data<T>>,
-}
-
-#[derive(Deserialize)]
-struct Refusal {
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct Data<T> {
-    repository: Option<Hosted<T>>,
-}
-
-#[derive(Deserialize)]
-struct Hosted<T> {
-    page: Page<T>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page<T> {
-    nodes: Vec<T>,
-    page_info: PageInfo,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+    fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, ListError> {
+        if Instant::now() >= self.until {
+            return Err(ListError::Slow);
+        }
+        read_in(self.clone, args, Stop::from(self.stop)).map_err(|error| match error {
+            RequestError::Exchange(Failure::Failed(said)) if said.contains(ELSEWHERE) => {
+                ListError::Elsewhere
+            }
+            error => ListError::Request(error.into()),
+        })
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Returned {
-    number: u32,
+    url: String,
     title: String,
     body: String,
     head_ref_name: String,
     head_ref_oid: String,
     base_ref_name: String,
     is_cross_repository: bool,
+    changed_files: usize,
+    closing_issues_references: Closed,
     files: Page<File>,
 }
 
 #[derive(Deserialize)]
+struct Closed {
+    nodes: Vec<Address>,
+}
+
+#[derive(Deserialize)]
+struct Address {
+    url: String,
+}
+
+/// A changed file, as GraphQL lists it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct File {
-    #[serde(alias = "filename")]
     path: String,
+    change_type: String,
+}
+
+/// A changed file, as REST lists it.
+#[derive(Deserialize)]
+struct Changed {
+    filename: String,
+    previous_filename: Option<String>,
 }

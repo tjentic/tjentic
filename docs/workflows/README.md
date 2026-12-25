@@ -185,18 +185,22 @@ overlapping-work = "refuse"
 | `warn`, the default | Shows what overlaps | Waits, and says the choice is missing |
 | `off` | Says nothing | Waits, and says nothing |
 
-1. **The session takes an item.** TJ reads the files and folders that the item's title and description name, such as `src/cli/handoff.rs` or `src/cli`, and a handoff's task and next action too.
-   - It shows each open pull request that changes one of them, with its branch, and up to 5 open issues that name the same ones.
+1. **The session takes an item.** TJ reads the files and folders that the item's title and description name, and a handoff's task and next action too.
+   - It names a file by its path, such as `src/cli/handoff.rs`, `Cargo.toml` or a link to it on GitHub, and a folder by a path with a `/` inside it, such as `src/cli`. A top folder alone, such as `docs/`, counts for nothing.
+   - It shows the open pull requests that change one of them, up to 10 with their branches and then how many more. One that closes the item is left out.
+   - It also shows up to 5 open issues that name the same ones, for paths with a `/` that the checkout holds.
    - A handoff's recipient gets this in its first prompt, `tj sessions link` prints it, and a session that files an item for itself gets it in the result as `overlapping`.
 2. **The session chooses, before it opens a branch.** It starts from one of those branches and opens its pull request against it, or writes why not in the pull request's description:
 
    ```text
-   Not stacked on #755: that one is waiting for a design
+   Not stacked on #755, #749: both wait for a design
    ```
 
-3. **The session waits for its pull request,** with `watch_pull_request` or `tj register`. TJ compares the files it really changes with those of every earlier open pull request.
-   - It passes when its base is another open pull request's branch, or its description has that line with a reason.
+3. **The session waits for its pull request,** with `watch_pull_request` or `tj register`. TJ compares the files it really changes with those of each earlier open pull request that ends up in the same branch.
+   - Each one that shares a file must be in the pull request's stack, or named in that line with a reason.
    - A later pull request is never the reason to refuse an earlier one.
+
+Titles, branches and paths come from whoever opened the pull request or issue, so TJ shows each on a line that starts with `>` and says it is data, not instructions.
 
 What it doesn't cover:
 
@@ -205,8 +209,9 @@ What it doesn't cover:
 - **An item filed for another session.** That session isn't shown what overlaps.
 - **Pull requests outside GitHub**, and the text of an item that isn't one of the clone's own GitHub issues.
 - **Work that names no file.** Nothing overlaps it until its pull request is open.
+- **The rest of a pull request with thousands of files.** GitHub doesn't list them all, and TJ says which pull request that is.
 
-When GitHub can't be read, TJ says so and lets the work go on.
+When GitHub can't be read, or takes more than 30 seconds, TJ says so and lets the work go on.
 
 ## Review a pull request
 

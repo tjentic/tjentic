@@ -404,12 +404,14 @@ impl Opening {
     }
 
     /// For a handoff's recipient, the conversation, folder, title, lane and first prompt its
-    /// offer recorded; any other opening as it is.
+    /// offer recorded; any other opening as it is. What it reads from GitHub ends once `ending` is
+    /// set.
     fn resolve(
         self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         client: Client,
+        ending: &AtomicBool,
     ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
             return self.recorded(runtime, worker);
@@ -443,7 +445,9 @@ impl Opening {
         let work = [handoff.item.name(), handoff.transfer.next_action()].join("\n");
         let overlapping = Worktree::discover(handoff.item.worktree())
             .ok()
-            .and_then(|worktree| overlapping_work::on_take(&worktree, &work, &handed));
+            .and_then(|worktree| {
+                overlapping_work::on_take(&worktree, &work, &handed, Some(ending))
+            });
         for item in &handed {
             for list in [&mut items, &mut had] {
                 if !list.contains(item) {
@@ -878,7 +882,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
+    let opening = opening.resolve(&runtime, &worker, D::CLIENT, endings.flag())?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,

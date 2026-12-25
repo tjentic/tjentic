@@ -444,11 +444,10 @@ impl Worktree {
         }))
     }
 
-    /// Whether a remote's address names GitHub, as an SSH alias for it may too.
-    pub(crate) fn is_on_github(&self) -> Result<bool, GitError> {
-        let remotes = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
-        let remotes = String::from_utf8_lossy(&remotes).to_ascii_lowercase();
-        Ok(remotes.contains("github"))
+    /// Whether the clone has a remote.
+    pub(crate) fn has_remote(&self) -> Result<bool, GitError> {
+        let remotes = self.git(&["remote"]).and_then(Answer::printed)?;
+        Ok(!remotes.is_empty())
     }
 
     /// Whether the checked-out branch's history holds `commit`. One this clone never fetched

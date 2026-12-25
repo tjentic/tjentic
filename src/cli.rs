@@ -689,6 +689,8 @@ impl Service {
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
+        // The gate that reads GitHub goes first, so who owns the item is still true at the write.
+        let unrecorded = overlapping_work::on_wait(&tree, &candidate)?;
         let session = Handle::new(owner.client(), owner.thread());
         // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
         let reference = Reference::parse(&issue.to_string(), None)?;
@@ -701,7 +703,6 @@ impl Service {
             (!from_shell).then_some(session),
         )?;
         let broken = change.broken().map(ToString::to_string);
-        let unrecorded = overlapping_work::on_wait(&tree, &candidate)?;
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {

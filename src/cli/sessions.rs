@@ -151,7 +151,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     .ok()
                     .and_then(|folder| Worktree::discover(folder).ok())
                 && let Some(overlapping) =
-                    overlapping_work::on_take(&worktree, "", std::slice::from_ref(&item))
+                    overlapping_work::on_take(&worktree, "", std::slice::from_ref(&item), None)
             {
                 eprintln!("tj: {}", overlapping.for_terminal());
             }

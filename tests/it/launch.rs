@@ -828,7 +828,7 @@ fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
 
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
-fn forge(rig: &Rig, issue_closed_by: &str) {
+pub(super) fn forge(rig: &Rig, issue_closed_by: &str) {
     fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -848,7 +848,7 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 }
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
-fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+pub(super) fn register(rig: &Rig, thread: &str, item: &str) -> Output {
     register_issue(rig, thread, item, 7)
 }
 

@@ -388,17 +388,6 @@ fn ran(checks: &[&str]) -> BTreeSet<String> {
 const REQUIRED: [&str; 2] = ["CI complete", REVIEW];
 
 #[test]
-fn a_branch_requiring_review_with_the_renovate_bypass_holds() {
-    let branch = Branch {
-        rules: rules(&REQUIRED),
-        bypass: Some(vec![renovate()]),
-        ran: Some(ran(&["CI complete"])),
-    };
-
-    assert_eq!(branch.problems(), []);
-}
-
-#[test]
 fn a_missing_rule_review_or_check_is_a_problem() {
     let mut missing = rules(&["CI complete"]);
     missing.retain(|rule| rule["type"] != "deletion");

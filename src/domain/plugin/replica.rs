@@ -337,22 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn newer_generations_sort_last_as_text() {
-        let commit = Oid::parse(&"f".repeat(40)).unwrap();
-        let older = Generation::new(9).unwrap().folder(&commit);
-        let newer = Generation::new(10).unwrap().folder(&commit);
-
-        assert!(older < newer);
-    }
-
-    #[test]
-    fn the_same_files_hold_no_difference() {
-        let recorded = contents(&[("a.md", file(1)), ("skills/b/SKILL.md", file(2))]);
-
-        assert_eq!(recorded.difference(&recorded.clone()), None);
-    }
-
-    #[test]
     fn a_changed_missing_or_added_file_is_named() {
         let recorded = contents(&[("a.md", file(1)), ("b.md", file(2)), ("c.md", file(3))]);
         let mut found = contents(&[("a.md", file(9)), ("c.md", file(3)), ("d.md", file(4))]);

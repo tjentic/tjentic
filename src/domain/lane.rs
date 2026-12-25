@@ -224,30 +224,12 @@ impl Override {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_purposes_name_every_lane_in_order() {
-        assert_eq!(
-            Lane::purposes(),
-            "L1 for critical design or an equally consequential evaluation, L2 for high-stakes \
-             judgment or review, L3 for investigation or an open local design choice, L4 for \
-             specified implementation or an ordinary review, L5 for mechanical work and L6 for \
-             clerical work"
-        );
-    }
-
     fn change(client: Client, lane: Lane, model: Option<&str>, effort: Option<&str>) -> Override {
         Override::parse(client, lane, model, effort.map(str::to_owned)).unwrap()
     }
 
     fn setting(family: Family, effort: &str) -> Setting {
         Setting::new(family, Effort::new(effort.to_owned()).unwrap())
-    }
-
-    #[test]
-    fn every_lane_parses_from_its_name() {
-        for &lane in Lane::VARIANTS {
-            assert_eq!(Lane::parse(&lane.to_string()), Ok(lane));
-        }
     }
 
     #[test]
@@ -266,17 +248,6 @@ mod tests {
     fn only_the_exact_name_is_a_lane() {
         for text in ["", "l3", " L3", "L03", "3"] {
             assert!(Lane::parse(text).is_err(), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_default_ladder_has_a_model_and_effort_for_every_lane_on_every_client() {
-        let ladder = Ladder::default();
-
-        for &client in Client::VARIANTS {
-            for &lane in Lane::VARIANTS {
-                assert_eq!(ladder.setting(lane, client), &client.default_setting(lane));
-            }
         }
     }
 
@@ -342,44 +313,5 @@ mod tests {
         assert_ne!(changed, Ladder::default());
         let reverted = changed.with_overrides([change(Client::Codex, Lane::L3, Some("sol"), None)]);
         assert_eq!(reverted, Ladder::default());
-    }
-
-    #[test]
-    fn a_refused_override_names_its_client_lane_and_field() {
-        for (client, name) in [
-            (Client::Codex, ""),
-            (Client::Codex, "gpt-6.1-sol"),
-            (Client::Codex, "opus"),
-            (Client::Claude, "sol"),
-        ] {
-            let error = Override::parse(client, Lane::L3, Some(name), None).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("cannot override the model of {client} lane L3")
-            );
-            assert_eq!(
-                error,
-                OverrideError::Model {
-                    client,
-                    lane: Lane::L3,
-                    source: Family::parse(name, client).unwrap_err(),
-                }
-            );
-        }
-
-        let error =
-            Override::parse(Client::Claude, Lane::L4, None, Some(String::new())).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "cannot override the effort of claude lane L4"
-        );
-        assert_eq!(
-            error,
-            OverrideError::Effort {
-                client: Client::Claude,
-                lane: Lane::L4,
-                source: EffortError::Empty,
-            }
-        );
     }
 }

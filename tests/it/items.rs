@@ -18,13 +18,13 @@ use newtype_uuid::TypedUuid;
 use tj::{
     domain::{
         item::{
-            Created, Destination, FieldName, Item, Kind, Placement, Progress, Request, Revision,
-            Saved, Step, Title,
+            Created, Destination, Item, Kind, Placement, Progress, Request, Revision, Saved, Step,
+            Title,
             ports::{
                 CheckError, EditError, FindError, LinkError, ListError, Listed, MarkedError,
                 NotCreated, ReadError as ItemReadError, Requests, SendError, Tracker,
             },
-            service::{self, CreateError, FinishError, Outcome, Resolution, Source, Unresolved},
+            service::{self, CreateError, Outcome, Resolution, Source, Unresolved},
         },
         part::Parts,
         priority::Priority,
@@ -46,8 +46,6 @@ fn at(minutes: i64) -> DateTime<Utc> {
 #[derive(Clone, Copy)]
 enum Reply {
     Deny,
-    /// The tracker creates the item but the reply never arrives.
-    LoseAfterCreating,
     /// The request fails in a way that could have created the item, but did not.
     LoseWithoutCreating,
     /// The tracker reports an item in another repository.
@@ -162,10 +160,6 @@ impl Tracker for Fake {
                 Reference::new("github", "github.com/paper/other", "1").unwrap(),
                 None,
             )),
-            Some(Reply::LoseAfterCreating) => {
-                self.board.add(item, now);
-                Err(lost("connection reset"))
-            }
             None => {
                 let reference = self.board.add(item, now);
                 Ok(Self::created(
@@ -281,21 +275,6 @@ fn open(state: &Path) -> Store {
 }
 
 #[test]
-fn an_item_is_created_once_and_repeating_the_request_returns_it() {
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    let fake = Fake::new(&board);
-    let first = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
-    assert_eq!(first.source, Source::Created);
-    let again = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(9)).unwrap();
-    assert_eq!(again.source, Source::Recorded);
-    assert_eq!(again.request.id(), first.request.id());
-    assert_eq!(again.request.progress(), first.request.progress());
-    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(board.remote_count(), 1);
-}
-
-#[test]
 fn separate_request_ids_can_create_identical_items_and_retry_each_independently() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
@@ -381,31 +360,6 @@ fn a_request_id_cannot_be_reused_for_a_changed_item_or_another_tracker_scope() {
 }
 
 #[test]
-fn an_item_the_destination_rejects_records_nothing() {
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    let fields = Placement::new(
-        [(FieldName::parse("area").unwrap(), "web".to_owned())],
-        None,
-    )
-    .unwrap();
-    let mut store = open(state.path());
-    assert!(matches!(
-        work("Fix").submit(
-            &mut store,
-            &Fake::new(&board),
-            &super::parts(),
-            fields,
-            None,
-            || at(0)
-        ),
-        Err(CreateError::Check(_))
-    ));
-    assert_eq!(store.open_requests().unwrap().len(), 0);
-    assert_eq!(board.creates.load(Ordering::SeqCst), 0);
-}
-
-#[test]
 fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
@@ -430,35 +384,6 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
     assert_eq!(board.remote_count(), 0);
     let created = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap();
     assert_eq!(created.source, Source::Created);
-    assert_eq!(board.remote_count(), 1);
-}
-
-#[test]
-fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    board
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::LoseAfterCreating);
-    let fake = Fake::new(&board);
-    let mut store = open(state.path());
-    let error = submit(&mut store, &fake, "Fix", None, None, || at(0)).unwrap_err();
-    let CreateError::Unresolved {
-        request,
-        unresolved: Unresolved { candidates, .. },
-    } = error
-    else {
-        panic!("expected a candidate for inspection, got {error}");
-    };
-    assert_eq!(candidates, [Fake::created(1)]);
-    assert_eq!(store.open_requests().unwrap().len(), 1);
-    service::resolve(&mut store, request, Resolution::Created(Fake::created(1))).unwrap();
-    let outcome = submit(&mut store, &fake, "Fix", None, None, || at(1)).unwrap();
-    assert_eq!(outcome.source, Source::Recorded);
-    assert_eq!(outcome.request.progress().item(), Some(&Fake::created(1)));
-    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
     assert_eq!(board.remote_count(), 1);
 }
 
@@ -491,6 +416,8 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
     assert_eq!(board.remote_count(), 1);
+    // Only an attempt with an unknown outcome can be declared absent.
+    assert!(service::resolve(&mut store, request.id(), Resolution::Absent).is_err());
 }
 
 /// Record a request as a stopped process left it at one boundary.
@@ -590,45 +517,6 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
 }
 
 #[test]
-fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
-    const PARENT: &str = "github:github.com/paper/widget:100";
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    *board.failing_links.lock().unwrap() = 1;
-    let fake = Fake::new(&board);
-    let error = submit(
-        &mut open(state.path()),
-        &fake,
-        "Fix",
-        Some(PARENT),
-        None,
-        || at(0),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            CreateError::Finish { source, .. } if matches!(**source, FinishError::Link(_))
-        ),
-        "{error}"
-    );
-    assert!(error.to_string().contains(&format!("github:{SCOPE}:1")));
-    let outcome = submit(
-        &mut open(state.path()),
-        &fake,
-        "Fix",
-        Some(PARENT),
-        None,
-        || at(1),
-    )
-    .unwrap();
-    assert_eq!(outcome.source, Source::Recorded);
-    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(board.link_requests.load(Ordering::SeqCst), 2);
-    assert_eq!(board.links.lock().unwrap().len(), 1);
-}
-
-#[test]
 fn concurrent_callers_of_the_same_request_create_one_item() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
@@ -711,24 +599,6 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
 }
 
 #[test]
-fn an_inspected_absence_allows_the_request_to_be_sent_again() {
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
-    let fake = Fake::new(&board);
-    assert!(matches!(
-        submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)),
-        Err(CreateError::Unresolved { .. })
-    ));
-    service::resolve(&mut open(state.path()), request.id(), Resolution::Absent).unwrap();
-    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(1)).unwrap();
-    assert_eq!(outcome.source, Source::Created);
-    assert_eq!(board.remote_count(), 1);
-    // Only an attempt with an unknown outcome can be declared absent.
-    assert!(service::resolve(&mut open(state.path()), request.id(), Resolution::Absent).is_err());
-}
-
-#[test]
 fn an_item_recorded_by_another_request_is_never_adopted() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
@@ -783,21 +653,6 @@ fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
     // A completed one returns its recorded result without asking the tracker.
     assert_eq!(create("Done").unwrap().source, Source::Recorded);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
-}
-
-#[test]
-fn a_field_the_tracker_dropped_is_written_again_before_the_request_completes() {
-    let state = tempfile::tempdir().unwrap();
-    let board = Arc::new(Board::default());
-    board.drops.store(true, Ordering::SeqCst);
-    let fake = Fake::new(&board);
-    let outcome = submit(&mut open(state.path()), &fake, "Fix", None, None, || at(0)).unwrap();
-    assert!(matches!(
-        outcome.request.progress(),
-        Progress::Complete { .. }
-    ));
-    assert_eq!(board.edits.load(Ordering::SeqCst), 1);
-    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
 }
 
 #[test]

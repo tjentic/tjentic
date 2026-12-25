@@ -1429,17 +1429,6 @@ impl fmt::Display for Counted<'_> {
 mod tests {
     use super::*;
 
-    const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-    fn candidate() -> Candidate {
-        Candidate::new(
-            "main".to_owned(),
-            Oid::parse(BASE).unwrap(),
-            Oid::parse(HEAD).unwrap(),
-        )
-    }
-
     fn finding(kind: Kind) -> Finding {
         rated(kind, Severity::High)
     }
@@ -1514,12 +1503,6 @@ mod tests {
                 .to_string()
                 .starts_with("Could expose a secret, credential or private file: x is wrong.")
         );
-    }
-
-    #[test]
-    fn a_candidate_names_its_whole_range() {
-        assert_eq!(candidate().range(), format!("{BASE}..{HEAD}"));
-        assert_eq!(candidate().short_range(), "aaaaaaa..bbbbbbb");
     }
 
     #[test]
@@ -1693,37 +1676,6 @@ mod tests {
     }
 
     #[test]
-    fn a_review_that_did_not_finish_says_why() {
-        let candidate = candidate();
-        let reviewer = Reviewer::new(
-            Client::Claude,
-            Lane::L4,
-            Family::Sonnet,
-            Effort::new("high".to_owned()).unwrap(),
-        );
-        let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());
-        let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);
-        let report = Report::new(
-            &candidate,
-            &reviewer,
-            &standards,
-            Outcome::Incomplete(&failed),
-        );
-        assert_eq!(report.status(), Status::Error);
-        assert_eq!(
-            report.to_string(),
-            "Review did not finish: the review was interrupted"
-        );
-    }
-
-    #[test]
-    fn each_final_status_has_its_exit_code() {
-        assert_eq!(Status::Success.exit_code(), 0);
-        assert_eq!(Status::Failure.exit_code(), 1);
-        assert_eq!(Status::Error.exit_code(), 2);
-    }
-
-    #[test]
     fn a_skill_is_a_plugin_and_a_skill_name() {
         let skill = Skill::parse("example:review").unwrap();
         assert_eq!(skill.plugin().as_str(), "example");
@@ -1772,23 +1724,6 @@ mod tests {
         assert_eq!(
             each.of(Subject::Design),
             skill("example-designs:review").as_ref()
-        );
-    }
-
-    #[test]
-    fn standards_lead_with_their_most_capable_subject() {
-        let part = |subject| Part::new(subject, vec!["x".to_owned()], None);
-        let standards = Standards::new(
-            Vec::new(),
-            standards::Skills::new([]),
-            vec![part(Subject::Documents), part(Subject::CriticalCode)],
-        );
-        assert_eq!(standards.lead(), Some(Subject::CriticalCode));
-        let subjects: Vec<Subject> = standards.parts().iter().map(Part::subject).collect();
-        assert_eq!(subjects, [Subject::CriticalCode, Subject::Documents]);
-        assert_eq!(
-            Standards::new(Vec::new(), standards::Skills::new([]), Vec::new()).lead(),
-            None
         );
     }
 

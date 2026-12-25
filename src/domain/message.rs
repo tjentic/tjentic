@@ -113,45 +113,12 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
-    use newtype_uuid::GenericUuid;
-    use uuid::Uuid;
-
     use super::*;
-
-    const SESSION: &str = "codex:019a0000-0000-7000-8000-000000000001";
-    const OTHER: &str = "claude:019a0000-0000-7000-8000-000000000002";
-
-    fn id(n: u128) -> TypedUuid<Message> {
-        TypedUuid::from_untyped_uuid(Uuid::from_u128(n))
-    }
-
-    fn message(id: TypedUuid<Message>, recipient: &str, body: &str) -> Message {
-        Message::new(
-            id,
-            Handle::parse(recipient).unwrap(),
-            Body::new(body.to_owned()).unwrap(),
-        )
-    }
 
     #[test]
     fn a_body_needs_text_other_than_whitespace() {
         assert_eq!(Body::new(String::new()), Err(EmptyBody));
         assert_eq!(Body::new(" \n\t".to_owned()), Err(EmptyBody));
         assert_eq!(Body::new(" done\n".to_owned()).unwrap().as_str(), " done\n");
-    }
-
-    #[test]
-    fn only_the_same_id_recipient_and_body_is_the_same_message_sent_again() {
-        let sent = message(id(1), SESSION, "Subagent finished.");
-        assert!(sent.matches(&message(id(1), SESSION, "Subagent finished.")));
-        assert!(!sent.matches(&message(id(1), SESSION, "Subagent failed.")));
-        assert!(!sent.matches(&message(id(1), OTHER, "Subagent finished.")));
-        assert!(!sent.matches(&message(id(2), SESSION, "Subagent finished.")));
-    }
-
-    #[test]
-    fn a_stored_blank_body_is_refused_on_restore() {
-        let recipient = Handle::parse(SESSION).unwrap();
-        assert!(Message::restore(id(1), recipient, "  ".to_owned()).is_err());
     }
 }

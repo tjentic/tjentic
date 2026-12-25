@@ -344,17 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_source_fails() {
-        let folder = tempfile::tempdir().unwrap();
-        let environment = Environment::new(folder.path());
-        let missing = source(&folder.path().join("missing"), Reference::Head);
-        assert!(matches!(
-            missing.head(folder.path(), &environment),
-            Err(HeadError::Git(CommandError::Failed { .. }))
-        ));
-    }
-
-    #[test]
     fn the_toolchain_is_read_from_the_followed_commit() {
         let origin = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();

@@ -271,6 +271,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     let _reaper = Reaper(rig.root.path());
     let folder = rig.project.join("src");
     fs::create_dir_all(&folder).unwrap();
+    let asked = rig.record_gh();
 
     let output = rig.claude(&folder, None);
 
@@ -280,6 +281,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(asked.exists(), "gh was not asked for a token");
     assert_eq!(
         fs::canonicalize(fs::read_to_string(rig.path("cwd")).unwrap().trim()).unwrap(),
         fs::canonicalize(&folder).unwrap()

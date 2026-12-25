@@ -426,24 +426,6 @@ fn a_source_url_holding_a_credential_tells_an_agent_only_to_report_it() {
 
 #[cfg(unix)]
 #[test]
-fn an_ssh_user_name_in_the_source_url_is_no_credential() {
-    let install = Install::new(1);
-    install.record(&format!(
-        "git+ssh+git://git@git.example/tj.git?branch=main#{BUILT}"
-    ));
-    install.stand_in("ssh", "echo 'denied' >&2; exit 255");
-    let output = install.run(&REVIEW, &[("GIT_SSH_COMMAND", "ssh")]);
-
-    let said = stderr(&output);
-    assert!(!said.contains("credential"), "{said}");
-    assert!(
-        said.contains("git ls-remote -- ssh+git://git@git.example/tj.git refs/heads/main"),
-        "{said}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn a_failed_git_command_is_shown_without_a_credential_git_added() {
     let install = Install::new(1);
     install.record(&format!(

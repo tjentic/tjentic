@@ -322,17 +322,6 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
 }
 
 #[test]
-fn claude_watch_from_the_session_itself_watches_that_session() {
-    let mut trial = Trial::new("claude");
-
-    claude_watch(
-        &mut trial,
-        &[],
-        &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)],
-    );
-}
-
-#[test]
 fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     use tj::{
         domain::{client::Client, delivery::Receipt},

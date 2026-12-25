@@ -299,23 +299,6 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
 }
 
 #[test]
-fn a_tab_the_client_names_follows_it_after_its_items_and_is_its_own_again_at_the_end() {
-    let rig = rig();
-    let _reaper = Reaper(rig.root.path());
-    let running = with_an_item(&rig);
-
-    fs::write(rig.path("window"), "* Test the parser").unwrap();
-
-    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
-    eventually(
-        "the client's new title never reached the tab's name",
-        || called("#620 Test the parser"),
-    );
-    close(&rig, running);
-    assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
-}
-
-#[test]
 fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());

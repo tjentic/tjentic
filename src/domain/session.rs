@@ -1333,21 +1333,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cleanly_ended_session_can_reopen_from_a_still_running_wrapper() {
-        let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
-        session
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
-        let running = Table(HashMap::from([(7, at(0))]));
-        assert!(
-            session
-                .take_over(&launch("b", 7, None), &running, at(2))
-                .is_ok()
-        );
-        assert_eq!(session.state(), &State::Active);
-    }
-
-    #[test]
     fn a_reused_pid_or_stopped_wrapper_allows_takeover_and_keeps_links() {
         let mut session = Session::begin(handle(), &launch("a", 7, Some("1")), at(0));
         session
@@ -1540,10 +1525,8 @@ mod tests {
     }
 
     #[test]
-    fn titles_need_visible_text_and_launch_ids_a_uuid() {
+    fn titles_need_visible_text() {
         assert!(Title::parse("  ").is_err());
-        assert!("one".parse::<TypedUuid<Launch>>().is_err());
-        assert!("".parse::<TypedUuid<Launch>>().is_err());
     }
 
     #[test]

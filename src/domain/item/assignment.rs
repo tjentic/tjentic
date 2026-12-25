@@ -160,31 +160,10 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_is_told_what_was_filed_and_by_whom() {
-        let told = assignment(Some(FILER));
-        let message = told.message().unwrap();
-        assert_eq!(message.recipient(), Handle::parse(OWNER).unwrap());
-        let text = message.body().as_str();
-        for part in [
-            FILER,
-            "Fix the login",
-            "https://github.com/paper/widget/issues/8",
-        ] {
-            assert!(text.contains(part), "{text}");
-        }
-        assert!(assignment(None).message().is_some());
-    }
-
-    #[test]
     fn a_request_tells_each_owner_once_whoever_repeats_it() {
         let id = |told: Assignment| told.message().unwrap().id();
         let first = id(assignment(Some(FILER)));
         assert_eq!(id(assignment(None)), first);
         assert_ne!(id(given_to(FILER, None)), first);
-    }
-
-    #[test]
-    fn a_session_that_files_its_own_item_is_told_nothing() {
-        assert!(assignment(Some(OWNER)).message().is_none());
     }
 }

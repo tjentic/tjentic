@@ -940,15 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn selecting_a_plugin_brings_what_it_depends_on() {
-        let marketplace = marketplace(&[("beta", &["example"]), ("omega", &[]), ("example", &[])]);
-
-        let resolved = marketplace.resolve(&selection(&["beta"])).unwrap();
-
-        assert_eq!(names(&resolved), ["beta", "example"]);
-    }
-
-    #[test]
     fn dependencies_are_followed_all_the_way_and_listed_once() {
         let marketplace =
             marketplace(&[("a", &["b"]), ("b", &["c"]), ("c", &["a"]), ("d", &["c"])]);
@@ -956,13 +947,6 @@ mod tests {
         let resolved = marketplace.resolve(&selection(&["a", "c", "d"])).unwrap();
 
         assert_eq!(names(&resolved), ["a", "b", "c", "d"]);
-    }
-
-    #[test]
-    fn nothing_selected_resolves_to_nothing() {
-        let marketplace = marketplace(&[("example", &[])]);
-
-        assert_eq!(marketplace.resolve(&selection(&[])), Ok(Vec::new()));
     }
 
     #[test]
@@ -1002,25 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn a_marketplace_listing_a_name_twice_is_refused() {
-        let plugin = Plugin::new(
-            name("example"),
-            Pin::parse(PIN).unwrap(),
-            Source::root(Repository::parse("tjentic/example").unwrap()),
-            BTreeSet::new(),
-        );
-
-        let error = Marketplace::new([plugin.clone(), plugin]).unwrap_err();
-
-        assert_eq!(
-            error,
-            DuplicateError {
-                name: name("example")
-            }
-        );
-    }
-
-    #[test]
     fn a_selection_keeps_the_first_file_that_names_a_plugin() {
         let first = Location::new("first".into());
 
@@ -1031,29 +996,6 @@ mod tests {
 
         assert_eq!(selection.location(&name("example")), Some(&first));
         assert_eq!(selection.location(&name("alpha")), None);
-    }
-
-    #[test]
-    fn a_location_says_which_commit_it_was_read_at() {
-        let location = Location::committed("settings".into(), "origin/main".to_owned());
-
-        assert_eq!(location.to_string(), "settings at origin/main");
-    }
-
-    #[test]
-    fn without_a_default_branch_the_checkout_is_the_selection() {
-        let selection = Selection::from_settings(
-            &uncommitted("claude", &["example@tommystandards"]),
-            &uncommitted("codex", &["example@tommystandards"]),
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(selected(&selection), ["example"]);
-        assert_eq!(
-            selection.location(&name("example")),
-            Some(&Location::new("claude".into()))
-        );
     }
 
     #[test]

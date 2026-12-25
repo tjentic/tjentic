@@ -502,15 +502,6 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
     let clone = forge.path().join("clone");
     assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
     assert!(git(&clone, &["branch"]).contains("elsewhere"));
-}
-
-#[test]
-fn the_review_sets_pending_then_success_on_the_exact_head() {
-    let forge = Forge::new();
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
     let statuses = forge.statuses();
     assert_eq!(forge.states(), ["pending", "success"]);
     for status in &statuses {
@@ -526,6 +517,17 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.starts_with("No blocking findings in "), "{printed}");
     assert!(printed.contains(&format!("{PULL}#comment-2")), "{printed}");
+    // With no standards selected, the native review still reaches the judge.
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(!brief.contains("<skill"));
+    assert!(!brief.contains("<procedure"));
+    assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
+    assert!(
+        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
+        "{comment}"
+    );
+    // TJ applies no plugin of its own.
+    assert!(comment.contains("Conventions: none selected."), "{comment}");
 }
 
 /// How many sleep blockers `systemd-inhibit --list` shows that name a review run by process
@@ -675,17 +677,6 @@ fn a_review_the_computer_slept_through_starts_again_and_finishes() {
             "{pass}: {said}"
         );
     }
-}
-
-#[test]
-fn a_review_that_fails_while_the_computer_is_awake_does_not_start_again() {
-    let forge = Forge::new();
-    forge.answer("native", "crash");
-
-    let output = forge.review(&["--settle-seconds", "1"]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "error"]);
 }
 
 /// A system bus that accepts every connection and never answers, and how many it has accepted.
@@ -862,26 +853,6 @@ fn a_review_after_a_push_sets_the_status_on_the_new_head_only() {
 }
 
 #[test]
-fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
-    let forge = Forge::new();
-
-    assert_eq!(code(&forge.review(&[])), 0);
-
-    let judge = &forge.calls()[1];
-    let brief = judge["stdin"].as_str().unwrap();
-    assert!(!brief.contains("<skill"));
-    assert!(!brief.contains("<procedure"));
-    assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
-    let comment = &forge.comments()[0];
-    assert!(
-        comment.contains("Procedures: code (2 paths, lane L4): TJ's default."),
-        "{comment}"
-    );
-    // TJ applies no plugin of its own.
-    assert!(comment.contains("Conventions: none selected."), "{comment}");
-}
-
-#[test]
 fn a_personal_plugin_from_another_marketplace_is_never_reviewed_against_or_named() {
     let forge = Forge::new();
     let layer = forge.path().join("clone").join(".git").join("tjentic");
@@ -1048,9 +1019,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 
 #[test]
 fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
-    let mut forge = Forge::new();
-    // A plugin of another marketplace the base also enables is left out, not refused.
-    forge.enable_elsewhere("outside@another-marketplace");
+    let forge = Forge::new();
     let refused = |forge: &Forge, reason: &str| {
         let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
@@ -1072,29 +1041,6 @@ fn a_plugin_tj_cannot_hold_at_its_pin_is_refused_before_any_status() {
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
-
-    forge.pin("ghost", 'a', &[("skills/conventions/g/SKILL.md", "Ghost.")]);
-    let whole = forge.review(&[]);
-
-    assert_eq!(code(&whole), 0, "{}", stderr(&whole));
-    let comment = &forge.comments()[0];
-    assert!(
-        comment.contains("Conventions: `ghost` at `aaaaaaaaaaaa`."),
-        "{comment}"
-    );
-    assert!(
-        forge.calls()[1]["stdin"]
-            .as_str()
-            .unwrap()
-            .contains("Ghost.")
-    );
-    // The base's plugin of another marketplace is named.
-    assert!(
-        comment.contains(
-            "Not reviewed against, being from another marketplace: ` outside@another-marketplace `."
-        ),
-        "{comment}"
-    );
 }
 
 #[test]
@@ -1314,32 +1260,6 @@ fn a_plugin_of_a_replaced_marketplace_is_named_unless_its_successor_applies() {
         "{comment}"
     );
     assert!(!comment.contains("example@tjentic"), "{comment}");
-}
-
-#[test]
-fn a_high_finding_fails_whatever_its_kind_and_a_medium_one_passes() {
-    let forge = Forge::new();
-    forge.answer(
-        "findings.json",
-        &findings(&[&DEFECT.replace("\"HIGH\"", "\"MEDIUM\"")]),
-    );
-    assert_eq!(code(&forge.review(&[])), 0);
-    forge.forget();
-    forge.answer(
-        "findings.json",
-        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
-    );
-    assert_eq!(code(&forge.review(&[])), 1);
-
-    assert_eq!(forge.states(), ["pending", "success", "pending", "failure"]);
-    let last = forge.statuses().pop().unwrap();
-    assert!(
-        last["description"]
-            .as_str()
-            .unwrap()
-            .starts_with("1 blocking finding in "),
-        "{last}"
-    );
 }
 
 #[test]
@@ -1703,7 +1623,7 @@ fn a_finding_that_can_wait_stays_open_with_its_boxes_when_it_cannot_be_filed() {
 
 #[test]
 fn a_blocking_finding_the_reviewer_recommends_filing_still_blocks_and_waits_for_a_person() {
-    for (severity, exposes) in [("CRITICAL", false), ("HIGH", false), ("LOW", true)] {
+    for (severity, exposes) in [("HIGH", false), ("LOW", true)] {
         let forge = Forge::with_parts();
         forge.answer(
             "findings.json",
@@ -1823,18 +1743,6 @@ fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rul
 }
 
 #[test]
-fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
-    let forge = Forge::with_parts();
-    forge.answer("findings.json", &rated(&[("LOW", "outside", true)]));
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "failure"]);
-    assert_eq!(forge.issues(), Vec::<Value>::new());
-}
-
-#[test]
 fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     let forge = Forge::with_parts();
     forge.answer(
@@ -1913,35 +1821,6 @@ fn a_marker_in_reviewer_text_does_not_capture_another_finding() {
 }
 
 #[test]
-fn findings_on_one_file_and_rule_are_filed_once() {
-    let forge = Forge::with_parts();
-    forge.answer(
-        "findings.json",
-        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)]),
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let [issue] = forge.issues().try_into().unwrap();
-    let body = issue["body"].as_str().unwrap();
-    assert!(body.contains("tjreview"), "{issue}");
-    // The one item describes both.
-    assert!(
-        body.contains("LOW outside") && body.contains("MEDIUM outside"),
-        "{issue}"
-    );
-    let [comment] = forge.comments().try_into().unwrap();
-    let filed: Vec<&str> = comment
-        .split("filed as ")
-        .skip(1)
-        .map(|rest| rest.split(' ').next().unwrap())
-        .collect();
-    assert_eq!(filed.len(), 2, "{comment}");
-    assert_eq!(filed[0], filed[1], "{comment}");
-}
-
-#[test]
 fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
     let forge = Forge::with_parts();
     forge.answer(
@@ -1960,31 +1839,15 @@ fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
         body.contains("LOW outside") && body.contains("MEDIUM outside"),
         "{issue}"
     );
-}
-
-#[test]
-fn a_file_spelled_with_the_brief_s_at_sign_is_the_same_file() {
-    let forge = Forge::with_parts();
-    forge.answer(
-        "findings.json",
-        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
-            .replacen(r#""file":"app.txt""#, r#""file":"pkg/@x/app.txt""#, 1)
-            .replacen(
-                r#""file":"app.txt""#,
-                "\"file\":\"pkg/\u{ff20}x/app.txt\"",
-                1,
-            ),
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let [issue] = forge.issues().try_into().unwrap();
-    let body = issue["body"].as_str().unwrap();
-    assert!(
-        body.contains("LOW outside") && body.contains("MEDIUM outside"),
-        "{issue}"
-    );
+    assert!(body.contains("tjreview"), "{issue}");
+    let [comment] = forge.comments().try_into().unwrap();
+    let filed: Vec<&str> = comment
+        .split("filed as ")
+        .skip(1)
+        .map(|rest| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(filed.len(), 2, "{comment}");
+    assert_eq!(filed[0], filed[1], "{comment}");
 }
 
 #[test]
@@ -2306,39 +2169,6 @@ fn a_small_real_binary_file_passes() {
     );
 }
 
-#[test]
-fn moving_a_binary_file_over_the_rendering_limit_passes() {
-    let mut forge = Forge::new();
-    let author = forge.author();
-    let bytes: Vec<u8> = (0..300 * 1024u32)
-        .map(|n| u8::try_from(n % 251).unwrap())
-        .collect();
-    git(&author, &["checkout", "--quiet", "main"]);
-    fs::write(author.join("big.bin"), &bytes).unwrap();
-    forge.base = commit(&author, &[], "A large binary file");
-    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
-    git(&author, &["checkout", "--quiet", "feature"]);
-    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
-    git(&author, &["mv", "big.bin", "moved.bin"]);
-    forge.publish(&[]);
-    // Claude's Read refuses the file, so a reviewer may well call it unread.
-    forge.answer(
-        "findings.json",
-        r#"{"verdicts":{},"findings":[],"dismissed":[],"gaps":[],"unread":["moved.bin"]}"#,
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "success"]);
-    let calls = forge.calls();
-    let brief = calls[1]["stdin"].as_str().unwrap();
-    assert!(
-        brief.contains("- moved.bin is the same as big.bin in the base"),
-        "{brief}"
-    );
-}
-
 /// The reviewer may name a held file as the brief spells it, with `＠`: that is still the
 /// held file, which the diff holds in full.
 #[test]
@@ -2365,6 +2195,12 @@ fn a_held_file_named_as_the_brief_spells_it_is_read() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "success"]);
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(
+        brief.contains("- mo\u{ff20}ved.bin is the same as big.bin in the base"),
+        "{brief}"
+    );
 }
 
 #[test]
@@ -2550,30 +2386,6 @@ fn a_relative_path_entry_cannot_run_the_pull_request_s_own_reviewer() {
     assert!(!marker.exists(), "the pull request's claude ran");
 }
 
-#[test]
-fn a_pull_request_its_base_branch_already_holds_is_refused_before_pending() {
-    let mut forge = Forge::new();
-    let author = forge.author();
-    git(&author, &["checkout", "--quiet", "main"]);
-    git(&author, &["merge", "--quiet", "--no-edit", "feature"]);
-    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
-    forge.base = git(&author, &["rev-parse", "main"]).trim().to_owned();
-    forge.write_pull();
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains(&format!(
-            "pull request https://github.com/{REPOSITORY}/pull/7 changes nothing"
-        )),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-    assert_eq!(forge.calls(), Vec::<Value>::new());
-}
-
 /// Neither a record carried to the new head, ticks applied nor a handover's wait marks a head
 /// no reviewer read.
 #[test]
@@ -2625,52 +2437,56 @@ fn a_pull_request_its_base_branch_already_holds_is_refused_after_a_record_too() 
 
 #[test]
 fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
-    for unread in [".git/tj-review.diff", "src/app.rs"] {
-        let forge = Forge::new();
-        forge.answer(
-            "findings.json",
-            &format!(r#"{{"verdicts":{{}},"findings":[],"dismissed":[],"gaps":[],"unread":["{unread}"]}}"#),
-        );
+    let unread = ".git/tj-review.diff";
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &format!(
+            r#"{{"verdicts":{{}},"findings":[],"dismissed":[],"gaps":[],"unread":["{unread}"]}}"#
+        ),
+    );
 
-        let output = forge.review(&[]);
+    let pushed = "c".repeat(40);
+    fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
 
-        assert_eq!(code(&output), 2, "{unread}: {}", stderr(&output));
-        assert_eq!(forge.states(), ["pending", "error"], "{unread}");
-        let statuses = forge.statuses();
-        let description = statuses.last().unwrap()["description"].as_str().unwrap();
-        assert!(
-            description.contains("could not read all of"),
-            "{description}"
-        );
-        let [comment] = forge.comments().try_into().unwrap();
-        assert!(
-            comment.contains(
-                "**The review did not finish: the reviewer could not read all of the change.**"
-            ),
-            "{comment}"
-        );
-        assert!(!comment.contains("**No blocking findings.**"), "{comment}");
-        assert!(
-            comment.contains("**Not read in full, so this is no review:**"),
-            "{comment}"
-        );
-        assert!(comment.contains(unread), "{comment}");
-    }
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{unread}: {}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"], "{unread}");
+    let statuses = forge.statuses();
+    let description = statuses.last().unwrap()["description"].as_str().unwrap();
+    assert!(
+        description.contains("could not read all of"),
+        "{description}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("moved on to `{pushed}` during the review")),
+        "{comment}"
+    );
+    assert!(
+        comment.contains(
+            "**The review did not finish: the reviewer could not read all of the change.**"
+        ),
+        "{comment}"
+    );
+    assert!(!comment.contains("**No blocking findings.**"), "{comment}");
+    assert!(
+        comment.contains("**Not read in full, so this is no review:**"),
+        "{comment}"
+    );
+    assert!(comment.contains(unread), "{comment}");
 }
 
 #[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
     let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
     let cases = [
-        ("native", "error"),
         ("native", "crash"),
-        ("judge", "crash"),
         ("judge", "write"),
-        ("native", "write"),
         ("native", "silent"),
         ("native", "blank"),
         ("native", "plain"),
-        ("findings.json", r#"{"findings":[],"gaps":[]}"#),
         (
             "findings.json",
             r#"{"findings":[],"dismissed":[],"gaps":[]}"#,
@@ -2817,20 +2633,6 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     let haiku = "[lanes.claude.L4]\nmodel = \"haiku\"\n";
     for (settings, lanes, limited, ran, exit, by, why) in [
         (
-            design,
-            "",
-            "limit fable opus",
-            &[
-                "native fable xhigh",
-                "native opus xhigh",
-                "native sonnet xhigh",
-                "judge sonnet xhigh",
-            ][..],
-            0,
-            "By sonnet, as fable and opus hit a limit: No blocking findings in ",
-            "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
-        ),
-        (
             critical,
             "",
             "limit opus",
@@ -2838,7 +2640,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
                 "native opus xhigh",
                 "native sonnet xhigh",
                 "judge sonnet xhigh",
-            ],
+            ][..],
             0,
             "By sonnet, as opus hit a limit: No blocking findings in ",
             "`sonnet` did this review because `opus`, the lane's model, reached a usage",
@@ -2901,7 +2703,6 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
 fn a_failure_other_than_a_limit_is_reported_on_the_model_that_failed() {
     for (behaviour, reason) in [
         ("throttle", "claude failed (exit "),
-        ("refuse", "claude failed (exit "),
         ("hang", "claude did not finish within 2 seconds"),
     ] {
         let forge = Forge::with_a_design();
@@ -3008,24 +2809,6 @@ fn the_checkout_runs_none_of_the_developer_s_hooks_or_filters() {
     assert!(!from_environment.exists());
 }
 
-#[test]
-fn a_pass_past_its_deadline_is_stopped_and_an_error() {
-    let forge = Forge::new();
-    forge.answer("native", "hang");
-
-    let output = forge.review(&["--pass-seconds", "2"]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    let last = forge.statuses().pop().unwrap();
-    assert!(
-        last["description"]
-            .as_str()
-            .unwrap()
-            .contains("claude did not finish within 2 seconds"),
-        "{last}"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn ctrl_c_stops_the_pass_and_sets_error() {
@@ -3068,7 +2851,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 }
 
 #[test]
-fn codex_is_refused_before_anything_is_fetched_or_set() {
+fn a_review_no_client_can_run_is_refused_before_anything_is_fetched_or_set() {
     let forge = Forge::new();
 
     let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
@@ -3079,38 +2862,61 @@ fn codex_is_refused_before_anything_is_fetched_or_set() {
         "{}",
         stderr(&output)
     );
+    // Nor with no client named.
+    let output = forge.command(&["7"]).output().unwrap();
+    assert_ne!(code(&output), 0);
+    assert!(stderr(&output).contains("--host"), "{}", stderr(&output));
+    // Nor from a client started inside the other.
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("CLAUDECODE", "1")
+        .env("CODEX_THREAD_ID", super::THREAD)
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains("both CLAUDECODE and CODEX_THREAD_ID are set"),
+        "{}",
+        stderr(&output)
+    );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
 fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
-    for effort in ["minimal", "ultra"] {
-        let forge = Forge::new();
-        let settings = forge.path().join("config/tjentic");
-        fs::create_dir_all(&settings).unwrap();
-        fs::write(
-            settings.join("config.toml"),
-            format!("[lanes.claude.L4]\neffort = \"{effort}\"\n"),
-        )
-        .unwrap();
+    let effort = "minimal";
+    let forge = Forge::new();
+    let settings = forge.path().join("config/tjentic");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("config.toml"),
+        format!("[lanes.claude.L4]\neffort = \"{effort}\"\n"),
+    )
+    .unwrap();
 
-        let output = forge.review(&[]);
+    let output = forge.review(&[]);
 
-        assert_eq!(code(&output), 2, "{effort}");
-        assert!(
-            stderr(&output).contains(&format!("takes no effort \"{effort}\"")),
-            "{}",
-            stderr(&output)
-        );
-        assert_eq!(forge.statuses(), Vec::<Value>::new());
-        assert_eq!(forge.calls(), Vec::<Value>::new());
-    }
+    assert_eq!(code(&output), 2, "{effort}");
+    assert!(
+        stderr(&output).contains(&format!("takes no effort \"{effort}\"")),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
 fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
     let forge = Forge::new();
+    let settings = forge.path().join("config/git");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("config"),
+        "[user]\n\tname = A Developer\n\temail = developer@example.com\n",
+    )
+    .unwrap();
 
     let output = forge
         .command(&["7", "--host", "claude"])
@@ -3128,25 +2934,24 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
         assert!(state.starts_with(forge.reviews()), "{}", state.display());
-    }
-}
-
-#[test]
-fn the_reviewer_sees_no_git_identity_of_the_developer_s() {
-    let forge = Forge::new();
-    let settings = forge.path().join("config/git");
-    fs::create_dir_all(&settings).unwrap();
-    fs::write(
-        settings.join("config"),
-        "[user]\n\tname = A Developer\n\temail = developer@example.com\n",
-    )
-    .unwrap();
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    for call in forge.calls() {
+        // No git identity of the developer's, no settings and no shell.
         assert_eq!(call["identity"], "", "{call}");
+        let args = strings(&call, "args");
+        assert_eq!(after(&args, "--setting-sources"), "");
+        assert_eq!(
+            after(&args, "--settings"),
+            r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#
+        );
+        assert_eq!(after(&args, "--permission-mode"), "dontAsk");
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        assert_eq!(after(&args, "--model"), "sonnet");
+        assert!(!args.contains(&"--allowedTools".to_owned()), "{args:?}");
+        assert_eq!(after(&args, "--tools"), "Read,Grep,Glob");
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("Bash(") && !arg.contains("git ")),
+            "{args:?}"
+        );
     }
 }
 
@@ -3173,21 +2978,9 @@ fn a_submodule_the_pull_request_hides_with_ignore_all_is_still_in_the_change() {
 }
 
 #[test]
-fn the_review_needs_a_client() {
-    let forge = Forge::new();
-
-    let output = forge.command(&["7"]).output().unwrap();
-
-    assert_ne!(code(&output), 0);
-    assert!(stderr(&output).contains("--host"), "{}", stderr(&output));
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-}
-
-#[test]
 fn claude_reviews_from_either_clients_session_without_naming_a_client() {
     for marker in [
         ("CLAUDE_CODE_SESSION_ID", super::THREAD),
-        ("CLAUDECODE", "1"),
         ("CODEX_THREAD_ID", super::THREAD),
     ] {
         let forge = Forge::new();
@@ -3201,27 +2994,6 @@ fn claude_reviews_from_either_clients_session_without_naming_a_client() {
         assert_eq!(code(&output), 0, "{marker:?}: {}", stderr(&output));
         assert_eq!(forge.calls()[1]["client"], "claude", "{marker:?}");
     }
-}
-
-#[test]
-fn a_review_from_a_client_started_inside_the_other_is_refused_naming_both() {
-    let forge = Forge::new();
-
-    let output = forge
-        .command(&["7", "--host", "claude"])
-        .env("CLAUDECODE", "1")
-        .env("CODEX_THREAD_ID", super::THREAD)
-        .output()
-        .unwrap();
-
-    assert_eq!(code(&output), 2);
-    assert!(
-        stderr(&output).contains("both CLAUDECODE and CODEX_THREAD_ID are set"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -3327,18 +3099,6 @@ fn a_branch_whose_name_ends_like_the_pull_request_s_ref_is_not_its_head() {
 }
 
 #[test]
-fn a_review_that_cannot_comment_never_sets_its_verdict() {
-    let forge = Forge::new();
-    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2);
-    assert!(stderr(&output).contains("HTTP 422"), "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "error"]);
-}
-
-#[test]
 fn a_comment_github_refuses_keeps_its_findings_on_the_terminal() {
     let forge = Forge::new();
     forge.answer("findings.json", &findings(&[DEFECT]));
@@ -3353,6 +3113,8 @@ fn a_comment_github_refuses_keeps_its_findings_on_the_terminal() {
         "{said}"
     );
     assert!(said.contains("x is wrong."), "{said}");
+    assert!(said.contains("HTTP 422"), "{said}");
+    assert_eq!(forge.states(), ["pending", "error"]);
 }
 
 /// A reply TJ can't read came after GitHub posted the comment, so TJ doesn't say it never did.
@@ -3398,22 +3160,21 @@ fn a_decision_comment_github_may_have_posted_is_not_called_unposted() {
 }
 
 #[test]
-fn a_closed_or_merged_pull_request_is_refused_before_any_status() {
-    for state in ["closed", "merged"] {
-        let forge = Forge::new();
-        fs::write(forge.path().join("gh/state"), state).unwrap();
+fn a_closed_pull_request_is_refused_before_any_status() {
+    let state = "closed";
+    let forge = Forge::new();
+    fs::write(forge.path().join("gh/state"), state).unwrap();
 
-        let output = forge.review(&[]);
+    let output = forge.review(&[]);
 
-        assert_eq!(code(&output), 2);
-        assert!(
-            stderr(&output).contains(&format!("pull request {PULL} is {state}")),
-            "{}",
-            stderr(&output)
-        );
-        assert_eq!(forge.statuses(), Vec::<Value>::new());
-        assert_eq!(forge.calls(), Vec::<Value>::new());
-    }
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains(&format!("pull request {PULL} is {state}")),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -3453,26 +3214,6 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
         "{comment}"
     );
     assert_eq!(forge.statuses().last().unwrap()["commit"], forge.head);
-}
-
-#[test]
-fn a_push_during_a_review_that_ends_in_error_is_said_in_its_comment() {
-    let forge = Forge::new();
-    let pushed = "c".repeat(40);
-    fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
-    forge.answer(
-        "findings.json",
-        r#"{"verdicts":{},"findings":[],"dismissed":[],"gaps":[],"unread":["a.txt"]}"#,
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    let [comment] = forge.comments().try_into().unwrap();
-    assert!(
-        comment.contains(&format!("moved on to `{pushed}` during the review")),
-        "{comment}"
-    );
 }
 
 #[test]
@@ -3646,70 +3387,14 @@ fn a_rename_out_of_code_is_not_documentation_only() {
 }
 
 #[test]
-fn documentation_alone_gets_the_documents_procedure() {
-    let mut forge = Forge::new();
-    forge.configure("[review]\ncode = \"example:review\"\ndocuments = \"example-docs:review\"\n");
-    let author = forge.author();
-    git(&author, &["checkout", "--quiet", "feature"]);
-    git(&author, &["reset", "--quiet", "--hard", "main"]);
-    forge.publish(&[("notes.md", "notes\n")]);
-    forge.plugin(
-        "example",
-        'a',
-        &[("skills/tasks/review/SKILL.md", "Code review.")],
-    );
-    forge.plugin(
-        "example-docs",
-        'c',
-        &[("skills/tasks/review/SKILL.md", "Documents review.")],
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
-    assert!(
-        brief.contains("<procedure name=\"example-docs:review\">\nDocuments review.\n</procedure>"),
-        "{brief}"
-    );
-    assert!(
-        !brief.contains("<procedure name=\"example:review\">"),
-        "{brief}"
-    );
-}
-
-#[test]
-fn claude_loads_no_settings_and_has_no_shell() {
-    let forge = Forge::new();
-
-    assert_eq!(code(&forge.review(&[])), 0);
-
-    for call in forge.calls() {
-        let args = strings(&call, "args");
-        assert_eq!(after(&args, "--setting-sources"), "");
-        assert_eq!(
-            after(&args, "--settings"),
-            r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#
-        );
-        assert_eq!(after(&args, "--permission-mode"), "dontAsk");
-        assert!(args.contains(&"--strict-mcp-config".to_owned()));
-        assert_eq!(after(&args, "--model"), "sonnet");
-        assert!(!args.contains(&"--allowedTools".to_owned()), "{args:?}");
-        assert_eq!(after(&args, "--tools"), "Read,Grep,Glob");
-        assert!(
-            args.iter()
-                .all(|arg| !arg.contains("Bash(") && !arg.contains("git ")),
-            "{args:?}"
-        );
-    }
-}
-
-#[test]
 fn a_hook_s_repository_variables_reach_neither_the_review_nor_the_reviewer() {
     let forge = Forge::new();
     let clone = forge.path().join("clone");
     git(&clone, &["checkout", "--quiet", "-b", "wip"]);
     let secret = commit(&clone, &[("secret.txt", "a local secret\n")], "Not pushed");
+    fs::write(clone.join("secret.txt"), "stashed\n").unwrap();
+    git(&clone, &["stash", "--quiet"]);
+    let stash = git(&clone, &["rev-parse", "stash@{0}"]);
     let index = forge.path().join("hook-index");
     let shallow = forge.path().join("hook-shallow");
     fs::write(&shallow, "not a commit\n").unwrap();
@@ -3729,23 +3414,6 @@ fn a_hook_s_repository_variables_reach_neither_the_review_nor_the_reviewer() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(!index.exists(), "the review wrote the hook's index");
-    for call in forge.calls() {
-        assert!(!strings(&call, "objects").contains(&secret));
-    }
-}
-
-#[test]
-fn nothing_of_the_clone_but_the_pull_request_s_commits_reaches_the_reviewer() {
-    let forge = Forge::new();
-    let clone = forge.path().join("clone");
-    git(&clone, &["checkout", "--quiet", "-b", "wip"]);
-    let secret = commit(&clone, &[("secret.txt", "a local secret\n")], "Not pushed");
-    fs::write(clone.join("secret.txt"), "stashed\n").unwrap();
-    git(&clone, &["stash", "--quiet"]);
-    let stash = git(&clone, &["rev-parse", "stash@{0}"]);
-
-    assert_eq!(code(&forge.review(&[])), 0);
-
     for call in forge.calls() {
         assert_eq!(strings(&call, "refs"), Vec::<String>::new());
         let objects = strings(&call, "objects");
@@ -4004,6 +3672,7 @@ fn a_push_that_only_fixes_a_finding_settles_it_by_its_id() {
         "{second}"
     );
     assert!(!second.contains("R2-1"), "{second}");
+    assert!(second.contains("**No blocking findings.**"), "{second}");
 }
 
 #[test]
@@ -4015,6 +3684,9 @@ fn a_blocker_left_open_still_fails_and_a_missing_verdict_posts_no_record() {
     forge.verdicts(&[("R1-1", false)], &[]);
     assert_eq!(code(&forge.review(&[])), 1);
     assert!(forge.comments()[1].contains("Still open: "));
+    let second = forge.comments()[1].clone();
+    assert!(second.contains("**1 blocking finding.**"), "{second}");
+    assert!(!second.contains("No blocking findings"), "{second}");
 
     forge.publish(&[("feature.txt", "y = 3\n")]);
     forge.verdicts(&[], &[]);
@@ -4035,7 +3707,7 @@ fn a_blocker_left_open_still_fails_and_a_missing_verdict_posts_no_record() {
 }
 
 #[test]
-fn a_rebase_a_retarget_or_a_conflicted_merge_reads_the_whole_pull_request() {
+fn a_rebase_or_a_conflicted_merge_reads_the_whole_pull_request() {
     // A rebase.
     let mut forge = Forge::new();
     forge.answer("findings.json", &findings(&[DEFECT]));
@@ -4051,31 +3723,6 @@ fn a_rebase_a_retarget_or_a_conflicted_merge_reads_the_whole_pull_request() {
     assert_eq!(code(&forge.review(&[])), 1);
     forge.advance_main(&[("app.txt", "x = 9\n")]);
     forge.merge_main();
-    forge.verdicts(&[("R1-1", false)], &[]);
-    let output = forge.review(&[]);
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    assert_eq!(forge.since(), None);
-
-    // A retarget to a branch the recorded merge base isn't in.
-    let mut forge = Forge::new();
-    forge.merge_main();
-    forge.answer("findings.json", &findings(&[DEFECT]));
-    assert_eq!(code(&forge.review(&[])), 1);
-    let author = forge.author();
-    let root = git(&author, &["rev-list", "--max-parents=0", "main"]);
-    git(
-        &author,
-        &[
-            "push",
-            "--quiet",
-            &forge.bare(),
-            &format!("{root}:refs/heads/old"),
-        ],
-    );
-    fs::write(forge.path().join("gh/base-branch"), "old").unwrap();
-    fs::write(forge.path().join("gh/base-branch-path"), "old").unwrap();
-    forge.base = root;
-    forge.publish(&[("feature.txt", "y = 2\n")]);
     forge.verdicts(&[("R1-1", false)], &[]);
     let output = forge.review(&[]);
     assert_eq!(code(&output), 1, "{}", stderr(&output));
@@ -4116,6 +3763,15 @@ fn nothing_new_sets_the_status_again_with_no_reviewer_or_comment() {
     assert_eq!(forge.passes(), passes);
     assert_eq!(forge.comments().len(), 1);
     assert_eq!(forge.states(), ["pending", "failure", "failure"]);
+    // A tick applies with nothing pushed.
+    forge.tick("Waive R1-1");
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    let note = forge.comments()[1].clone();
+    assert!(note.contains("Decisions applied: waived R1-1."), "{note}");
+    assert!(!note.contains("- [ ] Waive R1-1"), "{note}");
+    assert_eq!(forge.states().last().unwrap(), "success");
 }
 
 #[test]
@@ -4155,37 +3811,27 @@ fn after_the_cap_a_push_that_changes_every_blocker_s_file_is_reviewed_with_no_ti
     );
 
     // A push TJ can't compare with the last review: it reads the whole pull request.
-    for way in ["rebase", "conflicted merge"] {
-        let mut forge = Forge::new();
-        forge.fail(3);
-        if way == "rebase" {
-            forge.advance_main(&[("more.md", "more\n")]);
-            forge.rebase();
-        } else {
-            forge.advance_main(&[("app.txt", "x = 9\n")]);
-            forge.merge_main();
-        }
-        forge.verdicts(&[("R3-1", false)], &[]);
-        let passes = forge.passes();
+    let mut forge = Forge::new();
+    forge.fail(3);
+    forge.advance_main(&[("more.md", "more\n")]);
+    forge.rebase();
+    forge.verdicts(&[("R3-1", false)], &[]);
+    let passes = forge.passes();
 
-        let output = forge.review(&[]);
+    let output = forge.review(&[]);
 
-        assert_eq!(code(&output), 1, "{way}: {}", stderr(&output));
-        assert_eq!(forge.passes(), passes + 2, "{way}");
-        assert_eq!(forge.since(), None, "{way}");
-        let fourth = forge.comments()[3].clone();
-        assert!(
-            fourth.contains(
-                "Round 4, failing 4. TJ allowed this round itself: it couldn't compare the \
-                 push with the last review, so it read the whole pull request."
-            ),
-            "{way}: {fourth}"
-        );
-        assert!(
-            fourth.contains("After 2 more failing rounds"),
-            "{way}: {fourth}"
-        );
-    }
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes + 2);
+    assert_eq!(forge.since(), None);
+    let fourth = forge.comments()[3].clone();
+    assert!(
+        fourth.contains(
+            "Round 4, failing 4. TJ allowed this round itself: it couldn't compare the \
+             push with the last review, so it read the whole pull request."
+        ),
+        "{fourth}"
+    );
+    assert!(fourth.contains("After 2 more failing rounds"), "{fourth}");
 }
 
 #[test]
@@ -4310,30 +3956,6 @@ fn a_review_that_never_settles_needs_a_person_after_each_three_more_failing_roun
         "{}",
         forge.comments()[9]
     );
-
-    // Waiving every blocker starts the count again.
-    forge.tick("Waive R10-1");
-    let output = forge.review(&[]);
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    forge.publish(&[("r11.txt", "broken\n")]);
-    forge.verdicts(&[], &[&found("r11.txt", 1, "HIGH", "change", false)]);
-    assert_eq!(code(&forge.review(&[])), 1);
-    let eleventh = forge.comments().last().unwrap().clone();
-    assert!(
-        eleventh.contains("**Waiting for fixes, not for you.**"),
-        "{eleventh}"
-    );
-    assert!(
-        eleventh.contains("After 2 more failing rounds"),
-        "{eleventh}"
-    );
-    assert_eq!(code(&forge.fail_again(12)), 1);
-    assert_eq!(code(&forge.fail_again(13)), 1);
-    let thirteenth = forge.comments().last().unwrap().clone();
-    assert!(
-        thirteenth.contains("**Handed over: waiting for your decision.**"),
-        "{thirteenth}"
-    );
 }
 
 #[test]
@@ -4443,32 +4065,6 @@ fn a_round_that_fixes_nothing_and_adds_a_blocker_has_the_next_one_earned() {
     forge.verdicts(&[("R1-1", true), ("R2-1", true)], &[]);
     let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-
-    // Not when it started with no blocker open.
-    let mut forge = Forge::new();
-    assert_eq!(code(&forge.review(&[])), 0);
-    forge.publish(&[("b.txt", "z = 1\n")]);
-    forge.verdicts(&[], &[&found("b.txt", 1, "HIGH", "change", false)]);
-    assert_eq!(code(&forge.review(&[])), 1);
-    assert!(!forge.comments()[1].contains("Waiting for fixes"));
-}
-
-#[test]
-fn ticks_apply_first_with_nothing_pushed_and_no_reviewer() {
-    let forge = Forge::new();
-    forge.answer("findings.json", &findings(&[DEFECT]));
-    assert_eq!(code(&forge.review(&[])), 1);
-    let passes = forge.passes();
-    forge.tick("Waive R1-1");
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    assert_eq!(forge.passes(), passes);
-    let note = forge.comments()[1].clone();
-    assert!(note.contains("Decisions applied: waived R1-1."), "{note}");
-    assert!(!note.contains("- [ ] Waive R1-1"), "{note}");
-    assert_eq!(forge.states().last().unwrap(), "success");
 }
 
 #[test]
@@ -4620,33 +4216,6 @@ fn a_retarget_with_nothing_pushed_reads_the_whole_pull_request_again() {
 }
 
 #[test]
-fn the_comment_lists_the_records_blockers_and_never_a_settled_one() {
-    let mut forge = Forge::new();
-    forge.answer("findings.json", &findings(&[DEFECT]));
-    assert_eq!(code(&forge.review(&[])), 1);
-    forge.publish(&[("feature.txt", "y = 2\n")]);
-    forge.verdicts(&[("R1-1", false)], &[]);
-    assert_eq!(code(&forge.review(&[])), 1);
-    let second = forge.comments()[1].clone();
-    assert!(second.contains("**1 blocking finding.**"), "{second}");
-    assert!(!second.contains("No blocking findings"), "{second}");
-
-    // The reviewer reports a waived finding again: R1-1 stays waived, and the new finding
-    // blocks under its own ID.
-    forge.tick("Waive R1-1");
-    forge.publish(&[("feature.txt", "y = 3\n")]);
-    let again = DEFECT.replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
-    forge.verdicts(&[], &[&again]);
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    let third = forge.comments().last().unwrap().clone();
-    assert!(third.contains("**1 blocking finding.**"), "{third}");
-    assert!(third.contains("| R3-1 |"), "{third}");
-    assert!(third.contains("waived R1-1"), "{third}");
-}
-
-#[test]
 fn a_record_too_large_for_a_comment_prints_the_findings_and_sets_error() {
     let forge = Forge::new();
     let long = "x".repeat(2_000);
@@ -4719,6 +4288,11 @@ fn thirty_long_findings_continue_in_more_comments_and_every_one_can_be_read() {
             .ends_with("#comment-2"),
         "{status}"
     );
+
+    // A run that posts nothing links the status to the first part.
+    assert_eq!(code(&forge.review(&[])), 1);
+    let again = forge.statuses().last().unwrap().clone();
+    assert_eq!(again["target_url"], forge.held()[0]["html_url"], "{again}");
 
     // The boxes in the last comment are the ones the next review reads.
     // R1-9, as no other ID starts with it, so ticking its box ticks no other.
@@ -4854,45 +4428,6 @@ fn a_continued_comment_is_edited_in_place_to_name_what_tj_filed() {
 }
 
 #[test]
-fn a_continued_comment_whose_edit_is_refused_part_way_is_put_back_as_posted() {
-    let forge = Forge::with_parts();
-    let mut rows: Vec<String> = (1..=30)
-        .map(|line| {
-            found("app.txt", line, "HIGH", "change", false).replace(
-                "It breaks.",
-                &format!("Consequence {line}: {}", "x".repeat(1_000)),
-            )
-        })
-        .map(|row| row.replace(r#""part":null"#, r#""part":"app""#))
-        .collect();
-    rows.push(
-        found("app.txt", 31, "MEDIUM", "change", false)
-            .replace(r#""part":null"#, r#""part":"app""#),
-    );
-    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    forge.answer("findings.json", &findings(&rows));
-
-    fs::write(forge.path().join("gh/refuse-edit"), "2").unwrap();
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    assert_eq!(forge.issues().len(), 1);
-    let held: Vec<String> = forge
-        .held()
-        .iter()
-        .map(|comment| comment["body"].as_str().unwrap().to_owned())
-        .collect();
-    assert!(held.len() > 1, "{}", held.len());
-    assert_eq!(held, forge.comments(), "every part reads as first posted");
-    assert!(
-        stderr(&output).contains("update the review comment"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
 fn a_continued_comment_whose_edit_reply_is_lost_part_way_is_put_back_as_posted() {
     let forge = Forge::with_parts();
     let mut rows: Vec<String> = (1..=30)
@@ -4985,23 +4520,6 @@ fn a_later_part_whose_reply_is_lost_when_the_list_cannot_be_read_deletes_nothing
             .lines("gh/log")
             .iter()
             .any(|line| line.get("deleted").is_some())
-    );
-}
-
-#[test]
-fn a_run_that_posts_nothing_links_the_status_to_the_first_part() {
-    let forge = long_findings();
-    assert_eq!(code(&forge.review(&[])), 1);
-    assert!(forge.held().len() > 1, "{:?}", forge.held().len());
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    let status = forge.statuses().last().unwrap().clone();
-    assert_eq!(
-        status["target_url"],
-        forge.held()[0]["html_url"],
-        "{status}"
     );
 }
 

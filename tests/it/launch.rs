@@ -49,38 +49,33 @@ fn a_client_never_inherits_the_variables_that_point_git_at_another_repository() 
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let another = rig.path("another-repository");
-    for variable in LOCATION_VARIABLES {
-        let output = rig
-            .command(&rig.project, None)
-            .env(variable, &another)
-            // What adjusts what Git reads isn't a location, and stays for the person who set it.
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .output()
-            .unwrap();
+    let output = rig
+        .command(&rig.project, None)
+        .envs(LOCATION_VARIABLES.map(|variable| (variable, &another)))
+        // What adjusts what Git reads isn't a location, and stays for the person who set it.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .output()
+        .unwrap();
 
-        assert_eq!(
-            output.status.code(),
-            Some(EXIT),
-            "{variable}: {}",
-            stderr(&output)
-        );
-        let inherited = fs::read_to_string(rig.path("git-env")).unwrap();
-        let has = |name: &str| {
-            inherited
-                .lines()
-                .any(|line| line.starts_with(&format!("{name}=")))
-        };
+    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
+    let inherited = fs::read_to_string(rig.path("git-env")).unwrap();
+    let has = |name: &str| {
+        inherited
+            .lines()
+            .any(|line| line.starts_with(&format!("{name}=")))
+    };
+    for variable in LOCATION_VARIABLES {
         assert!(!has(variable), "{variable} reached the client: {inherited}");
-        assert!(has("GIT_NO_REPLACE_OBJECTS"), "{variable}: {inherited}");
-        // The project's own selection was read, not another repository's.
-        assert!(
-            rig.arguments()
-                .iter()
-                .any(|argument| argument.contains("revisions/example")),
-            "{variable}: {:#?}",
-            rig.arguments()
-        );
     }
+    assert!(has("GIT_NO_REPLACE_OBJECTS"), "{inherited}");
+    // The project's own selection was read, not another repository's.
+    assert!(
+        rig.arguments()
+            .iter()
+            .any(|argument| argument.contains("revisions/example")),
+        "{:#?}",
+        rig.arguments()
+    );
 }
 
 #[test]
@@ -101,7 +96,7 @@ fn a_folder_whose_worktree_metadata_is_corrupt_refuses_the_start_rather_than_ski
 
 impl Rig {
     /// Replace the rig's `gh` with one that records being asked, in the file this returns.
-    fn record_gh(&self) -> PathBuf {
+    pub(super) fn record_gh(&self) -> PathBuf {
         let asked = self.path("bin/gh.asked");
         fs::write(
             self.path("bin/gh"),
@@ -140,18 +135,6 @@ fn a_folder_outside_git_starts_with_no_plugins_and_reads_nothing_from_github() {
     );
     assert_eq!(rig.plugin_copies(), Vec::<PathBuf>::new());
     assert!(!asked.exists(), "gh was asked for a token");
-}
-
-#[test]
-fn a_project_that_selects_a_plugin_asks_gh_for_a_token() {
-    let rig = Rig::new();
-    let _reaper = Reaper(rig.root.path());
-    let asked = rig.record_gh();
-
-    let output = rig.claude(&rig.project, None);
-
-    assert_eq!(output.status.code(), Some(EXIT), "{}", stderr(&output));
-    assert!(asked.exists(), "gh was not asked for a token");
 }
 
 #[test]

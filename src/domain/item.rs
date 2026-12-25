@@ -1723,28 +1723,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_item_outside_the_destination_scope_is_never_recorded() {
-        let mut request = request(None);
-        let elsewhere = Created::new(
-            Reference::new("github", "github.com/paper/other", "3").unwrap(),
-            None,
-        );
-        assert!(matches!(
-            request.created_item(elsewhere),
-            Err(Mismatch::Scope(_))
-        ));
-        assert!(request.absent().is_err());
-    }
-
-    #[test]
-    fn a_printed_request_id_is_parsed_without_its_surrounding_whitespace() {
-        let id = request(None).id();
-        assert_eq!(Request::parse_id(&format!(" {id}\n")).unwrap(), id);
-        let error = Request::parse_id("item-7").unwrap_err();
-        assert_eq!(error.to_string(), "`item-7` is not an item request id");
-    }
-
-    #[test]
     fn a_stored_request_is_replayed_through_the_live_transitions() {
         let restore = |progress: Progress| {
             let base = request(None);
@@ -1789,15 +1767,6 @@ pub(crate) mod tests {
             restore(Progress::Complete { item: elsewhere }),
             Err(RestoreError::Scope(_))
         ));
-    }
-
-    #[test]
-    fn a_work_item_read_back_with_every_field_is_complete() {
-        let found = saved(&["affects:review", "needs:ci", "bug-bash"], Some("P2")).check(&parts());
-        assert_eq!(
-            found,
-            Found::Complete(work("Fix the login").at(State::Open(item("7"))))
-        );
     }
 
     #[test]

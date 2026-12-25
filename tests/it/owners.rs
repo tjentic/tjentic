@@ -146,6 +146,12 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     assert!(error.contains("no record of session"), "{error}");
     assert!(error.contains(&owner.to_string()), "{error}");
     assert_eq!(project.calls(POST), 0);
+    // Named as its row says, the filer keeps the item and is told nothing.
+    let filed = json(&file(&project, &["--owner", "self"]));
+    assert_eq!(filed["owner"], format!("claude:{FILER}"));
+    assert_eq!(filed["told"], json!(null));
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    assert_eq!(waiting(&project, filer), 0);
 }
 
 #[test]
@@ -257,18 +263,6 @@ fn a_watch_waits_out_a_locked_store_at_its_start_and_later() {
     assert_eq!(filed["told"], "TJ shows it in the running session");
     watch.kill().unwrap();
     watch.wait().unwrap();
-}
-
-#[test]
-fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
-    let (project, _) = project();
-
-    let filed = json(&file(&project, &["--owner", "self"]));
-
-    assert_eq!(filed["owner"], format!("claude:{FILER}"));
-    assert_eq!(filed["told"], json!(null));
-    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
-    assert_eq!(waiting(&project, filer), 0);
 }
 
 #[test]

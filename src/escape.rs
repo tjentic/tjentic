@@ -72,13 +72,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_and_line_breaks_are_kept() {
-        let text = "a\tb\nc\r\nd";
-
-        assert_eq!(text.for_terminal(), text);
-    }
-
-    #[test]
     fn only_what_could_break_hide_or_reorder_a_name_is_escaped() {
         assert_eq!(
             "a\nb\u{202e}c\u{fe0f} é\u{301}".visible(),

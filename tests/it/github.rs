@@ -227,7 +227,7 @@ fn arguments_are_checked_with_errors_that_name_the_problem() {
 }
 
 #[test]
-fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
+fn a_github_issue_is_created_once_and_show_prints_what_it_has_or_lacks() {
     let project = Project::new(Some(SELECTION));
     let created = json(&project.create(&[]));
     assert_eq!(created["outcome"], "created");
@@ -243,6 +243,33 @@ fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
     assert_eq!(again["request"], created["request"]);
     assert_eq!(project.calls(POST), 1);
     assert_eq!(project.issues(), 1);
+    project.seed(5);
+    let complete = json(&project.run(&["show", "#1"]));
+    let incomplete = json(&project.run(&["show", "#5"]));
+
+    assert_eq!(
+        complete,
+        serde_json::json!({
+            "ref": "github:github.com/paper/widget:1",
+            "url": "https://github.com/paper/widget/issues/1",
+            "state": "open",
+            "title": "Fix the login",
+            "complete": true,
+            "broken": false,
+            "type": "Bug",
+            "priority": "P2",
+            "affects": ["review"],
+            "needs": [],
+            "problem": "Steps:\n1. \"Sign in\"",
+            "done_when": ["It signs in"],
+        })
+    );
+    assert_eq!(incomplete["complete"], false);
+    assert_eq!(incomplete["title"], "Parent");
+    assert_eq!(
+        incomplete["missing"],
+        serde_json::json!(["type", "priority", "affects", "problem", "done when"])
+    );
 }
 
 #[test]
@@ -303,21 +330,6 @@ fn a_request_sent_to_a_named_tracker_is_resolved_by_naming_it() {
     );
 
     assert_eq!(resolved["state"], "created");
-    assert_eq!(project.issues(), 1);
-}
-
-#[test]
-fn a_denied_write_creates_nothing_and_says_so() {
-    let project = Project::new(Some(SELECTION));
-    project.once("create", "deny");
-    let error = failure(&project.create(&[]));
-    assert!(
-        error.contains("GitHub denied the write: HTTP 403"),
-        "{error}"
-    );
-    assert!(error.contains("Nothing was created"), "{error}");
-    assert_eq!(project.issues(), 0);
-    assert_eq!(json(&project.create(&[]))["outcome"], "created");
     assert_eq!(project.issues(), 1);
 }
 
@@ -445,7 +457,7 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
 }
 
 #[test]
-fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
+fn a_missing_or_moved_parent_is_refused_before_anything_is_created() {
     let project = Project::new(Some(SELECTION));
     let error = failure(&project.create(&["--parent", "#71"]));
     assert!(error.contains("cannot be the parent"), "{error}");
@@ -455,11 +467,26 @@ fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
     project.seed(17);
     let created = json(&project.create(&["--parent", "github:github.com/PAPER/widget:17"]));
     assert_eq!(created["outcome"], "created");
+    assert_eq!(created["state"], "complete");
     assert_eq!(project.calls(POST), 1);
     assert_eq!(
         fs::read_to_string(project.fixture().join("subs-17")).unwrap(),
         "1018\n"
     );
+    // The checks guard a send, so a request already sent repeats without them.
+    fs::remove_file(project.fixture().join("issues/17.json")).unwrap();
+    let again = json(&project.create(&["--parent", "github:github.com/PAPER/widget:17"]));
+    assert_eq!(again["outcome"], "recorded");
+    assert_eq!(again["ref"], created["ref"]);
+    assert_eq!(project.calls(POST), 1);
+    // GitHub redirects a transferred issue; the CLI follows it to the new repository.
+    project.seed_at(5, "https://github.com/elsewhere/archive/issues/40");
+    let error = failure(&project.create(&["--parent", "#5"]));
+    assert!(
+        error.contains("has moved to https://github.com/elsewhere/archive/issues/40"),
+        "{error}"
+    );
+    assert_eq!(project.calls(POST), 1);
 }
 
 #[test]
@@ -498,33 +525,6 @@ fn a_signed_out_cli_sends_nothing_and_the_same_request_then_creates_one_issue() 
 }
 
 #[test]
-fn a_moved_parent_is_refused_before_anything_is_created() {
-    let project = Project::new(Some(SELECTION));
-    // GitHub redirects a transferred issue; the CLI follows it to the new repository.
-    project.seed_at(5, "https://github.com/elsewhere/archive/issues/40");
-    let error = failure(&project.create(&["--parent", "#5"]));
-    assert!(
-        error.contains("has moved to https://github.com/elsewhere/archive/issues/40"),
-        "{error}"
-    );
-    assert_eq!(project.calls(POST), 0);
-}
-
-#[test]
-fn a_recorded_item_is_returned_even_after_its_parent_is_gone() {
-    let project = Project::new(Some(SELECTION));
-    project.seed(3);
-    let created = json(&project.create(&["--parent", "#3"]));
-    assert_eq!(created["state"], "complete");
-    fs::remove_file(project.fixture().join("issues/3.json")).unwrap();
-    // The checks guard a send, so a request already sent repeats without them.
-    let again = json(&project.create(&["--parent", "#3"]));
-    assert_eq!(again["outcome"], "recorded");
-    assert_eq!(again["ref"], created["ref"]);
-    assert_eq!(project.calls(POST), 1);
-}
-
-#[test]
 fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
     let project = Project::new(Some(SELECTION));
     // CRLF text that a text-mode pipe on Windows translated once more.
@@ -532,6 +532,11 @@ fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
     project.once("create", "deny");
     let refused = failure(&create());
     assert!(refused.contains("Nothing was created"), "{refused}");
+    assert!(
+        refused.contains("GitHub denied the write: HTTP 403"),
+        "{refused}"
+    );
+    assert_eq!(project.issues(), 0);
     let created = json(&create());
     assert_eq!(created["outcome"], "created");
     assert_eq!(json(&create())["outcome"], "recorded");
@@ -685,14 +690,8 @@ fn an_edit_a_priority_field_refuses_changes_nothing() {
         project.issue(1)["issue_field_values"][0]["single_select_option"]["name"],
         "P2"
     );
-    fs::write(
-        project.fixture().join("fields.json"),
-        r#"[{"id":42,"name":"Priority","options":[{"name":"Urgent"},{"name":"High"}]}]"#,
-    )
-    .unwrap();
 
     // GitHub refusing the priority value itself changes nothing either.
-    fs::remove_file(project.fixture().join("fields.json")).unwrap();
     fs::write(project.fixture().join("refuse-field-values"), "").unwrap();
     failure(&project.run(&["edit", "#1", "--type", "Task", "--priority", "P1"]));
     assert_eq!(project.calls("PATCH "), 0);
@@ -716,40 +715,6 @@ fn what_github_dropped_is_written_again_before_the_request_completes() {
     );
     assert_eq!(project.calls("PATCH repos/paper/widget/issues/1 "), 1);
     assert_eq!(project.calls(POST), 1);
-}
-
-#[test]
-fn show_prints_a_complete_work_item_and_what_an_incomplete_one_lacks() {
-    let project = Project::new(Some(SELECTION));
-    json(&project.create(&[]));
-    project.seed(5);
-
-    let complete = json(&project.run(&["show", "#1"]));
-    let incomplete = json(&project.run(&["show", "#5"]));
-
-    assert_eq!(
-        complete,
-        serde_json::json!({
-            "ref": "github:github.com/paper/widget:1",
-            "url": "https://github.com/paper/widget/issues/1",
-            "state": "open",
-            "title": "Fix the login",
-            "complete": true,
-            "broken": false,
-            "type": "Bug",
-            "priority": "P2",
-            "affects": ["review"],
-            "needs": [],
-            "problem": "Steps:\n1. \"Sign in\"",
-            "done_when": ["It signs in"],
-        })
-    );
-    assert_eq!(incomplete["complete"], false);
-    assert_eq!(incomplete["title"], "Parent");
-    assert_eq!(
-        incomplete["missing"],
-        serde_json::json!(["type", "priority", "affects", "problem", "done when"])
-    );
 }
 
 #[test]

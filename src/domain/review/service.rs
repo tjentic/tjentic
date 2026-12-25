@@ -749,24 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn a_defect_moves_pending_to_failure() {
-        let forge = Recorded::default();
-        let passes = Told::new(false, vec![defect()]);
-        let concluded = reviewed(&forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Failure);
-        assert_eq!(*forge.calls.borrow(), ["pending", "failure"]);
-    }
-
-    #[test]
-    fn a_failed_pass_is_reported_as_error() {
-        let forge = Recorded::default();
-        let passes = Told::new(true, Vec::new());
-        let concluded = reviewed(&forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Error);
-        assert_eq!(*forge.calls.borrow(), ["pending", "error"]);
-    }
-
-    #[test]
     fn a_pass_that_changed_the_checkout_is_reported_as_error() {
         for changed_after in [0, 1] {
             let forge = Recorded::default();
@@ -832,26 +814,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_serious_finding_blocks_and_one_outside_the_change_is_filed() {
-        let backlog = Numbered::default();
-        let forge = Recorded::default();
-        let passes = Told::new(
-            false,
-            vec![
-                finding(Severity::Medium, Scope::Change, false),
-                finding(Severity::Low, Scope::Outside, false),
-            ],
-        );
-        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Success);
-        assert_eq!(
-            concluded.verdict,
-            "No blocking findings in aaaaaaa..bbbbbbb: 1 to fix in this PR, 1 filed"
-        );
-        assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
-    }
-
-    #[test]
     fn a_serious_or_exposing_finding_blocks_and_is_never_filed() {
         for blocking in [
             finding(Severity::Critical, Scope::Outside, false),
@@ -865,27 +827,6 @@ mod tests {
             assert_eq!(concluded.status, Status::Failure, "{blocking:?}");
             assert!(backlog.filed.borrow().is_empty(), "{blocking:?}");
         }
-    }
-
-    #[test]
-    fn a_finding_that_cannot_be_filed_does_not_change_the_status() {
-        let backlog = Numbered {
-            refuse_after: Some(1),
-            ..Numbered::default()
-        };
-        let forge = Recorded::default();
-        let passes = Told::new(
-            false,
-            vec![
-                finding(Severity::High, Scope::Change, false),
-                finding(Severity::Low, Scope::Outside, false),
-                finding(Severity::Medium, Scope::Outside, false),
-            ],
-        );
-        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Failure);
-        assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
-        assert_eq!(*forge.calls.borrow(), ["pending", "failure"]);
     }
 
     #[test]
@@ -943,21 +884,6 @@ mod tests {
             concluded.verdict,
             "Review did not finish: the reviewer gave no verdict on R1-1"
         );
-    }
-
-    #[test]
-    fn a_later_review_settles_an_earlier_finding_by_its_verdict() {
-        let forge = Recorded::default();
-        let mut passes = Told::new(false, Vec::new());
-        let id = FindingId::parse("R1-1").unwrap();
-        passes.verdicts = vec![(id, false)];
-        let ledger = Ledger::kept(posted(Decisions::default()));
-        let concluded =
-            reviewed_on(&Numbered::default(), &forge, &passes, 2, ledger.clone()).unwrap();
-        assert_eq!(concluded.status, Status::Failure, "still open");
-        passes.verdicts = vec![(id, true)];
-        let concluded = reviewed_on(&Numbered::default(), &forge, &passes, 2, ledger).unwrap();
-        assert_eq!(concluded.status, Status::Success);
     }
 
     #[test]

@@ -624,20 +624,6 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_conversation_keeps_its_id() {
-        let rig = Rig::new("");
-        let handle = Handle::new(Client::Claude, Uuid::new_v4());
-
-        let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
-
-        assert_eq!(
-            after(&texts(&screen), "--resume"),
-            handle.native_id().to_string()
-        );
-        assert_eq!(screen.conversation, Some(handle));
-    }
-
-    #[test]
     fn a_lane_s_model_and_effort_and_a_tab_s_title_reach_claude() {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);

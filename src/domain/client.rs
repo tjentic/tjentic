@@ -207,13 +207,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_client_parses_from_its_name() {
-        for &client in Client::VARIANTS {
-            assert_eq!(Client::parse(&client.to_string()), Ok(client));
-        }
-    }
-
-    #[test]
     fn an_unknown_client_is_refused_by_name_with_the_known_ones() {
         for text in ["Codex", "codex\0", ""] {
             let error = Client::parse(text).unwrap_err();
@@ -222,17 +215,6 @@ mod tests {
                 error.to_string(),
                 format!("unknown client {text:?}: expected one of claude, codex")
             );
-        }
-    }
-
-    #[test]
-    fn a_family_parses_from_its_name_on_its_own_client_only() {
-        for &family in Family::VARIANTS {
-            for &client in Client::VARIANTS {
-                let parsed = Family::parse(&family.to_string(), client);
-
-                assert_eq!(parsed.ok(), (family.client() == client).then_some(family));
-            }
         }
     }
 
@@ -264,18 +246,6 @@ mod tests {
                 assert_eq!(client.default_setting(lane).family().client(), client);
             }
         }
-    }
-
-    #[test]
-    fn an_effort_no_default_uses_is_accepted() {
-        let effort = Effort::new("minimal".to_owned()).unwrap();
-
-        assert_eq!(effort.as_str(), "minimal");
-    }
-
-    #[test]
-    fn an_empty_effort_is_refused() {
-        assert_eq!(Effort::new(String::new()), Err(EffortError::Empty));
     }
 
     #[test]

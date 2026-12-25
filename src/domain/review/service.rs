@@ -5,8 +5,11 @@ use thiserror::Error;
 
 use super::{
     Candidate, Change, Findings, Held, Outcome, Report, Round, Standards, Status,
-    ports::{Backlog, Checkout, Forge, ForgeError, PassError, Passes, Stage, Unfinished},
+    ports::{
+        Backlog, Checkout, Forge, ForgeError, Keep, KeepError, PassError, Passes, Stage, Unfinished,
+    },
     record::{Ledger, Posted, Progress, Record, Settled, Settlement},
+    unposted::Unposted,
 };
 
 /// The review's result could not be put on the pull request.
@@ -26,10 +29,22 @@ pub enum ReviewError {
         source: ForgeError,
         /// Why the review itself didn't finish, when it didn't, for the terminal.
         unfinished: Option<String>,
+        /// Whether the finished review was kept for the next run to post, when its comment
+        /// wasn't posted.
+        kept: Option<Result<(), KeepError>>,
     },
 }
 
 impl ReviewError {
+    /// Whether a finished review whose comment wasn't posted was kept for the next run. `None`
+    /// when there was none to keep.
+    pub fn kept(&self) -> Option<&Result<(), KeepError>> {
+        match self {
+            Self::Start(_) => None,
+            Self::Finish { kept, .. } => kept.as_ref(),
+        }
+    }
+
     /// Why the review itself didn't finish, when it got that far and didn't.
     pub fn unfinished(&self) -> Option<&str> {
         match self {
@@ -56,10 +71,10 @@ pub struct Concluded {
     pub stale: Option<String>,
 }
 
-/// What a review runs on: GitHub, the client's passes, the checkout they run in, and where
-/// findings are filed.
+/// What a review runs on: GitHub, the client's passes, the checkout they run in, where
+/// findings are filed, and where a finished review is kept until GitHub has it.
 #[derive(Debug, Clone, Copy)]
-pub struct Ports<'a, F, P, C, B> {
+pub struct Ports<'a, F, P, C, B, K> {
     /// The pull request on GitHub.
     pub forge: &'a F,
     /// The client's passes.
@@ -68,6 +83,8 @@ pub struct Ports<'a, F, P, C, B> {
     pub checkout: &'a C,
     /// Where findings are filed.
     pub backlog: &'a B,
+    /// Where a finished review is kept until GitHub has it.
+    pub keep: &'a K,
 }
 
 /// Apply the decisions ticked in `posted`'s comment to its record, filing each finding ticked
@@ -99,9 +116,10 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// `pending` behind if GitHub accepts one more status, and an unposted comment's findings
 /// for the terminal. When another review posted a newer record first, this one posts nothing
 /// and leaves that record's status; boxes ticked meanwhile on the comment it read are applied
-/// before it posts.
-pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
-    ports: &Ports<'_, F, P, C, B>,
+/// before it posts. A review that finished is kept before it is posted, and dropped once its
+/// comment is, so [`deliver`] can post one GitHub never got.
+pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog, K: Keep>(
+    ports: &Ports<'_, F, P, C, B, K>,
     candidate: &Candidate,
     change: &Change,
     standards: &Standards,
@@ -112,6 +130,7 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         passes,
         checkout,
         backlog,
+        keep,
     } = ports;
     if let Err(error) = forge.start(candidate, passes.reviewer()) {
         // `pending` may have reached GitHub before the reply was lost.
@@ -176,20 +195,40 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     if let Ok((_, _, Some(progress))) = &passed {
         report = report.with_round(Round::new(&ledger, progress, follows_up));
     }
-    let failed = |source: ForgeError, cause: Option<String>| {
-        // The second attempt fails too if GitHub is down; the first error explains why.
-        let _ = forge.abandon(candidate.head(), &source.to_string());
-        ReviewError::Finish {
-            source,
-            unfinished: cause,
+    let written = forge.write(&report);
+    // Before posting, so a run killed while it posts loses nothing. Only a review that finished
+    // is worth posting later.
+    let mut kept = match (&written, &passed) {
+        (Ok(written), Ok((_, _, Some(progress)))) if written.status() != Status::Error => {
+            // The run that posts it files nothing, so its status promises no filing.
+            let verdict = report
+                .with_round(Round::new(&ledger, progress, false))
+                .to_string();
+            Some(keep.keep(&Unposted::of(
+                candidate.head(),
+                forge.base(),
+                &ledger,
+                written.clone().described(verdict),
+            )))
         }
+        _ => None,
     };
     // Without knowing which record is newest, none can be posted, so the findings go to the
     // terminal instead.
-    if let Err(error) = newest {
-        return Err(failed(error.unposted(forge.draft(&report)), cause));
+    let posted = match newest {
+        Err(error) => Err(error.unposted(forge.draft(&report))),
+        Ok(_) => written.and_then(|written| forge.finish(candidate.head(), &written)),
+    };
+    // Once the comment is posted, it holds the record.
+    if posted
+        .as_ref()
+        .err()
+        .is_none_or(|error| error.report().is_none())
+    {
+        keep.discard();
+        kept = None;
     }
-    match forge.finish(&report) {
+    match posted {
         Ok(comment) => {
             let mut concluded = Concluded {
                 status: report.status(),
@@ -214,8 +253,63 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
             }
             Ok(concluded)
         }
-        Err(error) => Err(failed(error, cause)),
+        Err(source) => {
+            // The second attempt fails too if GitHub is down; the first error explains why.
+            let _ = forge.abandon(candidate.head(), &source.to_string());
+            Err(ReviewError::Finish {
+                source,
+                unfinished: cause,
+                kept,
+            })
+        }
     }
+}
+
+/// Post `unposted`, a finished review an earlier run couldn't, with no reviewer. It files nothing
+/// more, since only a run that reviewed can name an item in the comment it posted: a finding that
+/// can wait stays open, with its boxes. The pull request is read again just before, and a review
+/// that no longer fits what it holds, its head, its base branch's tip, its newest record or the
+/// boxes ticked there, is dropped with nothing posted: `None`, so the caller reviews as if none
+/// had been kept. One GitHub refuses for good is dropped too, so the next run reviews.
+pub fn deliver(
+    forge: &impl Forge,
+    keep: &impl Keep,
+    unposted: &Unposted,
+) -> Result<Option<Concluded>, ReviewError> {
+    let written = unposted.written();
+    let failed = |source: ForgeError| {
+        let _ = forge.abandon(unposted.head(), &source.to_string());
+        let kept = if source.report().is_none() {
+            keep.discard();
+            None
+        } else if source.is_refused() {
+            keep.discard();
+            Some(Err(KeepError("GitHub refused it again".into())))
+        } else {
+            Some(Ok(()))
+        };
+        ReviewError::Finish {
+            source,
+            unfinished: None,
+            kept,
+        }
+    };
+    let unread = |error: ForgeError| failed(error.unposted(written.parts().join("\n")));
+    let newest = forge.record().map_err(unread)?;
+    let (head, base) = forge.now().map_err(unread)?;
+    if !unposted.fits(&head, &base, newest.as_ref()) {
+        keep.discard();
+        return Ok(None);
+    }
+    let comment = forge.finish_again(&head, written).map_err(failed)?;
+    keep.discard();
+    Ok(Some(Concluded {
+        status: written.status(),
+        verdict: written.verdict().to_owned(),
+        comment: comment.url().to_owned(),
+        cause: None,
+        stale: None,
+    }))
 }
 
 /// Set the status of a run of `candidate` that reviewed nothing and changed nothing in
@@ -277,6 +371,7 @@ fn reread(
             Err(ReviewError::Finish {
                 source,
                 unfinished: None,
+                kept: None,
             })
         }
     }
@@ -289,6 +384,7 @@ fn settle(forge: &impl Forge, settlement: Settlement<'_>) -> Result<Concluded, R
         ReviewError::Finish {
             source,
             unfinished: None,
+            kept: None,
         }
     })?;
     Ok(Concluded {
@@ -325,6 +421,7 @@ fn yielded(
         .map_err(|source| ReviewError::Finish {
             source,
             unfinished: None,
+            kept: None,
         })?;
     Ok(Concluded {
         status: Status::Error,
@@ -383,12 +480,13 @@ mod tests {
 
     use super::*;
     use crate::domain::review::ports::{CheckoutError, FileError, Stage};
+    use crate::domain::review::unposted::Written;
     use crate::domain::{
         client::{Client, Effort, Family},
         forge::Oid,
         lane::Lane,
         review::{
-            Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity,
+            Base, Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity,
             record::{
                 Action, Cap, Comment, Decisions, FindingId, Next, Recommendation, Tracked, Verdict,
             },
@@ -397,9 +495,9 @@ mod tests {
     };
 
     /// What the review did on GitHub, in order.
-    #[derive(Default)]
     struct Recorded {
         calls: RefCell<Vec<String>>,
+        base: Base,
         refuse_finish: bool,
         /// Whether reading the newest record fails.
         refuse_newest: bool,
@@ -408,21 +506,69 @@ mod tests {
         newest: Option<Posted>,
     }
 
+    impl Default for Recorded {
+        fn default() -> Self {
+            Self {
+                calls: RefCell::default(),
+                base: Base::new("main".to_owned(), oid('a')),
+                refuse_finish: false,
+                refuse_newest: false,
+                newest: None,
+            }
+        }
+    }
+
+    /// A finished review kept in memory.
+    #[derive(Default)]
+    struct Shelf(RefCell<Option<Unposted>>);
+
+    impl Keep for Shelf {
+        fn keep(&self, unposted: &Unposted) -> Result<(), KeepError> {
+            *self.0.borrow_mut() = Some(unposted.clone());
+            Ok(())
+        }
+
+        fn discard(&self) {
+            *self.0.borrow_mut() = None;
+        }
+    }
+
     impl Forge for Recorded {
+        fn base(&self) -> &Base {
+            &self.base
+        }
+
+        fn now(&self) -> Result<(Oid, Base), ForgeError> {
+            Ok((oid('b'), self.base.clone()))
+        }
+
+        fn write(&self, report: &Report<'_>) -> Result<Written, ForgeError> {
+            Ok(Written::new(
+                report.status(),
+                report.to_string(),
+                vec![self.draft(report)],
+            ))
+        }
+
         fn start(&self, _: &Candidate, _: &Reviewer) -> Result<(), ForgeError> {
             self.calls.borrow_mut().push("pending".to_owned());
             Ok(())
         }
 
-        fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError> {
+        fn finish(&self, _: &Oid, written: &Written) -> Result<Comment, ForgeError> {
             if self.refuse_finish {
-                return Err(ForgeError::new("post the comment", "HTTP 422".into()));
+                return Err(ForgeError::new("post the comment", "HTTP 422".into())
+                    .unposted(written.parts().join("\n")));
             }
-            self.calls.borrow_mut().push(report.status().to_string());
+            self.calls.borrow_mut().push(written.status().to_string());
             Ok(Comment::new(
                 1,
                 "https://github.com/o/r/pull/1#comment".to_owned(),
             ))
+        }
+
+        fn finish_again(&self, head: &Oid, written: &Written) -> Result<Comment, ForgeError> {
+            self.finish(head, written)
         }
 
         fn amend(&self, _: &Comment, _: &Report<'_>) -> Result<(), ForgeError> {
@@ -666,6 +812,7 @@ mod tests {
             passes,
             checkout: &tree,
             backlog,
+            keep: &Shelf::default(),
         };
         review(&ports, &candidate, &change, &standards, ledger)
     }
@@ -805,6 +952,7 @@ mod tests {
         let ReviewError::Finish { source, .. } = &error else {
             panic!("{error:?}");
         };
+        assert!(matches!(error.kept(), Some(Ok(()))));
         assert_eq!(source.report(), Some("failure: HIGH Change"));
         let calls = forge.calls.borrow();
         assert_eq!(calls.len(), 2, "{calls:?}");
@@ -821,6 +969,7 @@ mod tests {
         let error = reviewed(&forge, &passes, 0).unwrap_err();
         let unfinished = error.unfinished().unwrap();
         assert!(unfinished.contains("changed the checkout"), "{unfinished}");
+        assert!(error.kept().is_none(), "nothing finished to post later");
 
         let mut passes = Told::new(false, Vec::new());
         passes.unread = vec!["a.rs".to_owned()];

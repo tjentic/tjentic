@@ -4,6 +4,8 @@
 
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
+/// The file that keeps a finished review until GitHub has it.
+pub mod unposted;
 
 use std::{
     collections::BTreeMap,

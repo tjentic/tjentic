@@ -685,7 +685,10 @@ impl Service {
         let name = ItemName::parse(item)?;
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
-        let candidate = Candidate::accept(&links, &tree.head()?)?;
+        let head = tree
+            .head()
+            .context("could not read the checked-out Git revision")?;
+        let candidate = Candidate::accept(&links, &head)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();

@@ -52,7 +52,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMIT: &str = env!("TJ_COMMIT");
 
 /// The toolchain this build's source pins, which `build.rs` reads from `rust-toolchain.toml`.
-const TOOLCHAIN: Option<&str> = option_env!("TJ_TOOLCHAIN");
+const TOOLCHAIN: &str = env!("TJ_TOOLCHAIN");
 
 /// How `tj` was installed, from Cargo's record in the folder above its `bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,46 +364,29 @@ impl Check<'_> {
                 // Another `tj` may just have updated this install: once it is done, start the
                 // program it installed if that names the commit.
                 let lock = install.lock(messages).map_err(CheckError::Lock)?;
-                let named = install.names(&head);
-                if matches!(named, Ok(true)) {
-                    drop(lock);
-                    messages.say(&format!(
-                        "tj: another tj updated this install to {}. Starting {}.",
-                        head.short(),
-                        self.command
-                    ));
-                    return Ok(Next::Restart(self.program.to_owned()));
-                }
-                let channel = cargo::Build::has_rustup(cache)
-                    .then_some(TOOLCHAIN)
-                    .flatten();
-                let program = self.program.to_owned();
-                let reinstall = install.reinstall(&source, channel);
-                return Err(match named {
-                    Ok(_) => CheckError::Version {
-                        program,
-                        commit: head,
-                        reinstall,
-                    },
-                    Err(source) => CheckError::Unanswered {
-                        program,
-                        reinstall,
-                        source,
-                    },
-                });
+                let channel = cargo::Build::has_rustup(cache).then_some(TOOLCHAIN);
+                install.require_names(self.program, &head, &source, channel)?;
+                drop(lock);
+                messages.say(&format!(
+                    "tj: another tj updated this install to {}. Starting {}.",
+                    head.short(),
+                    self.command
+                ));
+                return Ok(Next::Restart(self.program.to_owned()));
             }
             return Ok(Next::Start);
         }
+        let folder = cache.join("build");
+        let pinned = || {
+            if cargo::Build::has_rustup(cache) {
+                source.toolchain(&folder, &environment)
+            } else {
+                Ok(None)
+            }
+        };
         if cfg!(windows) {
             // The toolchain the source pins, for the command; without it, Cargo's default builds.
-            let channel = if cargo::Build::has_rustup(cache) {
-                source
-                    .toolchain(&cache.join("build"), &environment)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
+            let channel = pinned().ok().flatten();
             return Err(CheckError::Windows {
                 command: install.command(&source, None, channel.as_deref()),
                 build,
@@ -441,17 +424,10 @@ impl Check<'_> {
         if let Some(state) = self.state {
             Store::keep_before_update(state, &build, self.at).map_err(CheckError::Copy)?;
         }
-        let folder = cache.join("build");
-        let channel = if cargo::Build::has_rustup(cache) {
-            source
-                .toolchain(&folder, &environment)
-                .map_err(|error| CheckError::Toolchain {
-                    head: head.clone(),
-                    source: error,
-                })?
-        } else {
-            None
-        };
+        let channel = pinned().map_err(|source| CheckError::Toolchain {
+            head: head.clone(),
+            source,
+        })?;
         cargo::Build {
             root: &install.root,
             source: &source,
@@ -462,7 +438,7 @@ impl Check<'_> {
         .run(&environment)
         .map_err(|error| CheckError::Build {
             // The running build's own toolchain, through rustup as the update used it.
-            pin: install.command(&source, Some(&build), channel.as_ref().and(TOOLCHAIN)),
+            pin: install.command(&source, Some(&build), channel.as_ref().map(|_| TOOLCHAIN)),
             build: build.clone(),
             head: head.clone(),
             source: error,
@@ -471,20 +447,7 @@ impl Check<'_> {
             Origin::Tracking { commit, .. } if commit != build => commit,
             _ => return Err(CheckError::Unchanged { build, head }),
         };
-        let named = install
-            .names(&installed)
-            .map_err(|error| CheckError::Unanswered {
-                program: self.program.to_owned(),
-                reinstall: install.reinstall(&source, channel.as_deref()),
-                source: error,
-            })?;
-        if !named {
-            return Err(CheckError::Version {
-                program: self.program.to_owned(),
-                commit: installed,
-                reinstall: install.reinstall(&source, channel.as_deref()),
-            });
-        }
+        install.require_names(self.program, &installed, &source, channel.as_deref())?;
         drop(lock);
         messages.say(&format!(
             "tj: updated to {}. Starting {}.",
@@ -619,9 +582,33 @@ impl Install {
         }
     }
 
-    /// The `cargo install --force` that builds `source` again over this root's program.
-    fn reinstall(&self, source: &Source, channel: Option<&str>) -> String {
-        format!("{} --force", self.command(source, None, channel))
+    /// Refuse the program, shown as `program`, unless it names `commit`, saying how to build
+    /// `source` again over it with rustup's toolchain `channel`.
+    fn require_names(
+        &self,
+        program: &Path,
+        commit: &Oid,
+        source: &Source,
+        channel: Option<&str>,
+    ) -> Result<(), CheckError> {
+        let named = self.names(commit);
+        if matches!(named, Ok(true)) {
+            return Ok(());
+        }
+        let program = program.to_owned();
+        let reinstall = format!("{} --force", self.command(source, None, channel));
+        Err(match named {
+            Ok(_) => CheckError::Version {
+                program,
+                commit: commit.clone(),
+                reinstall,
+            },
+            Err(source) => CheckError::Unanswered {
+                program,
+                reinstall,
+                source,
+            },
+        })
     }
 
     /// Whether the program, run with `--version`, names `commit`.

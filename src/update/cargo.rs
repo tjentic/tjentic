@@ -14,7 +14,7 @@ use std::{
 use thiserror::Error;
 
 use super::{PACKAGE, Reference, Source, git::Environment};
-use crate::{domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
+use crate::{domain::forge::Oid, worktree::CommandExt as _};
 
 /// The rebuild failed.
 #[derive(Debug, Error)]
@@ -113,9 +113,7 @@ impl Build<'_> {
                 .stdin(Stdio::null());
             // A `tj` started from a Git hook would otherwise have `build.rs` read the hooked
             // repository's commit.
-            for variable in REPOSITORY_VARIABLES {
-                command.env_remove(variable);
-            }
+            command.without_repository();
             environment.apply(&mut command);
             command
         };

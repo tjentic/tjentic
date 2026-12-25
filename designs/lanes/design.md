@@ -301,15 +301,15 @@ Each is decided. Tommy accepted the design on 25 Dec 2026, and was told that day
 | --- | --- | --- |
 | The `lane` tool, `tj lane` | Asks | Does it |
 | `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`, with a `tab_title`: creates it with no owner, then offers it to a new tab, a copy with `fork`. A subagent is refused, because it does only part of an item |
-| An item another session gives this one, with `owner` | TJ's message is only a notice: it names the item and says to call `lane`, which asks | As the `lane` tool |
+| An item another session gives this one, with `owner` | TJ's message is only a notice. It holds the call to make, `lane` with that item, which asks | As the `lane` tool |
 | An agent's `tj handoff`, with every option it has today | Asks. Offers nothing | `tab`: makes the offer on that lane |
 | An agent's `tj fork`, for a task or an item nobody owns | Asks. Copies nothing | `tab`: makes the offer, as a handoff. `agents:l1` to `agents:l6`: starts it. Each on that lane, as a copy |
-| `tj design`, when a design is accepted | Asks, with `Work::Stage` | As the `lane` tool |
+| `tj design`, when a design is accepted | A notice too: it says to call `lane` for the item's next stage, which asks | As the `lane` tool |
 
 - A person's `tj handoff`, `--retry` and `--cancel` ask nothing. A person's `tj fork` runs on the conversation's own model, or on the `--lane` they give.
 - Nor does a tab's new session: its handoff was judged.
-- An answer counts only at the door that asked. Any other door refuses it and names the call to repeat.
-- Each door takes its caller from the client's live record, not from the ID the client started with. So an item taken after `/clear` belongs to the conversation that took it.
+- An answer counts only at the door that asked. Any other door refuses it and names the call to repeat. The repeat may change the lane and the reason, because they are the answer.
+- Each door takes its caller from the client's live record, not from the ID the client started with. So an item taken after `/clear` belongs to the conversation that took it. `watch_pull_request` and `tj watch` do the same, so its notices follow it.
 - TJ saves which conversation a copy was made from. It refuses a copy the items of every conversation it descends from, at every door and in `watch_pull_request`.
 - A conversation you open inside Codex with its own `/resume` or `/fork` isn't one TJ opened. The doors and `tj restart` are refused there, and name `tj recover`.
 - Work for another repository goes through `tj handoff` in that repository's folder, as today.
@@ -323,7 +323,7 @@ pub struct Judgement {
     id: TypedUuid<Judgement>,
     asker: session::Handle, // the conversation its client has open now, also after /clear
     work: Work,
-    call: Call, // the door that asked, and a digest of its arguments, which the answer repeats
+    call: Call, // the door that asked, and a digest of its arguments, which the answer repeats, but for the lane and reason
     state: State,
 }
 
@@ -332,6 +332,8 @@ pub enum Work {
     Task(String),
     /// A work item the session would own, by its title.
     Item(String),
+    /// An item another session gave it, so `tj lane` can say which ones were never judged.
+    Given(item::Name),
     /// An item's next stage, which another command declares, such as a design's build.
     Stage { item: item::Name, stage: Stage },
 }
@@ -383,7 +385,7 @@ pub trait Skill {
 }
 ```
 
-- **A repeat is safe.** Each thing a judgement starts, whether an item, a tab, a subagent or a restart, is saved under the judgement's ID, which the store takes once. So the same answer sent again returns what exists and starts only what is missing.
+- **A repeat is safe.** Each thing a judgement starts, whether an item, a link to one, a tab, a subagent or a restart, is saved under the judgement's ID, which the store takes once. So the same answer sent again returns what exists and starts only what is missing.
   - An item keeps the request ID TJ already saves for it, which the same call always gives, so it needs no new column.
   - A restart keeps its judgement after it is done or has failed. A repeat then says which, and never queues another.
 - The `lane` tool's second call names only the judgement, so there only the door is compared.
@@ -406,8 +408,8 @@ pub struct Finished {
 ```
 
 - **The launcher starts it, not the client.** The door saves the subagent, and within a second the launcher starts `tj subagent <id>`, a small TJ process that runs the client and saves the result. So it outlives the tool call, its parent's restart, which ends everything under the client, and an update of TJ's background runtime.
-- **It belongs to the tab that started it,** also after `/clear`. `wait` reads the saved result and `stop` ends it, and both are refused to any other tab, a copy's included.
-  - TJ knows a tab by its launch, which a restart keeps. After a crash, `tj recover` opens a new one, which takes over the old one's subagents and results through the link TJ already saves between the two.
+- **It belongs to the tab and the conversation that started it.** `wait` reads the saved result and `stop` ends it. Both work from that tab, also after `/clear`, and from that conversation in a later tab, as after a crash and `tj recover`. They are refused anywhere else, a copy included.
+- Where no launcher of this version runs, as in a plain `claude` or a tab opened before the update, `agents:l1` to `agents:l6` are refused and name `tj recover`.
 - If its process ends with no result, as when its client fails to start, the launcher saves that as the result, with the reason.
 - When it finishes or fails, the tab gets a notice through `tj watch`, which [D4](../core.md#decisions-before-building) allows for this. That is Claude's tab: Codex can't be woken, so its agent calls `wait`.
 - It holds off sleep while it runs, as a turn does.
@@ -425,12 +427,13 @@ pub trait Driver {
     /// All of a start that can be done while the old client still runs.
     async fn ready(&mut self, start: &Start) -> Result<Ready, ReadyError>;
     async fn open(&mut self, ready: Ready, permissions: Permissions) -> Result<Child, OpenError>;
-    /// The permissions it last recorded: Claude's mode, or Codex's approval policy and sandbox.
-    fn permissions(&self, of: &Handle) -> Result<Permissions, PermissionsError>;
+    /// The permissions it last recorded. Claude's are refused unless it closed by itself
+    /// (`Ended::Terminated`), because a killed Claude may not have recorded your last switch.
+    fn permissions(&self, of: &Handle, ended: Ended) -> Result<Permissions, PermissionsError>;
 }
 
-/// Claude's strictest is plan mode. Codex's is a read-only sandbox that asks.
-pub enum Permissions { Claude(Mode), Codex { approval: Approval, sandbox: Sandbox } }
+/// Claude's strictest is plan mode. Codex's is read-only, and asks.
+pub enum Permissions { Claude(Mode), Codex { approval: Approval, profile: Profile } }
 
 /// Today's `history::claude::Activity`, for either client.
 pub struct Activity {
@@ -455,7 +458,7 @@ pub trait Restarts {
 
 ```rust
 // src/agents/prepare.rs, once a second while the client runs. A read that fails means "not now":
-// it is reported once and tried again, and the client carries on.
+// it is reported once and tried again, for up to a minute, and the client carries on.
 subagents.start_waiting();
 let Some(activity) = driver.activity().await else { continue };
 if activity.working { continue }
@@ -474,10 +477,11 @@ let ready = match ready {
 };
 // Preparing takes seconds, in which you may have sent a message: then wait for that turn too.
 if !driver.still_resting(&activity).await { continue }
-client.end().await;
+let ended = client.end().await;
 // Only now: Claude records a mode you switched to as it closes, and Codex lets one process at a
-// time write a conversation. Permissions that can't be read become the strictest there are.
-let permissions = driver.permissions(&activity.conversation).unwrap_or_else(|_| Permissions::strictest(client.kind()));
+// time write a conversation. Permissions TJ can't be sure of become the strictest there are.
+let permissions = driver.permissions(&activity.conversation, ended)
+    .unwrap_or_else(|_| Permissions::strictest(client.kind()));
 client = driver.open(ready, permissions).await?;   // in the same tab. The restart is now done
 ```
 
@@ -487,6 +491,11 @@ client = driver.open(ready, permissions).await?;   // in the same tab. The resta
 | Codex | The one the launcher resumed. In a new session, and after `/new`, the newest thread that carries this launch's label, found while it runs, as a handoff's recipient is today. A copy's history holds its original's label too, so a thread that Codex says was forked counts only for the launch that asked for that copy, and only with that launch's own label in the first message after the fork | Unless its latest turn has a `task_complete` or `turn_aborted` event |
 
 - TJ never ends a client mid-turn. While a restart is due, every door refuses new work but still answers a repeat, and TJ's other tools work.
+- **Where the permissions come from.** Codex saves a switch at once (`thread_settings_applied`), so TJ always has your last one. Claude saves it as it closes.
+  - TJ ends a client on Windows by killing it. For Claude it first asks it to close, as on macOS and Linux, and kills it only after five seconds.
+  - A Claude that had to be killed comes back in plan mode, and the tab says so.
+- **A restart is silent while the old client is open.** It asks nothing: a folder that would need your trust drops the restart. What it has to say is printed once the old client has gone.
+- **It is dropped, with the reason,** when TJ can't read what the client is doing for a minute in a row, or when Codex no longer holds that conversation because you opened another inside it.
 - Notices waiting for a Codex session join the first message, as on any resume today, and count as given only once the new client runs.
 
 ### 3.5 What each client is started with
@@ -518,6 +527,7 @@ codex exec -m <model> -c model_reasoning_effort=<effort> … fork <id> '<prompt>
 ```
 
 - Every launch TJ gives a model, so a tab, a subagent and a restart, runs without the ten variables `tj review` already removes (`OVERRIDES`), such as `ANTHROPIC_DEFAULT_OPUS_MODEL`, which would change the model or effort behind the lane. A settings file can set them too, yours or the repository's, so TJ also passes each one empty in `--settings`, which wins over both.
+  - On Bedrock, Vertex, Foundry or a gateway, the family's variable says which model `opus` is there. TJ then leaves those alone, wherever they are set.
 - `codex exec` also gets `--skip-git-repo-check` in a folder outside Git, where Codex refuses to start without it.
 - The two `codex_tui` settings claim that name, so the model is not sent its `create_thread` tool, which takes a model.
 - `--disable multi_agent` and `--disable multi_agent_v2` alone, as the plan records, leave current Codex models their subagent tools ([#714](https://github.com/tjentic/tjentic/issues/714)).
@@ -569,9 +579,10 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | An agent describes work to get the lane it wants | The reason is saved and shown beside the lane |
 | A restart can't be prepared, such as when a plugin can't be fetched | The client stays open and the restart is dropped. The next door says why, and the agent can ask again |
 | An agent is given an item by another session, and starts without calling `lane` | Not closed: TJ can't stop work an agent does itself. `tj lane` lists the item with no judgement. A work item |
-| You pick a model with `/model`, and restart before sending a message | The restart uses the last turn's model, because Claude records the pick only as text for the screen. `tj restart` prints the model it uses |
+| You pick a model with Claude's `/model`, and restart before sending a message | The restart uses the last turn's model, because Claude records the pick only as text for the screen. `tj restart` prints the model it uses |
 | The new client doesn't open after the old one has ended | The tab says why and prints the `tj recover` command that opens the conversation |
-| You switch permission mode in the middle of a turn, and the agent then starts a subagent or a copy | It starts with the mode last recorded, which can be the one before. A restart reads it as the client closes, so it isn't affected. A work item |
+| You switch Claude's permission mode, and a subagent or a copy starts before the switch is recorded | It starts with the mode before. A restart isn't affected. A work item |
+| Claude on Windows doesn't close when asked | Every restart there comes back in plan mode until you switch. Safe, but a build waits for you. The build tests it on Windows first |
 | The session closes with a restart still due | The restart is dropped, so nothing surprises you when you reopen it |
 | Codex keeps the always-on standards it started with after a restart, and a copy keeps the original's | Codex applies new ones at its next compaction, a gap the [plan](../../plans/migration/PLAN.md#current-checkpoint) records. On-demand skills are new at once |
 | A structural change to critical code is judged below L3 ([#346](https://github.com/tjentic/tjentic/issues/346)) | TJ can't tell that from a description. The named skill's rule on it is in front of the agent each time. #346 stays open |
@@ -585,15 +596,15 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | --- | --- | --- | --- |
 | The rule | `here` stays on the lane's own model and moves from any other, also after `tj recover` or `/model` | Unit, `judgement.rs` | 5 |
 | One answer | A second answer, another session's, one at another door and a late one are refused. The same answer again, two at once, one after TJ stopped between two steps, and one sent while a restart is due, done or failed leave one item, one tab, one subagent and one restart | Integration, on the real store | 3 |
-| Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once. After `/clear`, the item belongs to the new conversation | Integration, `tests/it/lanes.rs` | 3, 8 |
+| Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once. The same call with another lane is accepted. After `/clear`, the item and its pull request's notices belong to the new conversation | Integration, `tests/it/lanes.rs` | 3, 8 |
 | Named skill | The text is the named skill's at its pin, and TJ's own with none named, no `.tjentic/` or an untrusted folder | Integration | 4 |
 | A subagent's lane | Its requests carry the lane's model and effort when its task asks for another, and with each `OVERRIDES` variable set, in the shell and in each settings file. Also outside Git | Native, both clients | 1 |
 | A subagent's standards | Its first request lists the project's skills and carries the always-on text | Native, both clients | 1 |
-| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason, also in the tab `tj recover` opens after a crash. A refused call is named in its result. Another tab's `wait` and `stop`, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
+| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason, also in the tab `tj recover` opens after a crash. A refused call is named in its result. It is refused in a plain `claude`. `wait` and `stop` from another tab and conversation, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
 | No native subagents | The model is sent no subagent tool, and a forced call fails | Native, both clients, on a model that has `multi_agent_v2` | 2 |
 | A tab's lane | As a subagent's, with the same variables set in the sender's shell | Native, both clients | 1 |
 | Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history. Also in a new `tj codex`, beside `tj watch`, and after `/clear` | Native, `tmux`, both clients | 5, 6, 7 |
-| Restart | `tj restart` from an agent waits for its turn to end, then the conversation carries on in the same tab with a skill merged since it started, always-on ones included in Claude. From a person it opens at rest, unless a Codex notice is waiting. After a lane move it keeps that lane, and it works twice in a row. A session switched to plan mode comes back in plan mode, with nothing sent since, and in the strictest one when TJ can't read it. When preparing fails, the client stays open and the doors work. A message sent while it prepares is answered first. A closed session, one TJ didn't start, and another session's agent are refused | Native, `tmux`, both clients | 11 |
+| Restart | `tj restart` from an agent waits for its turn to end, then the conversation carries on in the same tab with a skill merged since it started, always-on ones included in Claude. From a person it opens at rest, unless a Codex notice is waiting. After a lane move it keeps that lane, and it works twice in a row. A session switched to plan mode comes back in plan mode, with nothing sent since, and in plan mode when Claude had to be killed. A Codex session switched to read-only comes back read-only. When preparing fails, the client stays open and the doors work. A message sent while it prepares is answered first. One that would need your trust, that TJ can't read for a minute, or whose Codex client has another conversation open is dropped, and says so. A closed session, one TJ didn't start, and another session's agent are refused | Native, `tmux`, both clients | 11 |
 | Fork | Forked in the middle of the original's turn, the copy's first request carries the history, the lane's model and effort, and TJ's whole first message. The original finishes its turn without the copy's messages and keeps its item. In a tab, as a subagent, and from another worktree | Native, `tmux`, both clients | 12, 13 |
 | A forked tab | It owns the item it was given. In both tabs, `here` and `tj restart` then act on that tab's own conversation | Native, `tmux`, both clients | 11, 12 |
 | Refused forks | A tab for an item the original owns, that item taken later by the copy or by a copy of the copy, an agent's `--from`, and `--subagent` from a plain shell | Integration | 12, 13 |
@@ -657,4 +668,4 @@ The code above answers modules, names, state, behaviour, ports and error enums.
 
 - [ ] When you pick a model yourself, does the next judgement on another lane change it? (owner: Tommy) *Recommendation, and what is built until he says otherwise:* yes, and TJ says so. One manual pick would otherwise switch lanes off for the rest of the conversation.
 
-Not verified: subscription accounts, Linux and Windows, the narrower rules on `claude -p`, `codex exec`, `codex e` and `codex review` (the wider `Bash(claude *)` was tested), whether Claude records a mode switched in the middle of a turn at once, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, how a model switch shows in T3 Code, what a copy's first turn costs on the same model and on another, and a resume of a conversation that began on Claude's screen (the one tested began headless). Code read at `030c9f3`, 25 Dec 2026.
+Not verified: subscription accounts, Linux and Windows, whether Claude on Windows closes by itself when asked, whether Codex lets go of a conversation when you open another inside it, whether a Codex conversation in its own Plan mode resumes in it, Bedrock and the other providers, the narrower rules on `claude -p`, `codex exec`, `codex e` and `codex review` (the wider `Bash(claude *)` was tested), whether Claude records a mode switched in the middle of a turn at once, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, how a model switch shows in T3 Code, what a copy's first turn costs on the same model and on another, and a resume of a conversation that began on Claude's screen (the one tested began headless). Code read at `030c9f3`, 25 Dec 2026.

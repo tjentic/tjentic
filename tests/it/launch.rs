@@ -413,6 +413,17 @@ fn an_untrusted_repository_starts_no_client_and_no_git_command_runs_in_it() {
     )
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // Codex's own record, which Codex can write without asking, doesn't count.
+    fs::create_dir_all(rig.path("codex")).unwrap();
+    let project = fs::canonicalize(&rig.project).unwrap();
+    fs::write(
+        rig.path("codex/config.toml"),
+        format!(
+            "[projects.'{}']\ntrust_level = \"trusted\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
 
     for mut start in [
         rig.command(&rig.project, None),

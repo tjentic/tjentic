@@ -7,7 +7,6 @@ pub mod answers;
 mod repository;
 
 use std::{
-    borrow::Cow,
     fs,
     io::{self, BufRead as _, IsTerminal as _, Write as _},
     path::{self, Path, PathBuf},
@@ -65,20 +64,13 @@ pub enum AdmitError {
 #[error(
     "TJ hasn't started this conversation: you haven't trusted {}.\nIts plugins can run commands as you. To trust it, run in a terminal: tj trust {}",
     .untrusted.display(),
-    word(.folder)
+    .folder.to_string_lossy().command_word()
 )]
 pub struct UntrustedError {
     /// The folder the agent would start in.
     folder: PathBuf,
     /// The first folder it needs a yes for: that one, its repository's or one above it.
     untrusted: PathBuf,
-}
-
-/// `folder` as one word of a command to run.
-fn word(folder: &Path) -> String {
-    let text = folder.to_string_lossy();
-    // Only a NUL can't be quoted, and no path holds one.
-    shlex::try_quote(&text).map_or_else(|_| text.to_string(), Cow::into_owned)
 }
 
 /// Something an agent would load from, which needs your yes first.
@@ -642,12 +634,13 @@ mod tests {
         let refused = machine.trust.admit(&project, &NEVER).unwrap_err();
 
         let folder = project.display();
+        let quote = if cfg!(windows) { '"' } else { '\'' };
         assert_eq!(
             refused.to_string(),
             format!(
                 "TJ hasn't started this conversation: you haven't trusted {folder}.\n\
                  Its plugins can run commands as you. To trust it, run in a terminal: \
-                 tj trust '{folder}'"
+                 tj trust {quote}{folder}{quote}"
             )
         );
         assert_eq!(machine.missing(&project), [project]);

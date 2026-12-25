@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use icu_properties::{
     CodePointMapData, CodePointSetData,
     props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup},
@@ -25,6 +27,10 @@ pub trait StrExt: sealed::Sealed {
     /// variation selectors and Hangul fillers. A visible mark after another character stays, as
     /// in a decomposed `é`.
     fn visible(&self) -> String;
+
+    /// The text as one word of a command for a person to run, quoted when it holds anything but
+    /// plain characters: for PowerShell and cmd.exe on Windows, and a POSIX shell elsewhere.
+    fn command_word(&self) -> String;
 }
 
 impl StrExt for str {
@@ -59,6 +65,24 @@ impl StrExt for str {
         }
         text
     }
+
+    fn command_word(&self) -> String {
+        if cfg!(windows) {
+            // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
+            let plain = !self.is_empty()
+                && self
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_+.:/\\=".contains(c));
+            if plain {
+                self.to_owned()
+            } else {
+                format!("\"{self}\"")
+            }
+        } else {
+            // Only a NUL can't be quoted, and no path, name or argument holds one.
+            shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
+        }
+    }
 }
 
 mod sealed {
@@ -86,6 +110,17 @@ mod tests {
         );
         assert_eq!("\u{301}x".visible(), r"\u{301}x");
         assert_eq!("e\u{301}".visible(), "e\u{301}");
+    }
+
+    #[test]
+    fn a_word_of_a_command_is_quoted_for_the_system_s_shells_when_it_must_be() {
+        assert_eq!("tj".command_word(), "tj");
+        let (folder, quoted) = if cfg!(windows) {
+            (r"C:\my work", r#""C:\my work""#)
+        } else {
+            ("/my work", "'/my work'")
+        };
+        assert_eq!(folder.command_word(), quoted);
     }
 
     #[test]

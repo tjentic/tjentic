@@ -99,6 +99,8 @@ impl Renames for Tmux {
             "rename-window".into(),
             "-t".into(),
             self.pane.clone(),
+            // A name may start with `-`.
+            "--".into(),
             Self::word(name).into(),
         ];
         ("tmux".into(), arguments)
@@ -135,7 +137,7 @@ mod tests {
 
         assert_eq!(
             tmux.renames("#620 Fix").1,
-            ["rename-window", "-t", "%1", "##620 Fix"].map(OsString::from)
+            ["rename-window", "-t", "%1", "--", "##620 Fix"].map(OsString::from)
         );
         let called = |name: &str, given| {
             let (name, window) = (name.to_owned(), None);

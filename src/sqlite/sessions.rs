@@ -489,6 +489,16 @@ impl Tables<'_> {
         Ok(())
     }
 
+    /// Leave `item`, whose work is done, with no owner, and withdraw what TJ was still to tell the
+    /// session that owned it.
+    pub(super) fn finish_item(&mut self, item: &Reference) -> Result<(), StorageError> {
+        // An owner that can't be read doesn't keep the item from finishing.
+        if let Ok(Some(owner)) = self.owner(item) {
+            self.withdraw_assignment(item, owner)?;
+        }
+        self.disown(item)
+    }
+
     /// Link the session `handle` to each of `items` as its owner, and return those that another
     /// session owns, which stay its own.
     pub(super) fn own(
@@ -527,7 +537,11 @@ impl Tables<'_> {
     }
 
     /// Withdraw what TJ was still to tell `former` of `item`, which it no longer owns.
-    fn withdraw_assignment(&mut self, item: &Reference, former: Handle) -> Result<(), WriteError> {
+    fn withdraw_assignment(
+        &mut self,
+        item: &Reference,
+        former: Handle,
+    ) -> Result<(), StorageError> {
         let request: Option<String> = item_requests::table
             .inner_join(
                 tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
@@ -537,12 +551,10 @@ impl Tables<'_> {
             .filter(tracker_references::native_id.eq(item.native_id().as_str()))
             .select(item_requests::id.assume_not_null())
             .first(self.0)
-            .optional()
-            .map_err(WriteError::storage)?;
+            .optional()?;
         // TJ tells only of the items it filed itself, under the request's ID.
         if let Some(request) = request.and_then(|id| id.parse().ok()) {
-            self.withdraw(Assignment::message_id(request, former))
-                .map_err(WriteError::storage)?;
+            self.withdraw(Assignment::message_id(request, former))?;
         }
         Ok(())
     }
@@ -750,7 +762,7 @@ impl Store {
                 {
                     tables
                         .withdraw_assignment(&item, former)
-                        .map_err(LinkError::Write)?;
+                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 if role == Role::owner() {
                     tables

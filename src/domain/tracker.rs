@@ -340,6 +340,11 @@ impl Reference {
         if let Some((provider, rest)) = text.split_once(':')
             && let Some((scope, id)) = rest.rsplit_once(':')
         {
+            // A path in code, such as `std::fs::read`, and a time are written almost the same way.
+            let code = scope.starts_with(':') || scope.ends_with(':');
+            if code || !provider.contains(char::is_alphabetic) {
+                return Err(ParseError::Unrecognised(text.to_owned()));
+            }
             return Self::new(provider, scope, id).map_err(ParseError::Reference);
         }
         if text.contains(':') && !text.starts_with("url:") {
@@ -650,6 +655,13 @@ mod tests {
         assert_eq!(reference.native_id().as_str(), "APP-12");
         assert_eq!(reference.to_string(), "jira:https://tracker.example:APP-12");
         assert_eq!(parsed("custom:tenant:ticket-42"), "custom:tenant:ticket-42");
+    }
+
+    #[test]
+    fn a_path_in_code_and_a_time_are_no_items() {
+        for text in ["std::fs::read", "a::b", "a::b:c", "10:30:45"] {
+            assert!(Reference::parse(text, None).is_err(), "{text}");
+        }
     }
 
     #[test]

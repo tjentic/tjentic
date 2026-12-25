@@ -200,10 +200,9 @@ impl Handoff {
                 }
                 // Another session may have come to own an item while the offer waited.
                 let item = &handoff.item;
-                let tracked = items::named(item.name(), item.worktree());
                 Self::refuse_owned(
                     &mut store,
-                    &tracked.unwrap_or_default(),
+                    &items::offered(&handoff.transfer, item),
                     item.worktree(),
                     caller,
                 )?;
@@ -215,10 +214,10 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let items = items::named(item.name(), item.worktree()).unwrap_or_default();
+        let items = items::offered(&handoff.transfer, item);
         let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
         let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
-        let title = items.name(title, &items);
+        let title = items.name(title, &items, &Items::default());
         let program = program::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -425,6 +424,14 @@ impl Handoff {
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
         let tracked = match items::named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error.into()),
+            Ok(items) if items.is_empty() && named_item => {
+                let other = items::of_any_tracker(&name, tree.root());
+                if existing.is_none() {
+                    other?.into_iter().collect()
+                } else {
+                    other.ok().flatten().into_iter().collect()
+                }
+            }
             tracked => tracked.unwrap_or_default(),
         };
         Self::refuse_owned(store, &tracked, tree.root(), caller)?;
@@ -437,7 +444,7 @@ impl Handoff {
         };
         let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
-            let theirs = items::named(other.name(), other.worktree()).unwrap_or_default();
+            let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
                 && let Some(shared) = theirs.iter().find(|theirs| tracked.contains(theirs))
             {

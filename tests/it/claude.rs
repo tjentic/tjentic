@@ -33,10 +33,25 @@ pub(super) const EXIT: i32 = 7;
 /// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. It runs `STAND_IN_AGENT`, if set, as its agent's shell would, with
-/// what that prints in `agent`. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
+/// what that prints in `agent`. Run without a screen, as a subagent, it writes its arguments to
+/// `subagent-args` and TJ's instructions to `subagent-instructions`, and becomes the script
+/// `STAND_IN_SUBAGENT`. Otherwise it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
+if [ "$1" = -p ]; then
+    printf '%s\n' "$@" > "$out/subagent-args"
+    next=
+    for argument in "$@"; do
+        if [ "$next" = instructions ]; then cp "$argument" "$out/subagent-instructions"; fi
+        if [ "$next" = session ]; then session="$argument"; fi
+        next=
+        if [ "$argument" = --append-system-prompt-file ]; then next=instructions; fi
+        if [ "$argument" = --session-id ]; then next=session; fi
+    done
+    export out CLAUDECODE=1 CLAUDE_CODE_SESSION_ID="$session"
+    exec sh -c "$STAND_IN_SUBAGENT"
+fi
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"
 env | grep '^GIT_' | sort > "$out/git-env" || true
@@ -442,7 +457,7 @@ pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Whether the process `pid` still exists.
-fn exists(pid: &str) -> bool {
+pub(super) fn exists(pid: &str) -> bool {
     Command::new("kill")
         .args(["-0", pid])
         .stderr(Stdio::null())

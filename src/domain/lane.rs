@@ -79,6 +79,20 @@ impl Lane {
         }
     }
 
+    /// What a subagent on this lane is called, as an agent picks it and as it is shown:
+    /// `agents:l6`.
+    pub fn subagent(self) -> String {
+        format!("agents:{}", self.to_string().to_lowercase())
+    }
+
+    /// The lane of the subagent called `name`, or `None` where that is no subagent's name.
+    pub fn of_subagent(name: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| lane.subagent() == name)
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
@@ -268,6 +282,15 @@ mod tests {
         for &lane in Lane::VARIANTS {
             assert_eq!(Lane::parse(&lane.to_string()), Ok(lane));
         }
+    }
+
+    #[test]
+    fn a_subagent_is_named_for_its_lane() {
+        assert_eq!(Lane::L6.subagent(), "agents:l6");
+        for &lane in Lane::VARIANTS {
+            assert_eq!(Lane::of_subagent(&lane.subagent()), Some(lane));
+        }
+        assert_eq!(Lane::of_subagent("agents:l7"), None);
     }
 
     #[test]

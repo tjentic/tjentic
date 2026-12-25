@@ -15,3 +15,5 @@ mod items;
 mod model;
 mod profile;
 mod recovery;
+#[cfg(unix)]
+mod skills;

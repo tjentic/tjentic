@@ -51,7 +51,7 @@ const TABLES: [&str; 25] = [
 ];
 
 /// The tables the migrations since the baseline added.
-const ADDED: [&str; 2] = ["judgements", "restarts"];
+const ADDED: [&str; 3] = ["judgements", "restarts", "subagents"];
 
 /// What a session of an earlier build is told once its store is sealed.
 const MESSAGE: &str =

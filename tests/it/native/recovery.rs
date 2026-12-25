@@ -6,9 +6,14 @@
 //! Codex thread isn't listed, since Codex's `thread/list` leaves `exec` threads out by default;
 //! stage 6a's interactive sessions are.
 
-/// Restarting a session on its own screen, which `tmux` holds.
+/// Restarting a session on its own screen.
 #[cfg(unix)]
 mod restart;
+/// A session's subagents.
+#[cfg(unix)]
+mod subagent;
+#[cfg(unix)]
+mod tab;
 
 use std::path::{Path, PathBuf};
 

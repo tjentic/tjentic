@@ -5,13 +5,16 @@ use thiserror::Error;
 
 use self::brief::Brief;
 use super::{Pass, Returned, Schema, unreadable};
-use crate::domain::{
-    client::{Client, Effort, Family},
-    lane::Lane,
-    review::{
-        Candidate, Change, Findings, Reviewer, Standards,
-        ports::{PassError, Passes, Said},
-        record::Record,
+use crate::{
+    agents::claude::model::Variables,
+    domain::{
+        client::{Client, Effort, Family},
+        lane::Lane,
+        review::{
+            Candidate, Change, Findings, Reviewer, Standards,
+            ports::{PassError, Passes, Said},
+            record::Record,
+        },
     },
 };
 
@@ -57,23 +60,6 @@ const TOOLS: &str = "Read,Grep,Glob";
 /// The efforts `/code-review` takes as its level and `--effort` accepts. `ultra` is a review
 /// in the cloud, which a pass confined to the checkout can't run.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-/// The variables by which a developer or a parent session can change the model, its effort or
-/// its thinking under `--model` and `--effort`, each model family's default among them, as
-/// Claude Code 2.1.335 reads them. A pass runs without them, so it runs at the lane's setting
-/// and the comment names what ran.
-const OVERRIDES: [&str; 10] = [
-    "ANTHROPIC_MODEL",
-    "ANTHROPIC_DEFAULT_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL",
-    "ANTHROPIC_DEFAULT_FABLE_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "CLAUDE_CODE_SUBAGENT_MODEL",
-    "CLAUDE_CODE_EFFORT_LEVEL",
-    "MAX_THINKING_TOKENS",
-];
-
 /// An effort Claude's built-in review doesn't take.
 #[derive(Debug, Error)]
 #[error(
@@ -125,7 +111,8 @@ impl Claude {
             .args(["--effort", self.reviewer.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
-        for variable in OVERRIDES {
+        // So it runs at the lane's setting, and the comment names what ran.
+        for variable in Variables::OVERRIDES {
             command.env_remove(variable);
         }
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;

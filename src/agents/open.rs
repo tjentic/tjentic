@@ -59,24 +59,35 @@ pub enum FindError {
     Rollout(#[source] io::Error),
 }
 
-/// The session can't be restarted.
+/// No `tj` of this version runs the session's tab, so nothing can be done there.
 #[derive(Debug, Error)]
-pub enum RestartError {
+pub enum TabError {
     /// TJ didn't start its client.
     #[error(
-        "TJ didn't open this session's tab, so it can't restart it: close it, then run tj recover \
-         {0}"
+        "TJ didn't open this session's tab, so it can't restart it or start a subagent for it: \
+         close it, then run tj recover {0}"
     )]
     Unlaunched(Uuid),
-    /// Its `tj` is from before restarts, or can't use the store any more.
+    /// Its `tj` is from before restarts and subagents, or can't use the store any more.
     #[error(
-        "this session's tab runs the tj from before the last update, which can't restart it: \
-         close it, then run tj recover {0}"
+        "this session's tab runs the tj from before the last update, which can't restart it or \
+         start a subagent for it: close it, then run tj recover {0}"
     )]
     Outdated(Uuid),
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
+}
+
+/// The session can't be restarted.
+#[derive(Debug, Error)]
+pub enum RestartError {
+    /// It is a subagent, which does one task to its end.
+    #[error("a subagent can't be restarted")]
+    Subagent,
+    /// No `tj` of this version runs its tab.
+    #[error(transparent)]
+    Tab(#[from] TabError),
     /// The restart couldn't be saved.
     #[error(transparent)]
     Save(#[from] SaveError),
@@ -171,19 +182,28 @@ impl Session {
         reason: Reason,
         now: DateTime<Utc>,
     ) -> Result<Restart, RestartError> {
-        let restart = Restart::new(self.restartable(store)?, self.conversation, reason);
+        if self.is_subagent() {
+            return Err(RestartError::Subagent);
+        }
+        let restart = Restart::new(self.tab(store)?.id(), self.conversation, reason);
         Ok(store.ask(&restart, now)?)
     }
 
-    /// Its launch, whose `tj` can restart it.
-    pub fn restartable(&self, store: &mut Store) -> Result<TypedUuid<Launch>, RestartError> {
+    /// Its launch, whose `tj` can restart it in its tab and start subagents for it.
+    pub fn tab(&self, store: &mut Store) -> Result<&Launch, TabError> {
         let id = self.conversation.native_id();
-        let launch = self.launch_id().ok_or(RestartError::Unlaunched(id))?;
+        let launch = self.launch.as_ref().ok_or(TabError::Unlaunched(id))?;
         let mut outdated = store.launches_before_update()?.into_iter();
-        if outdated.any(|before| before.id() == launch) {
-            return Err(RestartError::Outdated(id));
+        if outdated.any(|before| before.id() == launch.id()) {
+            return Err(TabError::Outdated(id));
         }
         Ok(launch)
+    }
+
+    /// Whether another session's agent started it.
+    pub fn is_subagent(&self) -> bool {
+        let launch = self.launch.as_ref();
+        launch.is_some_and(|launch| launch.placement().parent.is_some())
     }
 
     /// The ID of its launch.

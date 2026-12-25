@@ -7,17 +7,14 @@ use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::TypedUuid;
 
 use super::{
-    Child, Conversation, Driver, ENDED, ExitCode, Launch, OpenError, Opened, Opening, Ran, Ready,
-    RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, Worktree, exit_code, notes,
-    report, settled,
+    Child, Conversation, Driver, ENDED, ExitCode, Handle, LOOK, Launch, OpenError, Opened, Opening,
+    Ran, Ready, RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, Worktree, exit_code,
+    notes, report, settled,
 };
 use crate::domain::{
     lane::Setting,
     session::restart::{Activity, Restart, State, ports::Restarts as _},
 };
-
-/// How often a running client is looked at for a restart it is due.
-const LOOK: Duration = Duration::from_secs(1);
 
 /// How long what the client does may stay unreadable before its restart is given up.
 const UNREADABLE: Duration = Duration::from_mins(1);
@@ -47,8 +44,9 @@ impl Next {
 }
 
 impl Tab<'_> {
-    /// Wait until `child`, the client `client` that opened `start` for `opened`, exits, this
-    /// process is asked to end, or a restart it is due is ready and it is between two turns.
+    /// Wait until `child`, the client `client` that opened `start` for `opened`, on `conversation`
+    /// where that was known, exits, this process is asked to end, or a restart it is due is ready
+    /// and it is between two turns. The tab's subagents are looked after meanwhile.
     pub(super) fn wait<D: Driver>(
         &self,
         driver: &mut D,
@@ -56,6 +54,7 @@ impl Tab<'_> {
         client: Running<'_>,
         opened: &Opened,
         start: &Start,
+        conversation: Option<Handle>,
     ) -> Result<Ran, WaitError> {
         let mut unreadable = None;
         loop {
@@ -64,6 +63,7 @@ impl Tab<'_> {
                 Waited::Asked => return Ok(Ran::Exited(ExitCode::from(ENDED))),
                 Waited::Running => {}
             }
+            self.look_after_subagents(|| opened.listener(client, conversation?));
             let Some(next) = self.next(driver, client, opened, start, &mut unreadable) else {
                 continue;
             };

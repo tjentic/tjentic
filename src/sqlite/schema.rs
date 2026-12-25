@@ -286,6 +286,24 @@ diesel::table! {
 }
 
 diesel::table! {
+    subagents (id) {
+        id -> Text,
+        tab -> BigInt,
+        tab_started_at -> Text,
+        host -> Text,
+        native_id -> Text,
+        folder -> Text,
+        asked_at -> Text,
+        state -> Text,
+        message -> Nullable<Text>,
+        refused -> Nullable<Text>,
+        failure -> Nullable<Text>,
+        ended_at -> Nullable<Text>,
+        read -> Bool,
+    }
+}
+
+diesel::table! {
     tracker_references (id) {
         id -> Nullable<BigInt>,
         provider -> Text,
@@ -346,6 +364,7 @@ diesel::joinable!(recipient_launches -> transfers (transfer));
 diesel::joinable!(session_links -> sessions (session));
 diesel::joinable!(session_links -> tracker_references (reference));
 diesel::joinable!(session_resumes -> sessions (session));
+diesel::joinable!(subagents -> judgements (id));
 diesel::joinable!(transfers -> items (item));
 diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
@@ -372,6 +391,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_links,
     session_resumes,
     sessions,
+    subagents,
     tracker_references,
     transfers,
     trusted_folders,

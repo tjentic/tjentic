@@ -17,8 +17,14 @@ pub fn text() -> String {
          The lane is the capability the work needs: {}. Pick the least capable one that does it \
          reliably.\n\n\
          The place:\n\
+         - `here`: this conversation, for its own main work. It moves to the lane's model, and \
+         keeps what was said.\n\
+         - `{}` to `{}`: a subagent on that lane, for a self-contained part that needs no \
+         back-and-forth. It does the task and reports back to you.\n\
          - `tab`: a new tab, for separate work that needs its own back-and-forth with the user.\n",
-        Lane::purposes()
+        Lane::purposes(),
+        Lane::L1.subagent(),
+        Lane::L6.subagent(),
     )
 }
 

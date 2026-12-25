@@ -4,7 +4,7 @@
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::Deserialize;
@@ -12,6 +12,7 @@ use serde_with::{DefaultOnError, serde_as};
 use uuid::Uuid;
 
 use super::{
+    permissions::{Permissions, Recorded},
     server::{self, Server},
     wire::ThreadNamed,
 };
@@ -24,7 +25,7 @@ use crate::domain::{
 const DEFAULT_MODE: &str = "default";
 
 /// A thread's rollout, read from where the last read of it stopped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::agents) struct Rollout {
     path: PathBuf,
     /// Up to where it has been read, the end of a whole line.
@@ -33,7 +34,7 @@ pub(in crate::agents) struct Rollout {
 }
 
 /// What a rollout last said.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(in crate::agents) struct Latest {
     /// Whether a turn has begun and not ended.
     pub(super) in_turn: bool,
@@ -42,13 +43,15 @@ pub(in crate::agents) struct Latest {
     pub(in crate::agents) setting: Option<Setting>,
     /// Whether it is in Codex's Plan mode, or another that isn't the default.
     pub(super) planning: bool,
+    /// What it may do without asking.
+    pub(super) permissions: Option<Permissions>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Line {
     /// What a turn runs with.
-    TurnContext { payload: Settings },
+    TurnContext { payload: Box<Settings> },
     /// Something that happened in the thread.
     EventMsg { payload: Event },
     #[serde(other)]
@@ -63,7 +66,7 @@ enum Event {
     TurnAborted,
     /// What the thread's next turn runs with, written as the user switches it.
     ThreadSettingsApplied {
-        thread_settings: Settings,
+        thread_settings: Box<Settings>,
     },
     #[serde(other)]
     Other,
@@ -81,6 +84,8 @@ struct Settings {
     effort: Option<String>,
     #[serde_as(as = "DefaultOnError")]
     collaboration_mode: Option<Mode>,
+    #[serde(flatten)]
+    permissions: Recorded,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +115,7 @@ impl Latest {
                 self.planning = settings
                     .collaboration_mode
                     .is_some_and(|mode| mode.mode != DEFAULT_MODE);
+                self.permissions = Some(settings.permissions.permissions());
             }
             Line::EventMsg {
                 payload: Event::TaskStarted,
@@ -135,6 +141,7 @@ impl Rollout {
         let found = server.call(&ThreadNamed {
             current_account_only: true,
             model_providers: Vec::new(),
+            source_kinds: vec!["cli", "vscode", "exec", "appServer"],
             included_thread_ids: vec![thread.to_string()],
         })?;
         Ok(found
@@ -151,6 +158,11 @@ impl Rollout {
             read: 0,
             latest: Latest::default(),
         }
+    }
+
+    /// Its file.
+    pub(super) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// What it says now, read on from the last whole line.

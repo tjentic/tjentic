@@ -5,7 +5,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, bail};
@@ -44,7 +47,7 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
-    lane,
+    lane, subagent,
 };
 
 /// `tj mcp`'s arguments.
@@ -65,20 +68,24 @@ impl Mcp {
         let server = Server(Arc::new(Tools {
             client,
             service,
+            closed: AtomicBool::new(false),
             invocation: Invocation {
                 caller: invocation.caller.clone(),
                 folders: invocation.folders.clone(),
                 directory: Ok(invocation.directory()?.to_path_buf()),
             },
         }));
+        let tools = Arc::clone(&server.0);
         tokio()?.block_on(async {
-            server
+            let served = server
                 .serve(stdio())
                 .await
                 .context("cannot start the MCP session")?
                 .waiting()
-                .await
-                .context("the MCP session failed")?;
+                .await;
+            // A call that still waits would otherwise keep this process.
+            tools.closed.store(true, Ordering::Release);
+            served.context("the MCP session failed")?;
             Ok(())
         })
     }
@@ -93,6 +100,8 @@ struct Tools {
     client: Client,
     service: Service,
     invocation: Invocation,
+    /// Whether the client has closed the session.
+    closed: AtomicBool,
 }
 
 /// `watch_pull_request`'s description, which the model reads to decide when to call it.
@@ -123,14 +132,27 @@ const LANE: &str = "Call this before starting separate work, to judge who does i
                     needs. The first call, with only `work`, starts nothing and returns what to \
                     judge it by. The second, with that judgement and your answer, does it, on \
                     the model and effort TJ sets from the lane: `here` keeps the work in this \
-                    conversation, which restarts on them once your turn ends, and `tab` opens a \
+                    conversation, which restarts on them once your turn ends, `agents:l1` to \
+                    `agents:l6` start a subagent, whose answer `wait` returns, and `tab` opens a \
                     new tab whose session does it.";
+
+/// `wait`'s description.
+const WAIT: &str = "Wait for a subagent that `lane` started, and return what it said, with each \
+                    call it was refused because it needed the user's yes. Call it when you can't \
+                    go on without the answer; several subagents work at the same time.";
+
+/// `stop`'s description.
+const STOP: &str = "Stop a subagent that `lane` started, when its work isn't needed any more.";
 
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
     /// Judge a piece of work before it starts.
     Lane,
+    /// Wait for a subagent.
+    Wait,
+    /// Stop a subagent.
+    Stop,
     /// Wait for the pull request that closes an item.
     Watch,
     /// Create a tracker item.
@@ -146,12 +168,21 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 4] = [Self::Lane, Self::Watch, Self::Create, Self::Note];
+    const ALL: [Self; 6] = [
+        Self::Lane,
+        Self::Wait,
+        Self::Stop,
+        Self::Watch,
+        Self::Create,
+        Self::Note,
+    ];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
             Self::Lane => "lane",
+            Self::Wait => "wait",
+            Self::Stop => "stop",
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
@@ -178,6 +209,20 @@ impl Name {
                 serde_json::json!({"type": "string", "enum": needed}),
             )
         };
+        let places: Vec<String> = [String::from("here")]
+            .into_iter()
+            .chain(
+                <Lane as strum::VariantArray>::VARIANTS
+                    .iter()
+                    .map(|lane| lane.subagent()),
+            )
+            .chain([String::from("tab")])
+            .collect();
+        let agent = serde_json::json!({
+            "type": "string",
+            "format": "uuid",
+            "description": "The subagent, as `lane` named it",
+        });
         let (description, schema) = match self {
             Self::Lane => (
                 LANE,
@@ -197,16 +242,18 @@ impl Name {
                         },
                         "place": {
                             "type": "string",
-                            "enum": ["here", "tab"],
+                            "enum": places,
                             "description": "Who does the work: `here`, this conversation, which \
-                                            restarts on the lane's model once your turn ends, or \
-                                            `tab`, a new session in a tab of its own",
+                                            restarts on the lane's model once your turn ends; \
+                                            `agents:l1` to `agents:l6`, a subagent on that lane; \
+                                            or `tab`, a new session in a tab of its own",
                         },
                         "lane": {
                             "type": "string",
                             "enum": <Lane as strum::VariantNames>::VARIANTS,
                             "description": format!(
-                                "The capability the work needs: {}",
+                                "The capability the work needs: {}. Leave it out for a \
+                                 subagent, whose name says it",
                                 Lane::purposes()
                             ),
                         },
@@ -225,6 +272,36 @@ impl Name {
                             ),
                         },
                     },
+                    "additionalProperties": false,
+                }),
+            ),
+            Self::Wait => (
+                WAIT,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "agent": agent,
+                        "seconds": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": subagent::Wait::LONGEST,
+                            "description": format!(
+                                "How long to wait, {} when left out. If it still works then, \
+                                 call again.",
+                                subagent::Wait::SECONDS
+                            ),
+                        },
+                    },
+                    "required": ["agent"],
+                    "additionalProperties": false,
+                }),
+            ),
+            Self::Stop => (
+                STOP,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {"agent": agent},
+                    "required": ["agent"],
                     "additionalProperties": false,
                 }),
             ),
@@ -483,19 +560,39 @@ impl Tools {
         })
     }
 
+    /// The calling conversation, which the client must name for work to be somebody's.
+    fn worker(&self, meta: &JsonObject) -> Result<Handle> {
+        self.conversation(meta)?.with_context(|| {
+            format!(
+                "{} didn't say which conversation calls, so TJ can't tell whose work this is",
+                self.client.product()
+            )
+        })
+    }
+
     /// Run `tool` with `arguments` for the calling session, whose conversation Codex names in
-    /// the request's `_meta` and Claude in the server's environment, and say what happened.
-    fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
+    /// the request's `_meta` and Claude in the server's environment, and say what happened. The
+    /// client stops listening for it once `gone` is set.
+    fn call(
+        &self,
+        tool: Name,
+        arguments: Option<JsonObject>,
+        meta: &JsonObject,
+        gone: &AtomicBool,
+    ) -> Result<String> {
         match tool {
             Name::Lane => {
                 let arguments: lane::Arguments = tool.decode(arguments)?;
-                let named = self.conversation(meta)?.with_context(|| {
-                    format!(
-                        "{} didn't say which conversation calls, so TJ can't tell whose work this is",
-                        self.client.product()
-                    )
-                })?;
-                arguments.call(&self.invocation, named)
+                arguments.call(&self.invocation, self.worker(meta)?)
+            }
+            Name::Wait => {
+                let arguments: subagent::Wait = tool.decode(arguments)?;
+                let gone = || gone.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire);
+                arguments.call(&self.invocation, self.worker(meta)?, gone)
+            }
+            Name::Stop => {
+                let arguments: subagent::Stop = tool.decode(arguments)?;
+                arguments.call(&self.invocation, self.worker(meta)?)
             }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
@@ -615,10 +712,19 @@ impl ServerHandler for Server {
         let meta = context.meta.0;
         // The tools wait on the store, Git and the trackers, so they run off the server's
         // thread, which keeps reading requests meanwhile.
-        let outcome =
-            tokio::task::spawn_blocking(move || tools.call(tool, request.arguments, &meta))
-                .await
-                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        let gone = Arc::new(AtomicBool::new(false));
+        let mut call = tokio::task::spawn_blocking({
+            let gone = Arc::clone(&gone);
+            move || tools.call(tool, request.arguments, &meta, &gone)
+        });
+        let outcome = tokio::select! {
+            outcome = &mut call => outcome,
+            () = context.ct.cancelled() => {
+                gone.store(true, Ordering::Release);
+                call.await
+            }
+        }
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         // A failure is the tool's answer, so the model reads why, as `tj` would print it.
         Ok(match outcome {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),

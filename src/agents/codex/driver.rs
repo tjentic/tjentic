@@ -17,6 +17,7 @@ use super::{
     Program,
     binding::{self, Found, SearchError},
     instructions::{self, TooLongError},
+    permissions::Permissions,
     rollout::Rollout,
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
@@ -26,14 +27,16 @@ use super::{
 use crate::{
     domain::{
         client::{Client, Family},
+        item::handoff,
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{
             Conversation, Handle, Screen, Start,
             ports::{Driver as Port, Running},
-            restart::{Activity, ELSEWHERE},
+            restart::{self, Activity, ELSEWHERE},
         },
         standards::{self, SkillNameError, TagName, TwiceError},
+        subagent,
     },
     escape::StrExt as _,
     folders::{NotUnicodeError, PathExt as _},
@@ -172,6 +175,15 @@ pub enum ActivityError {
         /// Why.
         source: std::io::Error,
     },
+}
+
+/// How a launch of Codex is seen.
+#[derive(Debug, Clone)]
+pub(super) enum Seen {
+    /// In its own screen.
+    Screen,
+    /// Not at all: it does its first prompt with these permissions and prints what it does.
+    Headless(Permissions),
 }
 
 /// What a new launch's screen needs to be found by after it exits.
@@ -362,7 +374,7 @@ impl Port for Driver {
     }
 
     async fn ready(&mut self, start: &Start) -> Result<Screen, StartError> {
-        let screen = self.screen(start);
+        let screen = self.launch(start, &Seen::Screen);
         // A command line the system can't start is refused before any launch is recorded, so it
         // is recorded here, for `tj report`.
         if let Err(refused @ StartError::TooLong(_)) = &screen {
@@ -436,8 +448,14 @@ impl Driver {
         Ok(always_on)
     }
 
-    /// Codex's screen for `start`, as [`Port::start`] gives it.
-    fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
+    /// Codex's program.
+    pub(super) fn program(&self) -> &Program {
+        &self.program
+    }
+
+    /// Codex for `start`, `seen` as it says: its own screen, as [`Port::start`] gives it, or a
+    /// subagent without one.
+    pub(super) fn launch(&mut self, start: &Start, seen: &Seen) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
         let mut server = self.server(&first)?;
@@ -469,9 +487,14 @@ impl Driver {
         server.close();
         let mut loading = Loading::new(self.trust.clone(), &start.plugins, &config.config.plugins);
         loading.trust_hooks(&hooks);
+        let hints = match seen {
+            Seen::Screen => format!("{}\n\n{}", handoff::hint(), restart::HINT),
+            Seen::Headless(_) => subagent::HINT.to_owned(),
+        };
         let instructions = instructions::compose(
             config.config.developer_instructions.as_deref(),
             start.launch,
+            &hints,
             start.notes.as_ref(),
             &Self::always_on(start, &listed)?,
         );
@@ -479,7 +502,10 @@ impl Driver {
             tj: self.tj.clone(),
             instructions: instructions.clone(),
         };
-        let mut arguments: Vec<OsString> = vec!["--no-daemon".into()];
+        let mut arguments: Vec<OsString> = match seen {
+            Seen::Screen => vec!["--no-daemon".into()],
+            Seen::Headless(_) => vec!["exec".into(), "--json".into()],
+        };
         if let Some((model, effort)) = model {
             arguments.extend([
                 "-m".into(),
@@ -490,6 +516,13 @@ impl Driver {
         }
         arguments.extend(settings::arguments(&loading.settings()?));
         arguments.extend(settings::arguments(&screen.settings()?));
+        if let Seen::Headless(permissions) = seen {
+            arguments.extend(settings::arguments(&permissions.settings()));
+            // Codex refuses to run without a screen in a folder outside Git otherwise.
+            if Worktree::discover(&start.folder).is_err() {
+                arguments.push("--skip-git-repo-check".into());
+            }
+        }
         let conversation = match start.conversation {
             Conversation::New => {
                 arguments.extend(["--cd".into(), start.folder.clone().into_os_string()]);
@@ -511,6 +544,10 @@ impl Driver {
             }
         };
         if let Some(prompt) = &start.prompt {
+            // A task could otherwise name one of `codex exec`'s own commands.
+            if matches!(seen, Seen::Headless(_)) {
+                arguments.push("--".into());
+            }
             arguments.push(prompt.into());
         }
         instructions::fits(

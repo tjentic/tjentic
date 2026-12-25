@@ -45,3 +45,26 @@ CREATE TABLE restarts(
     CHECK((state = 'failed') = (failure IS NOT NULL))
 ) STRICT;
 CREATE UNIQUE INDEX restarts_due ON restarts(launch) WHERE state = 'due';
+
+-- Subagents: a judgement's work, done without a screen for the tab whose agent asked. One takes its judgement's id, and the judgement holds its task, model and effort.
+CREATE TABLE subagents(
+    id TEXT PRIMARY KEY REFERENCES judgements(id),
+    -- The `tj` process of the tab, which starts it and ends it.
+    tab INTEGER NOT NULL, tab_started_at TEXT NOT NULL,
+    -- The conversation it reports to.
+    host TEXT NOT NULL,
+    native_id TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    asked_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','running','finished','failed','stopped')),
+    -- What it said, and a JSON list of the calls it was refused.
+    message TEXT, refused TEXT CHECK(refused IS NULL OR json_valid(refused)),
+    failure TEXT, ended_at TEXT,
+    -- Whether anyone read what came of it.
+    read INTEGER NOT NULL DEFAULT 0 CHECK(read IN (0,1)),
+    CHECK((state = 'finished') = (message IS NOT NULL)),
+    CHECK((state = 'finished') = (refused IS NOT NULL)),
+    CHECK((state = 'failed') = (failure IS NOT NULL)),
+    CHECK((state IN ('waiting','running')) = (ended_at IS NULL))
+) STRICT;
+CREATE INDEX subagents_waiting ON subagents(tab, tab_started_at) WHERE state = 'waiting';

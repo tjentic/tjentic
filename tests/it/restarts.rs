@@ -23,11 +23,11 @@ fn stderr(output: &Output) -> String {
 }
 
 /// `tj claude` with a stand-in that runs until it is ended, and what a test makes of it.
-struct Open<'a> {
+pub(super) struct Open<'a> {
     rig: &'a Rig,
-    tab: Child,
+    pub(super) tab: Child,
     /// The conversation it opened.
-    id: String,
+    pub(super) id: String,
     /// The stand-in's process.
     client: String,
 }
@@ -39,9 +39,15 @@ impl<'a> Open<'a> {
 
     /// One whose agent runs `script` first, each time its client opens, with `$TJ` as `tj`.
     fn with_agent(rig: &'a Rig, script: &str) -> Self {
+        Self::with_subagent(rig, script, "")
+    }
+
+    /// One whose subagents run `subagent` in place of Claude too.
+    pub(super) fn with_subagent(rig: &'a Rig, script: &str, subagent: &str) -> Self {
         let tab = rig
             .command(&rig.project, None)
             .env("STAND_IN_WAIT", "1")
+            .env("STAND_IN_SUBAGENT", subagent)
             .env("STAND_IN_AGENT", script)
             .env("TJ", env!("CARGO_BIN_EXE_tj"))
             .stdout(Stdio::null())
@@ -75,12 +81,12 @@ impl<'a> Open<'a> {
         fs::rename(part, records.join(format!("{}.json", self.client))).unwrap();
     }
 
-    fn is(&self, status: &str) {
+    pub(super) fn is(&self, status: &str) {
         self.shows(&self.id, status);
     }
 
     /// Save a turn as Claude does: on this model and effort, in this permission mode.
-    fn ran(&self, model: &str, effort: &str, mode: &str) {
+    pub(super) fn ran(&self, model: &str, effort: &str, mode: &str) {
         let transcript = self
             .rig
             .path("claude/projects/stand-in")
@@ -97,7 +103,7 @@ impl<'a> Open<'a> {
     }
 
     /// `tj` with `arguments`, from a shell outside the session.
-    fn tj(&self, arguments: &[&str]) -> Command {
+    pub(super) fn tj(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.rig.root.path());
         command
@@ -110,7 +116,7 @@ impl<'a> Open<'a> {
         command
     }
 
-    fn restarted(&self) -> bool {
+    pub(super) fn restarted(&self) -> bool {
         client(self.rig) != self.client
     }
 
@@ -120,7 +126,7 @@ impl<'a> Open<'a> {
     }
 
     /// End the tab, which ends the client.
-    fn end(mut self) {
+    pub(super) fn end(mut self) {
         let ended = Command::new("kill").arg(self.tab.id().to_string()).status();
         assert!(ended.unwrap().success());
         self.tab.wait().unwrap();
@@ -375,13 +381,13 @@ fn a_session_tj_did_not_open_is_sent_to_tj_recover_and_can_still_answer_otherwis
     let asked: serde_json::Value =
         serde_json::from_slice(&tj(&["lane", "Read the parser"]).stdout).unwrap();
     let judgement = asked["judgement"].as_str().unwrap();
-    let answer = |lane| {
+    let answer = |place, lane| {
         [
             "lane",
             "--judgement",
             judgement,
             "--place",
-            "here",
+            place,
             "--lane",
             lane,
             "--reason",
@@ -390,8 +396,8 @@ fn a_session_tj_did_not_open_is_sent_to_tj_recover_and_can_still_answer_otherwis
         .map(str::to_owned)
     };
 
-    for lane in ["L6", "L1"] {
-        let answer = answer(lane);
+    for (place, lane) in [("here", "L6"), ("here", "L1"), ("agents:l6", "L6")] {
+        let answer = answer(place, lane);
         let refused = tj(&answer.each_ref().map(String::as_str));
 
         assert!(stderr(&refused).contains(&recover), "{}", stderr(&refused));

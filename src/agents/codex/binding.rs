@@ -161,7 +161,7 @@ fn walk(
         let page = list(&ThreadList {
             current_account_only: true,
             model_providers: Vec::new(),
-            source_kinds: vec!["cli"],
+            source_kinds: vec!["cli", "exec"],
             cwd: vec![folder.to_path_buf()],
             limit: PAGE,
             sort_key: "created_at",

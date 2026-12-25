@@ -12,6 +12,7 @@ mod review;
 mod runtime;
 mod selection;
 mod sessions;
+mod subagent;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -244,6 +245,9 @@ enum Action {
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
+    /// Run a subagent to its end, as the tab whose agent asked for it starts it.
+    #[command(hide = true)]
+    Subagent(subagent::Arguments),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -895,9 +899,21 @@ impl Cli {
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Subagent(subagent) => subagent.run(invocation),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }
+}
+
+/// Claude Code's driver, with the permission mode your settings give it.
+fn claude_driver(invocation: &Invocation) -> Result<tj::agents::claude::Driver> {
+    let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
+    Ok(tj::agents::claude::Driver::locate(
+        &program::installed()?,
+        invocation.folders.claude()?,
+        invocation.folders.cache()?,
+    )?
+    .with_permission_mode(settings.permission_mode))
 }
 
 /// Open `opening` in Claude Code, and pass on how it exited.
@@ -906,17 +922,8 @@ fn claude(
     opening: Opening,
     api: &arguments::GitHubApi,
 ) -> Result<ExitCode> {
-    let make = |_, _| -> Result<_> {
-        let settings = tj::config::File::new(invocation.folders.config()?).claude()?;
-        Ok(tj::agents::claude::Driver::locate(
-            &program::installed()?,
-            invocation.folders.claude()?,
-            invocation.folders.cache()?,
-        )?
-        .with_permission_mode(settings.permission_mode))
-    };
     Ok(prepare::open(
-        make,
+        |_, _| claude_driver(invocation),
         opening,
         "claude",
         &invocation.caller,

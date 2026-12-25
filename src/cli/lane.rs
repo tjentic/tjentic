@@ -13,15 +13,16 @@ use tj::{
     domain::{
         item::handoff::{Decision, TabTitle},
         lane::{
-            self,
+            self, Lane,
             judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, State, Work},
-            ports::Judgements as _,
+            ports::Judgements,
             service::{self, Asked, Given},
         },
         session::{
             Handle,
             restart::{self, Restart, ports::Restarts as _},
         },
+        subagent::{Subagent, ports::Subagents},
     },
     folders::Folders,
     ipc::runtime::Runtime,
@@ -49,6 +50,7 @@ pub(super) impl Session {
         call: Call,
         next: impl FnOnce(TypedUuid<Judgement>) -> String,
     ) -> Result<String> {
+        self.refuse_subagent()?;
         self.refuse_while_due(store)?;
         let state = folders.state()?;
         let launch = self.launch_id();
@@ -66,6 +68,17 @@ pub(super) impl Session {
             asked["restart"] = format!("This session didn't restart, as it was to: {why}").into();
         }
         Ok(asked.to_string())
+    }
+
+    /// Refuse a subagent: only the session that a person sees starts work.
+    fn refuse_subagent(&self) -> Result<()> {
+        if self.is_subagent() {
+            bail!(
+                "a subagent starts no other work: do your task yourself, and say in your last \
+                 message what else should be started"
+            );
+        }
+        Ok(())
     }
 
     /// Refuse new work while a restart waits for the turn to end: it belongs after it.
@@ -92,9 +105,10 @@ pub(super) impl Session {
         call: Call,
         answer: Answer,
     ) -> Result<(Judgement, Outcome)> {
+        self.refuse_subagent()?;
         let ladder = config::File::new(folders.config()?).ladder()?;
         // The same answer given again starts nothing new.
-        let found = store.find(judgement)?;
+        let found = Judgements::find(store, judgement)?;
         if found.is_some_and(|found| matches!(found.state(), State::Asked { .. })) {
             self.refuse_while_due(store)?;
         }
@@ -103,9 +117,14 @@ pub(super) impl Session {
             Place::Tab { .. } | Place::Subagent { .. } => None,
         };
         let lane = ladder.setting(answer.lane, self.conversation().client());
-        if answer.place == Place::Here && running.as_ref() != Some(lane) {
+        let needs_tab = match answer.place {
+            Place::Here => running.as_ref() != Some(lane),
+            Place::Subagent { .. } => true,
+            Place::Tab { .. } => false,
+        };
+        if needs_tab {
             // Refused before the answer is saved, so it can still be another.
-            self.restartable(store)?;
+            self.tab(store)?;
         }
         let given = Given {
             by: self.conversation(),
@@ -130,7 +149,7 @@ pub(super) impl Session {
         judgement: TypedUuid<Judgement>,
         decision: &Decision,
     ) -> Result<String> {
-        let launch = self.restartable(store)?;
+        let launch = self.tab(store)?.id();
         let setting = decision.setting.clone();
         let restart = Restart::judged(judgement, launch, self.conversation(), setting);
         let restart = store.ask(&restart, Utc::now())?;
@@ -167,10 +186,11 @@ pub(crate) struct Arguments {
     /// The judgement this answers, which the first call printed.
     #[arg(long, value_name = "ID", conflicts_with = "work")]
     judgement: Option<Uuid>,
-    /// Who does the work: `here`, this conversation, or `tab`, a new tab.
+    /// Who does the work: `here`, this conversation, `agents:l1` to `agents:l6`, a subagent on
+    /// that lane, or `tab`, a new tab.
     #[arg(long, requires = "judgement")]
     place: Option<String>,
-    /// The capability the work needs, from L1, the most capable, to L6.
+    /// The capability the work needs, from L1, the most capable, to L6. A subagent's name says it.
     #[arg(long, requires = "judgement")]
     lane: Option<String>,
     /// Why the work has that place and lane.
@@ -204,7 +224,8 @@ impl Arguments {
             }
             return session.judge(folders, &mut store, Work::Task(work), Call::lane(), |_| {
                 "Nothing has started. Judge the work by `skill`, then call `lane` again with this \
-                 judgement, place, lane and reason, and for `tab` a tab_title."
+                 judgement, a place, a lane unless the place is a subagent, a reason, and for \
+                 `tab` a tab_title."
                     .to_owned()
             });
         };
@@ -250,7 +271,18 @@ impl Arguments {
                 decided(setting)
             )),
             Outcome::Move(setting) => session.move_onto(&mut store, judgement, &decided(setting)),
-            Outcome::Subagent { .. } => bail!("a subagent isn't a place yet"),
+            Outcome::Subagent { setting, .. } => {
+                let tab = session.tab(&mut store)?.wrapper();
+                let folder = invocation.directory()?.to_path_buf();
+                let subagent = Subagent::new(&judged, tab, folder);
+                let subagent = Subagents::add(&mut store, &subagent, Utc::now())?;
+                Ok(format!(
+                    "Started {} on {setting}: subagent {}. Go on with your own work, or call \
+                     `wait` with it for what it says. `stop` ends it.",
+                    lane.subagent(),
+                    subagent.id()
+                ))
+            }
         }
     }
 
@@ -261,20 +293,37 @@ impl Arguments {
         reason: Option<&str>,
         tab_title: Option<&str>,
     ) -> Result<Answer> {
-        let (Some(place), Some(lane), Some(reason)) = (place, lane, reason) else {
-            bail!("an answer needs place, lane and reason");
+        let (Some(place), Some(reason)) = (place, reason) else {
+            bail!("an answer needs a place and a reason");
         };
-        let place = match place {
+        let lane = lane.map(parse).transpose()?;
+        if let Some(own) = Lane::of_subagent(place) {
+            if lane.is_some_and(|lane| lane != own) {
+                bail!("`{place}` is on {own}: leave the lane out");
+            }
+            return Ok(Answer {
+                place: Place::Subagent {
+                    context: Context::Task,
+                },
+                lane: own,
+                reason: Reason::new(reason)?,
+            });
+        }
+        let who = match place {
             "here" => Place::Here,
             "tab" => Place::Tab {
                 title: TabTitle::new(tab_title.context("`tab` needs a tab_title")?)?,
                 context: Context::Task,
             },
-            other => bail!("unknown place {other:?}: expected here or tab"),
+            other => bail!(
+                "unknown place {other:?}: expected here, {} to {}, or tab",
+                Lane::L1.subagent(),
+                Lane::L6.subagent()
+            ),
         };
         Ok(Answer {
-            place,
-            lane: parse(lane)?,
+            place: who,
+            lane: lane.with_context(|| format!("`{place}` needs a lane"))?,
             reason: Reason::new(reason)?,
         })
     }

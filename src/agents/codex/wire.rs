@@ -218,7 +218,7 @@ pub struct ThreadList {
     pub current_account_only: bool,
     /// Empty: every provider.
     pub model_providers: Vec<String>,
-    /// `cli`: threads the interactive CLI started.
+    /// `cli` and `exec`: threads the CLI started, on its screen or without one.
     pub source_kinds: Vec<&'static str>,
     /// The folders.
     pub cwd: Vec<PathBuf>,
@@ -278,6 +278,9 @@ pub struct ThreadNamed {
     pub current_account_only: bool,
     /// Empty: every provider.
     pub model_providers: Vec<String>,
+    /// What started it, all that a session or a subagent comes from: left out, Codex drops one
+    /// that `codex exec` started.
+    pub source_kinds: Vec<&'static str>,
     /// The thread's ID.
     pub included_thread_ids: Vec<String>,
 }

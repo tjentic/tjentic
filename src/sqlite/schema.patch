@@ -117,7 +117,25 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -313,7 +313,7 @@
+@@ -288,7 +288,7 @@
+ diesel::table! {
+     subagents (id) {
+         id -> Text,
+-        tab -> Integer,
++        tab -> BigInt,
+         tab_started_at -> Text,
+         host -> Text,
+         native_id -> Text,
+@@ -299,7 +299,7 @@
+         refused -> Nullable<Text>,
+         failure -> Nullable<Text>,
+         ended_at -> Nullable<Text>,
+-        read -> Integer,
++        read -> Bool,
+     }
+ }
+ 
+@@ -331,7 +331,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

@@ -63,6 +63,8 @@ mod sessions;
 mod store;
 #[cfg(test)]
 mod stores;
+#[cfg(unix)]
+mod subagents;
 #[cfg(test)]
 mod update;
 #[cfg(test)]

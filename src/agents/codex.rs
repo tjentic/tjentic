@@ -7,12 +7,16 @@ pub mod binding;
 pub mod driver;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
+/// What a thread may do without asking, and a run of `codex exec` with the same.
+mod permissions;
 /// What a thread's rollout says of its latest turn.
 pub(super) mod rollout;
 /// A `codex app-server` TJ talks to.
 pub mod server;
 /// The `-c` settings TJ passes.
 pub mod settings;
+/// A subagent on Codex, without a screen.
+mod subagent;
 /// Which folders Codex's own settings trust.
 pub mod trust;
 /// A session's notices and messages through `codex queue`.

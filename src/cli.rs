@@ -20,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
@@ -44,13 +44,13 @@ use tj::{
     },
     folders::Folders,
     github,
-    ipc::runtime::Runtime,
+    ipc::{link::Failure, runtime::Runtime},
     processes::signals::refuse_other_agents,
     sqlite::{
-        Store, lock,
+        Store, Superseded, lock,
         waits::{BindError, Binding},
     },
-    update::program,
+    update::{outdated::Outdated, program},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -457,6 +457,12 @@ impl Service {
             let mut interval = FIRST_INTERVAL;
             loop {
                 if let Err(error) = self.observe(&mut db) {
+                    // Its store's successor has the waits, for that build's runtime to poll.
+                    if Superseded::among(error.chain()).is_some() {
+                        // That runtime's poller needn't wait for this one's deliveries to end.
+                        drop(polling);
+                        return Err(error);
+                    }
                     eprintln!("{error:#}");
                 }
                 sending.retain(|_, worker| !worker.is_finished());
@@ -586,10 +592,19 @@ impl Service {
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
-        while !lock::outlast(None, &mut round)? {
-            thread::sleep(Duration::from_secs(1));
+        loop {
+            match lock::outlast(None, &mut round) {
+                Ok(true) => return Ok(()),
+                Ok(false) => thread::sleep(Duration::from_secs(1)),
+                Err(error) => {
+                    // The client shows its agent what a watch prints, and not why it failed.
+                    if let Some(superseded) = Superseded::among(error.chain()) {
+                        writeln!(io::stdout(), "{superseded}")?;
+                    }
+                    return Err(error);
+                }
+            }
         }
-        Ok(())
     }
 
     /// A Codex thread isn't known until its screen exits, so a handoff's recipient hasn't taken
@@ -767,29 +782,29 @@ impl Service {
         if let Workflow::Watch { .. } = command {
             refuse_other_agents(Store::refusing(&self.state))?;
         }
-        // The runtime is reached first, so an older build's runtime has retired before the store
-        // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
-        // either way and says so.
-        let reached = match command {
-            Workflow::Ensure | Workflow::Watch { .. } => self.runtime.ensure(),
-            Workflow::Register { .. } => {
-                self.runtime.reach_running();
-                Ok(())
-            }
-            Workflow::Init | Workflow::Reconcile | Workflow::Runtime { .. } => Ok(()),
-        };
+        // Only `ensure` and `watch` fail without the runtime: `register` saves its wait either
+        // way and says so.
         let mut db = match command {
+            // This is the runtime, so it reaches none.
+            Workflow::Runtime { grace } => {
+                return Store::open(&self.state)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| self.serve_until_idle(Duration::from_secs(grace)))
+                    .context(Failure::of(std::process::id()));
+            }
             Workflow::Watch { .. } => lock::outlast(None, || {
                 Store::open(&self.state).map_err(anyhow::Error::from)
             })?,
-            _ => Store::open(&self.state)?,
+            Workflow::Ensure => Store::open(&self.state)?,
+            Workflow::Init | Workflow::Reconcile | Workflow::Register { .. } => {
+                self.runtime.store()?
+            }
         };
         match command {
-            Workflow::Init => Ok(()),
-            Workflow::Ensure => Ok(reached?),
-            Workflow::Runtime { grace } => {
-                drop(db);
-                self.serve_until_idle(Duration::from_secs(grace))
+            Workflow::Init | Workflow::Runtime { .. } => Ok(()),
+            Workflow::Ensure => {
+                Outdated::announce(&mut db);
+                Ok(self.runtime.ensure()?)
             }
             Workflow::Reconcile => {
                 self.observe(&mut db)?;
@@ -811,10 +826,10 @@ impl Service {
             }
             Workflow::Watch { owner, once } => {
                 let owner = owner.owner(invocation)?;
+                Outdated::announce(&mut db);
                 // Only the runtime polls the waits whose notices this prints.
-                // The runtime can't start while the store is locked, which it no longer is.
-                reached
-                    .or_else(|_| self.runtime.ensure())
+                self.runtime
+                    .ensure()
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.client() {
                     Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
@@ -941,7 +956,7 @@ mod tests {
             _: &tj::domain::message::Message,
         ) -> tj::domain::delivery::Submission<Self::SendError> {
             use diesel::{Connection as _, connection::SimpleConnection as _};
-            let file = self.0.join("store.sqlite3");
+            let file = Store::file_in(&self.0).unwrap();
             let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
             other.batch_execute("BEGIN EXCLUSIVE").unwrap();
             thread::spawn(move || {

@@ -288,24 +288,44 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
         session: None,
         tj: Some(tj),
     };
+    let of = |agent| Kept::Session {
+        agent,
+        starter: None,
+    };
     let mut refuse = |asker, kept, second| {
         let refusal = Refusal { asker, kept };
         store.refuse(refusal, at(second)).unwrap()
     };
 
     // Known only by the `tj` that runs its client.
-    assert!(!refuse(by_tj(10), Kept::Session(by_tj(20)), 0));
-    assert!(!refuse(by_tj(10), Kept::Session(by_tj(20)), 1));
-    assert!(!refuse(by_tj(10), Kept::Session(by_tj(30)), 2));
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 0));
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 1));
+    assert!(!refuse(by_tj(10), of(by_tj(30)), 2));
     assert!(!refuse(by_tj(10), Kept::Runtime, 3));
     // Its own session's, and one whose conversation nothing names.
     let own = Agent {
         session: Some(session()),
         tj: None,
     };
-    assert!(refuse(by_tj(10), Kept::Session(own), 4));
-    assert!(!refuse(by_tj(30), Kept::Session(own), 5));
+    assert!(refuse(by_tj(10), of(own), 4));
+    assert!(!refuse(by_tj(30), of(own), 5));
     assert!(!refuse(by_tj(99), Kept::Command, 6));
+    // A `tj` that its command started and that runs another client.
+    let nested = Kept::Session {
+        agent: by_tj(20),
+        starter: Some(own),
+    };
+    assert!(refuse(by_tj(10), nested, 7));
+    // After `/clear`, which gave its commands another ID: what it started before is its own, and
+    // it is told where its `tj watch` listens.
+    let cleared = Agent {
+        session: Some(unopened),
+        tj: Some(10),
+    };
+    assert!(refuse(cleared, of(own), 8));
+    assert!(!refuse(cleared, Kept::Command, 9));
+    // Not again while the first still waits, however long that is.
+    assert!(!refuse(by_tj(10), of(by_tj(20)), 600));
 
     let told: Vec<_> = pending(tmp.path(), session())
         .into_iter()
@@ -315,6 +335,7 @@ fn an_agent_is_told_once_a_minute_which_session_it_may_not_end() {
         format!("session {other} (\"Fix it\")"),
         "the session \"New\"".to_owned(),
         "its background runtime, which every session uses,".to_owned(),
+        "a command the user runs outside any session".to_owned(),
     ];
     assert_eq!(told.len(), named.len(), "{told:#?}");
     for (text, name) in told.iter().zip(named) {

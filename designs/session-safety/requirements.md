@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 24 Dec 2026, with the [three gaps](#6-what-still-gets-through) |
+| Status | Built in [#711](https://github.com/tjentic/tjentic/pull/711), 25 Dec 2026, as accepted by Tommy on 24 Dec 2026 with the [three gaps](#6-what-still-gets-through) |
 | Level | Full: it changes what an agent may do (B5) |
 | Item | [#643](https://github.com/tjentic/tjentic/issues/643) |
 | Design | [design.md](design.md) |
@@ -48,7 +48,7 @@ A skill rule asks agents not to, until TJ stops it.
 
 ## 4. Constraints
 
-- No client hooks, no wrapping of commands, no `TJ_*` variables ([vision](../../VISION.md#6-what-tj-never-does)).
+- No client hooks, no wrapping of commands, no `TJ_*` variables.
 - `pkexec` and `sudo` keep working in agent sessions.
 
 ---

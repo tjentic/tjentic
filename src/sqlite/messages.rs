@@ -15,15 +15,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    ReadError, SqliteConnectionExt, Store,
-    schema::{messages, receipts},
+    ReadError, SqliteConnectionExt, StorageError, Store,
+    schema::{messages, pr_decisions, receipts},
     sessions::Tables,
     worker::Worker,
 };
 use crate::{
     domain::{
         client::Client,
-        delivery::{Failure, Submission},
+        delivery::{self, Failure, Submission},
         message::{
             Message, Receipt,
             ports::{Messages, PendingError, RecordReceiptError, SendError},
@@ -90,12 +90,12 @@ impl Tables<'_> {
             .on_conflict(messages::id)
             .do_nothing()
             .execute(self.0)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))?;
         let stored = messages::table
             .filter(messages::id.eq(message.id().to_string()))
             .select(MessageRow::as_select())
             .get_result(self.0)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))?;
         let stored = Message::try_from(stored).map_err(|e| SendError::Unavailable(Box::new(e)))?;
         if stored.matches(message) {
             Ok(())
@@ -137,7 +137,7 @@ impl Tables<'_> {
             .do_nothing()
             .execute(self.0)
             .map(|rows| rows == 1)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// Claim `message` for one delivery, before anything contacts its session. Returns whether
@@ -152,6 +152,34 @@ impl Tables<'_> {
             .do_nothing()
             .execute(self.0)
             .map(|rows| rows == 1)
+    }
+
+    /// Whether a message or a review notice is claimed, so that something is giving it to its
+    /// session now, or stopped while it did.
+    pub(super) fn has_claims(&mut self) -> Result<bool, DieselError> {
+        let message = receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str()));
+        let notice = pr_decisions::table
+            .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()));
+        Ok(select(exists(message)).get_result(self.0)?
+            || select(exists(notice)).get_result(self.0)?)
+    }
+
+    /// Keep each claimed message and review notice as uncertain: whoever claimed it can't record
+    /// here whether its session got it, and one is never sent again blindly.
+    pub(super) fn doubt_claims(&mut self) -> Result<(), DieselError> {
+        update(receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str())))
+            .set(receipts::state.eq(Receipt::Uncertain.as_str()))
+            .execute(self.0)?;
+        update(
+            pr_decisions::table
+                .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str())),
+        )
+        .set((
+            pr_decisions::delivery.eq(delivery::State::Uncertain.as_str()),
+            pr_decisions::dispatch_token.eq(None::<String>),
+        ))
+        .execute(self.0)
+        .map(|_| ())
     }
 }
 
@@ -193,6 +221,40 @@ impl Tables<'_> {
         Ok((handle, Some(named).filter(|named| !named.is_empty())))
     }
 
+    /// The conversation that the `tj` of `agent` was started with, whose `tj watch` gives it its
+    /// messages, also after `/clear` has given its commands another.
+    fn started_with(&mut self, agent: Agent) -> Result<Option<Handle>, ReadError> {
+        Ok(match agent.tj {
+            Some(tj) => self.running_launch(tj)?.as_ref().and_then(Launch::session),
+            None => None,
+        })
+    }
+
+    /// Whether `one` and `other` are one session's agent, by any conversation either is known by.
+    fn is_same_session(&mut self, one: Agent, other: Agent) -> Result<bool, ReadError> {
+        let known = [one.session, self.started_with(one)?];
+        let others = [other.session, self.started_with(other)?];
+        Ok(known
+            .iter()
+            .flatten()
+            .any(|handle| others.contains(&Some(*handle))))
+    }
+
+    /// Whether the session of `message` still has to be given one with the same text.
+    fn is_waiting(&mut self, message: &Message) -> Result<bool, DieselError> {
+        let recipient = message.recipient();
+        select(exists(
+            messages::table
+                .filter(messages::host.eq(recipient.client().as_str()))
+                .filter(messages::native_id.eq(recipient.native_id().to_string()))
+                .filter(messages::body.eq(message.body().as_str()))
+                .filter(not(exists(
+                    receipts::table.filter(receipts::message.eq(messages::id)),
+                ))),
+        ))
+        .get_result(self.0)
+    }
+
     /// `kept` as the message to a refused agent names it.
     fn name(&mut self, kept: Kept) -> Result<String, ReadError> {
         let agent = match kept {
@@ -200,7 +262,7 @@ impl Tables<'_> {
                 return Ok("its background runtime, which every session uses,".to_owned());
             }
             Kept::Command => return Ok("a command the user runs outside any session".to_owned()),
-            Kept::Session(agent) => agent,
+            Kept::Session { agent, .. } => agent,
         };
         Ok(match self.session_of(agent)? {
             (Some(handle), Some(title)) => format!("session {handle} (\"{title}\")"),
@@ -213,26 +275,37 @@ impl Tables<'_> {
 
 impl Store {
     /// Tell the agent of `refusal` that its request to end another session's process was refused
-    /// at `now`, once a minute, when its conversation is known. Returns `true`, and tells
-    /// nothing, when what it asked to end is its own session's: once the shell of its command has
-    /// gone, only the `tj` that runs its client is known, and only the store says whose that is.
+    /// at `now`, when its conversation is known: once a minute, and not again while it still has
+    /// to be given that. Returns `true`, and tells nothing, when what it asked to end is its own
+    /// session's. Only the store says so once the shell of its command has gone, which leaves only
+    /// the `tj` that runs its client, or once `/clear` has given its commands another
+    /// conversation.
     pub fn refuse(&mut self, refusal: Refusal, now: DateTime<Utc>) -> Result<bool, TellError> {
         self.connection.write(
-            |e| TellError::Send(SendError::Unavailable(Box::new(e))),
+            |e| TellError::Send(SendError::Unavailable(Box::new(StorageError::from(e)))),
             |tx| {
                 let mut tables = Tables(tx);
-                let (asker, _) = tables.session_of(refusal.asker).map_err(TellError::Read)?;
-                let Some(asker) = asker else {
+                let asker = refusal.asker;
+                if let Kept::Session { agent, starter } = refusal.kept {
+                    for own in [Some(agent), starter].into_iter().flatten() {
+                        if tables
+                            .is_same_session(asker, own)
+                            .map_err(TellError::Read)?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                let started = tables.started_with(asker).map_err(TellError::Read)?;
+                let Some(told) = started.or(asker.session) else {
                     return Ok(false);
                 };
-                if let Kept::Session(kept) = refusal.kept
-                    && tables.session_of(kept).map_err(TellError::Read)?.0 == Some(asker)
-                {
-                    return Ok(true);
-                }
                 let kept = tables.name(refusal.kept).map_err(TellError::Read)?;
-                let message = Refusal::message(asker, &kept, now);
-                tables.tell_once(&message).map_err(TellError::Send)?;
+                let message = Refusal::message(told, &kept, now);
+                let waiting = tables.is_waiting(&message);
+                if !waiting.map_err(|e| TellError::Send(SendError::Unavailable(Box::new(e))))? {
+                    tables.tell_once(&message).map_err(TellError::Send)?;
+                }
                 Ok(false)
             },
         )
@@ -251,7 +324,7 @@ impl Store {
 
     pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         self.connection.write(
-            |e| SendError::Unavailable(Box::new(e)),
+            |e| SendError::Unavailable(Box::new(StorageError::from(e))),
             |tx| Tables(tx).send_message(message),
         )
     }
@@ -261,7 +334,7 @@ impl Store {
     pub fn claim_message(&mut self, message: &Message) -> Result<bool, RecordReceiptError> {
         Tables(&mut self.connection)
             .claim_message(message)
-            .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+            .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// Record what became of a claimed `message`: delivered, uncertain, or when nothing reached
@@ -292,7 +365,7 @@ impl Store {
                 .execute(&mut self.connection),
         }
         .map(|_| ())
-        .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+        .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// The messages for `session` without a receipt, in the order they were first sent.
@@ -306,7 +379,7 @@ impl Store {
             .order_by(messages::sequence)
             .select(MessageRow::as_select())
             .load(&mut self.connection)
-            .map_err(|e| PendingError::Unavailable(Box::new(e)))?
+            .map_err(|e| PendingError::Unavailable(Box::new(StorageError::from(e))))?
             .into_iter()
             .map(|row| Message::try_from(row).map_err(|e| PendingError::Unavailable(Box::new(e))))
             .collect()
@@ -319,7 +392,7 @@ impl Store {
     ) -> Result<(), RecordReceiptError> {
         let key = id.to_string();
         self.connection.write(
-            |e| RecordReceiptError::Unavailable(Box::new(e)),
+            |e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))),
             |tx| {
                 let addressed = select(exists(
                     messages::table
@@ -328,7 +401,7 @@ impl Store {
                         .filter(messages::native_id.eq(session.native_id().to_string())),
                 ))
                 .get_result::<bool>(tx)
-                .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
+                .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))?;
                 if !addressed {
                     return Err(RecordReceiptError::UnknownMessage { id });
                 }
@@ -342,7 +415,9 @@ impl Store {
                     .do_update()
                     .set(receipts::state.eq(Receipt::Delivered.as_str()))
                     .execute(tx)
-                    .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
+                    .map_err(|e| {
+                        RecordReceiptError::Unavailable(Box::new(StorageError::from(e)))
+                    })?;
                 Ok(())
             },
         )

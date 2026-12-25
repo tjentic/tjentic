@@ -29,7 +29,12 @@ pub enum Kept {
     /// The background runtime, which every session uses.
     Runtime,
     /// The `tj` that runs a session's client, or a command of its agent.
-    Session(Agent),
+    Session {
+        /// The session's agent.
+        agent: Agent,
+        /// The agent whose command started the `tj` that runs the client, when one did.
+        starter: Option<Agent>,
+    },
     /// A command outside any session.
     Command,
 }
@@ -109,6 +114,9 @@ pub(super) mod linux {
         name: String,
         /// Its parent's ID, 0 for the first process.
         parent: u32,
+        /// The ID of the session its terminal or `setsid` gave it, which it shares with what it
+        /// starts.
+        session: u32,
         /// Whether it has exited, or is about to and has lost its variables.
         exited: bool,
         /// Whose command it is.
@@ -140,6 +148,7 @@ pub(super) mod linux {
     struct Stat {
         name: String,
         parent: u32,
+        session: u32,
         /// Whether it has exited, and waits only for its parent to collect it.
         exited: bool,
         /// Where its variables are in its memory, which another program has elsewhere.
@@ -154,15 +163,17 @@ pub(super) mod linux {
             // The name is in brackets, and may hold any character itself.
             let (start, rest) = stat.rsplit_once(')')?;
             let (_, name) = start.split_once('(')?;
-            // `proc_pid_stat(5)` numbers the fields: the state is 3, the parent 4, and the
-            // variables start at 50 and end at 51.
+            // `proc_pid_stat(5)` numbers the fields: the state is 3, the parent 4, the session 6,
+            // and the variables start at 50 and end at 51.
             let mut fields = rest.split_ascii_whitespace();
             let exited = matches!(fields.next()?, "Z" | "X" | "x");
             let parent = fields.next()?.parse().ok()?;
-            let variables = fields.nth(45)?.parse().ok()?..fields.next()?.parse().ok()?;
+            let session = fields.nth(1)?.parse().ok()?;
+            let variables = fields.nth(43)?.parse().ok()?..fields.next()?.parse().ok()?;
             Some(Self {
                 name: name.to_owned(),
                 parent,
+                session,
                 exited,
                 variables,
             })
@@ -193,13 +204,17 @@ pub(super) mod linux {
         /// still shows none counts as exited.
         fn read(pid: u32) -> Option<Self> {
             let deadline = Instant::now() + SETTLES_WITHIN;
-            loop {
-                let (program, settled) = Self::glimpse(pid)?;
-                if settled || Instant::now() >= deadline {
-                    return Some(program);
-                }
+            let (mut program, mut settled) = Self::glimpse(pid)?;
+            while !settled && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(1));
+                let Some(next) = Self::glimpse(pid) else {
+                    // It ended and was collected meanwhile, and what started it is still known.
+                    program.exited = true;
+                    break;
+                };
+                (program, settled) = next;
             }
+            Some(program)
         }
 
         /// The process `pid` as Linux shows it now, and whether that is more than a moment's.
@@ -210,6 +225,7 @@ pub(super) mod linux {
                 pid,
                 name: before.name.clone(),
                 parent: before.parent,
+                session: before.session,
                 exited: before.exited,
                 marks: Marks::None,
             };
@@ -233,7 +249,7 @@ pub(super) mod linux {
                 // Another user's stay hidden, which says nothing of whether it runs, and so do
                 // those of the user's `systemd`.
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                    program.adopts() || !is_own_user_s(id)
+                    program.is_the_system_s() || !is_own_user_s(id)
                 }
                 Err(_) => {
                     program.exited = true;
@@ -247,10 +263,24 @@ pub(super) mod linux {
             self.name == TJ
         }
 
-        /// Whether it takes in the processes whose parent has gone, so its being a program's
-        /// parent says nothing of what started that.
-        fn adopts(&self) -> bool {
+        /// Whether it is the first process or the user's `systemd`, whose variables Linux always
+        /// hides.
+        fn is_the_system_s(&self) -> bool {
             self.pid == 1 || self.name == "systemd"
+        }
+
+        /// Whether it is a `tj` that runs as long as a session does.
+        fn serves_a_session(&self) -> bool {
+            let command = || {
+                let line = proc_file(Pid::from_u32(self.pid), "cmdline").ok()??;
+                let command = line.split(|byte| *byte == 0).nth(1)?;
+                Some(
+                    ["claude", "codex", "watch", "mcp"]
+                        .map(str::as_bytes)
+                        .contains(&command),
+                )
+            };
+            self.is_tj() && command() == Some(true)
         }
     }
 
@@ -261,7 +291,8 @@ pub(super) mod linux {
         /// The line of `pid`, as `read` gives each process, or `None` when there is no such
         /// process, or its line kept changing.
         fn of(pid: u32, read: &impl Fn(u32) -> Option<Program>) -> Option<Self> {
-            (0..READS).find_map(|_| {
+            let mut missing = None;
+            for _ in 0..READS {
                 let mut line = vec![read(pid)?];
                 loop {
                     let parent = line.last()?.parent;
@@ -269,14 +300,19 @@ pub(super) mod linux {
                     if parent == 0 || line.iter().any(|program| program.pid == parent) {
                         return Some(Self(line));
                     }
-                    match read(parent) {
-                        Some(program) => line.push(program),
-                        // `/proc` can be mounted to hide it (`hidepid`).
-                        None if parent == 1 => return Some(Self(line)),
-                        None => return None,
+                    if let Some(program) = read(parent) {
+                        line.push(program);
+                    } else if missing == Some(parent) {
+                        // It still is the parent, so it hasn't ended: `/proc` can be mounted to
+                        // hide another user's processes (`hidepid`).
+                        return Some(Self(line));
+                    } else {
+                        missing = Some(parent);
+                        break;
                     }
                 }
-            })
+            }
+            None
         }
 
         /// The agent whose command the first process is, or is started by. The nearest program
@@ -335,11 +371,17 @@ pub(super) mod linux {
             if let Some(agent) = line.agent() {
                 return Self::Agent(agent);
             }
-            let sent = !line.0[0].exited;
-            match line.0.iter().find(|program| !program.exited) {
-                Some(running) if sent || !running.adopts() => Self::Other,
-                _ => Self::Unseen,
+            // Linux gives a program whose parent has gone another one, which says nothing of what
+            // started it. Only one in the same session can be that.
+            for (at, program) in line.0.iter().enumerate() {
+                if at > 0 && program.session != line.0[at - 1].session {
+                    break;
+                }
+                if !program.exited {
+                    return Self::Other;
+                }
             }
+            Self::Unseen
         }
 
         /// Whether the `tj` that `own` describes ends at this asker's `signal`.
@@ -347,7 +389,7 @@ pub(super) mod linux {
             match self {
                 Self::System | Self::Tj | Self::Other => Answer::End,
                 // A terminal that quits hangs up on its tabs, and may be gone at once.
-                Self::Unseen if signal == Signal::SIGHUP => Answer::End,
+                Self::Unseen if signal == Signal::SIGHUP || own.is_left => Answer::End,
                 Self::Unseen => Answer::Stay(None),
                 Self::Agent(asker) if own.belongs_to(asker, agent) => Answer::End,
                 Self::Agent(asker) => Answer::Stay(Some(Refusal {
@@ -378,6 +420,8 @@ pub(super) mod linux {
         pub(in crate::processes) has_client: bool,
         /// Whether it is the background runtime.
         pub(in crate::processes) is_runtime: bool,
+        /// Whether the session it served has gone.
+        pub(in crate::processes) is_left: bool,
     }
 
     impl Own {
@@ -385,8 +429,15 @@ pub(super) mod linux {
         /// when it named none.
         pub(in crate::processes) fn answer(&self, signal: Signal, sender: Option<u32>) -> Answer {
             // Asked now, since the command that started the runtime makes it its agent's only
-            // while that command still runs.
-            let agent = || Line::of(self.pid, &Program::read)?.agent();
+            // while that command still runs. One that runs as long as its session doesn't make it
+            // that session's, since every session uses it.
+            let agent = || {
+                let line = Line::of(self.pid, &Program::read)?;
+                if self.is_runtime && line.0.get(1)?.serves_a_session() {
+                    return None;
+                }
+                line.agent()
+            };
             match Asker::find(sender, &Program::read) {
                 asker @ Asker::Agent(_) => asker.answer(signal, self, agent()),
                 asker => asker.answer(signal, self, None),
@@ -409,12 +460,18 @@ pub(super) mod linux {
             if self.is_runtime {
                 Kept::Runtime
             } else if self.has_client {
-                Kept::Session(Agent {
-                    session: self.runs,
-                    tj: Some(self.pid),
-                })
+                Kept::Session {
+                    agent: Agent {
+                        session: self.runs,
+                        tj: Some(self.pid),
+                    },
+                    starter: agent,
+                }
             } else {
-                agent.map_or(Kept::Command, Kept::Session)
+                agent.map_or(Kept::Command, |agent| Kept::Session {
+                    agent,
+                    starter: None,
+                })
             }
         }
     }
@@ -430,12 +487,14 @@ pub(super) mod linux {
             Handle::parse(text).unwrap()
         }
 
-        /// A running program without variables.
+        /// A running program without variables, in the one session of the terminal, unless it is
+        /// the system's own.
         fn program(pid: u32, name: &str, parent: u32) -> Program {
             Program {
                 pid,
                 name: name.to_owned(),
                 parent,
+                session: if pid < 9 { pid } else { 9 },
                 exited: false,
                 marks: Marks::None,
             }
@@ -522,8 +581,14 @@ pub(super) mod linux {
             assert_eq!(asker(21, &[exited(program(21, "kill", 2))]), Asker::Unseen);
             assert_eq!(asker(21, &[exited(program(21, "kill", 1))]), Asker::Unseen);
             assert_eq!(asker(99, &[]), Asker::Unseen);
-            // Its parent went as it was read.
-            assert_eq!(asker(21, &[program(21, "kill", 98)]), Asker::Unseen);
+            // Adopted by another program than `systemd`, which didn't start it.
+            let relay = program(3, "relay", 1);
+            let left = exited(program(21, "kill", 3));
+            assert_eq!(asker(21, &[relay, left]), Asker::Unseen);
+            // Its parent is hidden, as another user's can be.
+            assert_eq!(asker(21, &[program(21, "kill", 98)]), Asker::Other);
+            let gone = exited(program(21, "kill", 98));
+            assert_eq!(asker(21, &[gone]), Asker::Unseen);
             assert_eq!(asker(10, &[]), Asker::Tj);
             assert_eq!(Asker::find(None, &|_| None), Asker::System);
         }
@@ -539,6 +604,7 @@ pub(super) mod linux {
                 runs: session.map(handle),
                 has_client: true,
                 is_runtime: false,
+                is_left: false,
             };
             let command = Own {
                 has_client: false,
@@ -572,6 +638,7 @@ pub(super) mod linux {
                 runs: Some(handle(A)),
                 has_client: true,
                 is_runtime: false,
+                is_left: false,
             };
             let answer = |asker: Asker, signal| asker.answer(signal, &own, None);
 
@@ -586,14 +653,25 @@ pub(super) mod linux {
                 session: Some(handle(B)),
                 tj: None,
             };
-            let kept = Kept::Session(Agent {
-                session: Some(handle(A)),
-                tj: Some(10),
-            });
+            let kept = Kept::Session {
+                agent: Agent {
+                    session: Some(handle(A)),
+                    tj: Some(10),
+                },
+                starter: None,
+            };
             let refusal = Some(Refusal { asker, kept });
             for signal in [Signal::SIGTERM, Signal::SIGHUP] {
                 assert_eq!(answer(Asker::Agent(asker), signal), Answer::Stay(refusal));
             }
+            // A `tj watch` whose session has gone has nobody left to end it.
+            let left = Own {
+                has_client: false,
+                is_left: true,
+                ..own
+            };
+            let answer = Asker::Unseen.answer(Signal::SIGTERM, &left, None);
+            assert_eq!(answer, Answer::End);
         }
 
         #[test]

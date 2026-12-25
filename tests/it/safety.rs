@@ -354,6 +354,27 @@ fn an_agent_can_t_end_another_session_and_is_told_whose_it_is() {
         one.kills(&pid.to_string());
         eventually("a session's own command never ended", || !is_running(*pid));
     }
+    // `nohup` has a hang-up ignored, and TJ leaves it so.
+    let kept = one.leaves(&format!("sh -c \"trap '' HUP; exec {tj} watch\""));
+    thread::sleep(ENDS_WITHIN);
+    one.runs(&format!("kill -HUP {kept}; sleep 0.5"));
+    thread::sleep(ENDS_WITHIN);
+    assert!(is_running(kept));
+    one.kills(&kept.to_string());
+    eventually("a session's own command never ended", || !is_running(kept));
+    // A runtime that a session's own `tj` started is every session's too.
+    one.runs(&format!("kill -9 {}", others[4]));
+    one.leaves(&format!("{tj} watch"));
+    eventually("no other runtime started", || {
+        let next = runtime(rig.root.path());
+        next != others[4] && is_running(next)
+    });
+    let next = runtime(rig.root.path());
+    thread::sleep(ENDS_WITHIN);
+    one.kills(&next.to_string());
+    thread::sleep(ENDS_WITHIN);
+    assert!(is_running(next));
+
     one.starts(&format!("kill {}; sleep 5", one.tj));
     eventually("a session never ended at its own agent's request", || {
         !is_running(one.tj)

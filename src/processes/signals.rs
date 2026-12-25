@@ -35,6 +35,8 @@ pub enum Work {
     Client,
     /// It runs a command. On Windows no client shares its console, so Ctrl+C there ends it.
     Command,
+    /// It serves the client that started it, for as long as that runs.
+    Service,
     /// It is the background runtime.
     Runtime,
 }
@@ -122,13 +124,14 @@ impl Endings {
 }
 
 /// Have another session's agent refused as [`Endings::take`] does, in a command with nothing to
-/// put in order as it ends: any other request ends it at once, as the system itself would. Off
-/// Linux it leaves every request to the system.
+/// put in order as it ends: any other request ends it at once, as the system itself would, and so
+/// does one whose sender is unknown once its client has gone. A signal it started with as ignored
+/// stays ignored, as `nohup` has it. Off Linux it leaves every request to the system.
 pub fn refuse_other_agents(
     refuse: impl FnMut(Refusal) -> bool + Send + 'static,
 ) -> Result<(), EndingsError> {
     #[cfg(target_os = "linux")]
-    linux::listen(Work::Command, Arc::default(), refuse, |signal| {
+    linux::listen(Work::Service, Arc::default(), refuse, |signal| {
         // It ends the process, so there is no failure to tell anyone of.
         let _ = signal_hook::low_level::emulate_default_handler(signal as i32);
     })?;
@@ -179,7 +182,12 @@ mod linux {
         mut refuse: impl FnMut(Refusal) -> bool + Send + 'static,
         accept: impl Fn(Signal) + Send + Sync + 'static,
     ) -> Result<(), EndingsError> {
-        let signals = SIGNALS.map(|signal| signal as i32);
+        let parent = std::os::unix::process::parent_id();
+        let ignored = if work == Work::Service { ignored() } else { 0 };
+        let signals = SIGNALS
+            .map(|signal| signal as i32)
+            .into_iter()
+            .filter(|signal| ignored & (1 << (signal - 1)) == 0);
         let mut signals = SignalsInfo::<WithOrigin>::new(signals).map_err(EndingsError)?;
         let accept = Arc::new(accept);
         let (hand_over, refusals) = mpsc::sync_channel::<(Refusal, Signal)>(WAITING);
@@ -207,6 +215,8 @@ mod linux {
                         runs: *runs.lock().unwrap_or_else(PoisonError::into_inner),
                         has_client: work == Work::Client,
                         is_runtime: work == Work::Runtime,
+                        is_left: work == Work::Service
+                            && std::os::unix::process::parent_id() != parent,
                     };
                     match own.answer(signal, sender(&origin)) {
                         Answer::End => accept(signal),
@@ -219,6 +229,20 @@ mod linux {
             })
             .map_err(EndingsError)?;
         Ok(())
+    }
+
+    /// The signals this process ignores, the first in the lowest bit, or none when Linux doesn't
+    /// say.
+    fn ignored() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                let mask = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("SigIgn:"))?;
+                u64::from_str_radix(mask.trim(), 16).ok()
+            })
+            .unwrap_or_default()
     }
 
     /// The process that sent the signal, or `None` when Linux itself did or names none.

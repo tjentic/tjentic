@@ -288,7 +288,7 @@ impl Review {
             .map_or_default(|settings| settings.parts().clone());
         // Where findings are filed, and TJ's record of what it files there, which the item
         // service needs. Nowhere doesn't stop the review.
-        let (target, requests) = match Store::open(state) {
+        let (target, requests) = match Runtime::of(state).store() {
             Ok(store) => (
                 Self::backlog(
                     checkout.repository(),

@@ -6,8 +6,10 @@ use std::{
 #[cfg(unix)]
 use std::{
     fs, io,
-    os::unix::net::UnixStream,
+    os::unix::{fs::MetadataExt as _, net::UnixStream},
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -127,6 +129,10 @@ impl Renames for Tmux {
     }
 }
 
+/// How often a session's `tj` looks whether its tmux folder is still there.
+#[cfg(unix)]
+const KEPT_EVERY: Duration = Duration::from_millis(250);
+
 /// The folder that holds the sockets of one session's own tmux servers, which TJ gives its client
 /// in [`Self::VARIABLE`]. Without it, a client that isn't told of the user's server finds it by
 /// itself. One that sessions shared would give every window its first session's ID.
@@ -164,7 +170,13 @@ impl ServerFolder {
         // The last ones are random in every ID, while a Codex thread's first ones are the time.
         let id = id.simple().to_string();
         let name = &id[id.len() - Self::DIGITS..];
-        if let Some(runtime) = runtime.filter(|folder| folder.is_absolute() && folder.is_dir()) {
+        // One that another user owns, as after `sudo -E` keeps the caller's variables, is no use.
+        let is_own = |folder: &&Path| {
+            fs::metadata(folder).is_ok_and(|found| {
+                found.is_dir() && found.uid() == nix::unistd::Uid::effective().as_raw()
+            })
+        };
+        if let Some(runtime) = runtime.filter(|folder| folder.is_absolute()).filter(is_own) {
             let path = runtime.join("tjentic").join(format!("tmux-{name}"));
             if path.create_private().is_ok() {
                 return Ok(Self(path));
@@ -180,6 +192,17 @@ impl ServerFolder {
     /// Its path.
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Make the folder again whenever it goes, until `ended` hears that the client has ended or
+    /// that nobody will say: tmux would go to the user's server without it.
+    pub(crate) fn keep(&self, ended: &Receiver<()>) {
+        while ended.recv_timeout(KEPT_EVERY) == Err(RecvTimeoutError::Timeout) {
+            if !self.0.is_dir() {
+                // Tried again next time.
+                let _ = self.0.create_private();
+            }
+        }
     }
 
     /// Remove the folder, unless a server the session left running still listens in it.
@@ -203,7 +226,7 @@ impl ServerFolder {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::net::UnixListener;
+    use std::{os::unix::net::UnixListener, sync::mpsc, time::Instant};
 
     use super::{super::script::Script, *};
 
@@ -237,6 +260,26 @@ mod tests {
         drop(server);
         folder.remove_unused().unwrap();
         assert!(!folder.path().exists());
+    }
+
+    #[test]
+    fn a_session_s_server_folder_comes_back_while_its_client_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let id: Uuid = "019a0000-0000-7000-8000-000000000001".parse().unwrap();
+        let folder = ServerFolder::create(id, None, root.path()).unwrap();
+        let (running, ended) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let kept = &folder;
+            scope.spawn(move || kept.keep(&ended));
+            fs::remove_dir(folder.path()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !folder.path().is_dir() {
+                assert!(Instant::now() < deadline, "it never came back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(running);
+        });
     }
 
     #[test]

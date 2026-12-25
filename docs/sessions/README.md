@@ -117,15 +117,15 @@ A Claude session gets the tab's name for itself as it opens: Claude Code shows i
 
 ## What an agent can do to other sessions
 
-An agent can't close another session's tab, or ask its `tj` to end. You can do both, as in any terminal.
+An agent can't close another session's tab in Kitty or tmux, or on Linux ask its `tj` to end. You can do both, as in any terminal.
 
-- **Tabs.** Claude and Codex start without the address of Kitty or tmux: `KITTY_LISTEN_ON`, `KITTY_PUBLIC_KEY`, `TMUX` and `TMUX_PANE`. The session's `tj` keeps it, to open and name tabs.
-- **tmux.** Each session's agent has a tmux server of its own. To attach to what it runs there, ask it for its `TMUX_TMPDIR`, then run `TMUX_TMPDIR=<that folder> tmux attach`. A server it leaves running outlives the session. A Claude session finds it again when you recover it, and so does a Codex session you had recovered before.
-- **`tj` processes, on Linux.** A `tj` keeps running when another session's agent asks it to end, with `SIGTERM`, `SIGINT`, `SIGQUIT` or `SIGHUP`. That covers the session's own `tj`, `tj watch`, `tj mcp`, `tj review`, an update, and the background runtime, which every session uses. TJ sends the agent a message that says whose session it is, at most one a minute for each session.
+- **Tabs, in Kitty and tmux.** Claude and Codex start without the address of Kitty or tmux: `KITTY_LISTEN_ON`, `KITTY_PUBLIC_KEY`, `TMUX` and `TMUX_PANE`. The session's `tj` keeps it, to open and name tabs.
+- **tmux.** Each session's agent has a tmux server of its own. To attach to what it runs there, ask it for its `TMUX_TMPDIR`, then run `TMUX_TMPDIR=<that folder> tmux attach`. A server it leaves running outlives the session. A Claude session finds it again when you recover it, and so does a Codex session you had recovered before. After `/clear` it doesn't: the server still runs, under the folder it had.
+- **`tj` processes, on Linux.** A `tj` keeps running when another session's agent asks it to end, with `SIGTERM`, `SIGINT`, `SIGQUIT` or `SIGHUP`. That covers the session's own `tj`, `tj watch`, `tj mcp`, `tj review`, an update, and the background runtime, which every session uses. TJ sends the agent a message that says whose session it is, at most one a minute for each session. A Claude session gets it at once, and a Codex session when you next open it.
 - **Your own `kill`** counts as an agent's when you type it as `!kill` in Claude, or in a terminal or editor that an agent opened. Close the tab instead.
-- **A `kill` that has gone** before `tj` could see what started it is refused too, unless it is a `SIGHUP`. That happens now and then with `pkill` or `/usr/bin/kill` on a busy computer: send it again.
+- **A `kill` that has gone** before `tj` could see what started it is refused too, unless it is a `SIGHUP`. That happens now and then with `pkill` or `/usr/bin/kill` on a busy computer: send it again, or close the tab.
 
-This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up the terminal's address, or has systemd end a session. On macOS and Windows any program can end a `tj`. A session that an older `tj` started keeps the terminal's address until you open it again.
+This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up the terminal's address, or has systemd end a session. Nor does it stop an agent's close command in another terminal that takes commands, such as WezTerm, Zellij or GNU screen. On macOS and Windows any program can end a `tj`. A session that an older `tj` started keeps the terminal's address until you open it again.
 
 ## Keep TJentic current
 
@@ -133,11 +133,13 @@ Before a command that starts or resumes a session, `tj` compares the commit it w
 
 If the build is behind, `tj` copies its store, has Cargo rebuild it from the branch with the toolchain the branch pins, and runs the command again from the new build, in the same terminal. The build reuses TJ's cache folder, so it compiles only what changed; clearing the folder costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. Two `tj` never update one install at once: the second waits for the first and starts its build. A background runtime of the old build retires when the next session connects and finds its program replaced.
 
-The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the build that wrote the data. `tj` keeps the newest copy of each of the last three builds copied, and never removes the copies a reset keeps. A copy that fails stops the update.
+The copy is `<store>.<time>.<commit>.bak` beside the store, named for the store file and the build that wrote the data. `tj` keeps the newest copy of each of the last three builds copied. A build whose schema is new then [updates the store](#when-an-update-changes-the-store). A copy that fails stops the update.
 
 `tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `git` or `cargo` isn't on PATH, the build failed, or Cargo installed nothing new. It also refuses, before running `git` or `cargo`, an install that follows a branch at a URL holding such a login: install it again from the URL without it. On Windows, which can't replace a running program, it refuses a build that is behind and prints the `cargo install` command to run once every `tj` is closed; running `install.ps1` again does the same. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
 
 A build installed from a folder or pinned to a commit starts with a one-line notice, because neither follows a branch. A build run where Cargo built it, such as `cargo run`, starts as it is.
+
+### Roll back
 
 To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced. Do it in a shell of your own, since on Linux TJ [refuses an agent](#what-an-agent-can-do-to-other-sessions):
 
@@ -152,7 +154,13 @@ Then install the earlier build pinned to its full 40-digit commit; in a clone, `
 ./install.sh --commit COMMIT
 ```
 
-Then copy the newest `.bak` for that commit over `store.sqlite3`, after deleting `store.sqlite3-journal` and `store.sqlite3-wal` if they exist. Anything written after the copy is lost. A pinned build isn't updated: run `./install.sh` to follow `main` again.
+Then put the store back, in TJ's state folder:
+
+1. If the later build had a new schema, move its store file, the newest `store-….sqlite3`, out of the folder.
+2. Take the newest `.bak` for that commit. The store it belongs to is the part of its name up to `.sqlite3`.
+3. Delete that store's `-journal` and `-wal` files if they exist, then copy the `.bak` over it.
+
+Anything written after the copy is lost. A pinned build isn't updated: run `./install.sh` to follow `main` again.
 
 ## Find a past conversation
 
@@ -193,6 +201,38 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. In a project that [selects a tracker](../items/README.md), a bare `42` or `#42` is an item of the one it uses by default, and an address is read as any tracker it lists spells it. Elsewhere it is refused, because a repository's Git remote does not decide its tracker.
 
-## When the store is reset
+## When an update changes the store
 
-TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While the store's schema is in development, TJ never upgrades it. The first run of a build with a new baseline copies the store beside it as `store.sqlite3.<version>.<time>.bak`, where the version is the old baseline's, records a report naming the copy, and starts a new, empty one. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.
+TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, a file in TJ's state folder. Each schema has a store file of its own, such as `store-20261220000000-3f9a1c02.sqlite3`; the first was called `store.sqlite3`.
+
+1. **The first `tj` whose schema is new updates the store**, whichever command it runs. It copies the older store, brings the copy to the new schema and carries on with that. Nothing has to be closed first.
+2. **It seals the older store**, so nothing more is written there, and keeps it. A backup from just before the seal stays beside it, as `<store>.<schema>.<time>.bak`.
+3. **It starts the new background runtime**, which takes over the waits on pull requests.
+4. **It names the sessions still running the older `tj`:**
+
+   ```text
+   tj: the store was updated. 2 open sessions run the previous tj; restart each when it suits you:
+     tj recover SESSION_UUID   #611 Work item fields
+     a new Codex session in /home/you/shop: close it, then tj recover finds it
+   ```
+
+Restart each when it suits you. Until then:
+
+- Its conversation carries on, and `tj` commands in its shell work, but its built-in `tj` tools refuse, saying "tj was updated: restart this session with tj recover, or update this tj if it is older".
+- Its `tj watch` ends. Started again, it listens to the new store.
+- `tj sessions outdated` lists it, whichever project it is in.
+
+A review event or message that was on its way to a session as the store was updated gets 5 seconds to be recorded. After that TJ records it as `uncertain` and never sends it again on its own. `tj item status` shows it for an item with a handoff or a registered wait.
+
+If the state folder held another store that wasn't sealed, such as one an older install made for itself, `tj` names it. Its records are still in that file, but not in the store `tj` now uses.
+
+| What `tj` says | What to do |
+| --- | --- |
+| It cannot update the store from a schema | The older store stays in use, and open sessions carry on. The rest of the message says what failed; the next `tj` tries again |
+| Another `tj` is still updating the store | Try again once it ends. `tj` waits a minute for it |
+| Another `tj` is still creating a work item | Try again once it ends. The update waits a minute for it, since the item could otherwise be created twice |
+| The store is newer than this build | Update `tj` |
+| The store is too old to update | It is from before 5 December 2026. Move the file `tj` names elsewhere, and the next `tj` starts with an empty store |
+| The store was replaced, and the one that replaced it is gone | Restore the backup it names, as [rolling back](#roll-back) does |
+
+An unfinished request to create a tracker item, made with a build from 5 to 23 December 2026, stays only in the older store: make it again. `tj` deletes no sealed store and none of these backups, and never opens the Python build's `workflows.sqlite3`.

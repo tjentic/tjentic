@@ -2175,10 +2175,22 @@ fn an_unapproved_server_files_nothing() {
 }
 
 #[test]
+fn a_review_runs_while_an_older_build_holds_its_store() {
+    let forge = Forge::new();
+    let state = super::state(forge.path());
+    let _older = super::stores::Older::december_5(&state);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(super::stores::is_sealed(&state));
+}
+
+#[test]
 fn a_state_tj_cannot_open_is_refused_before_any_status() {
     let forge = Forge::new();
     // A folder where the database should be.
-    fs::create_dir_all(super::state(forge.path()).join("store.sqlite3")).unwrap();
+    fs::create_dir_all(super::store_file(&super::state(forge.path()))).unwrap();
 
     let output = forge.review(&[]);
 

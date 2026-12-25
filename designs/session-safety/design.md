@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026 |
+| Status | Built in [#711](https://github.com/tjentic/tjentic/pull/711), 25 Dec 2026, as accepted by Tommy the same day |
 | Level | Full, as the [requirements](requirements.md) say |
 | Requirements | [requirements.md](requirements.md), accepted 24 Dec 2026 |
 | Item | [#643](https://github.com/tjentic/tjentic/issues/643) |
@@ -148,20 +148,21 @@ Session A works on `#706`. Session B, in another tab, works on `#620`.
 
 - **A program whose variables can't be read,** or read as empty, is passed over and the one above it is read. So an agent's `pkexec kill` is still the agent's, and systemd, which still runs, ends each `tj` at logout. While one ends, or for a moment as it starts another program in its place, Linux hides some or all of its variables. TJ checks that it read all of them from one program, and otherwise reads again for up to half a second; one that still shows none counts as exited.
 - **Exited senders are common.** `/usr/bin/kill` had exited before TJ could read its variables in 270 of 500 tries, and its parent was known in all of them.
-- **A command left in the background** still carries the ID, though the programs above it have gone. When it has exited too, only systemd is left above it, and nothing says whose it was, so `tj` refuses and nobody is told.
-- **The same session.** A `tj` belongs to the agent's session when it carries the same ID, when it runs under that session's client, or when the agent runs directly under it. An agent inside that agent's own commands, such as a reviewer that `tj review` started, isn't directly under it, since the search stops at `tj review`. So an agent can end its own session and the `tj` its test started, also in its own tmux. When only the client's `tj` is left to say who asked, TJ looks up that session in the store before it refuses; a store it can't read refuses.
+- **A command left in the background** still carries the ID, though the programs above it have gone. When it has exited too, Linux gives it to another program, such as systemd, and nothing says whose it was, so `tj` refuses and nobody is told. TJ knows such a parent by its terminal session, which a program shares with what started it.
+- **The same session.** A `tj` belongs to the agent's session when it carries the same ID, when it runs under that session's client, or when the agent runs directly under it. An agent inside that agent's own commands, such as a reviewer that `tj review` started, isn't directly under it, since the search stops at `tj review`. So an agent can end its own session and the `tj` its test started, also in its own tmux. When only the client's `tj` is left to say who asked, or `/clear` has given the agent's commands another ID, TJ looks up that `tj`'s session in the store before it refuses; a store it can't read refuses.
 
 ### 3.3 What the agent is told
 
 - The refusing `tj` stores a TJ message for the asking session, which `tj watch` or the client's queue delivers as it does any other.
-- `pkill tj` reaches several `tj` of one session at once, so the message's ID is made from the asker, the session it tried to end and the minute. The store keeps one of each.
+- `pkill tj` reaches several `tj` of one session at once, so the message's ID is made from the asker, the session it tried to end and the minute. The store keeps one of each, and adds none while the same text still waits to be given.
+- The message goes to the conversation the asker's `tj` started with, since `tj watch` still listens for that one after `/clear`.
 - With no session ID to tell, or a store that can't be written, `tj` still refuses, and nobody is told.
 
 ### 3.4 Each `tj` it covers
 
 - **A session's `tj`, `tj review` and `tj update`** already end in order when asked, and now ask first who it is.
-- **`tj watch` and `tj mcp`** take no such signals today. They now take them to decide, and an accepted one ends them at once, as Linux does today.
-- **The background runtime** ends in order today too. It is covered because an open session connects to it once, as it starts: after another runtime takes over, nothing polls that session's waits for it. It belongs to an agent's session only while the command of that agent that started it still runs, so tests can end theirs. A leftover one with no session ends by itself, as today.
+- **`tj watch` and `tj mcp`** take no such signals today. They now take them to decide, and an accepted one ends them at once, as Linux does today. Once their client has gone, they also end for a sender that can't be seen, since nobody else would end them.
+- **The background runtime** ends in order today too. It is covered because an open session connects to it once, as it starts: after another runtime takes over, nothing polls that session's waits for it. It belongs to an agent's session only while the command of that agent that started it still runs, so tests can end theirs, and never through a `tj` that runs as long as its session. A leftover one with no session ends by itself, as today.
 - **For the runtime,** the message says it is what every session uses.
 
 ---
@@ -185,9 +186,9 @@ All are decided.
 | Risk | What happens |
 | --- | --- |
 | Logout or shutdown | systemd asks, and still runs. TJ can't read its variables and finds no ID above it, so it ends at once |
-| An agent retries in a loop | Each is refused, with one message a minute |
+| An agent retries in a loop | Each is refused, with one message a minute, and none while the last one still waits |
 | Two requests arrive together | Linux may merge them into one. If the agent's is the one kept, send yours again |
-| An agent deletes TJ's tmux folder | Its own server can't be reached. Yours is elsewhere |
+| An agent deletes TJ's tmux folder | Its own server can't be reached, and tmux would find yours, so the session's `tj` makes the folder again within a quarter of a second |
 | A session started by an older `tj` | It keeps the old behaviour until it's reopened |
 | macOS and Windows | Requests to end are taken as today, through `ctrlc`. macOS doesn't say whether the system asked, and TJ's CI doesn't run there. The [plan](../../plans/migration/PLAN.md) records both gaps |
 
@@ -207,7 +208,7 @@ Integration tests on Linux run the real `tj` with stand-in clients, under scratc
 | A `kill` with no session ID ends the session, and so does closing its window | 3 |
 | A session's `tj` still has the terminal's address, and can close its own window with it | 1, 3 |
 | A running sender whose variables can't be read, with no ID above it, ends it (unit) | 3 |
-| An exited sender with empty variables under a session's client, or with only systemd above it, is refused (unit) | 2 |
+| An exited sender with empty variables under a session's client, or with only a program that took it in above it, is refused (unit) | 2 |
 | A sender Linux no longer knows: `SIGTERM` refused, `SIGHUP` obeyed (unit) | 2, 3 |
 | Two sessions' agents each end a `tj` they started in their own tmux, and neither the other's | 2, 4 |
 

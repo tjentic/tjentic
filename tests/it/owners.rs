@@ -487,10 +487,12 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     .unwrap();
     let mut store = Store::open(&super::state(project.root.path())).unwrap();
     let item = Reference::parse(ITEM, None).unwrap();
-    let after = Handle::new(Client::Claude, uuid::Uuid::new_v4());
-    store
-        .register_discovered(after, &project.root.path().join("checkout"), Utc::now())
-        .unwrap();
+    let [after, nested] = [(); 2].map(|()| Handle::new(Client::Claude, uuid::Uuid::new_v4()));
+    for session in [after, nested] {
+        store
+            .register_discovered(session, &project.root.path().join("checkout"), Utc::now())
+            .unwrap();
+    }
     let records = project.root.path().join("claude/sessions");
     fs::create_dir_all(&records).unwrap();
     let record = |screen: u32| records.join(format!("{screen}.json"));
@@ -508,14 +510,18 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     };
     let other = Screen(
         super::tj(project.root.path())
-            .arg("mcp")
+            .args(["mcp", "--host", "codex"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
     );
 
-    // This process stands in for the screen the commands run in, and the owner is open in another.
+    // This process stands in for the screen the commands run in. An agent the owner's own shell
+    // started, such as a headless Claude, which has no record, isn't another conversation of it.
+    shows(std::process::id(), cleared);
+    assert!(!take(nested).status.success());
+    // The owner is open in another screen.
     shows(std::process::id(), after);
     shows(other.0.id(), cleared);
     assert!(!take(after).status.success());

@@ -1,6 +1,5 @@
 //! `tj`, the `TJentic` command.
 mod cli;
-mod hosts;
 
 use std::{env, io::Write, process::ExitCode};
 

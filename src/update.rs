@@ -2,7 +2,9 @@
 //! whose branch has moved rebuilds itself first, and starts nothing, saying why, when it can't.
 
 pub mod cargo;
+pub mod gate;
 pub mod git;
+pub mod program;
 pub mod record;
 pub mod remote;
 

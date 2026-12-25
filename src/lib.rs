@@ -1,14 +1,12 @@
 //! `tj`, `TJentic`'s command: its store of sessions, items, handoffs, linked-PR waits and messages,
 //! recovery of saved Claude and Codex conversations, trackers and reviews.
 
+/// The agents TJ starts, and what gives a running session its notices.
+pub mod agents;
 /// Keeping the computer from idle-sleeping while a review runs.
 pub mod awake;
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
-/// Claude Code's own screen, as TJ starts it.
-pub mod claude;
-/// Codex, as TJ starts it.
-pub mod codex;
 /// Child processes the tracker adapters run to completion.
 mod command;
 pub mod config;
@@ -23,20 +21,18 @@ mod excerpt;
 pub mod folders;
 /// GitHub's closing pull-request links.
 pub mod github;
-/// The clients' headless modes, as a review runs them.
-pub mod headless;
 /// Saved native conversations.
 pub mod history;
 pub mod ipc;
-/// The plugin marketplace's manifest.
-pub mod marketplace;
 pub mod notes;
+/// The marketplace, each plugin revision's tree on disk, and Claude's record of its installs.
+pub mod plugins;
 /// The operating system's process table, and the process groups a session starts and ends.
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.
 pub mod project;
-/// Each plugin revision's tree on disk.
-pub mod revisions;
+/// The clients' headless modes, as a review runs them.
+pub mod review;
 /// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
 /// The terminal a handoff opens its recipient's tab in, and how each one opens it.

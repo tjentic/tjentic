@@ -318,6 +318,10 @@ src/
 
 These leave `cli/` for the library, so what they take from `cli` today, such as `Invocation` and `Service`, moves first: what a command was started with becomes plain values it passes.
 
+- **What several commands share** gets a small file beside what it works on: `ipc/runtime.rs`, `sqlite/lock.rs`, `project/items.rs`, `project/pinned.rs`, `update/gate.rs`, `update/program.rs`, `notes/session.rs` and `plugins/upstream.rs`. Arguments that several commands take are in `cli/arguments.rs`.
+- **The background program's own work,** polling and delivering, stays in `cli.rs` and `cli/runtime.rs` until the second pull request moves it to `agents/notices.rs` with its Claude and Codex branches.
+- **The moved code has its own error types** with today's messages, because the library may not use `anyhow`.
+
 **Reshaped,** in the second pull request:
 
 | Today | Becomes |

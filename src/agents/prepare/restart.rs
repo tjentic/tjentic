@@ -88,13 +88,7 @@ impl Tab<'_> {
         start: &Start,
         unreadable: &mut Option<Instant>,
     ) -> Option<Next> {
-        let launch = client.launch;
-        let due = settled(
-            self.runtime
-                .block_on(self.worker.run(move |store| store.due(launch))),
-        );
-        // A store that can't be read now is read again in a second.
-        let Ok(Some(restart)) = due else {
+        let Some(restart) = self.due(client.launch) else {
             *unreadable = None;
             return None;
         };
@@ -124,7 +118,7 @@ impl Tab<'_> {
             }
         };
         *unreadable = None;
-        let next = match self.prepare_next(driver, &restart, running, before, start) {
+        let next = match self.prepare_next(driver, &restart, running.clone(), before, start) {
             Ok(next) => next?,
             Err(error) => {
                 let why = error.display_full().to_string();
@@ -132,15 +126,27 @@ impl Tab<'_> {
                 return None;
             }
         };
-        // That took seconds, in which you may have sent a message, whose turn ends first.
+        // That took seconds, in which you may have sent a message, whose turn ends first, or
+        // switched its model, or a restart for a lane may have taken this one's place. Then it is
+        // made ready again.
+        let due = self.due(client.launch);
         let rests = self
             .runtime
             .block_on(driver.activity(client, restart.conversation()));
-        if matches!(rests, Ok(Activity::Resting(_))) {
+        if due.is_some_and(|due| due.id() == restart.id())
+            && matches!(rests, Ok(Activity::Resting(now)) if now == running)
+        {
             return Some(next);
         }
         next.ready.opened.settle_held(&self.runtime, false);
         None
+    }
+
+    /// The restart `launch` is due; none while the store can't be read, which is read again a
+    /// second later.
+    fn due(&self, launch: TypedUuid<Launch>) -> Option<Restart> {
+        let due = self.worker.run(move |store| store.due(launch));
+        settled(self.runtime.block_on(due)).ok().flatten()
     }
 
     /// Make ready the launch that carries out `restart` of the launch `before`, which opened

@@ -2,6 +2,7 @@
 
 use std::{fs, process::Command, thread, time::Duration};
 
+use diesel::connection::SimpleConnection as _;
 use serde_json::json;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
@@ -12,7 +13,7 @@ use super::{
     limits::claude_at_limit,
     mcp::Server,
     restarts::Open,
-    scratch, state,
+    scratch, sql, state,
 };
 
 /// Starts a subagent on L6, once, whose judgement it answers twice, from a session that Claude
@@ -145,6 +146,28 @@ fn a_session_hears_of_a_subagent_that_ended_while_nothing_waited() {
     );
     let (failed, why) = call(&rig, &session.id, "wait", &agent);
     assert!(failed && why.contains("no usage left"), "{why}");
+    session.end();
+}
+
+#[test]
+fn what_a_subagent_said_outlasts_a_store_that_another_process_holds() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::with_subagent(&rig, ASKS, &working());
+    let agent = started(&rig);
+    let client = worker(&rig);
+    let mut held = sql(&state(rig.root.path()));
+    held.batch_execute("PRAGMA busy_timeout=20000; BEGIN IMMEDIATE")
+        .unwrap();
+    fs::write(rig.path("go"), "").unwrap();
+    eventually("its client still works", || !exists(&client));
+
+    // Longer than one write waits.
+    thread::sleep(Duration::from_secs(12));
+    held.batch_execute("COMMIT").unwrap();
+
+    let (failed, said) = call(&rig, &session.id, "wait", &agent);
+    assert!(!failed && said.contains("3 parts"), "{said}");
     session.end();
 }
 

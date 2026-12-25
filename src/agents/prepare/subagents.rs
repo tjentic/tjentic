@@ -10,13 +10,16 @@ use chrono::Utc;
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 
-use super::{Cause, Child, Opened, Seat, Tab, ending, report, settled};
+use super::{Cause, Child, Opened, Seat, Tab, ending, lock, report, settled};
 use crate::{
     domain::{
         client::Client,
         message::{Body, Message, ports::Messages as _},
         session::{Caller, Handle, ports::Running},
-        subagent::{State, Subagent, ports::Subagents as _},
+        subagent::{
+            State, Subagent,
+            ports::{FindError, Subagents as _},
+        },
     },
     folders::PathExt as _,
     update::program,
@@ -35,6 +38,8 @@ struct One {
     id: TypedUuid<Subagent>,
     /// Its `tj subagent`, until that has exited.
     process: Option<Child>,
+    /// How it ended if that left no answer, until the store holds it.
+    left: Option<State>,
     /// What that process printed.
     log: PathBuf,
 }
@@ -46,18 +51,24 @@ impl Tab<'_> {
     pub(super) fn look_after_subagents(&self, listener: impl Fn() -> Option<Handle>) {
         let mut started = self.subagents.0.borrow_mut();
         started.retain_mut(|one| {
-            let Some(child) = &mut one.process else {
+            if let Some(child) = &mut one.process {
+                if matches!(child.try_wait(), Ok(None)) {
+                    return true;
+                }
+                if let Some(child) = one.process.take() {
+                    self.finish(vec![child]);
+                }
+                one.left = Some(State::Failed(one.last_words()));
+            } else if one.left.is_none() {
                 // A look after it ended, so a `wait` that was there for it has read it.
-                self.tell(one.id, &listener);
-                return false;
-            };
-            if matches!(child.try_wait(), Ok(None)) {
-                return true;
+                let told = self.tell(one.id, &listener);
+                return !Self::is_done("telling the session that a subagent ended", told);
             }
-            if let Some(child) = one.process.take() {
-                self.finish(vec![child]);
+            if let Some(state) = &one.left
+                && self.end_subagent(one.id, state)
+            {
+                one.left = None;
             }
-            self.end_subagent(one.id, &State::Failed(one.last_words()));
             true
         });
         for subagent in self.waiting() {
@@ -107,6 +118,7 @@ impl Tab<'_> {
         let mut one = One {
             id: subagent.id(),
             process: None,
+            left: None,
             log: logs.join(format!("{}.log", subagent.id())),
         };
         let log = File::create(&one.log)?;
@@ -143,59 +155,63 @@ impl Tab<'_> {
     }
 
     /// Record that the subagent `id` ended as `state`, unless it ended before.
-    pub(super) fn end_subagent(&self, id: TypedUuid<Subagent>, state: &State) {
+    pub(super) fn record_end(&self, id: TypedUuid<Subagent>, state: &State) -> Result<(), Cause> {
         let state = state.clone();
-        let ended = self.runtime.block_on(
-            self.worker
-                .run(move |store| store.end(id, &state, Utc::now())),
-        );
-        if let Err(error) = settled(ended) {
-            report(&format!(
-                "recording how a subagent ended: {}",
-                error.display_full()
-            ));
+        settled(
+            self.runtime.block_on(
+                self.worker
+                    .run(move |store| store.end(id, &state, Utc::now())),
+            ),
+        )
+    }
+
+    /// [`Tab::record_end`], reporting why it can't be: whether there is nothing left to try.
+    fn end_subagent(&self, id: TypedUuid<Subagent>, state: &State) -> bool {
+        Self::is_done("recording how a subagent ended", self.record_end(id, state))
+    }
+
+    /// Whether `tried`, which did `what`, needs no other try: a store that another process holds is
+    /// tried again a second later, and any other failure is reported.
+    fn is_done(what: &str, tried: Result<(), Cause>) -> bool {
+        match tried {
+            Err(error) if lock::is_held(&*error) => return false,
+            Err(error) => report(&format!("{what}: {}", error.display_full())),
+            Ok(()) => {}
         }
+        true
     }
 
     /// Tell `listener` that the subagent `id` finished or failed, unless something read that.
-    fn tell(&self, id: TypedUuid<Subagent>, listener: impl Fn() -> Option<Handle>) {
-        let found = self.runtime.block_on(self.worker.run(move |store| {
+    fn tell(
+        &self,
+        id: TypedUuid<Subagent>,
+        listener: impl Fn() -> Option<Handle>,
+    ) -> Result<(), Cause> {
+        let ended = settled(self.runtime.block_on(self.worker.run(move |store| {
             let ended = store.find(id)?;
-            Ok::<_, Cause>(if store.is_read(id)? { None } else { ended })
-        }));
-        let state = match found {
-            Ok(Ok(Some(subagent))) => subagent.state().clone(),
-            _ => return,
-        };
-        let became = match state {
-            State::Finished(_) => "finished",
-            State::Failed(_) => "failed",
-            State::Waiting | State::Running | State::Stopped => return,
+            Ok::<_, FindError>(if store.is_read(id)? { None } else { ended })
+        })))?;
+        let became = match ended.as_ref().map(Subagent::state) {
+            Some(State::Finished(_)) => "finished",
+            Some(State::Failed(_)) => "failed",
+            Some(State::Waiting | State::Running | State::Stopped) | None => return Ok(()),
         };
         let Some(listener) = listener() else {
-            return;
+            return Ok(());
         };
-        let told = || -> Result<(), Cause> {
-            // So the conversation that is told can also ask about it from another tab, after a
-            // crash of this one.
-            settled(
-                self.runtime
-                    .block_on(self.worker.run(move |store| store.report_to(id, listener))),
-            )?;
-            let body = Body::new(format!(
-                "Subagent {id} {became}. Call `wait` with it to read what it said."
-            ))?;
-            // Named for the subagent, so it is told once.
-            let message = TypedUuid::from_untyped_uuid(id.into_untyped_uuid());
-            let message = Message::new(message, listener, body);
-            Ok(self.runtime.block_on(self.worker.send(&message))?)
-        };
-        if let Err(error) = told() {
-            report(&format!(
-                "telling the session that a subagent {became}: {}",
-                error.display_full()
-            ));
-        }
+        // So the conversation that is told can also ask about it from another tab, after a crash
+        // of this one.
+        settled(
+            self.runtime
+                .block_on(self.worker.run(move |store| store.report_to(id, listener))),
+        )?;
+        let body = Body::new(format!(
+            "Subagent {id} {became}. Call `wait` with it to read what it said."
+        ))?;
+        // Named for the subagent, so it is told once.
+        let message = TypedUuid::from_untyped_uuid(id.into_untyped_uuid());
+        let message = Message::new(message, listener, body);
+        Ok(self.runtime.block_on(self.worker.send(&message))?)
     }
 }
 

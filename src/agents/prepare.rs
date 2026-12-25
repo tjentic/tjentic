@@ -1707,7 +1707,7 @@ impl Opened {
         tab.record_group(&child);
         let group = child.group();
         let stopped = AtomicBool::new(false);
-        let (waited, renamed) = std::thread::scope(|scope| {
+        let (waited, (closed, ended), renamed) = std::thread::scope(|scope| {
             if let Some((id, handle, profile, before)) = taking {
                 let stopped = &stopped;
                 scope.spawn(move || {
@@ -1751,10 +1751,12 @@ impl Opened {
             let waited = tab.wait(driver, &mut child, client, self, start, conversation);
             stopped.store(true, Ordering::Release);
             drop(running);
+            // At once, since a client that gives way may begin another turn. The threads take up
+            // to half a second to stop.
+            let closed = ending::close(child);
             let renamed = named.and_then(|named| named.join().ok().flatten());
-            (waited, renamed)
+            (waited, closed, renamed)
         });
-        let (closed, ended) = ending::close(child);
         if let Err(error) = ended {
             report(&format!(
                 "ending what the client started: {}",

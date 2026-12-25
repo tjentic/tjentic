@@ -11,7 +11,8 @@ use url::Url;
 
 use super::{
     Awake, Cause, Child, Endings, Folders, LOOK, Launch, OpenError, Opened, Opening, Ready,
-    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, report, settled,
+    RunError, Screen, Seat, Store, Tab, Title, Waited, Worker, Worktree, ending, lock, report,
+    settled,
 };
 use crate::domain::{
     lane::{
@@ -55,7 +56,14 @@ pub fn subagent<D: Runner, E: Into<Cause>>(
         Ok(None) => State::Stopped,
         Err(error) => State::Failed(error.display_full().to_string()),
     };
-    tab.end_subagent(id, &state);
+    // What it said is nowhere else yet, so a store that another process holds is waited for.
+    let saved = lock::outlast(None, || tab.record_end(id, &state));
+    if let Err(error) = saved {
+        report(&format!(
+            "recording how a subagent ended: {}",
+            error.display_full()
+        ));
+    }
     drop(link);
     Ok(())
 }

@@ -286,6 +286,15 @@ pub enum State {
     },
 }
 
+impl State {
+    /// When it came to this.
+    pub fn at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Noticed { at } | Self::Asked { at } | Self::Answered { at, .. } => *at,
+        }
+    }
+}
+
 /// One piece of work an agent was asked to judge.
 #[derive(Debug, Clone)]
 pub struct Judgement {

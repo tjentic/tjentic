@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::{
     Reaper,
-    claude::{Rig, after, eventually, git},
+    claude::{Rig, after, eventually, git, in_kitty},
     scratch,
 };
 
@@ -44,8 +44,10 @@ impl<'a> Open<'a> {
 
     /// One whose subagents run `subagent` in place of Claude too.
     pub(super) fn with_subagent(rig: &'a Rig, script: &str, subagent: &str) -> Self {
-        let tab = rig
-            .command(&rig.project, None)
+        rig.kitten();
+        let mut tab = rig.command(&rig.project, None);
+        in_kitty(&mut tab);
+        let tab = tab
             .env("STAND_IN_WAIT", "1")
             .env("STAND_IN_SUBAGENT", subagent)
             .env("STAND_IN_AGENT", script)

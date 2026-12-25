@@ -1,3 +1,6 @@
+/// What saved conversations spent.
+pub mod spent;
+
 use std::{
     collections::HashMap,
     fs::{self, File},

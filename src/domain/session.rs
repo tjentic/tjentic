@@ -4,6 +4,8 @@ pub mod fork;
 pub mod ports;
 pub mod restart;
 pub mod service;
+/// What a conversation's turns used, as its client counts it.
+pub mod spent;
 
 use std::{
     ffi::OsString,

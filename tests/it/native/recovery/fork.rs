@@ -195,6 +195,17 @@ fn a_copy_that_is_a_subagent_reports_back_to_its_original(client: Client) {
     assert!(answer.contains("Done."), "{answer}");
     let went_on = model.request_with("What did it say?").unwrap();
     assert_eq!(occurrences(&went_on, COPY), 0, "the original saw its copy");
+    // What it copied its original spent, so its own turn, on its lane, is all it has.
+    let listed = succeeded(&profile.tj(&project, &["lane"]), "tj lane").to_lowercase();
+    let (_, spent) = listed.split_once("in thousands of tokens").unwrap();
+    let copy = spent.lines().last().unwrap().split_whitespace();
+    let (family, effort) = client.clerical();
+    assert_eq!(
+        copy.skip(1).collect::<Vec<_>>(),
+        ["agents:l6", &format!("{family},"), effort, "1", "0", "1"],
+        "{listed}"
+    );
+    assert!(!spent.contains("no record"), "{listed}");
 }
 
 #[test]

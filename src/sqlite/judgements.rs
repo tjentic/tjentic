@@ -1,11 +1,15 @@
+use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, Insertable, OptionalExtension, QueryDsl, Queryable, RunQueryDsl, Selectable,
-    SelectableHelper, result::Error as DieselError, sqlite::Sqlite,
+    BoolExpressionMethods as _, ExpressionMethods, Insertable, OptionalExtension, QueryDsl,
+    Queryable, RunQueryDsl, Selectable, SelectableHelper, result::Error as DieselError,
+    sqlite::Sqlite,
 };
 use newtype_uuid::TypedUuid;
 use uuid::Uuid;
 
-use super::{DateTimeExt, ReadError, Store, StrExt as _, schema::judgements, sessions::Tables};
+use super::{
+    DateTimeExt, ReadError, StorageError, Store, StrExt as _, schema::judgements, sessions::Tables,
+};
 use crate::domain::{
     client::{Client, Effort, Family},
     item::handoff::TabTitle,
@@ -269,11 +273,34 @@ impl Tables<'_> {
     }
 }
 
+impl Store {
+    /// Every judgement asked for, noticed or answered at `since` or after, the latest last.
+    pub fn judgements_since(&mut self, since: DateTime<Utc>) -> Result<Vec<Judgement>, ReadError> {
+        let since = since.stamp();
+        let rows = judgements::table
+            .filter(
+                judgements::answered_at
+                    .ge(&since)
+                    .or(judgements::asked_at.ge(&since))
+                    .or(judgements::noticed_at.ge(&since)),
+            )
+            .select(JudgementRow::as_select())
+            .load(&mut self.connection)
+            .map_err(StorageError::from)?;
+        let mut judgements = rows
+            .into_iter()
+            .map(Judgement::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        judgements.sort_by_key(|judgement| judgement.state().at());
+        Ok(judgements)
+    }
+}
+
 impl Judgements for Store {
     fn add(&mut self, judgement: &Judgement) -> Result<(), SaveError> {
         Tables(&mut self.connection)
             .add_judgement(judgement)
-            .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))
+            .map_err(|e| SaveError(Box::new(StorageError::from(e))))
     }
 
     fn find(&mut self, id: TypedUuid<Judgement>) -> Result<Option<Judgement>, FindError> {
@@ -282,7 +309,7 @@ impl Judgements for Store {
             .select(JudgementRow::as_select())
             .first(&mut self.connection)
             .optional()
-            .map_err(|e| FindError(Box::new(super::StorageError::from(e))))?
+            .map_err(|e| FindError(Box::new(StorageError::from(e))))?
             .map(Judgement::try_from)
             .transpose()
             .map_err(|e| FindError(Box::new(e)))
@@ -303,7 +330,7 @@ impl Judgements for Store {
             judgements::asked_at.eq(at.stamp()),
         ))
         .execute(&mut self.connection)
-        .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))?;
+        .map_err(|e| SaveError(Box::new(StorageError::from(e))))?;
         Ok(saved == 1)
     }
 
@@ -317,7 +344,7 @@ impl Judgements for Store {
         )
         .set(answer)
         .execute(&mut self.connection)
-        .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))?;
+        .map_err(|e| SaveError(Box::new(StorageError::from(e))))?;
         Ok(saved == 1)
     }
 }

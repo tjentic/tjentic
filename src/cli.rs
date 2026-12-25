@@ -204,10 +204,12 @@ enum Action {
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
     Items(Box<items::Items>),
-    /// Judge who does a piece of work, and on which lane, before a session starts it.
+    /// Judge who does a piece of work, and on which lane, before a session starts it, or list what
+    /// was judged.
     ///
     /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
-    /// it by, then with --judgement and the answer, which TJ acts on.
+    /// it by, then with --judgement and the answer, which TJ acts on. Without either it lists each
+    /// judgement, and what the sessions that made it, or that it started, have spent.
     Lane(lane::Arguments),
     /// Copy a conversation, with all it knows, to do one task: in a tab of its own, or as a
     /// subagent.

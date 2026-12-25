@@ -112,10 +112,19 @@ impl Rig {
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
         let usage = r#"{"type":"control_response","response":{"subtype":"success","response":{"rate_limits":{"limits":[]}}}}"#;
         fs::write(root.path().join("usage.json"), usage).unwrap();
-        // No `gh` login: the launcher asks GitHub without a token.
-        let gh = bin.join("gh");
-        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        // No `gh` login: the launcher asks GitHub without a token. Nor what opens a tab in the
+        // terminal the tests run in, or in the desktop's own.
+        for name in [
+            "gh",
+            "osascript",
+            "open",
+            "xdg-terminal-exec",
+            "x-terminal-emulator",
+        ] {
+            let refuses = bin.join(name);
+            fs::write(&refuses, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&refuses, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let github = GitHub::start();
         github.marketplace(
             MARKETPLACE,

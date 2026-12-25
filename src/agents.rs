@@ -7,4 +7,6 @@ pub mod notices;
 /// Which open session a command is about.
 pub mod open;
 pub mod prepare;
+/// What conversations spent, as their clients saved it.
+pub mod spent;
 pub mod usage;

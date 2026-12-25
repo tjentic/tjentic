@@ -1,6 +1,8 @@
 //! `tj lane` and the `lane` tool: an agent judges a piece of work before it starts, and TJ acts
 //! on its answer; and what every other way of starting work shares with them.
 
+mod listing;
+
 use std::{ops::ControlFlow, path::Path};
 
 use anyhow::{Context as _, Result, bail};
@@ -507,24 +509,40 @@ impl Reply {
 #[derive(Args)]
 pub(crate) struct Arguments {
     /// The work to judge, in a few words: starts nothing, and prints what to judge it by.
-    #[arg(
-        value_name = "WORK",
-        required_unless_present = "judgement",
-        conflicts_with = "judgement"
-    )]
+    #[arg(value_name = "WORK", conflicts_with = "judgement")]
     work: Option<String>,
     #[command(flatten)]
     reply: Reply,
+    /// How far back the list goes that `tj lane` prints without WORK or a judgement.
+    #[arg(long, default_value_t = Self::DAYS, conflicts_with_all = ["work", "judgement"])]
+    days: u16,
 }
 
 impl Arguments {
+    /// How many days the list goes back unless it is told.
+    const DAYS: u16 = 7;
+
     /// The arguments of the `lane` tool.
     pub(super) fn new(work: Option<String>, reply: Reply) -> Self {
-        Self { work, reply }
+        Self {
+            work,
+            reply,
+            days: Self::DAYS,
+        }
     }
 
-    /// `tj lane`, for the session that runs it.
+    /// `tj lane`, for the session that runs it, or on its own for anyone.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<()> {
+        if self.work.is_none() && self.reply.judgement().is_none() {
+            if !self.reply.is_bare() {
+                bail!("an answer needs the judgement it answers");
+            }
+            println!(
+                "{}",
+                listing::list(&invocation.folders, listing::ago(self.days))?
+            );
+            return Ok(());
+        }
         let Some(named) = invocation.caller.conversation() else {
             bail!("tj lane runs inside a session, whose agent judges the work it would start");
         };

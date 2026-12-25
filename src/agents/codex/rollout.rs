@@ -19,6 +19,7 @@ use super::{
 use crate::domain::{
     client::{Client, Effort, Family},
     lane::Setting,
+    session::spent::{Spent, Tokens},
 };
 
 /// Codex's collaboration mode when it isn't planning.
@@ -27,6 +28,7 @@ const DEFAULT_MODE: &str = "default";
 /// A thread's rollout, read from where the last read of it stopped.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::agents) struct Rollout {
+    thread: Uuid,
     path: PathBuf,
     /// Up to where it has been read, the end of a whole line.
     read: u64,
@@ -45,6 +47,8 @@ pub(in crate::agents) struct Latest {
     pub(super) planning: bool,
     /// What it may do without asking.
     pub(in crate::agents) permissions: Option<Permissions>,
+    /// What its own replies used.
+    pub(in crate::agents) spent: Spent,
 }
 
 #[derive(Deserialize)]
@@ -54,8 +58,40 @@ enum Line {
     TurnContext { payload: Box<Settings> },
     /// Something that happened in the thread.
     EventMsg { payload: Event },
+    /// What one reply used.
+    TokenUsageRecord { payload: Used },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct Used {
+    /// The thread the reply is in, which a thread Codex started from another isn't for the lines
+    /// it has of that one.
+    thread_id: Uuid,
+    usage: Usage,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Usage {
+    /// All it read, from the cache or not.
+    #[serde(rename = "input_tokens")]
+    read: u64,
+    #[serde(rename = "cached_input_tokens")]
+    cached: u64,
+    #[serde(rename = "output_tokens")]
+    written: u64,
+}
+
+impl Usage {
+    fn tokens(&self) -> Tokens {
+        Tokens {
+            new: self.read.saturating_sub(self.cached),
+            cached: self.cached,
+            written: self.written,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,7 +138,8 @@ impl Settings {
 }
 
 impl Latest {
-    fn add(&mut self, line: Line) {
+    /// Take in `line` of the rollout of `thread`.
+    fn add(&mut self, line: Line, thread: Uuid) {
         match line {
             Line::TurnContext { payload: settings }
             | Line::EventMsg {
@@ -123,9 +160,13 @@ impl Latest {
             Line::EventMsg {
                 payload: Event::TaskComplete | Event::TurnAborted,
             } => self.in_turn = false,
+            Line::TokenUsageRecord { payload } if payload.thread_id == thread => {
+                self.spent.add(self.setting.clone(), payload.usage.tokens());
+            }
             Line::EventMsg {
                 payload: Event::Other,
             }
+            | Line::TokenUsageRecord { .. }
             | Line::Other => {}
         }
     }
@@ -149,11 +190,12 @@ impl Rollout {
             .into_iter()
             .find(|found| Uuid::parse_str(&found.id).ok() == Some(thread))
             .and_then(|found| found.path)
-            .map(Self::new))
+            .map(|path| Self::new(thread, path)))
     }
 
-    fn new(path: PathBuf) -> Self {
+    fn new(thread: Uuid, path: PathBuf) -> Self {
         Self {
+            thread,
             path,
             read: 0,
             latest: Latest::default(),
@@ -180,7 +222,7 @@ impl Rollout {
             self.read += length as u64;
             // A line of a kind TJ can't read says nothing it needs.
             if let Ok(line) = serde_json::from_slice(&line) {
-                self.latest.add(line);
+                self.latest.add(line, self.thread);
             }
         }
     }
@@ -197,7 +239,7 @@ mod tests {
     #[test]
     fn a_rollout_says_whether_its_turn_ended_and_what_was_switched_since() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        let mut rollout = Rollout::new(file.path().to_path_buf());
+        let mut rollout = Rollout::new(Uuid::new_v4(), file.path().to_path_buf());
         let event = |kind: &str| json!({"type": "event_msg", "payload": {"type": kind}});
         let turn = |model: &str, effort: serde_json::Value| {
             json!({"type": "turn_context", "payload": {"model": model, "effort": effort,
@@ -240,7 +282,7 @@ mod tests {
     #[test]
     fn a_line_codex_is_still_writing_is_read_once_it_is_whole() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        let mut rollout = Rollout::new(file.path().to_path_buf());
+        let mut rollout = Rollout::new(Uuid::new_v4(), file.path().to_path_buf());
         let line = json!({"type": "event_msg", "payload": {"type": "task_started"}}).to_string();
         let (start, end) = line.split_at(20);
 
@@ -248,5 +290,40 @@ mod tests {
         assert!(!rollout.latest().unwrap().in_turn);
         writeln!(file, "{end}").unwrap();
         assert!(rollout.latest().unwrap().in_turn);
+    }
+    #[test]
+    fn a_thread_spent_its_own_replies_on_what_each_ran_with() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let (thread, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let turn = |model: &str| json!({"type": "turn_context", "payload": {"model": model, "effort": "high"}});
+        let used = |thread: Uuid, input: u64, cached: u64, output: u64| {
+            json!({"type": "token_usage_record", "payload": {"thread_id": thread, "usage":
+                {"input_tokens": input, "cached_input_tokens": cached, "output_tokens": output}}})
+        };
+        for line in [
+            turn("gpt-6.2-sol"),
+            used(other, 9, 9, 9),
+            used(thread, 100, 0, 1),
+            used(thread, 130, 100, 2),
+            turn("gpt-6-luna"),
+            used(thread, 150, 130, 3),
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+        let mut rollout = Rollout::new(thread, file.path().to_path_buf());
+
+        let spent = &rollout.latest().unwrap().spent;
+
+        let each = spent.each().iter().map(|(setting, tokens)| {
+            let setting = setting.as_ref().map(ToString::to_string);
+            (setting, tokens.new, tokens.cached, tokens.written)
+        });
+        assert_eq!(
+            each.collect::<Vec<_>>(),
+            [
+                (Some("Sol, high".to_owned()), 130, 100, 3),
+                (Some("Luna, high".to_owned()), 20, 130, 3)
+            ]
+        );
     }
 }

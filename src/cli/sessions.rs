@@ -341,7 +341,7 @@ pub(super) fn open_here(
 }
 
 /// A time as TJ prints it, to the second in UTC.
-fn when(time: DateTime<Utc>) -> String {
+pub(super) fn when(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 

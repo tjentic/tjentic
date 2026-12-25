@@ -343,6 +343,18 @@ fn a_commit_writes_every_file_its_repository_changed_whatever_wrote_it() {
     session.write("docs/page.md", "written by a program no call names");
 
     assert_eq!(session.stopped("Bash", &commit), ["pages"]);
+    // A folder the command makes is in the same repository.
+    for (agent, command) in [
+        ("a1", "mkdir -p src/new && cd src/new && git commit -m x"),
+        (
+            "a2",
+            "mkdir -p src/new && cd src/new && cd ../.. && git commit -m x",
+        ),
+    ] {
+        let commit = json!({ "command": command });
+        let stopped = session.stopped_for(Some(agent), "Bash", &commit);
+        assert_eq!(stopped, ["pages", "commits"], "{command}");
+    }
 }
 
 #[test]
@@ -463,6 +475,13 @@ fn a_commit_in_a_folder_that_can_not_be_read_leaves_the_rest_checked() {
     let broken = json!({ "command": "echo x > docs/a.md; git -C broken commit -m x" });
     let stopped = session.stopped_for(Some("a1"), "Bash", &broken);
     assert_eq!(stopped, ["pages", "commits"]);
+    // Nothing that can wait comes before a refusal, so the same call made again tells of it.
+    assert!(
+        !session.report().contains("tj hook"),
+        "{}",
+        session.report()
+    );
+    session.stopped_for(Some("a1"), "Bash", &broken);
     assert!(session.report().contains("tj hook"), "{}", session.report());
 }
 

@@ -11,7 +11,7 @@
 //! about each call, in their own screens and whatever the permission mode.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     error::Error as StdError,
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -443,6 +443,9 @@ fn decide(
                 if let Some(unread) = unread {
                     given = unread.skills().map(ToString::to_string).collect();
                     said = Some(carrier.refuse(&Refusal(unread), &texts));
+                    // The same call comes again and tells of these then. Recording one can wait on
+                    // TJ's store for longer than the client waits for this answer.
+                    failures.clear();
                 }
             }
         }
@@ -535,7 +538,7 @@ fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
         .flat_map(|file| [Some(file.clone()), file.linked()])
         .filter_map(|file| file?.in_repository())
         .collect();
-    for folder in reading.commits {
+    for folder in BTreeSet::from_iter(reading.commits) {
         match folder.uncommitted() {
             Ok(changed) => files.extend(changed),
             Err(error) => failures.push(error),

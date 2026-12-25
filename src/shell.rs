@@ -6,7 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     mem,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use brush_parser::{
@@ -68,14 +68,19 @@ fn resolved(folder: Option<&Path>, word: &str) -> Option<PathBuf> {
     {
         return Some(PathBuf::from(format!("{drive}:/{rest}")));
     }
-    let path = Path::new(word);
     if word.is_empty() {
-        None
-    } else if path.is_absolute() {
-        Some(path.to_path_buf())
-    } else {
-        folder.map(|folder| folder.join(path))
+        return None;
     }
+    let mut path = PathBuf::new();
+    for part in folder.unwrap_or(Path::new("")).join(word).components() {
+        // The folder may not exist yet, and leads back all the same. A link leads elsewhere.
+        if part == Component::ParentDir && path.file_name().is_some() && !path.is_symlink() {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    path.is_absolute().then_some(path)
 }
 
 impl Reading {
@@ -698,7 +703,7 @@ fn changed(diff: &str) -> impl Iterator<Item = &str> {
 fn scripted<'c>(program: &str, code: &'c str) -> Vec<&'c str> {
     const MODES: [&str; 10] = ["w", "wb", "wt", "w+", "a", "ab", "a+", "x", ">", ">>"];
     // As calls, since text is copied and replaced too.
-    const CALLS: [&str; 11] = [
+    const CALLS: [&str; 14] = [
         "write",
         "appendFile",
         "copyFile",
@@ -707,7 +712,10 @@ fn scripted<'c>(program: &str, code: &'c str) -> Vec<&'c str> {
         "shutil.move(",
         "FileUtils.cp",
         "FileUtils.mv(",
-        "rename(",
+        "os.rename(",
+        "fs.rename(",
+        "promises.rename(",
+        "File.rename(",
         "renameSync(",
         "os.replace(",
     ];
@@ -927,7 +935,12 @@ impl Reader<'_> {
                 }
                 Some(option) if option.starts_with('-') => {}
                 Some("commit") => {
-                    let folder = self.scope.folder.as_deref().unwrap_or(self.started);
+                    let mut folder = self.scope.folder.as_deref().unwrap_or(self.started);
+                    if self.made.contains(folder) {
+                        // One the text makes is in the repository of the folder it is made in.
+                        let there = folder.ancestors().find(|above| above.exists());
+                        folder = there.unwrap_or(folder);
+                    }
                     self.reading.commits.push(folder.to_path_buf());
                     break;
                 }
@@ -1103,7 +1116,12 @@ mod tests {
                 "python3 -c \"os.replace('a.rs', 'b.rs')\"",
                 &["a.rs", "b.rs"],
             ),
+            (
+                "python3 -c \"os.rename('a.rs', 'b.rs')\"",
+                &["a.rs", "b.rs"],
+            ),
             ("python3 -c \"print('x.rs'.replace('.rs', ''))\"", &[]),
+            ("python3 -c \"read('x.csv').rename(columns={})\"", &[]),
         ]);
     }
 
@@ -1112,6 +1130,10 @@ mod tests {
         check(&[
             ("cd src && echo > x.rs", &["src/x.rs"]),
             ("cd src || exit 1; echo > x.rs", &["src/x.rs"]),
+            (
+                "mkdir -p a/b; cd a/b; echo > ../x.rs; cd ../..; echo > y.rs",
+                &["a/x.rs", "y.rs"],
+            ),
             ("(cd src; echo > x.rs); echo > y.rs", &["src/x.rs", "y.rs"]),
             ("cd src | cat; echo > y.rs", &["y.rs"]),
             (
@@ -1249,6 +1271,10 @@ mod tests {
             ("git -C \"$(pwd)\" commit", vec![work.to_path_buf()]),
             ("pushd sub; popd; git commit", vec![work.to_path_buf()]),
             ("git.exe -C sub commit", vec![work.join("sub")]),
+            (
+                "mkdir -p a/b && cd a/b && cd ../.. && git commit",
+                vec![work.to_path_buf()],
+            ),
             ("git log --grep commit", vec![]),
         ] {
             assert_eq!(read(command).commits, folders, "{command}");

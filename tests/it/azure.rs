@@ -496,7 +496,7 @@ struct Harness {
     boards: Boards,
     store: Store,
     now: Cell<DateTime<Utc>>,
-    _state: TempDir,
+    state: TempDir,
 }
 
 /// The work item every test creates.
@@ -562,7 +562,7 @@ impl Harness {
             boards,
             store,
             now: Cell::new(Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap()),
-            _state: state,
+            state,
         }
     }
 
@@ -1075,7 +1075,7 @@ fn an_unreachable_parent_check_records_and_sends_nothing() {
         matches!(error, CreateError::Check(CheckError::Unconfirmed { .. })),
         "{error}"
     );
-    assert_eq!(h.store.open_requests().unwrap().len(), 0);
+    assert_eq!(super::pending_requests(h.state.path()).len(), 0);
 }
 
 #[test]

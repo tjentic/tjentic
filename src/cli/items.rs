@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    fmt,
     str::FromStr,
 };
 
@@ -130,39 +129,6 @@ pub(crate) enum Spelling {
     Tool,
 }
 
-/// A field of [`Given`], as each caller names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Named {
-    Title,
-    Type,
-    Priority,
-    Affects,
-    Needs,
-    Problem,
-    DoneWhen,
-}
-
-impl Named {
-    fn spelled(self, spelling: Spelling) -> &'static str {
-        match (self, spelling) {
-            (Self::Title, Spelling::Command) => "--title",
-            (Self::Title, Spelling::Tool) => "title",
-            (Self::Type, Spelling::Command) => "--type",
-            (Self::Type, Spelling::Tool) => "type",
-            (Self::Priority, Spelling::Command) => "--priority",
-            (Self::Priority, Spelling::Tool) => "priority",
-            (Self::Affects, Spelling::Command) => "--affects",
-            (Self::Affects, Spelling::Tool) => "affects",
-            (Self::Needs, Spelling::Command) => "--needs (or `--needs none`)",
-            (Self::Needs, Spelling::Tool) => "needs (or [\"none\"])",
-            (Self::Problem, Spelling::Command) => "--problem",
-            (Self::Problem, Spelling::Tool) => "problem",
-            (Self::DoneWhen, Spelling::Command) => "--done-when",
-            (Self::DoneWhen, Spelling::Tool) => "done_when",
-        }
-    }
-}
-
 /// Fields a work item needs were not given.
 #[derive(Debug, Error)]
 #[error("a work item needs every field: give {}", .0.join(", "))]
@@ -215,18 +181,25 @@ impl Given {
     /// `parts`. `keep`, an earlier description, becomes the details when none are given.
     fn complete(self, parts: &Parts, spelling: Spelling, keep: Option<&str>) -> Result<Item> {
         let mut missing = Vec::new();
-        let mut need = |named: Named, absent: bool| {
+        let mut need = |absent: bool, command, tool| {
             if absent {
-                missing.push(named.spelled(spelling));
+                missing.push(match spelling {
+                    Spelling::Command => command,
+                    Spelling::Tool => tool,
+                });
             }
         };
-        need(Named::Title, self.title.is_none());
-        need(Named::Type, self.kind.is_none());
-        need(Named::Priority, self.priority.is_none());
-        need(Named::Affects, self.affects.is_empty());
-        need(Named::Needs, self.needs.is_empty());
-        need(Named::Problem, self.problem.is_none());
-        need(Named::DoneWhen, self.done_when.is_empty());
+        need(self.title.is_none(), "--title", "title");
+        need(self.kind.is_none(), "--type", "type");
+        need(self.priority.is_none(), "--priority", "priority");
+        need(self.affects.is_empty(), "--affects", "affects");
+        need(
+            self.needs.is_empty(),
+            "--needs (or `--needs none`)",
+            "needs (or [\"none\"])",
+        );
+        need(self.problem.is_none(), "--problem", "problem");
+        need(self.done_when.is_empty(), "--done-when", "done_when");
         let (Some(title), Some(kind), Some(priority), Some(problem)) =
             (self.title, self.kind, self.priority, self.problem)
         else {
@@ -374,8 +347,8 @@ pub(crate) enum Command {
         #[command(flatten)]
         fields: FieldArgs,
         /// A field the destination declares, as NAME=VALUE.
-        #[arg(long = "field", value_name = "NAME=VALUE")]
-        declared: Vec<Assignment>,
+        #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_declared)]
+        declared: Vec<(FieldName, String)>,
         /// The item to create this one under: an id, `#id`, a URL or `provider:scope:id`.
         #[arg(long)]
         parent: Option<String>,
@@ -440,13 +413,6 @@ pub(crate) enum Command {
     },
 }
 
-/// A `--field NAME=VALUE` argument.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Assignment {
-    name: FieldName,
-    value: String,
-}
-
 /// The argument is not `NAME=VALUE` with a field name and a non-empty value.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub(crate) enum AssignmentError {
@@ -458,26 +424,14 @@ pub(crate) enum AssignmentError {
     Name(FieldError),
 }
 
-impl Assignment {
-    /// Parse `NAME=VALUE`.
-    fn parse(text: &str) -> Result<Self, AssignmentError> {
-        let (name, value) = text
-            .split_once('=')
-            .filter(|(_, value)| !value.is_empty())
-            .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
-        Ok(Self {
-            name: FieldName::parse(name).map_err(AssignmentError::Name)?,
-            value: value.to_owned(),
-        })
-    }
-}
-
-impl FromStr for Assignment {
-    type Err = AssignmentError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Self::parse(text)
-    }
+/// The field and value a `--field NAME=VALUE` argument gives.
+fn parse_declared(text: &str) -> Result<(FieldName, String), AssignmentError> {
+    let (name, value) = text
+        .split_once('=')
+        .filter(|(_, value)| !value.is_empty())
+        .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
+    let name = FieldName::parse(name).map_err(AssignmentError::Name)?;
+    Ok((name, value.to_owned()))
 }
 
 /// A request as the item commands print it.
@@ -1089,15 +1043,6 @@ fn owners(
     Ok(text.for_terminal())
 }
 
-impl fmt::Debug for Place {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Place")
-            .field("name", &self.name)
-            .field("destination", self.tracker.destination())
-            .finish_non_exhaustive()
-    }
-}
-
 impl Items {
     /// Run the command against TJ's store, from the folder the invocation runs in.
     pub(crate) fn run(
@@ -1122,10 +1067,7 @@ impl Items {
                 request_id,
                 given: Given::try_from(fields)?,
                 spelling: Spelling::Command,
-                declared: declared
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
+                declared: declared.into_iter().collect(),
                 parent,
                 owner,
                 filer: invocation.caller.conversation(),
@@ -1287,16 +1229,16 @@ mod tests {
 
     #[test]
     fn a_field_argument_says_which_part_is_wrong() {
-        let assignment: Assignment = "team=Web=App".parse().unwrap();
-        assert_eq!(assignment.name.as_str(), "team");
-        assert_eq!(assignment.value, "Web=App");
+        let (name, value) = parse_declared("team=Web=App").unwrap();
+        assert_eq!(name.as_str(), "team");
+        assert_eq!(value, "Web=App");
         for text in ["team", "team="] {
             assert_eq!(
-                text.parse::<Assignment>(),
+                parse_declared(text),
                 Err(AssignmentError::Form(text.to_owned()))
             );
         }
-        let error = "a b=c".parse::<Assignment>().unwrap_err();
+        let error = parse_declared("a b=c").unwrap_err();
         assert!(matches!(error, AssignmentError::Name(_)));
         assert!(error.to_string().contains("is not a field name"), "{error}");
     }

@@ -1,4 +1,5 @@
 use std::{
+    error::Error,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -9,7 +10,6 @@ use diesel::{
     sqlite::Sqlite,
 };
 use newtype_uuid::TypedUuid;
-use thiserror::Error;
 use uuid::Uuid;
 
 use crate::folders::{NotUnicodeError, PathExt as _};
@@ -23,21 +23,11 @@ use crate::{
         tracker::Reference,
     },
     sqlite::{
-        DateTimeExt, ReadError, StrExt,
-        rows::{MissingRow, ProcessId, ReferenceColumns},
+        DateTimeExt, Malformed, ReadError, StrExt,
+        rows::{MISSING_ROW, ReferenceColumns},
         schema::{launches, session_links, sessions, worktree_claims},
     },
 };
-
-/// A lifecycle is stored with both a close request and an end, or an end without its reason.
-#[derive(Debug, Error)]
-#[error("a stored lifecycle must be running, closing or ended with a reason")]
-struct LifecycleError;
-
-/// A wrapper's PID and start time are stored together or not at all.
-#[derive(Debug, Error)]
-#[error("a wrapper's PID and start time must be stored together")]
-struct WrapperError;
 
 /// A native session handle stored as host and UUID columns, which are NULL together when an
 /// outer join finds no session. Selected from a joined `sessions`.
@@ -66,7 +56,7 @@ impl HandleColumns {
 
     /// The session's handle, which must be present.
     pub(in crate::sqlite) fn require(self) -> Result<Handle, ReadError> {
-        Option::<Handle>::try_from(self)?.ok_or_else(|| ReadError::invalid("session", MissingRow))
+        Option::<Handle>::try_from(self)?.ok_or_else(|| ReadError::invalid("session", MISSING_ROW))
     }
 }
 
@@ -129,7 +119,10 @@ impl TryFrom<StateColumns> for State {
                 reason: EndReason::parse(&reason)
                     .map_err(|e| ReadError::invalid("end_reason", e))?,
             }),
-            _ => Err(ReadError::invalid("lifecycle", LifecycleError)),
+            _ => Err(ReadError::invalid(
+                "lifecycle",
+                Malformed("a stored lifecycle must be running, closing or ended with a reason"),
+            )),
         }
     }
 }
@@ -196,77 +189,15 @@ impl From<&LaunchState> for LaunchStateColumns {
     }
 }
 
-/// Where a session or launch runs: its directory, worktree, terminal tab and title.
-struct PlaceColumns {
-    cwd: String,
-    worktree: Option<String>,
-    terminal_kind: Option<String>,
-    terminal_id: Option<String>,
-    title: Option<String>,
-    parent: Option<String>,
-}
-
-impl PlaceColumns {
-    fn worktree(&self) -> Option<PathBuf> {
-        self.worktree.as_deref().map(PathBuf::from)
-    }
-
-    fn terminal(&self) -> Result<Option<Terminal>, ReadError> {
-        self.terminal_kind
-            .as_deref()
-            .map(|kind| Terminal::new(kind, self.terminal_id.as_deref()))
-            .transpose()
-            .map_err(|e| ReadError::invalid("terminal_kind", e))
-    }
-
-    fn title(&self) -> Result<Option<Title>, ReadError> {
-        self.title
-            .as_deref()
-            .map(Title::parse)
-            .transpose()
-            .map_err(|e| ReadError::invalid("title", e))
-    }
-
-    fn parent(&self) -> Result<Option<Handle>, ReadError> {
-        self.parent
-            .as_deref()
-            .map(Handle::parse)
-            .transpose()
-            .map_err(|e| ReadError::invalid("parent", e))
-    }
-}
-
-/// A wrapper process stored as PID and start-time columns.
-struct WrapperColumns {
-    pid: Option<i64>,
-    started_at: Option<DateTime<Utc>>,
-}
-
-impl WrapperColumns {
-    /// Read the stored PID and start time.
-    fn read(pid: Option<i64>, started_at: Option<&str>) -> Result<Self, ReadError> {
-        Ok(Self {
-            pid,
-            started_at: started_at
-                .map(|at| at.time("wrapper_started_at"))
-                .transpose()?,
-        })
-    }
-}
-
-impl TryFrom<WrapperColumns> for Option<Wrapper> {
-    type Error = ReadError;
-
-    fn try_from(columns: WrapperColumns) -> Result<Self, Self::Error> {
-        match (columns.pid, columns.started_at) {
-            (Some(pid), Some(started_at)) => Ok(Some(Wrapper::new(
-                ProcessId(pid).get("wrapper_pid")?,
-                started_at,
-            ))),
-            (None, None) => Ok(None),
-            _ => Err(ReadError::invalid("wrapper", WrapperError)),
-        }
-    }
+/// A nullable `column`'s text, parsed when present.
+fn optional<T, E: Error + Send + Sync + 'static>(
+    text: Option<&str>,
+    column: &'static str,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<Option<T>, ReadError> {
+    text.map(parse)
+        .transpose()
+        .map_err(|e| ReadError::invalid(column, e))
 }
 
 /// A row of `sessions`.
@@ -307,15 +238,19 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
     type Error = ReadError;
 
     fn try_from((row, links): (Session, Vec<Link>)) -> Result<Self, Self::Error> {
-        let place = PlaceColumns {
-            cwd: row.cwd,
-            worktree: row.worktree,
-            terminal_kind: row.terminal_kind,
-            terminal_id: row.terminal_id,
-            title: row.title,
-            parent: row.parent,
+        let wrapper = match (row.wrapper_pid, row.wrapper_started_at) {
+            (Some(pid), Some(started_at)) => Some(Wrapper::new(
+                u32::try_from(pid).map_err(|e| ReadError::invalid("wrapper_pid", e))?,
+                started_at.time("wrapper_started_at")?,
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(ReadError::invalid(
+                    "wrapper",
+                    Malformed("a wrapper's PID and start time must be stored together"),
+                ));
+            }
         };
-        let wrapper = WrapperColumns::read(row.wrapper_pid, row.wrapper_started_at.as_deref())?;
         let state = StateColumns::read(
             row.closing_requested_at.as_deref(),
             row.ended_at.as_deref(),
@@ -323,18 +258,15 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
         )?;
         let saved = Saved {
             handle: HandleColumns::parse(&row.host, &row.native_id)?,
-            worktree: place.worktree(),
-            terminal: place.terminal()?,
-            title: place.title()?,
-            parent: place.parent()?,
-            cwd: PathBuf::from(place.cwd),
-            wrapper: Option::<Wrapper>::try_from(wrapper)?,
-            launch: row
-                .launch_id
-                .as_deref()
-                .map(TypedUuid::from_str)
-                .transpose()
-                .map_err(|e| ReadError::invalid("launch_id", e))?,
+            worktree: row.worktree.map(PathBuf::from),
+            terminal: optional(row.terminal_kind.as_deref(), "terminal_kind", |kind| {
+                Terminal::new(kind, row.terminal_id.as_deref())
+            })?,
+            title: optional(row.title.as_deref(), "title", Title::parse)?,
+            parent: optional(row.parent.as_deref(), "parent", Handle::parse)?,
+            cwd: PathBuf::from(row.cwd),
+            wrapper,
+            launch: optional(row.launch_id.as_deref(), "launch_id", TypedUuid::from_str)?,
             started_at: row.started_at.time("started_at")?,
             state: State::try_from(state)?,
             links: links
@@ -342,7 +274,7 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
                 .map(session::Link::try_from)
                 .collect::<Result<_, _>>()?,
         };
-        session::Session::restore(saved).map_err(|e| ReadError::invalid("session_links", e))
+        Ok(session::Session::restore(saved))
     }
 }
 
@@ -362,7 +294,7 @@ impl TryFrom<Link> for session::Link {
     fn try_from(row: Link) -> Result<Self, Self::Error> {
         let linked_at = row.linked_at.time("linked_at")?;
         let item = Option::<Reference>::try_from(row.item)?
-            .ok_or_else(|| ReadError::invalid("tracker reference", MissingRow))?;
+            .ok_or_else(|| ReadError::invalid("tracker reference", MISSING_ROW))?;
         Ok(session::Link::restore(
             item,
             Role::parse(&row.role).map_err(|e| ReadError::invalid("role", e))?,
@@ -404,15 +336,10 @@ impl TryFrom<Launch> for session::Launch {
     type Error = ReadError;
 
     fn try_from(row: Launch) -> Result<Self, Self::Error> {
-        let place = PlaceColumns {
-            cwd: row.cwd,
-            worktree: row.worktree,
-            terminal_kind: row.terminal_kind,
-            terminal_id: row.terminal_id,
-            title: row.title,
-            parent: row.parent,
-        };
-        let wrapper = WrapperColumns::read(Some(row.wrapper_pid), Some(&row.wrapper_started_at))?;
+        let wrapper = Wrapper::new(
+            u32::try_from(row.wrapper_pid).map_err(|e| ReadError::invalid("wrapper_pid", e))?,
+            row.wrapper_started_at.time("wrapper_started_at")?,
+        );
         let state = LaunchStateColumns {
             lifecycle: StateColumns::read(
                 row.closing_requested_at.as_deref(),
@@ -425,24 +352,24 @@ impl TryFrom<Launch> for session::Launch {
         let item = match (row.reference, row.item.is_absent()) {
             (None, _) => None,
             (Some(_), false) => Option::<Reference>::try_from(row.item)?,
-            (Some(_), true) => return Err(ReadError::invalid("reference", MissingRow)),
+            (Some(_), true) => return Err(ReadError::invalid("reference", MISSING_ROW)),
         };
         let session = match (row.session, row.handle.is_absent()) {
             (None, _) => None,
             (Some(_), false) => Option::<Handle>::try_from(row.handle)?,
-            (Some(_), true) => return Err(ReadError::invalid("session", MissingRow)),
+            (Some(_), true) => return Err(ReadError::invalid("session", MISSING_ROW)),
         };
         let placement = Placement {
             client: Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
-            worktree: place.worktree(),
-            terminal: place.terminal()?,
-            title: place.title()?,
-            parent: place.parent()?,
-            cwd: PathBuf::from(place.cwd),
+            worktree: row.worktree.map(PathBuf::from),
+            terminal: optional(row.terminal_kind.as_deref(), "terminal_kind", |kind| {
+                Terminal::new(kind, row.terminal_id.as_deref())
+            })?,
+            title: optional(row.title.as_deref(), "title", Title::parse)?,
+            parent: optional(row.parent.as_deref(), "parent", Handle::parse)?,
+            cwd: PathBuf::from(row.cwd),
             item,
         };
-        let wrapper = Option::<Wrapper>::try_from(wrapper)?
-            .ok_or_else(|| ReadError::invalid("wrapper", WrapperError))?;
         session::Launch::restore(
             TypedUuid::from_str(&row.id).map_err(|e| ReadError::invalid("launch_id", e))?,
             placement,
@@ -475,12 +402,7 @@ impl TryFrom<Claim> for session::Claim {
             ClaimPath::new(Path::new(&row.path)).map_err(|e| ReadError::invalid("path", e))?,
             ClaimOwner {
                 session: row.session.require()?,
-                launch: row
-                    .launch_id
-                    .as_deref()
-                    .map(TypedUuid::from_str)
-                    .transpose()
-                    .map_err(|e| ReadError::invalid("launch_id", e))?,
+                launch: optional(row.launch_id.as_deref(), "launch_id", TypedUuid::from_str)?,
             },
             claimed_at,
         ))

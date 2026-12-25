@@ -296,7 +296,6 @@ pub struct Sections {
     design: Option<Design>,
     details: Option<Details>,
     gaps: Vec<Gap>,
-    unread: Vec<String>,
     headed: bool,
 }
 
@@ -314,21 +313,17 @@ impl Sections {
             Some(text[start..end].trim())
         };
         let mut gaps = Vec::new();
-        // The text of each section that holds something TJ can't read, which an edit keeps.
-        let mut unread = Vec::new();
+        let invalid = |field, text: &str| Gap::Invalid {
+            field,
+            value: text.to_owned(),
+        };
         let problem = match body(Section::Problem) {
             None | Some("") => {
                 gaps.push(Gap::Missing(Field::Problem));
                 None
             }
             Some(text) => Problem::new(text)
-                .map_err(|_| {
-                    gaps.push(Gap::Invalid {
-                        field: Field::Problem,
-                        value: text.to_owned(),
-                    });
-                    unread.push(text.to_owned());
-                })
+                .map_err(|_| gaps.push(invalid(Field::Problem, text)))
                 .ok(),
         };
         let done_when = match body(Section::DoneWhen) {
@@ -350,11 +345,7 @@ impl Sections {
                 if let Some(Ok(done)) = lines.map(|lines| DoneWhen::new(&lines)) {
                     Some(done)
                 } else {
-                    gaps.push(Gap::Invalid {
-                        field: Field::DoneWhen,
-                        value: text.to_owned(),
-                    });
-                    unread.push(text.to_owned());
+                    gaps.push(invalid(Field::DoneWhen, text));
                     None
                 }
             }
@@ -362,15 +353,11 @@ impl Sections {
         let design = match body(Section::Design) {
             None => None,
             Some(text) => {
-                let path = text.trim().trim_matches('`');
+                let path = text.trim_matches('`');
                 if let Ok(design) = Design::parse(path) {
                     Some(design)
                 } else {
-                    gaps.push(Gap::Invalid {
-                        field: Field::Design,
-                        value: text.to_owned(),
-                    });
-                    unread.push(text.to_owned());
+                    gaps.push(invalid(Field::Design, text));
                     None
                 }
             }
@@ -390,7 +377,6 @@ impl Sections {
             design,
             details,
             gaps,
-            unread,
             headed: !found.is_empty(),
         }
     }
@@ -436,7 +422,15 @@ impl Sections {
     /// The text of the problem, done when and design sections TJ couldn't read, if any, which
     /// an edit keeps as details rather than drop.
     pub fn unread(&self) -> Option<String> {
-        (!self.unread.is_empty()).then(|| self.unread.join("\n\n"))
+        let unread: Vec<&str> = self
+            .gaps
+            .iter()
+            .filter_map(|gap| match gap {
+                Gap::Invalid { value, .. } => Some(value.as_str()),
+                Gap::Missing(_) | Gap::Lost(_) => None,
+            })
+            .collect();
+        (!unread.is_empty()).then(|| unread.join("\n\n"))
     }
 
     /// Whether the text has any of TJ's section headings, so it is TJ's sections rather than

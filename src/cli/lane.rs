@@ -20,6 +20,7 @@ use tj::{
     },
     config,
     domain::{
+        client::Client,
         item::handoff::{Decision, TabTitle},
         lane::{
             self, Lane,
@@ -391,13 +392,13 @@ pub(super) impl usage::Asked {
     /// Where this opens in `folder`, telling the user when that isn't its lane's own model or a
     /// client can't be chosen.
     fn place_now(&self, folders: &Folders, folder: &Path) -> Result<usage::Place> {
-        let ladder = config::File::new(folders.config()?).ladder()?;
-        let accounts = Accounts {
-            claude: folders.claude()?.to_path_buf(),
-            codex: folders.codex()?.to_path_buf(),
-            state: folders.state()?.to_path_buf(),
-            folder: folder.to_path_buf(),
+        // Without its own profile, the client the work is asked from couldn't open it.
+        match self.client {
+            Client::Claude => folders.claude()?,
+            Client::Codex => folders.codex()?,
         };
+        let ladder = config::File::new(folders.config()?).ladder()?;
+        let accounts = Accounts { folders, folder };
         let place = self.place(&ladder, &accounts)?;
         if let Some(unusable) = &place.unusable {
             eprintln!("tj: {}", unusable.display_full());

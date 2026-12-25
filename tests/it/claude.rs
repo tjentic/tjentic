@@ -37,11 +37,12 @@ pub(super) const EXIT: i32 = 7;
 /// `subagent-args` and TJ's instructions to `subagent-instructions`, and becomes the script
 /// `STAND_IN_SUBAGENT`. Otherwise it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
-/// prints `usage.json` from the same folder, which says it is at none until a test writes another.
+/// prints `usage.json` from the same folder, which says it is at none until a test writes another,
+/// and writes a setting of a test's own, then the variables it must not get, to `usage-env`.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 case " $* " in
-*" --input-format=stream-json "*) cat "$out/usage.json" 2> /dev/null; exit 0 ;;
+*" --input-format=stream-json "*) printf '%s|%s|%s|%s\n' "$TJ_TEST_SETTING" "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$GIT_INDEX_FILE" > "$out/usage-env"; cat "$out/usage.json" 2> /dev/null; exit 0 ;;
 esac
 if [ "$1" = -p ]; then
     printf '%s\n' "$@" > "$out/subagent-args"

@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
     limits, scratch, state, stores,
 };
 
@@ -828,7 +828,7 @@ fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
 
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
-fn forge(rig: &Rig, issue_closed_by: &str) {
+pub(super) fn forge(rig: &Rig, issue_closed_by: &str) {
     fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -848,7 +848,7 @@ fn forge(rig: &Rig, issue_closed_by: &str) {
 }
 
 /// `tj register` for the Codex thread `thread`, on the item `item`.
-fn register(rig: &Rig, thread: &str, item: &str) -> Output {
+pub(super) fn register(rig: &Rig, thread: &str, item: &str) -> Output {
     register_issue(rig, thread, item, 7)
 }
 
@@ -1214,7 +1214,8 @@ fn a_claim_whose_lock_is_gone_gives_its_launch_s_codex_no_item() {
 }
 
 /// Runs `tj claude` through a sleep that ends the turn of the conversation `/clear` had opened,
-/// calls `after_waking` once the computer wakes, ends the session, and returns what the session was told.
+/// calls `after_waking` once the computer wakes, ends the session, and returns what that conversation
+/// was told.
 fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -1227,7 +1228,6 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     let pid = fs::read_to_string(rig.path("pid")).unwrap();
     let pid: u32 = pid.trim().parse().unwrap();
     let started = chrono::Utc::now().timestamp_millis();
-    let watched: Uuid = after(&rig.arguments(), "--session-id").parse().unwrap();
     let cleared = Uuid::new_v4();
     fs::create_dir_all(rig.path("claude/sessions")).unwrap();
     let record = |status: &str| {
@@ -1251,11 +1251,11 @@ fn told_after_a_sleep(after_waking: impl FnOnce(&Rig, Uuid)) -> Vec<String> {
     record("shell");
     thread::sleep(Duration::from_secs(12));
     signal(session.id(), "-CONT");
-    after_waking(&rig, watched);
+    after_waking(&rig, cleared);
 
     signal(session.id(), "-TERM");
     session.wait().unwrap();
-    told(&rig, watched)
+    told(&rig, cleared)
 }
 
 fn signal(process: u32, name: &str) {

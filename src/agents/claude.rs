@@ -4,6 +4,8 @@
 pub(crate) mod model;
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// What would stop a session nobody watches from opening.
+pub mod questions;
 /// A subagent on Claude, without a screen.
 mod subagent;
 /// What Claude's account has left.

@@ -219,6 +219,13 @@ fn a_person_copies_the_session_they_name_onto_its_own_model_in_its_own_folder() 
     let folder = rig.project.join("src");
     fs::create_dir_all(&folder).unwrap();
     let original = saved(&rig, &folder);
+    // A shell offered the same task from Codex first, which doesn't make the copy Codex's.
+    rig.with_codex();
+    let asked = [&FORK[1..], &["--lane=L4", "--reason=Specified"]].concat();
+    let offered = rig.handoff_as(&[], &[&asked[..], &["--host=codex"]].concat());
+    let receipt: Value = serde_json::from_str(&stdout(&offered)).unwrap();
+    let offer = receipt["transfer"].as_str().unwrap();
+    stdout(&rig.handoff_as(&[], &["--cancel", offer]));
 
     let told = stdout(&rig.tj_in_kitty(&[], &[&FORK[..], &["--from", &original]].concat()));
 

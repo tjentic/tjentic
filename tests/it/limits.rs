@@ -3,13 +3,23 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _, process::Output};
 
+use diesel::{RunQueryDsl as _, connection::SimpleConnection as _, sql_types::Text};
+use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
+use tj::{
+    domain::item::handoff::Transfer,
+    sqlite::{
+        Store,
+        handoffs::{Offer, OfferError},
+    },
+};
 use uuid::Uuid;
 
 use super::{
     Reaper,
     claude::{EXIT, Rig},
-    launch::trust_codex,
+    launch::{forge, register, trust_codex},
+    sql, state,
 };
 
 const TASK: &str = "Design the parser";
@@ -49,6 +59,11 @@ fn broken_codex(rig: &Rig) {
 /// Have Codex know no folder, so that it would ask about the project's first.
 fn untrusted_codex(rig: &Rig) {
     fs::remove_file(rig.path("codex/config.toml")).unwrap();
+}
+
+/// Have Codex's account be offered every model but Astra.
+fn no_astra(rig: &Rig) {
+    fs::write(rig.path("codex-models"), "sol terra luna").unwrap();
 }
 
 /// Hand off [`TASK`] on L1 from a new Claude session, with `more` arguments.
@@ -116,6 +131,7 @@ fn a_tab_opens_on_the_next_lane_down_when_the_other_client_has_no_room() {
         (codex_at_limit as fn(&Rig), "codex astra is at its limit"),
         (broken_codex, "codex can't be used now"),
         (untrusted_codex, "codex can't be used now"),
+        (no_astra, "codex offers no astra"),
     ] {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
@@ -244,4 +260,178 @@ fn a_client_that_can_t_say_its_limits_is_used_as_usual() {
     assert_eq!(receipt["lane"]["model"], "fable");
     let why = "claude can't say which of its models are at a limit";
     assert!(said(&output).contains(why), "{}", said(&output));
+}
+
+#[test]
+fn a_fault_in_the_other_client_s_folders_stops_no_handoff() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let markers = [
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SESSION_ID", sender.as_str()),
+        ("CODEX_HOME", "relative"),
+    ];
+    let asked = [TASK, "--title=Parser", "--lane=L1", "--reason=Critical"];
+
+    let (receipt, _) = opened(&rig, &rig.handoff_as(&markers, &asked));
+
+    assert_eq!(receipt["lane"]["model"], "fable");
+}
+
+#[test]
+fn claude_says_its_limits_in_the_user_s_environment_and_outside_the_sender_s_session() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let settings = |settings: &Value| {
+        fs::create_dir_all(rig.path("claude")).unwrap();
+        fs::write(rig.path("claude/settings.json"), settings.to_string()).unwrap();
+    };
+    settings(&json!({"env": {"TJ_TEST_SETTING": "from the settings"}}));
+    let sender = Uuid::new_v4().to_string();
+    let markers = [
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SESSION_ID", sender.as_str()),
+        ("GIT_INDEX_FILE", "elsewhere"),
+    ];
+    let hand_off = |task: &str| {
+        let asked = [task, "--title=Parser", "--lane=L1", "--reason=Critical"];
+        rig.handoff_as(&markers, &asked)
+    };
+
+    opened(&rig, &hand_off(TASK));
+
+    let given = fs::read_to_string(rig.path("usage-env")).unwrap();
+    assert_eq!(given, "from the settings|||\n");
+
+    // An API key has no plan whose limits could be read.
+    settings(&json!({"apiKeyHelper": "print-key"}));
+    let output = hand_off("Review the parser");
+    opened(&rig, &output);
+    let why = "isn't signed in with a plan";
+    assert!(said(&output).contains(why), "{}", said(&output));
+}
+
+#[test]
+fn an_offer_leaves_its_item_as_it_was_until_a_recipient_takes_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let sender = Uuid::new_v4().to_string();
+    let asked = [TASK, "--title=Parser", "--lane=L4", "--reason=Specified"];
+    let codex = [("CODEX_THREAD_ID", sender.as_str())];
+    let (first, _) = opened(&rig, &hand_off(&rig, &[]));
+    let cancel = |receipt: &Value| {
+        [
+            "--cancel".to_owned(),
+            receipt["transfer"].as_str().unwrap().to_owned(),
+        ]
+    };
+    let cancelled = rig.handoff_as(&[], &cancel(&first).each_ref().map(String::as_str));
+    assert!(cancelled.status.success(), "{}", said(&cancelled));
+    let mut db = sql(&state(rig.root.path()));
+    db.batch_execute(
+        "INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
+            SELECT id,'issue','pr','revision',host,'profile',thread FROM items",
+    )
+    .unwrap();
+
+    // Codex offers what a Claude session offered before, and takes that back.
+    let (second, _) = opened(&rig, &rig.handoff_as(&codex, &asked));
+    let cancelled = rig.handoff_as(&codex, &cancel(&second).each_ref().map(String::as_str));
+
+    assert!(cancelled.status.success(), "{}", said(&cancelled));
+    let status = rig.status(TASK);
+    assert_eq!(status["client"], "claude");
+    assert_eq!(status["waits"][0]["state"], "pending", "{status}");
+    assert_eq!(status["transfers"][1]["sender"], sender.as_str());
+}
+
+#[test]
+fn an_item_a_session_took_while_it_was_offered_stays_that_session_s() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let (first, _) = opened(&rig, &hand_off(&rig, &[]));
+    let state = state(rig.root.path());
+    let mut store = Store::open(&state).unwrap();
+    let id = first["transfer"].as_str().unwrap().parse().unwrap();
+    let offered = store.handoff(id).unwrap().unwrap();
+    store.cancel_transfer(id).unwrap();
+    let transfer =
+        Transfer::offer(TypedUuid::new_v4(), &offered.item, None, "go", None, None).unwrap();
+    let taker = Uuid::new_v4().to_string();
+    diesel::sql_query("UPDATE items SET host = 'codex', thread = ?")
+        .bind::<Text, _>(&taker)
+        .execute(&mut sql(&state))
+        .unwrap();
+
+    let refused = store.record_offer(&Offer {
+        item: &offered.item,
+        new_item: None,
+        transfer: &transfer,
+        decision: offered.decision.as_ref().map(|decision| (decision, "")),
+        title: None,
+        prompt: "",
+        directory: &rig.project,
+        copy_of: None,
+    });
+
+    assert!(matches!(refused, Err(OfferError::OwnerChanged(_))));
+    let status = rig.status(TASK);
+    assert_eq!(status["client"], "codex");
+    assert_eq!(status["transfers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_shell_s_retry_starts_from_the_client_it_offered_from() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    let transfer = |receipt: &Value| receipt["transfer"].as_str().unwrap().to_owned();
+    let (first, _) = opened(&rig, &hand_off(&rig, &[]));
+    let cancelled = rig.handoff_as(&[], &["--cancel", &transfer(&first)]);
+    assert!(cancelled.status.success(), "{}", said(&cancelled));
+    let asked = [TASK, "--title=Parser", "--lane=L1", "--reason=Critical"];
+    // A Claude session had the item last, and this one is Codex's.
+    let from_codex = [&asked[..], &["--host=codex", "--own-model"]].concat();
+    let (second, _) = opened(&rig, &rig.handoff_as(&[], &from_codex));
+    let second = transfer(&second);
+
+    for again in [&from_codex[..], &["--retry", &second]] {
+        let (receipt, script) = opened(&rig, &rig.handoff_as(&[], again));
+
+        assert_eq!(transfer(&receipt), second);
+        assert!(script.contains(" codex --handoff "), "{script}");
+        assert_eq!(receipt["lane"]["model"], "astra");
+    }
+    // It keeps to its own model there.
+    codex_at_limit(&rig);
+    let refused = rig.handoff_as(&[], &["--retry", &second]);
+    assert!(
+        said(&refused).contains("nothing was started"),
+        "{}",
+        said(&refused)
+    );
+}
+
+#[test]
+fn an_item_on_offer_takes_no_pull_request_wait_from_the_session_that_had_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let sender = Uuid::new_v4().to_string();
+    let asked = [TASK, "--title=Parser", "--lane=L4", "--reason=Specified"];
+    let offered = rig.handoff_as(&[("CODEX_THREAD_ID", &sender)], &asked);
+    let (receipt, _) = opened(&rig, &offered);
+
+    let refused = register(&rig, &sender, TASK);
+
+    assert!(!refused.status.success());
+    let why = format!(
+        "has an offer waiting, transfer {}",
+        receipt["transfer"].as_str().unwrap()
+    );
+    assert!(said(&refused).contains(&why), "{}", said(&refused));
+    assert_eq!(rig.status(TASK)["waits"], json!([]));
 }

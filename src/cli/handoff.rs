@@ -174,7 +174,7 @@ impl Handoff {
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
-            if caller.is_some() && handoff.transfer.sender() != caller {
+            if caller.is_some() && !handoff.transfer.sent_by(caller) {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
             let Some(_claim) = RecipientClaim::take(state, id)? else {
@@ -197,7 +197,7 @@ impl Handoff {
                         handoff.transfer.state()
                     );
                 }
-                if caller.is_some() && handoff.transfer.sender() != caller {
+                if caller.is_some() && !handoff.transfer.sent_by(caller) {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
                 // Another session may have come to own an item while the offer waited.
@@ -356,21 +356,31 @@ impl Handoff {
         };
         let transfer = &handoff.transfer;
         let id = transfer.id();
-        let kept = Terms {
-            lane: decision.lane,
-            reason: Reason::new(&decision.reason)?,
-            own_model: true,
-        };
-        let kept = kept.hash(
-            transfer.next_action(),
-            transfer.requested(),
-            handoff.copy_of,
-        );
+        let last = handoff.item.client();
+        let reason = Reason::new(&decision.reason)?;
+        // The hash holds how it was asked: from which client, and whether to keep its own model.
+        let (client, own_model) = <Client as strum::VariantArray>::VARIANTS
+            .iter()
+            .flat_map(|&from| [(from, false), (from, true)])
+            .find(|&(from, own_model)| {
+                let terms = Terms {
+                    lane: decision.lane,
+                    reason: reason.clone(),
+                    own_model,
+                };
+                let hash = terms.hash(
+                    transfer.next_action(),
+                    transfer.requested(),
+                    handoff.copy_of,
+                    (from != last).then_some(from),
+                );
+                handoff.input_hash.as_ref() == Some(&hash)
+            })
+            .unwrap_or((last, false));
         let asked = Asked {
-            // The item's client is the sender's until a recipient takes it.
-            client: handoff.item.client(),
+            client,
             lane: decision.lane,
-            own_model: handoff.input_hash.as_ref() == Some(&kept),
+            own_model,
             own_client: transfer.requested().is_some() || handoff.copy_of.is_some(),
         };
         let place = asked.place_now(folders, handoff.item.worktree())?;
@@ -398,8 +408,15 @@ pub(super) struct Terms {
 
 impl Terms {
     /// What an offer of `next` to `to`, or to a copy of `copy_of`, was asked with, so a rerun
-    /// asking otherwise is told apart.
-    fn hash(&self, next: &str, to: Option<Handle>, copy_of: Option<Handle>) -> String {
+    /// asking otherwise is told apart: also the client it was asked `from`, where that isn't the
+    /// one that had the item last.
+    fn hash(
+        &self,
+        next: &str,
+        to: Option<Handle>,
+        copy_of: Option<Handle>,
+        from: Option<Client>,
+    ) -> String {
         let (lane, to, copy_of) = (
             self.lane.to_string(),
             to.map_or_default(|to| to.native_id().to_string()),
@@ -409,6 +426,7 @@ impl Terms {
         if self.own_model {
             asked.push("own-model");
         }
+        asked.extend(from.map(Client::as_str));
         asked.extend(copy_of.as_deref());
         let hash = Sha256::digest(asked.join("\0"));
         hash.iter().fold(String::new(), |mut text, byte| {
@@ -466,7 +484,8 @@ pub(super) struct Assignment {
 /// An offer nothing stands in the way of, not yet recorded.
 pub(super) struct Checked {
     item: Work,
-    new_item: bool,
+    /// The item as the store holds it, unless this offer brings it.
+    existing: Option<Work>,
     client: Client,
     sender: Option<Handle>,
     next: String,
@@ -577,7 +596,7 @@ impl Assignment {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item }.offered_from(client);
+        let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -591,9 +610,9 @@ impl Assignment {
             }
         }
         Ok(Checked {
-            waiting: store.waiting_offer(item.key(), item.client())?,
+            waiting: store.waiting_offer(item.key())?,
             item,
-            new_item: existing.is_none(),
+            existing,
             client,
             sender,
             next,
@@ -607,6 +626,12 @@ impl Assignment {
 }
 
 impl Checked {
+    /// What this offer is asked with on `terms`.
+    fn hash(&self, terms: &Terms) -> String {
+        let from = (self.client != self.item.client()).then_some(self.client);
+        terms.hash(&self.next, self.to, self.copy_of, from)
+    }
+
     /// The same offer made before, on the same `terms`, when it still waits.
     fn repeated(&self, store: &mut Store, terms: &Terms) -> Result<Option<handoffs::Handoff>> {
         let Some(waiting) = &self.waiting else {
@@ -619,8 +644,7 @@ impl Checked {
         let recorded = store
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
-        let asked = terms.hash(&self.next, self.to, self.copy_of);
-        if recorded.input_hash.as_ref() != Some(&asked) {
+        if recorded.input_hash.as_ref() != Some(&self.hash(terms)) {
             bail!(
                 "transfer {id} offered this with another lane, reason or --own-model; retry it with tj handoff --retry {id}, or cancel it first"
             );
@@ -688,14 +712,15 @@ impl Checked {
                 };
                 (
                     Handoff::prompt(&transfer, item, &place),
-                    Some((decision, terms.hash(&self.next, self.to, self.copy_of))),
+                    Some((decision, self.hash(terms))),
                 )
             }
             None => (transfer.assignment(item), None),
         };
         store.record_offer(&Offer {
-            item,
-            new_item: self.new_item.then(|| NewItem {
+            // As the store holds it, so an item a session took meanwhile is told apart.
+            item: self.existing.as_ref().unwrap_or(item),
+            new_item: self.existing.is_none().then(|| NewItem {
                 git_dir: self.tree.git_dir(),
             }),
             transfer: &transfer,
@@ -991,7 +1016,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             json!({
                 "transfer": transfer.id().to_string(),
                 "state": transfer.state().to_string(),
-                "sender": transfer.sender().map(|h| h.native_id().to_string()),
+                "sender": transfer.sender().map(|sender| sender.to_string()),
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
                 "lane": decision.as_ref().map(|d| d.lane.to_string()),

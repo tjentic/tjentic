@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026 |
+| Status | Accepted by Tommy, 25 Dec 2026, with his addition the same day: one way to restart ([goal 9](#3-goals)) |
 | Level | Full, accepted with this page ([blast radius](#7-blast-radius-and-level)) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#346](https://github.com/tjentic/tjentic/issues/346). |
 | Design | [Lanes that TJ's code runs: design](./design.md), accepted 25 Dec 2026 |
@@ -109,6 +109,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 6. **No agent names a model,** and no agent starts a subagent or a tab except through TJ.
 7. **You can see it.** Each judgement is saved and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
 8. **It works anywhere.** Both clients, any repository. Where a repository names no skill, TJ uses its own plain description of the lanes and the three places.
+9. **One way to restart.** A person or an agent restarts a session with one command, and everything in TJ that restarts one uses the same code: same conversation, same tab, between turns, with the skills as they are now. Tommy, 25 Dec 2026: if restarting is "a canonical part" of TJentic, "surely we should have a tj restart" command.
 
 ---
 
@@ -146,6 +147,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 | 8 | An agent's `tj handoff` with a lane it gave without the judgement is refused. A person's still works | 1 |
 | 9 | Each judgement shows in TJ's status with its work, place, lane, model, effort and reason | 7 |
 | 10 | Each way round that a client leaves open is a work item naming the client, its version and the case that would close it | 6 |
+| 11 | `tj restart` restarts a session between turns, in the same tab with its history, and loads a skill merged since it started. A change of lane goes through the same code | 9 |
 
 Check 6 is certain once `tj design` supplies the moment a design is accepted. Until then it holds when the agent or a person runs the command at that point.
 

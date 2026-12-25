@@ -53,8 +53,15 @@ impl Arguments {
         let Some(session) = Session::named(id, folders, &mut store)? else {
             bail!("no tab TJ opened shows session {id}. If it is closed, tj recover {id} opens it");
         };
+        let running = session.running(folders)?;
         let restart = session.restart(&mut store, Reason::Person, Utc::now())?;
-        eprintln!("tj: it restarts once its turn ends. Ctrl+C stops this wait, not the restart.");
+        // Claude records a model picked with `/model` only with the next message.
+        let on = restart
+            .setting(running)
+            .map_or_else(String::new, |setting| format!(" on {setting}"));
+        eprintln!(
+            "tj: it restarts{on} once its turn ends. Ctrl+C stops this wait, not the restart."
+        );
         restart.wait(&mut store)
     }
 }

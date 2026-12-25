@@ -1,10 +1,12 @@
 //! A session restarted in its own tab: what was said, the lane its work moved to and the
 //! permissions it was switched to all come back, on each client's own screen.
 
+use std::fs;
+
 use super::{
     super::{
         client::Client,
-        model::Model,
+        model::{Model, occurrences},
         profile::{Profile, succeeded},
     },
     tab::Tab,
@@ -28,6 +30,12 @@ fn a_conversation_moves_onto_its_lane_and_keeps_it(client: Client) {
     let (family, effort) = client.clerical();
     assert!(moved.0.contains(family) && moved.1 == effort, "{moved:?}");
     tab.rests();
+    if matches!(client, Client::Codex) {
+        // What the user allows a new session is no longer what this one has.
+        let config = profile.folder("codex/config.toml");
+        let own = fs::read_to_string(&config).unwrap();
+        fs::write(config, own.replace("danger-full-access", "read-only")).unwrap();
+    }
     let again = tab.restart(tab.conversation());
     assert_eq!(succeeded(&again, "tj restart"), "Restarted.\n");
     tab.rests();
@@ -39,6 +47,14 @@ fn a_conversation_moves_onto_its_lane_and_keeps_it(client: Client) {
         last.to_string().contains("What is the parser for?"),
         "a restart lost what was said"
     );
+    if matches!(client, Client::Codex) {
+        let told = |sandbox: &str| {
+            let told = format!("`sandbox_mode` is `{sandbox}`");
+            occurrences(&last, &told)
+        };
+        assert!(told("danger-full-access") > 0, "{last}");
+        assert_eq!(told("read-only"), 0, "a restart changed its permissions");
+    }
 }
 
 #[test]

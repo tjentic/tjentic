@@ -61,7 +61,14 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
     };
     model.only_when_asked(TASK);
 
-    let told = tab.judges(TASK, "agents:l3");
+    // Neither lane is what the user's own settings run. Codex's Sol has the subagent tools that
+    // this user switched on.
+    let (place, (family, effort)) = match client {
+        Client::Claude => ("agents:l6", client.clerical()),
+        Client::Codex => ("agents:l3", ("sol", "high")),
+    };
+
+    let told = tab.judges(TASK, place);
 
     let (_, rest) = told
         .split_once("subagent ")
@@ -87,11 +94,7 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
 
     let request = model.request_with(TASK).unwrap();
     let ran = client.runs_on(&request);
-    let family = match client {
-        Client::Claude => "opus",
-        Client::Codex => "sol",
-    };
-    assert!(ran.0.contains(family) && ran.1 == "high", "{ran:?}");
+    assert!(ran.0.contains(family) && ran.1 == effort, "{ran:?}");
     assert!(request.to_string().contains("You are a subagent"));
     let session = model.request_with("What did it say?").unwrap();
     for (who, request) in [("the subagent", &request), ("its session", &session)] {
@@ -113,6 +116,23 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
         );
         assert_eq!((times(UNUSED), times("unpicked")), (0, 0), "{who}");
     }
+
+    // A model that calls one all the same starts nothing.
+    let own = "Read the lexer";
+    let forced = match client {
+        Client::Claude => model.call_claude(
+            "Agent",
+            json!({"description": own, "prompt": own, "subagent_type": "general-purpose"}),
+        ),
+        Client::Codex => {
+            model.call_codex("spawn_agent", json!({"message": own, "task_name": "lexer"}))
+        }
+    };
+    tab.say("Start one yourself.");
+    tab.until("the call was never answered", || {
+        model.output(&forced).is_some()
+    });
+    assert!(model.request_with(own).is_none(), "its client started one");
 }
 
 #[test]

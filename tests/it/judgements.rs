@@ -11,12 +11,27 @@ use std::{
     thread,
 };
 
+use chrono::Utc;
+use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde_json::{Value, json};
+use tj::{
+    domain::{
+        client::Client,
+        item::handoff::TabTitle,
+        lane::{
+            Ladder, Lane,
+            judgement::{Answer, Context, Place, Reason},
+            ports::Judgements,
+        },
+    },
+    sqlite::Store,
+};
 use uuid::Uuid;
 
 use super::{
     Reaper,
     claude::{EXAMPLE, EXIT, Rig, git, in_kitty},
+    state,
 };
 
 fn stderr(output: &Output) -> String {
@@ -122,6 +137,42 @@ fn one_answer_given_twice_at_once_makes_one_offer() {
     });
 
     assert_eq!(offers[0], offers[1]);
+    let status = rig.status(TASK[0]);
+    assert_eq!(status["transfers"].as_array().unwrap().len(), 1, "{status}");
+}
+
+#[test]
+fn an_answer_tj_stopped_after_saving_is_acted_on_when_it_is_given_again() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let asked = said(&rig.hand_off(&session(&sender), &TASK));
+    let judgement = asked["judgement"].as_str().unwrap();
+    // Only what `tj` saves first, as when it was ended right after.
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let id = TypedUuid::from_untyped_uuid(judgement.parse().unwrap());
+    let mut found = Judgements::find(&mut store, id).unwrap().unwrap();
+    let given = Answer {
+        place: Place::Tab {
+            title: TabTitle::new(TASK[2]).unwrap(),
+            context: Context::Task,
+        },
+        lane: Lane::L6,
+        reason: Reason::new("r").unwrap(),
+    };
+    let setting = Ladder::default().setting(Lane::L6, Client::Claude).clone();
+    let (by, call) = (found.asker(), found.call().clone());
+    found
+        .answer(by, &call, given, None, &setting, Utc::now())
+        .unwrap();
+    assert!(Judgements::answer(&mut store, &found).unwrap());
+    drop(store);
+
+    for opened in [1, 0] {
+        let offered = said(&answer(&rig, &sender, &TASK, judgement, "L6"));
+        assert_eq!(offered["lane"]["lane"], "L6");
+        assert_eq!(tabs(&rig), opened);
+    }
     let status = rig.status(TASK[0]);
     assert_eq!(status["transfers"].as_array().unwrap().len(), 1, "{status}");
 }

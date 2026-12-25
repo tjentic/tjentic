@@ -17,7 +17,7 @@ use super::{
 
 /// Starts a subagent on L6, once, whose judgement it answers twice, from a session that Claude
 /// recorded in `acceptEdits`.
-const ASKS: &str = r#"
+pub(super) const ASKS: &str = r#"
     [ -e "$out/asked" ] && exit
     : > "$out/asked"
     printf '{"type":"user","sessionId":"%s","permissionMode":"acceptEdits","message":{"content":"go"}}\n' \
@@ -34,7 +34,7 @@ const ANSWERS: &str = r#"
 "#;
 
 /// Works until the file `go` is there, then answers.
-fn working() -> String {
+pub(super) fn working() -> String {
     format!(
         r#"echo "$$" > "$out/subagent-pid"; while [ ! -e "$out/go" ]; do sleep 0.1; done; {ANSWERS}"#
     )
@@ -69,7 +69,7 @@ fn call(rig: &Rig, caller: &str, tool: &str, agent: &str) -> (bool, String) {
 }
 
 /// The process of the subagent's client, once it works.
-fn worker(rig: &Rig) -> String {
+pub(super) fn worker(rig: &Rig) -> String {
     let pid = rig.path("subagent-pid");
     let read = || fs::read_to_string(&pid).unwrap_or_default();
     eventually("the subagent never started", || !read().trim().is_empty());

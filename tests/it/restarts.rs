@@ -44,9 +44,20 @@ impl<'a> Open<'a> {
 
     /// One whose subagents run `subagent` in place of Claude too.
     pub(super) fn with_subagent(rig: &'a Rig, script: &str, subagent: &str) -> Self {
+        Self::hosted(rig, script, subagent, |_| ())
+    }
+
+    /// One on a system that `hosts` sets up.
+    pub(super) fn hosted(
+        rig: &'a Rig,
+        script: &str,
+        subagent: &str,
+        hosts: impl FnOnce(&mut Command),
+    ) -> Self {
         rig.kitten();
         let mut tab = rig.command(&rig.project, None);
         in_kitty(&mut tab);
+        hosts(&mut tab);
         let tab = tab
             .env("STAND_IN_WAIT", "1")
             .env("STAND_IN_SUBAGENT", subagent)
@@ -170,6 +181,8 @@ fn a_person_s_restart_waits_for_the_turn_then_opens_the_same_conversation_with_w
 
     assert!(told.status.success(), "{}", stderr(&told));
     assert_eq!(String::from_utf8_lossy(&told.stdout), "Restarted.\n");
+    let on = "it restarts on Sonnet, medium once its turn ends";
+    assert!(stderr(&told).contains(on), "{}", stderr(&told));
     eventually("the client never opened again", || session.restarted());
     let arguments = rig.arguments();
     assert_eq!(after(&arguments, "--resume"), session.id);

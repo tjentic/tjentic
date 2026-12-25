@@ -1,0 +1,642 @@
+//! TJ's hook, `tj hook`, which a client runs before each call of a tool that may write a file or
+//! run a command, and after it compacts a conversation. It puts the text of the selected skills
+//! that cover a step in front of the agent before that step, as the `unread-skills` gate says.
+//!
+//! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
+//! where a skill says what it covers.
+//!
+//! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks>, and Codex 0.172.0,
+//! <https://learn.chatgpt.com/docs/hooks>): only a hook is shown a call before it runs and can
+//! stop it, so TJ runs inside the clients. Remove when both ask the program that started them
+//! about each call, in their own screens and whatever the permission mode.
+
+use std::{
+    collections::HashSet,
+    error::Error as StdError,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Write as _},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
+};
+
+use chrono::Utc;
+use display_full_error::DisplayFullErrorExt as _;
+use easy_ext::ext;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use strum::{Display, EnumString};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{
+    domain::{
+        client::{Client, ParseError},
+        report::{Failure, ports::Reports as _},
+        session::Handle,
+        standards::{
+            SkillNameError, Skills, TagName, TwiceError,
+            coverage::{self, Coverage, Covered},
+            step::{Command, Step},
+        },
+    },
+    gates::{
+        owned_items::ModeError,
+        unread_skills::{Refusal, Unread},
+    },
+    ipc::runtime::{Runtime, tokio},
+    plugins::revisions::{self, TextError},
+    shell::{Reading, Run},
+    sqlite::worker::Worker,
+    worktree::{DiscoverError, GitError, PathExt as _, Worktree},
+};
+
+/// TJ's own tools that stand for a command, as both clients name them, with that command.
+pub const TOOLS: [(&str, &[&str]); 2] = [
+    ("mcp__tj__create_item", &["tj", "item", "create"]),
+    ("mcp__tj__watch_pull_request", &["tj", "register"]),
+];
+
+/// How long the client waits for the hook, in seconds, before it lets the call through itself.
+pub const TIMEOUT: u32 = 60;
+
+/// How long the hook works on an answer before it lets the call through and records that.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The stack an answer gets, since a command nested thousands deep is read recursively.
+const STACK: usize = 64 * 1024 * 1024;
+
+/// Which field of the hook's answer carries the skills' text whole to the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Carrier {
+    /// The refusal's reason.
+    Reason,
+    /// The context added beside it.
+    Context,
+}
+
+/// What a launch tells its hook: a file in the launch's scratch folder, beside which the hook
+/// keeps what each agent has had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// The client it runs in.
+    pub client: Client,
+    /// The folder the session was launched in, whose repository sets the gate.
+    pub folder: PathBuf,
+    /// The selected skills that say what they cover.
+    pub skills: Vec<Covered>,
+}
+
+/// [`Launch`] as its file holds it.
+#[derive(Serialize, Deserialize)]
+struct SavedLaunch {
+    client: String,
+    folder: PathBuf,
+    skills: Vec<SavedSkill>,
+}
+
+/// [`Covered`] as a launch's file holds it.
+#[derive(Serialize, Deserialize)]
+struct SavedSkill {
+    plugin: String,
+    name: String,
+    file: PathBuf,
+    files: Vec<String>,
+    commands: Vec<String>,
+}
+
+/// A launch's file can't be written.
+#[derive(Debug, Error)]
+#[error("cannot write which skills cover what to {}", .path.display())]
+pub struct WriteError {
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+/// A launch's file can't be read.
+#[derive(Debug, Error)]
+enum LaunchError {
+    /// The system refused it.
+    #[error("cannot read {}", .path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// It isn't what a launch writes.
+    #[error("{} isn't a launch's skills", .path.display())]
+    Decode {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// It names no client TJ knows.
+    #[error("the launch's client isn't one TJ knows")]
+    Client(#[source] ParseError),
+    /// It names a skill as no tag could.
+    #[error(transparent)]
+    Name(#[from] SkillNameError),
+    /// It holds a pattern that isn't one.
+    #[error(transparent)]
+    Coverage(#[from] coverage::ParseError),
+}
+
+impl Launch {
+    /// The file's name in the launch's scratch folder.
+    const FILE: &str = "skills.json";
+
+    /// Write the file in the launch's folder `scratch`.
+    pub fn write(&self, scratch: &Path) -> Result<(), WriteError> {
+        let saved = SavedLaunch {
+            client: self.client.to_string(),
+            folder: self.folder.clone(),
+            skills: self
+                .skills
+                .iter()
+                .map(|skill| SavedSkill {
+                    plugin: skill.plugin().to_string(),
+                    name: skill.name().to_owned(),
+                    file: skill.file().to_path_buf(),
+                    files: skill.coverage().files().map(str::to_owned).collect(),
+                    commands: skill.coverage().commands().map(str::to_owned).collect(),
+                })
+                .collect(),
+        };
+        let path = scratch.join(Self::FILE);
+        // A path that isn't Unicode can't be written as JSON.
+        serde_json::to_vec(&saved)
+            .map_err(io::Error::from)
+            .and_then(|bytes| fs::write(&path, bytes))
+            .map_err(|source| WriteError { path, source })
+    }
+
+    /// The launch whose file is `path`.
+    fn read(path: &Path) -> Result<Self, LaunchError> {
+        let bytes = fs::read(path).map_err(|source| LaunchError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let saved: SavedLaunch =
+            serde_json::from_slice(&bytes).map_err(|source| LaunchError::Decode {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let skill = |skill: SavedSkill| -> Result<Covered, LaunchError> {
+            let coverage = Coverage::parse(
+                skill.files.iter().map(String::as_str),
+                skill.commands.iter().map(String::as_str),
+            )?;
+            let plugin = TagName::parse(&skill.plugin)?;
+            Ok(Covered::new(plugin, skill.name, skill.file, coverage)?)
+        };
+        Ok(Self {
+            client: Client::parse(&saved.client).map_err(LaunchError::Client)?,
+            folder: saved.folder,
+            skills: saved
+                .skills
+                .into_iter()
+                .map(skill)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The arguments that run `tj` as the hook of the launch whose scratch folder is `scratch`.
+pub fn arguments(carrier: Carrier, scratch: &Path) -> [OsString; 3] {
+    let launch = scratch.join(Launch::FILE);
+    ["hook".into(), carrier.to_string().into(), launch.into()]
+}
+
+/// What the client tells its hook, as far as TJ reads it. Both clients name these alike.
+#[derive(Deserialize)]
+struct Call {
+    session_id: String,
+    /// The subagent that makes the call, absent for the main conversation.
+    agent_id: Option<String>,
+    cwd: PathBuf,
+    hook_event_name: String,
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool_input: Value,
+}
+
+/// The arguments of the tools whose calls the hook is given, each of which has some of them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Input {
+    /// `Edit` and `Write`.
+    file_path: Option<PathBuf>,
+    /// `NotebookEdit`.
+    notebook_path: Option<PathBuf>,
+    /// `Bash`, Claude's `Monitor`, which its `Bash` hooks also get, and the patch of
+    /// `apply_patch`.
+    command: Option<String>,
+    /// `Skill`.
+    skill: Option<String>,
+}
+
+/// TJ couldn't tell what to answer, so the call goes ahead.
+#[derive(Debug, Error)]
+enum HookError {
+    /// What the client sent isn't what it says it sends.
+    #[error("cannot read what the client told the hook")]
+    Call(#[source] serde_json::Error),
+    #[error("cannot tell which skills cover what")]
+    Launch(#[source] LaunchError),
+    #[error("cannot read which skills the agent has had")]
+    Had(#[source] io::Error),
+    #[error("cannot record which skills the agent has had")]
+    Record(#[source] io::Error),
+    #[error("cannot give the text of {skill}")]
+    Text {
+        skill: String,
+        #[source]
+        source: Box<TextError>,
+    },
+    #[error(transparent)]
+    Twice(#[from] TwiceError),
+    #[error(transparent)]
+    Gate(ModeError),
+    /// The command isn't in the message, since a user files it and it may hold anything.
+    #[error("a command isn't Bash that TJ can read, so what it does wasn't checked")]
+    Unread,
+    #[error("cannot tell which repository {} commits to", .folder.display())]
+    Repository {
+        folder: PathBuf,
+        #[source]
+        source: DiscoverError,
+    },
+    #[error("cannot tell what the commit in {} may hold", .folder.display())]
+    Changed {
+        folder: PathBuf,
+        #[source]
+        source: GitError,
+    },
+    #[error("the hook gave no answer in {} seconds", PATIENCE.as_secs())]
+    Slow,
+    #[error("the hook panicked")]
+    Panicked,
+    #[error("cannot start the hook's thread")]
+    Thread(#[source] io::Error),
+}
+
+/// What the hook says to its client, and what goes with that.
+#[derive(Default)]
+struct Answer {
+    printed: Option<Value>,
+    /// The skills the agent has had once it gets this, by name, with their record.
+    given: Option<(Had, Vec<String>)>,
+    /// The first thing that went wrong, for `tj report`.
+    failure: Option<Box<dyn StdError + Send + Sync>>,
+}
+
+/// Answer the call `input`, as the client gave it to the hook of the launch whose file is
+/// `launch`: what to print, if anything. `home` is the user's home, and `state` TJ's state folder,
+/// whose store is opened only to record a failure. Whatever fails, the call goes ahead.
+pub fn answer(
+    carrier: Carrier,
+    launch: &Path,
+    input: Vec<u8>,
+    home: Option<PathBuf>,
+    state: Option<&Path>,
+) -> Option<String> {
+    let (sender, answers) = mpsc::channel();
+    let conversation = serde_json::from_slice(&input)
+        .ok()
+        .and_then(|call: Call| Uuid::parse_str(&call.session_id).ok());
+    let path = launch.to_path_buf();
+    let worked = thread::Builder::new().stack_size(STACK).spawn(move || {
+        // Nobody waits for it once it is late.
+        let _ = sender.send(decide(carrier, &path, &input, home.as_deref()));
+    });
+    let answer = match worked {
+        Ok(_) => match answers.recv_timeout(PATIENCE) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => Err(HookError::Slow),
+            Err(RecvTimeoutError::Disconnected) => Err(HookError::Panicked),
+        },
+        Err(error) => Err(HookError::Thread(error)),
+    }
+    .and_then(|answer| {
+        // Only now that it is in time, and before the call is stopped: one that couldn't be
+        // recorded would be stopped for ever.
+        if let Some((had, skills)) = &answer.given {
+            had.add(skills).map_err(HookError::Record)?;
+        }
+        Ok(answer)
+    })
+    .unwrap_or_else(|error| Answer {
+        failure: Some(Box::new(error)),
+        ..Answer::default()
+    });
+    if let (Some(failure), Some(state)) = (answer.failure, state) {
+        // Nothing is left to tell of a failure that can't be recorded.
+        let _ = record(launch, state, conversation, &*failure);
+    }
+    answer.printed.map(|printed| printed.to_string())
+}
+
+/// Record `failure` for `tj report`, unless this launch's hook recorded one before.
+fn record(
+    launch: &Path,
+    state: &Path,
+    conversation: Option<Uuid>,
+    failure: &(dyn StdError + Send + Sync),
+) -> Result<(), Box<dyn StdError + Send + Sync>> {
+    let marker = launch.with_extension("failed");
+    // One already there, or no folder since the launch ended: nothing more to record.
+    File::create_new(&marker)?;
+    let client = Launch::read(launch).ok().map(|launch| launch.client);
+    let failure = Failure {
+        at: Utc::now(),
+        session: client
+            .zip(conversation)
+            .map(|(client, conversation)| Handle::new(client, conversation)),
+        tj_version: env!("CARGO_PKG_VERSION").to_owned(),
+        client_version: None,
+        command: "tj hook".to_owned(),
+        output: failure.display_full().to_string(),
+    };
+    let recorded = (|| {
+        let worker = Worker::spawn(Runtime::of(state).store()?)?;
+        tokio()?.block_on(worker.record(&failure))?;
+        Ok(())
+    })();
+    if recorded.is_err() {
+        // The next failure tries again.
+        let _ = fs::remove_file(marker);
+    }
+    recorded
+}
+
+fn decide(
+    carrier: Carrier,
+    launch: &Path,
+    input: &[u8],
+    home: Option<&Path>,
+) -> Result<Answer, HookError> {
+    let call: Call = serde_json::from_slice(input).map_err(HookError::Call)?;
+    let had = Had::of(launch, &call);
+    if call.hook_event_name == "PostCompact" {
+        had.forget().map_err(HookError::Record)?;
+        return Ok(Answer::default());
+    }
+    let launch = Launch::read(launch).map_err(HookError::Launch)?;
+    let arguments: Input = match call.tool_name.as_deref() {
+        // TJ's own tools take other arguments, which may go by the same names.
+        Some(tool) if !tool.starts_with("mcp__") => {
+            serde_json::from_value(call.tool_input.clone()).map_err(HookError::Call)?
+        }
+        _ => Input::default(),
+    };
+    if let Some(opened) = &arguments.skill {
+        let opened = launch
+            .skills
+            .iter()
+            .map(ToString::to_string)
+            .filter(|skill| skill == opened)
+            .collect();
+        return Ok(Answer {
+            given: Some((had, opened)),
+            ..Answer::default()
+        });
+    }
+    let command = arguments.command.as_deref().unwrap_or_default();
+    let reading = call.reading(&arguments, home);
+    // Those it reads itself, which the agent has had only if it runs.
+    let mut given: Vec<String> = launch
+        .skills
+        .iter()
+        .filter(|skill| reading.names(command, skill.file()))
+        .map(ToString::to_string)
+        .collect();
+    let mut failures = Vec::new();
+    let step = step(reading, &mut failures);
+    let known = had.read().map_err(HookError::Had)?;
+    let mut said = None;
+    if let Some(unread) = Unread::find(&launch.skills, &step, |skill| {
+        known.contains(&skill.to_string())
+    }) {
+        let (held, failure) = unread.hold(&launch.folder);
+        failures.extend(failure.map(HookError::Gate));
+        match held {
+            Ok(None) => {}
+            Ok(Some(warning)) => {
+                given.extend(warning.0.skills().map(ToString::to_string));
+                said = Some(json!({ "additionalContext": warning.to_string() }));
+            }
+            Err(Refusal(unread)) => {
+                let mut texts = Skills::new([]);
+                // One whose text can't be given would stop the call for nothing.
+                let unread = unread.only(|skill| {
+                    let text = texts.give(skill);
+                    text.map_err(|error| failures.push(error)).is_ok()
+                });
+                if let Some(unread) = unread {
+                    given = unread.skills().map(ToString::to_string).collect();
+                    said = Some(carrier.refuse(&Refusal(unread), &texts));
+                }
+            }
+        }
+    }
+    Ok(Answer {
+        printed: said.map(|mut said| {
+            said["hookEventName"] = json!("PreToolUse");
+            json!({ "hookSpecificOutput": said })
+        }),
+        given: Some((had, given)),
+        failure: failures.into_iter().next().map(Into::into),
+    })
+}
+
+impl Carrier {
+    /// The answer that stops a call as `refusal` says, with the skills' `texts`.
+    fn refuse(self, refusal: &Refusal, texts: &Skills) -> Value {
+        match self {
+            Self::Reason => json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!("{refusal}\n\n{texts}"),
+            }),
+            Self::Context => json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": refusal.to_string(),
+                "additionalContext": texts.to_string(),
+            }),
+        }
+    }
+}
+
+impl Skills {
+    /// Add the text of `skill`, read from its file.
+    fn give(&mut self, skill: &Covered) -> Result<(), HookError> {
+        let text = revisions::text(skill).map_err(|source| HookError::Text {
+            skill: skill.to_string(),
+            source: Box::new(source),
+        })?;
+        Ok(self.add([text])?)
+    }
+}
+
+impl Call {
+    /// What the call writes and runs.
+    fn reading(&self, arguments: &Input, home: Option<&Path>) -> Reading {
+        let tool = self.tool_name.as_deref().unwrap_or_default();
+        let command = arguments.command.as_deref().unwrap_or_default();
+        match tool {
+            "apply_patch" => Reading::of_patch(command, &self.cwd),
+            _ if arguments.command.is_some() => Reading::of(command, &self.cwd, home),
+            _ => {
+                let file = arguments.file_path.iter().chain(&arguments.notebook_path);
+                let run = TOOLS.iter().filter(|(name, _)| *name == tool);
+                Reading {
+                    writes: file.map(|file| self.cwd.join(file)).collect(),
+                    runs: run
+                        .map(|(_, words)| Run {
+                            folder: Some(self.cwd.clone()),
+                            words: words.iter().map(|word| Some((*word).to_owned())).collect(),
+                        })
+                        .collect(),
+                    ..Reading::default()
+                }
+            }
+        }
+    }
+}
+
+impl Reading {
+    /// Whether `command`, which this reads, names `file`, however it spells it.
+    fn names(&self, command: &str, file: &Path) -> bool {
+        file.to_str().is_some_and(|file| command.contains(file))
+            || self.runs.iter().any(|run| {
+                let mut words = run.words.iter().flatten();
+                words.any(|word| run.path(word).is_some_and(|path| path == file))
+            })
+    }
+}
+
+/// The step `reading` makes. A commit writes every file its repository has changed, so that
+/// nothing is committed before its skills were read, whatever wrote it. What can't be read adds
+/// to `failures`, and the rest still counts.
+fn step(reading: Reading, failures: &mut Vec<HookError>) -> Step {
+    if reading.unread {
+        failures.push(HookError::Unread);
+    }
+    let mut files: Vec<String> = reading
+        .writes
+        .iter()
+        .flat_map(|file| [Some(file.clone()), file.linked()])
+        .filter_map(|file| file?.in_repository())
+        .collect();
+    for folder in reading.commits {
+        match folder.uncommitted() {
+            Ok(changed) => files.extend(changed),
+            Err(error) => failures.push(error),
+        }
+    }
+    let commands = reading.runs.into_iter().map(|run| Command::new(run.words));
+    Step::new(files, commands)
+}
+
+/// A path that may not exist yet.
+#[ext(PathExt)]
+impl Path {
+    /// It from the root of the repository whose checkout holds it, with `/` between its folders.
+    /// `None` for one outside any, or in Git's own folder.
+    fn in_repository(&self) -> Option<String> {
+        // The folders that exist are followed through their links, as writing the file does.
+        let (real, rest) = self.parent()?.ancestors().find_map(|folder| {
+            let real = dunce::canonicalize(folder).ok()?;
+            Some((real, self.strip_prefix(folder).ok()?))
+        })?;
+        let root = real.repository()?.to_path_buf();
+        let file = real.join(rest);
+        let parts = file
+            .strip_prefix(root)
+            .ok()?
+            .components()
+            .map(|part| match part {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (parts.first() != Some(&".git")).then(|| parts.join("/"))
+    }
+
+    /// The file it is a link to, which writing it writes, whether or not that exists yet.
+    fn linked(&self) -> Option<PathBuf> {
+        let target = self.parent()?.join(fs::read_link(self).ok()?);
+        Some(dunce::canonicalize(&target).unwrap_or(target))
+    }
+
+    /// The files its repository has changed since the last commit. None for a folder outside any,
+    /// or one that doesn't exist, such as one the command makes itself.
+    fn uncommitted(&self) -> Result<Vec<String>, HookError> {
+        if matches!(self.try_exists(), Ok(false)) {
+            return Ok(Vec::new());
+        }
+        let folder = || self.to_path_buf();
+        let worktree =
+            Worktree::discover_if_in_git(self).map_err(|source| HookError::Repository {
+                folder: folder(),
+                source,
+            })?;
+        worktree.map_or(Ok(Vec::new()), |worktree| {
+            worktree.changed().map_err(|source| HookError::Changed {
+                folder: folder(),
+                source,
+            })
+        })
+    }
+}
+
+/// The skills one agent of one conversation has had in this launch, by name, a line each in a
+/// file of its own. A subagent starts without what its parent read, so it has its own.
+struct Had(PathBuf);
+
+impl Had {
+    /// Those of the agent that makes `call`, kept beside `launch`.
+    fn of(launch: &Path, call: &Call) -> Self {
+        // Clients choose these names, so the file's is made from them.
+        let agent = format!(
+            "{}\n{}",
+            call.session_id,
+            call.agent_id.as_deref().unwrap_or_default()
+        );
+        let name = Uuid::new_v5(&Uuid::NAMESPACE_OID, agent.as_bytes());
+        Self(launch.with_file_name(format!("had-{name}")))
+    }
+
+    fn read(&self) -> io::Result<HashSet<String>> {
+        match fs::read_to_string(&self.0) {
+            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Add `skills` in one write, since an agent's calls can run together.
+    fn add(&self, skills: &[String]) -> io::Result<()> {
+        if skills.is_empty() {
+            return Ok(());
+        }
+        let lines = skills.join("\n") + "\n";
+        let mut file = OpenOptions::new().create(true).append(true).open(&self.0)?;
+        file.write_all(lines.as_bytes())
+    }
+
+    /// Forget them, since compacting a conversation drops the texts from it.
+    fn forget(&self) -> io::Result<()> {
+        match fs::remove_file(&self.0) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+}

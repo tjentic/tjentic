@@ -29,6 +29,8 @@ struct State {
     /// A prompt the reply to the scripted call's result waits for, as [`Model::hold_until_asked`]
     /// says.
     awaited: Option<String>,
+    /// The prompt that gets the scripted call, as [`Model::call_when_asked`] says.
+    asked: Option<String>,
 }
 
 /// A call that the next turn asks the client to make, once.
@@ -121,13 +123,18 @@ impl Model {
         self.script(name.to_owned(), (String::new(), None), arguments)
     }
 
-    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace`, once
-    /// with `arguments`, as [`Self::call_tj`] does for TJ's.
+    /// Makes the next turn call Codex's own tool `name`, of the tool namespace `namespace` if any,
+    /// once with `arguments`, as [`Self::call_tj`] does for TJ's.
     #[cfg(unix)]
-    pub(super) fn call_codex(&self, namespace: &str, name: &str, arguments: Value) -> String {
+    pub(super) fn call_codex(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        arguments: Value,
+    ) -> String {
         self.script(
             String::new(),
-            (name.to_owned(), Some(namespace.to_owned())),
+            (name.to_owned(), namespace.map(str::to_owned)),
             arguments,
         )
     }
@@ -138,6 +145,13 @@ impl Model {
     #[cfg(unix)]
     pub(super) fn hold_until_asked(&self, prompt: &str) {
         self.state().awaited = Some(prompt.to_owned());
+    }
+
+    /// Keeps the scripted call for a request that asks `prompt`, since a client's own screen also
+    /// sends requests of its own, such as a title's, which can come first.
+    #[cfg(unix)]
+    pub(super) fn call_when_asked(&self, prompt: &str) {
+        self.state().asked = Some(prompt.to_owned());
     }
 
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
@@ -243,9 +257,13 @@ fn reply(state: &Mutex<State>, request: Value, scripted: bool) -> Reply {
         }
     }
     let mut state = lock();
+    let asked = state
+        .asked
+        .as_ref()
+        .is_none_or(|prompt| asks(&request, prompt));
     state.requests.push(request);
     match &mut state.call {
-        Some(call) if scripted && !call.sent => {
+        Some(call) if scripted && asked && !call.sent => {
             call.sent = true;
             Reply::Call(call.clone())
         }

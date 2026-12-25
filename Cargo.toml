@@ -10,6 +10,7 @@ atomic-write-file = "0.3"
 # Only for this feature: ureq's TLS builds it, and on Windows that otherwise needs NASM installed.
 aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 base64 = "0.23"
+brush-parser = "0.5"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
 comfy-table = { version = "8", default-features = false }

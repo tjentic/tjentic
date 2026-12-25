@@ -4,6 +4,7 @@
 //! ```toml
 //! [gates]
 //! owned-items = "refuse"   # or "warn", the default, or "off"
+//! unread-skills = "refuse"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
@@ -11,6 +12,7 @@
 //! gives it to [`Mode::hold`].
 
 pub mod owned_items;
+pub mod unread_skills;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -53,6 +55,7 @@ impl Mode {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
     owned_items: Mode,
+    unread_skills: Mode,
 }
 
 /// The keys this module reads; the file's other keys belong to other settings.
@@ -103,6 +106,11 @@ impl Settings {
     pub fn owned_items(self) -> Mode {
         self.owned_items
     }
+
+    /// Whether an agent may take a step before it has the skills that cover it.
+    pub fn unread_skills(self) -> Mode {
+        self.unread_skills
+    }
 }
 
 #[cfg(test)]
@@ -111,11 +119,17 @@ mod tests {
 
     #[test]
     fn a_gate_warns_until_the_repository_sets_it() {
-        let mode = |text| Settings::parse(text, "main").unwrap().owned_items();
+        let gates = |text| Settings::parse(text, "main").unwrap();
+        let mode = |text| gates(text).owned_items();
         assert_eq!(mode("merge = \"agents\"\n"), Mode::Warn);
         assert_eq!(mode("[gates]\n"), Mode::Warn);
         assert_eq!(mode("[gates]\nowned-items = \"refuse\"\n"), Mode::Refuse);
         assert_eq!(mode("[gates]\nowned-items = \"off\"\n"), Mode::Off);
+        let one = gates("[gates]\nunread-skills = \"refuse\"\n");
+        assert_eq!(
+            (one.unread_skills(), one.owned_items()),
+            (Mode::Refuse, Mode::Warn)
+        );
     }
 
     #[test]
@@ -134,9 +148,8 @@ mod tests {
     #[test]
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
-        assert_eq!(
-            Settings::parse(text, "the checkout").unwrap().owned_items(),
-            Mode::Refuse
-        );
+        let gates = Settings::parse(text, "the checkout").unwrap();
+        assert_eq!(gates.owned_items(), Mode::Refuse);
+        assert_eq!(gates.unread_skills(), Mode::Refuse);
     }
 }

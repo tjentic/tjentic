@@ -21,3 +21,5 @@ critical-paths = ["src/**", "migrations/**"]
 [gates]
 # A session doesn't take an item another open session owns.
 owned-items = "refuse"
+# An agent doesn't take a step a selected skill covers before it has that skill's text.
+unread-skills = "refuse"

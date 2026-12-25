@@ -2,12 +2,18 @@
 //! TOML. Codex splits a key on every dot, so a name that holds one, such as a folder or a
 //! plugin's marketplace, goes inside an inline table, which Codex merges with the user's own.
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
+use easy_ext::ext;
 use toml::{Table, Value};
 
 use super::wire::{HooksAnswer, PluginSetting};
 use crate::{
+    agents::hook::{self, Carrier},
     domain::plugin::{Marketplace, replica::Replica},
     folders::{Folders, NotUnicodeError, PathExt as _},
 };
@@ -41,6 +47,84 @@ pub struct Loading {
     pub plugins: BTreeMap<String, bool>,
     /// The hooks TJ trusts, by their key in `hooks.state`, with the hash Codex trusts them by.
     pub hooks: BTreeMap<String, String>,
+    /// TJ's own hook, for a session with skills that cover some of its steps.
+    pub hook: Option<Hook>,
+}
+
+/// TJ's hook, as the command line Codex gives a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook(String);
+
+impl Hook {
+    /// The events it runs on, as Codex's settings name them.
+    const EVENTS: [&str; 2] = ["PreToolUse", "PostCompact"];
+
+    /// `tj` as the hook of the launch whose folder is `scratch`.
+    pub fn new(tj: &Path, scratch: &Path) -> Result<Self, NotUnicodeError> {
+        let mut words = vec![tj.text()?.to_owned()];
+        for argument in hook::arguments(Carrier::Context, scratch) {
+            words.push(Path::new(&argument).text()?.to_owned());
+        }
+        Ok(Self(words.join_for_shell()))
+    }
+
+    /// Whether `listed` is this one, which no other hook of the user's is taken for.
+    fn is(&self, listed: &super::wire::Hook) -> bool {
+        listed.source.as_deref() == Some("sessionFlags") && listed.command.as_ref() == Some(&self.0)
+    }
+
+    /// Its table for each event.
+    fn settings(&self) -> impl Iterator<Item = (String, Value)> {
+        Self::EVENTS.into_iter().map(|event| {
+            let mut run = Table::new();
+            run.insert("type".to_owned(), "command".into());
+            run.insert("command".to_owned(), self.0.as_str().into());
+            run.insert("timeout".to_owned(), hook::TIMEOUT.into());
+            let mut group = Table::new();
+            if event == "PreToolUse" {
+                // The skills' text goes in the context, whole however long it is.
+                run.insert("additionalContextLimit".to_owned(), 0.into());
+                let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
+                let tools: Vec<&str> = ["Bash", "apply_patch"].into_iter().chain(own).collect();
+                group.insert(
+                    "matcher".to_owned(),
+                    format!("^({})$", tools.join("|")).into(),
+                );
+            }
+            group.insert("hooks".to_owned(), Value::Array(vec![Value::Table(run)]));
+            (event.to_owned(), Value::Array(vec![Value::Table(group)]))
+        })
+    }
+}
+
+/// The words of a command.
+#[ext(SliceExt)]
+impl [String] {
+    /// It as one line for the shell Codex runs a hook's command in: the
+    /// [environment's own](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/session/mod.rs#L6357),
+    /// which on Windows is
+    /// [PowerShell](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/shell-command/src/shell_detect.rs#L363).
+    fn join_for_shell(&self) -> String {
+        if cfg!(windows) {
+            // PowerShell ends a quoted word at a curly quote too, and takes two of any as one.
+            let quote = |word: &String| {
+                let doubled = word.chars().flat_map(|char| {
+                    let times = if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(char) {
+                        2
+                    } else {
+                        1
+                    };
+                    std::iter::repeat_n(char, times)
+                });
+                format!("'{}'", doubled.collect::<String>())
+            };
+            // `&` runs the first word, which quotes alone would make a value.
+            let words: Vec<String> = self.iter().map(quote).collect();
+            format!("& {}", words.join(" "))
+        } else {
+            shlex::try_join(self.iter().map(String::as_str)).expect("a path has no NUL byte")
+        }
+    }
 }
 
 impl Loading {
@@ -68,22 +152,32 @@ impl Loading {
             trust,
             plugins,
             hooks: BTreeMap::new(),
+            hook: None,
         }
     }
 
-    /// Trust each of `hooks` that one of TJ's copies brings, by the hash Codex reports for it:
-    /// the part of its `currentHash` before the `/`. Codex then runs them without asking, and
-    /// hooks from anywhere else stay Codex's choice.
+    /// Trust each of `hooks` that one of TJ's copies brings, and TJ's own, by the hash Codex
+    /// reports for it: the part of its `currentHash` before any `/`. Codex then runs them without
+    /// asking, and hooks from anywhere else stay Codex's choice.
     pub fn trust_hooks(&mut self, hooks: &HooksAnswer) {
         for hook in hooks.data.iter().flat_map(|entry| &entry.hooks) {
             let ours = hook
                 .plugin_id
                 .as_ref()
-                .is_some_and(|plugin| self.plugins.get(plugin) == Some(&true));
-            if let (true, Some((hash, _))) = (ours, hook.current_hash.split_once('/')) {
+                .is_some_and(|plugin| self.plugins.get(plugin) == Some(&true))
+                || self.hook.as_ref().is_some_and(|own| own.is(hook));
+            if let (true, Some(hash)) = (ours, hook.current_hash.split('/').next()) {
                 self.hooks.insert(hook.key.clone(), hash.to_owned());
             }
         }
+    }
+
+    /// Whether Codex lists TJ's hook among `hooks` for each of its events, or needs none.
+    pub fn runs_hook(&self, hooks: &HooksAnswer) -> bool {
+        self.hook.as_ref().is_none_or(|own| {
+            let hooks = hooks.data.iter().flat_map(|entry| &entry.hooks);
+            hooks.filter(|hook| own.is(hook)).count() == Hook::EVENTS.len()
+        })
     }
 
     /// The `-c` settings, in order.
@@ -115,6 +209,8 @@ impl Loading {
                 .collect();
             settings.push(("plugins".to_owned(), Value::Table(plugins)));
         }
+        // One table, since a later `-c hooks` would replace an earlier one.
+        let mut hooks = Table::new();
         if !self.hooks.is_empty() {
             let state = self
                 .hooks
@@ -125,8 +221,10 @@ impl Loading {
                     (key.clone(), Value::Table(trusted))
                 })
                 .collect();
-            let mut hooks = Table::new();
             hooks.insert("state".to_owned(), Value::Table(state));
+        }
+        hooks.extend(self.hook.iter().flat_map(Hook::settings));
+        if !hooks.is_empty() {
             settings.push(("hooks".to_owned(), Value::Table(hooks)));
         }
         Ok(settings)
@@ -302,6 +400,51 @@ mod tests {
     }
 
     #[test]
+    fn only_tj_s_own_hook_is_trusted_beside_its_copies_and_settings_give_it_with_its_hashes() {
+        let mut loading = Loading::new(None, &[], &BTreeMap::new());
+        loading.hook = Some(Hook::new(Path::new("/bin/tj"), Path::new("/a b")).unwrap());
+        let command =
+            parsed(&loading.settings().unwrap())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let listed = |source: &str, command: &str, key: &str| {
+            serde_json::json!({"key": key, "currentHash": "sha256:ab", "source": source,
+                               "command": command})
+        };
+        let ours = [
+            listed("sessionFlags", &command, "pre"),
+            listed("sessionFlags", &command, "post"),
+        ];
+        let theirs = [
+            listed("user", &command, "copied"),
+            listed("sessionFlags", "rm x", "other"),
+        ];
+        let answer = |hooks: &[serde_json::Value]| -> HooksAnswer {
+            serde_json::from_value(serde_json::json!({"data": [{"hooks": hooks}]})).unwrap()
+        };
+
+        assert!(!loading.runs_hook(&answer(&theirs)));
+        let all = answer(&[&ours[..], &theirs[..]].concat());
+        assert!(loading.runs_hook(&all));
+        loading.trust_hooks(&all);
+
+        let settings = parsed(&loading.settings().unwrap());
+        let hooks = settings["hooks"].as_table().unwrap();
+        assert_eq!(
+            hooks.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["PostCompact", "PreToolUse", "state"]
+        );
+        let trusted = hooks["state"].as_table().unwrap();
+        assert_eq!(
+            trusted.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["post", "pre"]
+        );
+        let run = &hooks["PreToolUse"][0]["hooks"][0];
+        assert_eq!(run["additionalContextLimit"].as_integer(), Some(0));
+    }
+
+    #[test]
     fn a_name_with_dots_stays_one_key_inside_its_inline_table() {
         let loading = Loading {
             trust: Some((PathBuf::from("/home/me/.cache/work"), Trust::Trusted)),
@@ -310,6 +453,7 @@ mod tests {
                 "example.v2@tj-k-7:hooks/hooks.json:session_start:0:0".to_owned(),
                 "sha256:ab".to_owned(),
             )]),
+            hook: None,
         };
 
         let settings = parsed(&loading.settings().unwrap());

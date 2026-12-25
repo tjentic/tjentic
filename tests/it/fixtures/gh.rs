@@ -5,7 +5,10 @@
 //! then lose the reply), `drop` (create without type, labels and fields, as GitHub does without
 //! push access) or `pause`. `repository.json` and `fields.json` replace what the repository and
 //! its owner's issue fields reply; `refuse-field-values` refuses each issue field value with a 422;
-//! `labels` lists the repository's labels, one a line. While a
+//! `labels` lists the repository's labels, one a line. `pulls.json` lists the open pull requests as
+//! GraphQL's nodes, without which that query fails, and `files-N.json` the files of
+//! number N as REST lists them, without which that request fails.
+//! `branches.json` lists the protected branches. While `elsewhere` exists, the clone has no remote on GitHub. While a
 //! `signed-out` file exists, every call, or only each call with input when the file says
 //! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
 
@@ -158,6 +161,16 @@ fn main() {
         .find_map(|p| p.strip_prefix("page="))
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
+        (_, path)
+            if directory.join("elsewhere").exists()
+                && (path.contains(&"{owner}") || params.iter().any(|p| p == "owner={owner}")) =>
+        {
+            eprintln!(
+                "error parsing \"owner\" value: none of the git remotes configured for this \
+                 repository point to a known GitHub host."
+            );
+            process::exit(1)
+        }
         // The open issues, two to a page, which starts after the issue the cursor names.
         (_, ["graphql"]) if params.iter().any(|p| p.contains("issues(states:OPEN")) => {
             let after = params
@@ -184,6 +197,7 @@ fn main() {
                         ("number", Json::Number(number.to_string())),
                         ("title", field("title")),
                         ("url", field("html_url")),
+                        ("body", text(issue.get("body").and_then(Json::as_str).unwrap_or(""))),
                     ])
                     .to_string()
                 })
@@ -191,10 +205,38 @@ fn main() {
             respond(
                 "200 OK",
                 &format!(
-                    r#"{{"data":{{"repository":{{"issues":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{more},"endCursor":{cursor}}}}}}}}}}}"#,
+                    r#"{{"data":{{"repository":{{"page":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{more},"endCursor":{cursor}}}}}}}}}}}"#,
                     nodes.join(",")
                 ),
             )
+        }
+        (_, ["graphql"]) if params.iter().any(|p| p.contains("pullRequests(states:OPEN")) => {
+            let errors = r#"[{"message":"Not yours","path":["repository","page","nodes",0,"closingIssuesReferences","nodes",0]}]"#;
+            match fs::read_to_string(directory.join("pulls.json")) {
+                // What one entry's hidden issue adds to a reply that is whole otherwise.
+                Ok(pulls) => respond(
+                    "200 OK",
+                    &format!(
+                        r#"{{"data":{{"repository":{{"page":{{"nodes":{pulls},"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}},"errors":{errors}}}"#
+                    ),
+                ),
+                Err(_) => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
+            }
+        }
+        ("GET", ["repos", _, _, "pulls", number, "files"]) => {
+            let Ok(files) = fs::read_to_string(directory.join(format!("files-{number}.json")))
+            else {
+                respond("502 Bad Gateway", r#"{"message":"Server Error"}"#)
+            };
+            let page: usize = page.parse().unwrap();
+            let files: Vec<String> = Json::parse(&files)
+                .items()
+                .iter()
+                .skip((page - 1) * 100)
+                .take(100)
+                .map(ToString::to_string)
+                .collect();
+            respond("200 OK", &format!("[{}]", files.join(",")))
         }
         (_, ["graphql"]) => {
             print!("{}", fs::read_to_string(directory.join("forge.json")).unwrap());
@@ -202,10 +244,14 @@ fn main() {
         }
         ("GET", ["repos", _, _]) => {
             let settings = fs::read_to_string(directory.join("repository.json")).unwrap_or_else(|_| {
-                r#"{"has_issues":true,"permissions":{"push":true},"owner":{"type":"Organization"}}"#
+                r#"{"default_branch":"main","has_issues":true,"permissions":{"push":true},"owner":{"type":"Organization"}}"#
                     .to_owned()
             });
             respond("200 OK", &settings)
+        }
+        ("GET", ["repos", _, _, "branches"]) => {
+            let protected = fs::read_to_string(directory.join("branches.json"));
+            respond("200 OK", &protected.unwrap_or_else(|_| "[]".to_owned()))
         }
         ("GET", ["repos", _, _, "issue-types"]) => respond(
             "200 OK",

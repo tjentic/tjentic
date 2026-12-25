@@ -43,7 +43,7 @@ use tj::{
         wait::{Candidate, ItemName},
     },
     folders::Folders,
-    gates::owned_items::Change,
+    gates::{overlapping_work, owned_items::Change},
     github,
     ipc::{link::Failure, runtime::Runtime},
     sqlite::{
@@ -689,6 +689,8 @@ impl Service {
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
+        // The gate that reads GitHub goes first, so who owns the item is still true at the write.
+        let unrecorded = overlapping_work::on_wait(&tree, &candidate)?;
         let session = Handle::new(owner.client(), owner.thread());
         // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
         let reference = Reference::parse(&issue.to_string(), None)?;
@@ -783,6 +785,7 @@ impl Service {
                 "This session has taken the issue from another, which TJ hasn't told: {broken}."
             ));
         }
+        lines.extend(unrecorded);
         if let Some(error) = unowned {
             lines.push(format!(
                 "TJ couldn't record that this session owns {issue}, so tj item list won't show it: {error:#}"

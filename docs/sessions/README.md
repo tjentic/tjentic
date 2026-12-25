@@ -178,7 +178,7 @@ Recovery was first verified by hand on Arch Linux with Codex 0.172.0 and Claude 
 
 ## Link a session to a tracker item
 
-A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions but only one `owner`, the default role: linking a session as its owner makes the one before a `former-owner`.
+A session and a tracker item each exist on their own. Link them, with an optional role, when the work belongs together. One session can work on several items, and one item can have several sessions but only one `owner`, the default role: linking a session as its owner makes the one before a `former-owner`. A repository can [stop a session taking an item](../items/README.md#keep-an-item-with-its-owner) that another open session owns.
 
 ```sh
 tj sessions link --session claude:SESSION_UUID --item https://github.com/OWNER/REPO/issues/42 --role reviewer

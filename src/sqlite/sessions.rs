@@ -106,6 +106,17 @@ pub enum LinkError {
     Write(#[source] WriteError),
 }
 
+/// A session's link to an item could not be changed from what the caller read.
+#[derive(Debug, Error)]
+pub enum RelinkError {
+    /// The item has another owner than the caller read.
+    #[error("{0} changed owner meanwhile: run this again")]
+    OwnerChanged(Reference),
+    /// The link could not be changed.
+    #[error(transparent)]
+    Link(LinkError),
+}
+
 /// An item could not be given to a session.
 #[derive(Debug, Error)]
 pub enum AssignError {
@@ -529,6 +540,34 @@ impl Tables<'_> {
         Ok(kept)
     }
 
+    /// Link the recorded session `handle` to `item`, or change its role on it.
+    fn link(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        now: DateTime<Utc>,
+    ) -> Result<Session, LinkError> {
+        let former = self.owner(&item).map_err(LinkError::Read)?;
+        if let Some(former) = former
+            && (former == handle) != (role == Role::owner())
+        {
+            self.withdraw_assignment(&item, former)
+                .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+        }
+        if role == Role::owner() {
+            self.disown(&item)
+                .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+        }
+        let mut session = self
+            .session(handle)
+            .map_err(LinkError::Read)?
+            .ok_or(LinkError::NotRegistered(handle))?;
+        session.link(item, role, now);
+        self.save_session(&session).map_err(LinkError::Write)?;
+        Ok(session)
+    }
+
     /// The session that owns `item`.
     fn owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
         Ok(self
@@ -796,28 +835,32 @@ impl Store {
     ) -> Result<Session, LinkError> {
         self.connection.write(
             |e| LinkError::Write(WriteError::storage(e)),
+            |tx| Tables(tx).link(handle, item, role, now),
+        )
+    }
+
+    /// As [`Self::link`], only while `owner`, or no session, still owns the item.
+    pub fn relink(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        owner: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<Session, RelinkError> {
+        self.connection.write(
+            |e| RelinkError::Link(LinkError::Write(WriteError::storage(e))),
             |tx| {
                 let mut tables = Tables(tx);
-                let former = tables.owner(&item).map_err(LinkError::Read)?;
-                if let Some(former) = former
-                    && (former == handle) != (role == Role::owner())
-                {
-                    tables
-                        .withdraw_assignment(&item, former)
-                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
+                let found = tables
+                    .owner(&item)
+                    .map_err(|e| RelinkError::Link(LinkError::Read(e)))?;
+                if found != owner {
+                    return Err(RelinkError::OwnerChanged(item));
                 }
-                if role == Role::owner() {
-                    tables
-                        .disown(&item)
-                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
-                }
-                let mut session = tables
-                    .session(handle)
-                    .map_err(LinkError::Read)?
-                    .ok_or(LinkError::NotRegistered(handle))?;
-                session.link(item, role, now);
-                tables.save_session(&session).map_err(LinkError::Write)?;
-                Ok(session)
+                tables
+                    .link(handle, item, role, now)
+                    .map_err(RelinkError::Link)
             },
         )
     }

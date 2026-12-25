@@ -16,6 +16,7 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
+    gates::owned_items::Change,
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
@@ -126,7 +127,18 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             }
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
-            store.link(handle, item.clone(), role.clone(), now)?;
+            let change = Change::check(
+                &mut store,
+                &invocation.folders,
+                handle,
+                item.clone(),
+                role.clone(),
+                invocation.caller.conversation(),
+            )?;
+            if let Some(broken) = change.broken() {
+                eprintln!("tj: {}", broken.to_string().for_terminal());
+            }
+            change.record(&mut store, now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {

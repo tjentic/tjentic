@@ -9,21 +9,21 @@
 //! They are read from the main branch, as the plugins a repository selects are, so a branch
 //! can't loosen its own check.
 
-use std::{io, string::FromUtf8Error};
-
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    config::StrExt as _,
     domain::{
         forge::Oid,
         part::{self, NameError, Needs, NeedsError, Parts},
     },
-    worktree::{DefaultBranchError, FileError, Worktree},
+    worktree::Worktree,
 };
 
-use super::review::FILE;
+use super::{
+    review::FILE,
+    settings::{self, File},
+};
 
 /// The keys this module reads; the file's other keys belong to other settings.
 #[derive(Deserialize)]
@@ -44,30 +44,9 @@ pub struct Settings {
 /// The repository's parts can't be read.
 #[derive(Debug, Error)]
 pub enum ReadError {
-    /// The main branch can't be found.
-    #[error("cannot find the repository's main branch to read its parts")]
-    DefaultBranch(#[source] DefaultBranchError),
-    /// The file can't be read at the commit.
-    #[error("cannot read {FILE} at {at}")]
-    Read {
-        /// The branch or commit it was read at.
-        at: String,
-        /// Why.
-        #[source]
-        source: FileError,
-    },
-    /// The checkout's file can't be read, before the repository has a main branch.
-    #[error("cannot read {FILE} in the checkout")]
-    Checkout(#[source] io::Error),
-    /// The file isn't text.
-    #[error("{FILE} at {at} is not UTF-8 text")]
-    Encoding {
-        /// The branch or commit it was read at.
-        at: String,
-        /// Why.
-        #[source]
-        source: FromUtf8Error,
-    },
+    /// The settings file can't be read.
+    #[error(transparent)]
+    File(settings::ReadError),
     /// The file isn't TOML, or `parts` or `needs` isn't a list of names.
     #[error("{FILE} at {at} is not valid settings: `parts` and `needs` are lists of names")]
     Parse {
@@ -101,46 +80,24 @@ impl Settings {
     /// The parts and needs `worktree`'s repository lists on its main branch, or in the checkout
     /// before the repository has one.
     pub fn read(worktree: &Worktree) -> Result<Self, ReadError> {
-        if let Some(branch) = worktree
-            .default_branch()
-            .map_err(ReadError::DefaultBranch)?
-        {
-            return Self::read_at(worktree, branch.commit(), branch.name());
-        }
-        let path = worktree.root().join(FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(ReadError::Checkout(error)),
-        };
-        Self::parse(&text, "the checkout")
+        let file = File::on_main(worktree).map_err(ReadError::File)?;
+        Self::parse(file.text(), file.place())
     }
 
     /// The parts and needs `worktree`'s repository lists at `commit`, named `at` in messages,
     /// such as a pull request's base, so a pull request can't change what it is checked
     /// against.
     pub fn read_at(worktree: &Worktree, commit: &Oid, at: &str) -> Result<Self, ReadError> {
-        let bytes = worktree
-            .file_at(commit, FILE)
-            .map_err(|source| ReadError::Read {
-                at: at.to_owned(),
-                source,
-            })?
-            .unwrap_or_default();
-        let text = String::from_utf8(bytes).map_err(|source| ReadError::Encoding {
-            at: at.to_owned(),
-            source,
-        })?;
-        Self::parse(&text, at)
+        let file = File::at(worktree, commit, at).map_err(ReadError::File)?;
+        Self::parse(file.text(), file.place())
     }
 
     /// The settings `text` lists, read at `at`.
     fn parse(text: &str, at: &str) -> Result<Self, ReadError> {
-        let document: Document =
-            toml::from_str(text.without_byte_order_mark()).map_err(|source| ReadError::Parse {
-                at: at.to_owned(),
-                source: Box::new(source),
-            })?;
+        let document: Document = toml::from_str(text).map_err(|source| ReadError::Parse {
+            at: at.to_owned(),
+            source: Box::new(source),
+        })?;
         let parts = Parts::new(
             document
                 .parts

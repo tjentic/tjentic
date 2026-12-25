@@ -36,6 +36,8 @@ use super::{
 
 const FILER: &str = "019a0000-0000-7000-8000-0000000000f1";
 const OWNER: &str = "019a0000-0000-7000-8000-0000000000a1";
+/// The first item [`file`] files.
+const ITEM: &str = "https://github.com/paper/widget/issues/1";
 const POST: &str = "POST repos/paper/widget/issues ";
 
 /// `tj item create`'s arguments with every field but the owner.
@@ -372,6 +374,99 @@ fn giving_an_item_to_a_session_takes_it_from_the_one_that_had_it() {
         line.contains("former-owner")
     };
     assert!(role(OWNER) && !role(FILER), "{linked}");
+}
+
+/// `tj sessions link` of the first item, run by the Claude session `caller`, or by a person's own
+/// shell.
+fn link(project: &Project, caller: Option<&str>, arguments: &[&str]) -> Output {
+    let mut command = super::tj(project.root.path());
+    command
+        .args(["sessions", "link", "--item", ITEM])
+        .args(arguments)
+        .current_dir(project.root.path());
+    if let Some(caller) = caller {
+        command
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", caller);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn a_session_takes_an_open_session_s_item_only_as_the_owner_s_repository_lets_it() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    let item = Reference::parse(ITEM, None).unwrap();
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let state = super::state(project.root.path());
+    let owned_by = || Store::open(&state).unwrap().item_owner(&item).unwrap();
+    let settings = project.root.path().join("checkout/.tjentic/config.toml");
+    let (to_filer, to_owner) = (filer.to_string(), owner.to_string());
+
+    fs::write(&settings, "[gates]\nowned-items = \"refuse\"\n").unwrap();
+    for change in [
+        &["--session", &to_filer][..],
+        // Another role leaves the item with no owner, free for the next session to take.
+        &["--session", &to_owner, "--role", "reviewer"],
+    ] {
+        let error = failure(&link(&project, Some(FILER), change));
+        assert!(error.contains(OWNER), "{error}");
+        assert!(error.contains("Fix review faults"), "{error}");
+        assert!(error.contains("take another item"), "{error}");
+        assert_eq!(owned_by(), Some(owner));
+    }
+    // A role beside the owner's takes nothing.
+    let beside = ["--session", &to_filer, "--role", "reviewer"];
+    assert!(link(&project, Some(FILER), &beside).status.success());
+    // Its owner may give it away, and a person may move it.
+    assert!(
+        link(&project, Some(OWNER), &["--session", &to_filer])
+            .status
+            .success()
+    );
+    assert_eq!(owned_by(), Some(filer));
+    assert!(
+        link(&project, None, &["--session", &to_owner])
+            .status
+            .success()
+    );
+    assert_eq!(owned_by(), Some(owner));
+
+    for (gates, warned) in [("", true), ("[gates]\nowned-items = \"off\"\n", false)] {
+        fs::write(&settings, gates).unwrap();
+        let taken = link(&project, Some(FILER), &["--session", &to_filer]);
+        let said = String::from_utf8(taken.stderr).unwrap();
+        assert!(taken.status.success(), "{said}");
+        assert_eq!(said.contains(OWNER), warned, "{said}");
+        assert_eq!(owned_by(), Some(filer));
+        link(&project, None, &["--session", &to_owner]);
+    }
+}
+
+#[test]
+fn a_closed_session_s_item_is_free_to_take() {
+    let (project, _) = project();
+    let folder = project.root.path().join("checkout");
+    fs::write(
+        folder.join(".tjentic/config.toml"),
+        "[gates]\nowned-items = \"refuse\"\n",
+    )
+    .unwrap();
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let closed = Handle::new(Client::Claude, uuid::Uuid::new_v4());
+    let item = Reference::parse(ITEM, None).unwrap();
+    store
+        .register_discovered(closed, &folder, Utc::now())
+        .unwrap();
+    store
+        .link(closed, item.clone(), Role::owner(), Utc::now())
+        .unwrap();
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+
+    let taken = link(&project, Some(FILER), &["--session", &filer.to_string()]);
+
+    assert!(taken.status.success());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(filer));
 }
 
 #[test]

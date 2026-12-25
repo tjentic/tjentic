@@ -43,6 +43,7 @@ use tj::{
         wait::{Candidate, ItemName},
     },
     folders::Folders,
+    gates::owned_items::Change,
     github,
     ipc::{link::Failure, runtime::Runtime},
     sqlite::{
@@ -659,18 +660,17 @@ impl Service {
         Ok(())
     }
 
-    /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
-    fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
+    /// Record that `owner`, which waits to finish its issue, owns it now, as `change` says.
+    fn own(db: &mut Store, owner: &Owner, change: Change, directory: &Path) -> Result<()> {
         let session = Handle::new(owner.client(), owner.thread());
-        let item = Reference::parse(&issue.to_string(), None)?;
         let now = chrono::Utc::now();
         db.register_discovered(session, directory, now)?;
-        db.link(session, item, Role::owner(), now)?;
+        change.record(db, now)?;
         Ok(())
     }
 
-    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
-    /// `directory`, and say what was recorded and what the session does next, one line each.
+    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree the command
+    /// runs in, and say what was recorded and what the session does next, one line each.
     /// `from_shell` says no session's client called, so the session can't see where the wait is.
     fn register(
         &self,
@@ -678,15 +678,27 @@ impl Service {
         owner: &Owner,
         item: &str,
         issue: &str,
-        directory: &Path,
+        invocation: &Invocation,
         from_shell: bool,
     ) -> Result<String> {
+        let directory = invocation.directory()?;
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
+        // Asked before anything is recorded, so a refused wait leaves nothing behind.
+        let session = Handle::new(owner.client(), owner.thread());
+        let change = Change::check(
+            db,
+            &invocation.folders,
+            session,
+            Reference::parse(issue.as_str(), None)?,
+            Role::owner(),
+            (!from_shell).then_some(session),
+        )?;
+        let broken = change.broken().map(ToString::to_string);
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {
@@ -721,7 +733,7 @@ impl Service {
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
         // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
         // request merged leaves the issue with none.
-        let unowned = Self::own(db, owner, &issue, directory).err();
+        let unowned = Self::own(db, owner, change, directory).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
@@ -762,6 +774,11 @@ impl Service {
             lines.push(format!(
                 "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
                 owner.thread()
+            ));
+        }
+        if let Some(broken) = broken.filter(|_| unowned.is_none()) {
+            lines.push(format!(
+                "This session has taken the issue from another, which TJ hasn't told: {broken}."
             ));
         }
         if let Some(error) = unowned {
@@ -814,7 +831,7 @@ impl Service {
                     &owner,
                     &item,
                     &issue,
-                    invocation.directory()?,
+                    invocation,
                     invocation.caller.client().is_none(),
                 )?;
                 println!("{report}");

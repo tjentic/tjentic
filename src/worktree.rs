@@ -584,6 +584,16 @@ impl Worktree {
     }
 }
 
+/// A path that may be in a repository's checkout.
+#[ext(PathExt)]
+pub(crate) impl Path {
+    /// The root of the innermost checkout that holds it, itself included, found by its `.git`
+    /// without running Git.
+    fn repository(&self) -> Option<&Path> {
+        self.ancestors().find(|folder| folder.join(".git").exists())
+    }
+}
+
 /// How long a fetch, or the question before it, may take.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 /// How long one local Git command may take, such as the checkout of a review's large head.

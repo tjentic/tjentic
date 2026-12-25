@@ -34,6 +34,8 @@ pub mod processes;
 pub mod project;
 /// The clients' headless modes, as a review runs them.
 pub mod review;
+/// A Bash command, read without running it: the files it writes and the commands it runs.
+pub mod shell;
 /// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
 /// The terminal a handoff opens its recipient's tab in, and how each one opens it.

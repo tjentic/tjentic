@@ -26,7 +26,7 @@ use super::{
 };
 use crate::domain::{
     item::assignment::Assignment,
-    message::ports::SendError,
+    message::{Message, ports::SendError},
     session::{
         self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
         Link, Resume, Role, Session, TakeOverError, ports::Processes,
@@ -557,6 +557,36 @@ impl Tables<'_> {
             self.withdraw(Assignment::message_id(request, former))?;
         }
         Ok(())
+    }
+
+    /// Whether `message` tells its session of an item that TJ filed for it and that it no longer
+    /// owns.
+    pub(super) fn tells_of_a_lost_item(&mut self, message: &Message) -> Result<bool, DieselError> {
+        let filed: Vec<(String, String, String, String)> = item_requests::table
+            .inner_join(
+                tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
+            )
+            .select((
+                item_requests::id.assume_not_null(),
+                tracker_references::provider.assume_not_null(),
+                tracker_references::scope.assume_not_null(),
+                tracker_references::native_id.assume_not_null(),
+            ))
+            .load(self.0)?;
+        // The message's ID is made from the request's, which is the only way back to the item.
+        let item = filed
+            .into_iter()
+            .find_map(|(request, provider, scope, id)| {
+                let request = request.parse().ok()?;
+                (Assignment::message_id(request, message.recipient()) == message.id())
+                    .then(|| Reference::new(&provider, &scope, &id).ok())
+                    .flatten()
+            });
+        // An owner that can't be read doesn't take the message from its session.
+        Ok(item.is_some_and(|item| {
+            self.owner(&item)
+                .is_ok_and(|owner| owner != Some(message.recipient()))
+        }))
     }
 
     /// The running launches whose conversation isn't known yet, oldest first.

@@ -15,6 +15,9 @@ const CONTINUE: &str = "TJ restarted this session: it is the same conversation, 
                         project's skills and settings as they are now. Go on with the work from \
                         where you stopped.";
 
+/// Why a client doesn't restart onto a conversation that isn't the one on its screen.
+pub const ELSEWHERE: &str = "another conversation was opened in it since";
+
 /// A restart a launch is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restart {

@@ -123,6 +123,30 @@ fn first_pages(
     Ok(first)
 }
 
+/// The conversation `launch` started last: as [`first`], but the newest, which `/new` opens.
+pub fn newest(
+    server: &mut Server,
+    folder: &Path,
+    since: i64,
+    launch: TypedUuid<Launch>,
+) -> Result<Option<Uuid>, SearchError> {
+    let label = format!("{LAUNCH_LABEL} {launch}");
+    let mut newest = None;
+    walk(
+        |request| server.call(request),
+        folder,
+        since,
+        |thread| match started(thread, folder, |text| text.contains(&label)) {
+            Some(id) => {
+                newest = Some(id);
+                ControlFlow::Break(())
+            }
+            None => ControlFlow::Continue(()),
+        },
+    )?;
+    Ok(newest)
+}
+
 /// Each thread the CLI started in `folder` at or after `since`, newest first, as `list` pages
 /// them, until `visit` breaks.
 fn walk(

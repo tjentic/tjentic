@@ -17,17 +17,24 @@ use super::{
     Program,
     binding::{self, Found, SearchError},
     instructions::{self, TooLongError},
+    rollout::Rollout,
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
+    wire::{
+        ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadNamed, ThreadResume,
+    },
 };
 use crate::{
     domain::{
         client::{Client, Family},
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
-        session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
+        session::{
+            Conversation, Handle, Screen, Start,
+            ports::{Driver as Port, Running},
+            restart::{Activity, ELSEWHERE},
+        },
         standards::{self, SkillNameError, TagName, TwiceError},
     },
     escape::StrExt as _,
@@ -147,6 +154,28 @@ pub enum BindError {
     Several,
 }
 
+/// What Codex does couldn't be told.
+#[derive(Debug, Error)]
+pub enum ActivityError {
+    /// Codex's app-server failed.
+    #[error(transparent)]
+    Server(#[from] server::Error),
+    /// The threads couldn't be searched.
+    #[error(transparent)]
+    Search(#[from] SearchError),
+    /// Codex has no such thread, or none with a rollout.
+    #[error("Codex names no saved session {0}")]
+    NoThread(Uuid),
+    /// The thread's rollout couldn't be read.
+    #[error("cannot read Codex's session {thread}")]
+    Rollout {
+        /// The thread.
+        thread: Uuid,
+        /// Why.
+        source: std::io::Error,
+    },
+}
+
 /// What a new launch's screen needs to be found by after it exits.
 #[derive(Debug)]
 struct Launched {
@@ -165,6 +194,8 @@ pub struct Driver {
     /// The trust `admits` decided, which every Codex process for the folder gets.
     trust: Option<(PathBuf, Trust)>,
     launched: Option<Launched>,
+    /// The rollout of the thread whose activity was last asked for.
+    rollout: Option<(Uuid, Rollout)>,
 }
 
 impl Driver {
@@ -185,6 +216,7 @@ impl Driver {
             question,
             trust: None,
             launched: None,
+            rollout: None,
         }
     }
 
@@ -284,6 +316,7 @@ impl Port for Driver {
     type AdmitError = AdmitError;
     type StartError = StartError;
     type BindError = BindError;
+    type ActivityError = ActivityError;
 
     fn place(&self) -> Place {
         Place::Codex(self.home.clone())
@@ -323,6 +356,14 @@ impl Port for Driver {
     /// handoff hint and the always-on skills, read from an app-server loading the same plugins. A
     /// resume is refused while another process writes the thread.
     async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
+        if let Conversation::Resume(handle) = start.conversation {
+            let loading = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
+            self.check_free(&loading, handle.native_id(), &start.folder)?;
+        }
+        self.ready(start).await
+    }
+
+    async fn ready(&mut self, start: &Start) -> Result<Screen, StartError> {
         let screen = self.screen(start);
         // A command line the system can't start is refused before any launch is recorded, so it
         // is recorded here, for `tj report`.
@@ -349,6 +390,20 @@ impl Port for Driver {
     /// the CLI started in its folder since.
     fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, BindError>> {
         std::future::ready(self.bound())
+    }
+
+    fn activity(
+        &mut self,
+        client: Running<'_>,
+        conversation: Handle,
+    ) -> impl Future<Output = Result<Activity, ActivityError>> {
+        std::future::ready(self.does(client, conversation.native_id()))
+    }
+
+    /// Codex saves each switch of a thread's permissions at once, and `codex resume` opens it
+    /// with the last.
+    fn take_over(&self, _: &mut Screen, _: bool) -> Option<String> {
+        None
     }
 }
 
@@ -387,9 +442,6 @@ impl Driver {
     fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
-        if let Conversation::Resume(handle) = start.conversation {
-            self.check_free(&first, handle.native_id(), &start.folder)?;
-        }
         let mut server = self.server(&first)?;
         let config = server.call(&ConfigRead {
             cwd: start.folder.clone(),
@@ -476,6 +528,54 @@ impl Driver {
             arguments,
             environment: Vec::new(),
             conversation,
+        })
+    }
+
+    /// What `client` does with `thread`, as [`Port::activity`] gives it.
+    fn does(&mut self, client: Running<'_>, thread: Uuid) -> Result<Activity, ActivityError> {
+        let rollout = match &mut self.rollout {
+            Some((of, rollout)) if *of == thread => rollout,
+            other => {
+                let mut server = Server::start(self.program.command(), env!("CARGO_PKG_VERSION"))?;
+                let found = server.call(&ThreadNamed {
+                    current_account_only: true,
+                    model_providers: Vec::new(),
+                    included_thread_ids: vec![thread.to_string()],
+                })?;
+                server.close();
+                let path = found
+                    .data
+                    .into_iter()
+                    .find(|found| Uuid::parse_str(&found.id).ok() == Some(thread))
+                    .and_then(|found| found.path)
+                    .ok_or(ActivityError::NoThread(thread))?;
+                &mut other.insert((thread, Rollout::new(path))).1
+            }
+        };
+        let latest = rollout
+            .latest()
+            .map_err(|source| ActivityError::Rollout { thread, source })?;
+        if latest.in_turn {
+            return Ok(Activity::Working);
+        }
+        if latest.planning {
+            return Ok(Activity::Unfit(
+                "Codex is in its Plan mode, which it might not come back in",
+            ));
+        }
+        let setting = latest.setting.clone();
+        // Codex has no record of which thread it shows, so one opened with `/new` tells.
+        let mut server = Server::start(self.program.command(), env!("CARGO_PKG_VERSION"))?;
+        let newest = binding::newest(
+            &mut server,
+            client.folder,
+            client.since.timestamp(),
+            client.launch,
+        )?;
+        server.close();
+        Ok(match newest {
+            Some(newest) if newest != thread => Activity::Unfit(ELSEWHERE),
+            _ => Activity::Resting(setting),
         })
     }
 

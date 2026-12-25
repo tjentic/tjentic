@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use super::{Handle, Screen, Start};
+use super::{Handle, Launch, Screen, Start, restart::Activity};
 use crate::domain::{client::Client, plugin::replica::Place};
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
@@ -15,6 +16,19 @@ pub struct ProcessTableError(#[source] pub Box<dyn std::error::Error + Send + Sy
 pub trait Processes {
     /// When the process with this PID started, or `None` when no such process runs.
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError>;
+}
+
+/// A client that a launch started and that still runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Running<'a> {
+    /// The launch.
+    pub launch: TypedUuid<Launch>,
+    /// The folder it started in.
+    pub folder: &'a Path,
+    /// The client's process.
+    pub process: u32,
+    /// When TJ started it.
+    pub since: DateTime<Utc>,
 }
 
 /// What TJ needs from a client: core's driver port, which `claude::Driver` and `codex::Driver`
@@ -38,6 +52,9 @@ pub trait Driver {
     /// Why the conversation the screen opened can't be told.
     type BindError: std::error::Error + Send + Sync + 'static;
 
+    /// Why what the client does can't be told.
+    type ActivityError: std::error::Error + Send + Sync + 'static;
+
     /// Where the client loads plugin copies from, which TJ holds at their pins there.
     fn place(&self) -> Place;
 
@@ -55,4 +72,22 @@ pub trait Driver {
     /// couldn't name it before it started ([`Screen::conversation`] was `None`); `None` when it
     /// opened none, as when the client was closed before its first message.
     async fn bind(&mut self) -> Result<Option<Handle>, Self::BindError>;
+
+    /// What `client` does, for a restart that opens `conversation` again.
+    async fn activity(
+        &mut self,
+        client: Running<'_>,
+        conversation: Handle,
+    ) -> Result<Activity, Self::ActivityError>;
+
+    /// The screen for `start` as [`Self::start`] gives it, while a client that has its
+    /// conversation open still runs. It takes over from that client once it has closed, through
+    /// [`Self::take_over`].
+    async fn ready(&mut self, start: &Start) -> Result<Screen, Self::StartError>;
+
+    /// Have `screen`, from [`Self::ready`], open its conversation with the permissions the client
+    /// before it had, now that it has gone. `closed` says whether that client closed by itself: one
+    /// that was killed may not have saved a switch. It never has more: when they can't be told, it
+    /// has the strictest there are, and what to tell the user is returned.
+    fn take_over(&self, screen: &mut Screen, closed: bool) -> Option<String>;
 }

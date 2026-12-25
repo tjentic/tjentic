@@ -270,6 +270,23 @@ impl Call for ThreadList {
     type Answer = ThreadPage;
 }
 
+/// `thread/list` of one thread, whatever started it, of the current account.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadNamed {
+    /// Only the account signed in now.
+    pub current_account_only: bool,
+    /// Empty: every provider.
+    pub model_providers: Vec<String>,
+    /// The thread's ID.
+    pub included_thread_ids: Vec<String>,
+}
+
+impl Call for ThreadNamed {
+    const METHOD: &'static str = "thread/list";
+    type Answer = ThreadPage;
+}
+
 /// `thread/resume` without its turns: makes the server the thread's one writer, which Codex
 /// refuses while another process writes it.
 #[derive(Debug, Serialize)]

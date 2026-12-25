@@ -7,6 +7,8 @@ pub mod binding;
 pub mod driver;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
+/// What a thread's rollout says of its latest turn.
+mod rollout;
 /// A `codex app-server` TJ talks to.
 pub mod server;
 /// The `-c` settings TJ passes.

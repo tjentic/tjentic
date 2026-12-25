@@ -280,24 +280,13 @@ impl Table {
     fn paths(&self, line_of: impl Fn(&str) -> usize) -> Result<Paths, ProceduresError> {
         let patterns = |key: &'static str, patterns: Option<&Vec<String>>| {
             let line = line_of(key);
+            if patterns.is_some_and(Vec::is_empty) {
+                return Err(ProceduresError::EmptyPaths { line, key });
+            }
             let patterns = patterns.map_or(&[][..], Vec::as_slice);
             PathPatterns::parse(patterns.iter().map(String::as_str))
                 .map_err(|source| ProceduresError::Pattern { line, key, source })
         };
-        let empty = |key: &'static str, patterns: &Option<Vec<String>>| {
-            patterns
-                .as_ref()
-                .is_some_and(Vec::is_empty)
-                .then(|| ProceduresError::EmptyPaths {
-                    line: line_of(key),
-                    key,
-                })
-        };
-        if let Some(error) = empty("review.design-paths", &self.design_paths)
-            .or_else(|| empty("review.critical-paths", &self.critical_paths))
-        {
-            return Err(error);
-        }
         Ok(Paths {
             design: patterns("review.design-paths", self.design_paths.as_ref())?,
             critical: patterns("review.critical-paths", self.critical_paths.as_ref())?,

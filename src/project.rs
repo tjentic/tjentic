@@ -54,22 +54,12 @@ enum Policy {
     Deny,
 }
 
-/// Where a destination keeps a work item's priority.
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+/// How a destination's settings spell where it keeps a work item's priority.
+#[derive(Deserialize)]
+#[serde(remote = "PriorityPlace", rename_all = "lowercase")]
 enum PriorityEntry {
-    #[default]
     Field,
     Labels,
-}
-
-impl From<PriorityEntry> for PriorityPlace {
-    fn from(entry: PriorityEntry) -> Self {
-        match entry {
-            PriorityEntry::Field => Self::Field,
-            PriorityEntry::Labels => Self::Labels,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -79,8 +69,8 @@ enum Entry {
     GitHub {
         repository: String,
         create: Option<Policy>,
-        #[serde(default)]
-        priority: PriorityEntry,
+        #[serde(default, with = "PriorityEntry")]
+        priority: PriorityPlace,
     },
     #[serde(rename = "azure-devops")]
     Azure {
@@ -93,8 +83,8 @@ enum Entry {
         area_path: Option<String>,
         url: Option<String>,
         create: Option<Policy>,
-        #[serde(default)]
-        priority: PriorityEntry,
+        #[serde(default, with = "PriorityEntry")]
+        priority: PriorityPlace,
         #[serde(default)]
         fields: BTreeMap<String, FieldEntry>,
     },
@@ -302,7 +292,7 @@ impl TryFrom<Entry> for Tracker {
                 ..
             } => Self::GitHub {
                 repository: Repository::parse(&repository).map_err(EntryError::Repository)?,
-                priority: priority.into(),
+                priority,
             },
             Entry::Azure {
                 work_item_type: Some(_),
@@ -330,7 +320,7 @@ impl TryFrom<Entry> for Tracker {
                         .map(|(kind, name)| Ok((Kind::parse(&kind)?, name)))
                         .collect::<Result<_, KindError>>()
                         .map_err(EntryError::Kind)?,
-                    priority.into(),
+                    priority,
                     fields
                         .into_iter()
                         .map(azure::Field::try_from)

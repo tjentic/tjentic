@@ -9,13 +9,13 @@
 //! They are read from the main branch, as the plugins a repository selects are, so a branch
 //! can't loosen its own check.
 
-use std::{io, string::FromUtf8Error};
+use std::string::FromUtf8Error;
 
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    config::StrExt as _,
+    config::{self, PathExt as _, StrExt as _},
     domain::{
         forge::Oid,
         part::{self, NameError, Needs, NeedsError, Parts},
@@ -58,7 +58,7 @@ pub enum ReadError {
     },
     /// The checkout's file can't be read, before the repository has a main branch.
     #[error("cannot read {FILE} in the checkout")]
-    Checkout(#[source] io::Error),
+    Checkout(#[source] config::ReadError),
     /// The file isn't text.
     #[error("{FILE} at {at} is not UTF-8 text")]
     Encoding {
@@ -107,12 +107,12 @@ impl Settings {
         {
             return Self::read_at(worktree, branch.commit(), branch.name());
         }
-        let path = worktree.root().join(FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(ReadError::Checkout(error)),
-        };
+        let text = worktree
+            .root()
+            .join(FILE)
+            .read_if_present()
+            .map_err(ReadError::Checkout)?
+            .unwrap_or_default();
         Self::parse(&text, "the checkout")
     }
 

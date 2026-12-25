@@ -222,7 +222,7 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 
 `tj review` also exits 2 when it stops before setting a status, so exit 1 always means a finding blocks the merge. It stops when, for example:
 
-- `gh` isn't signed in, the head moved, or the pull request is closed or merged.
+- `gh` isn't signed in, the head GitHub reports still differs from the fetched one after 15 seconds of reading again, or the pull request is closed or merged.
 - The pull request changes nothing against its base branch's tip.
 - Its newest record was written by a newer `tj`.
 

@@ -20,6 +20,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
+    config::ErrorExt as _,
     domain::{
         client::Client,
         item::handoff,
@@ -418,14 +419,7 @@ impl SettingsFile {
     pub(crate) fn value(&self) -> io::Result<Value> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(Value::Null);
-            }
+            Err(error) if error.is_absent() => return Ok(Value::Null),
             Err(error) => return Err(error),
         };
         // Claude refuses settings it can't read, and so starts without what they enable.

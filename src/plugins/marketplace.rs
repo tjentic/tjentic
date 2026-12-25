@@ -130,15 +130,10 @@ impl TryFrom<Entry> for Plugin {
                 });
             }
         };
-        let pin = match Pin::parse(&entry.source.sha) {
-            Ok(pin) => pin,
-            Err(source) => {
-                return Err(EntryError::Pin {
-                    plugin: name,
-                    source,
-                });
-            }
-        };
+        let pin = Pin::parse(&entry.source.sha).map_err(|source| EntryError::Pin {
+            plugin: name.clone(),
+            source,
+        })?;
         let Ok(repository) = Repository::parse_url(&entry.source.url) else {
             return Err(EntryError::Repository {
                 plugin: name,
@@ -147,30 +142,22 @@ impl TryFrom<Entry> for Plugin {
         };
         let source = match folder {
             None => Published::root(repository),
-            Some(folder) => match Published::folder(repository, &folder) {
-                Ok(source) => source,
-                Err(source) => {
-                    return Err(EntryError::Folder {
-                        plugin: name,
-                        source,
-                    });
-                }
-            },
+            Some(folder) => {
+                Published::folder(repository, &folder).map_err(|source| EntryError::Folder {
+                    plugin: name.clone(),
+                    source,
+                })?
+            }
         };
-        let dependencies = match entry
+        let dependencies = entry
             .dependencies
             .iter()
             .map(|dependency| Name::parse(dependency))
-            .collect()
-        {
-            Ok(dependencies) => dependencies,
-            Err(source) => {
-                return Err(EntryError::Dependency {
-                    plugin: name,
-                    source,
-                });
-            }
-        };
+            .collect::<Result<_, _>>()
+            .map_err(|source| EntryError::Dependency {
+                plugin: name.clone(),
+                source,
+            })?;
         Ok(Plugin::new(name, pin, source, dependencies))
     }
 }

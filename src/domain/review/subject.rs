@@ -1,5 +1,5 @@
 use easy_ext::ext;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, iter, path::Path};
 
 use strum::{Display, EnumIter};
 use thiserror::Error;
@@ -90,7 +90,14 @@ impl Paths {
 /// within one folder, `**` across any number. A pattern with no wildcard matches that path and
 /// every path under it, so `migrations` covers `migrations/**`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct PathPatterns(Vec<glob::Pattern>);
+pub struct PathPatterns(Vec<PathPattern>);
+
+/// One pattern, and what matches it: itself, and what is under it when it has no wildcard.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PathPattern {
+    written: glob::Pattern,
+    under: Option<glob::Pattern>,
+}
 
 /// A path pattern isn't one TJ can match.
 #[derive(Debug, Error)]
@@ -195,20 +202,27 @@ impl PathPatterns {
                     pattern: pattern.to_owned(),
                     source,
                 };
-                let mut compiled = vec![glob::Pattern::new(pattern).map_err(invalid)?];
-                if !pattern.contains(['*', '?', '[']) {
-                    compiled.push(glob::Pattern::new(&format!("{pattern}/**")).map_err(invalid)?);
-                }
-                Ok(compiled)
+                let written = glob::Pattern::new(pattern).map_err(invalid)?;
+                let under = (!pattern.contains(['*', '?', '[']))
+                    .then(|| glob::Pattern::new(&format!("{pattern}/**")))
+                    .transpose()
+                    .map_err(invalid)?;
+                Ok(PathPattern { written, under })
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(|patterns| Self(patterns.concat()))
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    /// The patterns as they were written.
+    pub fn as_strs(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|pattern| pattern.written.as_str())
     }
 
     /// Whether a pattern matches `path`.
     pub fn matches(&self, path: &str) -> bool {
         self.0
             .iter()
+            .flat_map(|pattern| iter::once(&pattern.written).chain(&pattern.under))
             .any(|pattern| pattern.matches_with(path, Self::OPTIONS))
     }
 }

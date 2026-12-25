@@ -77,6 +77,14 @@ fn main() {
         let result = match method {
             "initialize" => "{}".to_owned(),
             "config/read" => r#"{"config":{}}"#.to_owned(),
+            // The limits a test says the account is at, or none.
+            "account/rateLimits/read" => fs::read_to_string(directory.join("codex-usage.json"))
+                .unwrap_or_else(|_| r#"{"rateLimits":{}}"#.to_owned()),
+            "model/list" => {
+                let offered = ["astra", "sol", "terra", "luna"]
+                    .map(|family| format!(r#"{{"model":"gpt-6.1-{family}"}}"#));
+                format!(r#"{{"data":[{}]}}"#, offered.join(","))
+            }
             "hooks/list" => r#"{"data":[{"hooks":[]}]}"#.to_owned(),
             // The thread as a search for it finds it.
             "thread/resume" => {

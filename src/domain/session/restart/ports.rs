@@ -5,7 +5,7 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{Restart, State};
-use crate::domain::session::Handle;
+use crate::domain::session::Launch;
 
 /// A restart couldn't be saved.
 #[derive(Debug, Error)]
@@ -17,15 +17,15 @@ pub struct SaveError(#[source] pub Box<dyn Error + Send + Sync>);
 #[error("cannot read the session's restarts")]
 pub struct FindError(#[source] pub Box<dyn Error + Send + Sync>);
 
-/// The restarts sessions are due, and what became of them.
+/// The restarts launches are due, and what became of them.
 pub trait Restarts {
-    /// Save `restart`, asked for at `now`, unless its conversation is due one it doesn't replace.
+    /// Save `restart`, asked for at `now`, unless its launch is due one it doesn't replace.
     /// Returns the restart that counts: this one, or the one already due. One saved before is
     /// returned as it was, whatever became of it.
     fn ask(&mut self, restart: &Restart, now: DateTime<Utc>) -> Result<Restart, SaveError>;
 
-    /// The one `conversation` waits for.
-    fn due(&mut self, conversation: Handle) -> Result<Option<Restart>, FindError>;
+    /// The one `launch` waits for.
+    fn due(&mut self, launch: TypedUuid<Launch>) -> Result<Option<Restart>, FindError>;
 
     /// How far the restart `id` is, or `None` where there is none.
     fn state(&mut self, id: TypedUuid<Restart>) -> Result<Option<State>, FindError>;
@@ -39,6 +39,6 @@ pub trait Restarts {
         now: DateTime<Utc>,
     ) -> Result<(), SaveError>;
 
-    /// Why the last restart of `conversation` failed, once: `None` after its agent was told.
-    fn take_failure(&mut self, conversation: Handle) -> Result<Option<String>, SaveError>;
+    /// Why the last restart of `launch` failed, once: `None` after its agent was told.
+    fn take_failure(&mut self, launch: TypedUuid<Launch>) -> Result<Option<String>, SaveError>;
 }

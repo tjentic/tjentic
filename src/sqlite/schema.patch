@@ -99,7 +99,7 @@
      }
  }
  
-@@ -242,7 +242,7 @@
+@@ -243,7 +243,7 @@
          state -> Text,
          failure -> Nullable<Text>,
          ended_at -> Nullable<Text>,
@@ -108,7 +108,7 @@
      }
  }
  
-@@ -272,7 +272,7 @@
+@@ -273,7 +273,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -117,7 +117,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -312,7 +312,7 @@
+@@ -313,7 +313,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

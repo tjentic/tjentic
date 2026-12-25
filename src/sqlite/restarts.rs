@@ -12,7 +12,7 @@ use crate::domain::{
     client::{Client, Effort, Family},
     lane::Setting,
     session::{
-        Handle,
+        Handle, Launch,
         restart::{
             Reason, Restart, State,
             ports::{FindError, Restarts, SaveError},
@@ -27,12 +27,13 @@ const PERSON: &str = "person";
 const DUE: &str = "due";
 const DONE: &str = "done";
 const FAILED: &str = "failed";
-const DROPPED: &str = "dropped";
+const REPLACED: &str = "replaced";
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = restarts, check_for_backend(Sqlite))]
 struct RestartRow {
     id: String,
+    launch: String,
     host: String,
     native_id: String,
     reason: String,
@@ -63,6 +64,9 @@ impl TryFrom<RestartRow> for Restart {
         };
         Ok(Self::restore(
             row.id.parse().map_err(|e| ReadError::invalid("id", e))?,
+            row.launch
+                .parse()
+                .map_err(|e| ReadError::invalid("launch", e))?,
             Handle::new(client, native),
             reason,
         ))
@@ -73,6 +77,7 @@ impl TryFrom<RestartRow> for Restart {
 #[diesel(table_name = restarts)]
 struct NewRestart<'a> {
     id: String,
+    launch: String,
     host: &'static str,
     native_id: String,
     reason: &'static str,
@@ -90,6 +95,7 @@ impl<'a> NewRestart<'a> {
         };
         Self {
             id: restart.id().to_string(),
+            launch: restart.launch().to_string(),
             host: restart.conversation().client().as_str(),
             native_id: restart.conversation().native_id().to_string(),
             reason,
@@ -115,10 +121,9 @@ impl From<diesel::result::Error> for AskError {
     }
 }
 
-fn due(conn: &mut SqliteConnection, conversation: Handle) -> QueryResult<Option<RestartRow>> {
+fn due(conn: &mut SqliteConnection, launch: TypedUuid<Launch>) -> QueryResult<Option<RestartRow>> {
     restarts::table
-        .filter(restarts::host.eq(conversation.client().as_str()))
-        .filter(restarts::native_id.eq(conversation.native_id().to_string()))
+        .filter(restarts::launch.eq(launch.to_string()))
         .filter(restarts::state.eq(DUE))
         .select(RestartRow::as_select())
         .first(conn)
@@ -135,7 +140,7 @@ fn end(
         State::Due => return Ok(0),
         State::Done => (DONE, None),
         State::Failed(why) => (FAILED, Some(why)),
-        State::Dropped => (DROPPED, None),
+        State::Replaced => (REPLACED, None),
     };
     diesel::update(
         restarts::table
@@ -162,12 +167,12 @@ impl Restarts for Store {
                 if let Some(saved) = saved {
                     return Ok(Restart::try_from(saved)?);
                 }
-                if let Some(waits) = due(conn, restart.conversation())? {
+                if let Some(waits) = due(conn, restart.launch())? {
                     let waits = Restart::try_from(waits)?;
                     if !restart.replaces(&waits) {
                         return Ok(waits);
                     }
-                    end(conn, waits.id(), &State::Dropped, now)?;
+                    end(conn, waits.id(), &State::Replaced, now)?;
                 }
                 diesel::insert_into(restarts::table)
                     .values(NewRestart::of(restart, now))
@@ -177,8 +182,8 @@ impl Restarts for Store {
             .map_err(|e| SaveError(Box::new(e)))
     }
 
-    fn due(&mut self, conversation: Handle) -> Result<Option<Restart>, FindError> {
-        due(&mut self.connection, conversation)
+    fn due(&mut self, launch: TypedUuid<Launch>) -> Result<Option<Restart>, FindError> {
+        due(&mut self.connection, launch)
             .map_err(|e| FindError(Box::new(StorageError::from(e))))?
             .map(Restart::try_from)
             .transpose()
@@ -196,7 +201,7 @@ impl Restarts for Store {
             (DUE, None) => Ok(State::Due),
             (DONE, None) => Ok(State::Done),
             (FAILED, Some(why)) => Ok(State::Failed(why)),
-            (DROPPED, None) => Ok(State::Dropped),
+            (REPLACED, None) => Ok(State::Replaced),
             _ => Err(FindError(Box::new(ReadError::invalid(
                 "state",
                 Unexpected(state),
@@ -216,12 +221,11 @@ impl Restarts for Store {
             .map_err(|e| SaveError(Box::new(StorageError::from(e))))
     }
 
-    fn take_failure(&mut self, conversation: Handle) -> Result<Option<String>, SaveError> {
+    fn take_failure(&mut self, launch: TypedUuid<Launch>) -> Result<Option<String>, SaveError> {
         self.connection
             .immediate_transaction(|conn| {
                 let last: Option<(String, Option<String>, bool)> = restarts::table
-                    .filter(restarts::host.eq(conversation.client().as_str()))
-                    .filter(restarts::native_id.eq(conversation.native_id().to_string()))
+                    .filter(restarts::launch.eq(launch.to_string()))
                     .filter(restarts::state.ne(DUE))
                     .order(restarts::ended_at.desc())
                     .select((restarts::id, restarts::failure, restarts::told))
@@ -252,56 +256,60 @@ mod tests {
         (root, store)
     }
 
-    fn conversation() -> Handle {
-        Handle::new(Client::Claude, Uuid::new_v4())
+    /// A launch, and the conversation its client has open.
+    fn session() -> (TypedUuid<Launch>, Handle) {
+        let conversation = Handle::new(Client::Claude, Uuid::new_v4());
+        (TypedUuid::new_v4(), conversation)
     }
 
-    fn judged(conversation: Handle) -> Restart {
+    fn judged((launch, conversation): (TypedUuid<Launch>, Handle)) -> Restart {
         let setting = Ladder::default().setting(Lane::L2, Client::Claude).clone();
-        Restart::judged(TypedUuid::new_v4(), conversation, setting)
+        Restart::judged(TypedUuid::new_v4(), launch, conversation, setting)
     }
 
     #[test]
-    fn a_conversation_is_due_one_restart_and_a_lane_s_is_never_lost_to_a_plain_one() {
+    fn a_launch_is_due_one_restart_and_a_lane_s_is_never_lost_to_a_plain_one() {
         let (_root, mut store) = store();
-        let (session, now) = (conversation(), Utc::now());
-        let person = Restart::new(session, Reason::Person);
-        let agent = Restart::new(session, Reason::Agent);
-        let lane = judged(session);
+        let (launch, conversation) = session();
+        let now = Utc::now();
+        let person = Restart::new(launch, conversation, Reason::Person);
+        let agent = Restart::new(launch, conversation, Reason::Agent);
+        let lane = judged((launch, conversation));
 
         assert_eq!(store.ask(&person, now).unwrap(), person);
         assert_eq!(store.ask(&agent, now).unwrap(), person);
         assert_eq!(store.ask(&lane, now).unwrap(), lane);
         assert_eq!(store.ask(&agent, now).unwrap(), lane);
 
-        assert_eq!(store.due(session).unwrap(), Some(lane));
-        assert_eq!(store.state(person.id()).unwrap(), Some(State::Dropped));
+        assert_eq!(store.due(launch).unwrap(), Some(lane));
+        assert_eq!(store.state(person.id()).unwrap(), Some(State::Replaced));
         assert_eq!(store.state(agent.id()).unwrap(), None);
-        assert_eq!(store.due(conversation()).unwrap(), None);
+        assert_eq!(store.due(session().0).unwrap(), None);
     }
 
     #[test]
     fn one_judgement_makes_one_restart_also_after_it_ended() {
         let (_root, mut store) = store();
-        let (session, now) = (conversation(), Utc::now());
-        let lane = judged(session);
+        let now = Utc::now();
+        let lane = judged(session());
         store.ask(&lane, now).unwrap();
         store.end(lane.id(), &State::Done, now).unwrap();
 
         assert_eq!(store.ask(&lane, now).unwrap(), lane);
 
-        assert_eq!(store.due(session).unwrap(), None);
+        assert_eq!(store.due(lane.launch()).unwrap(), None);
         // What became of it doesn't change after.
-        store.end(lane.id(), &State::Dropped, now).unwrap();
+        store.end(lane.id(), &State::Replaced, now).unwrap();
         assert_eq!(store.state(lane.id()).unwrap(), Some(State::Done));
     }
 
     #[test]
     fn a_failure_is_told_once_and_not_after_a_later_restart_worked() {
         let (_root, mut store) = store();
-        let (session, now) = (conversation(), Utc::now());
+        let (launch, conversation) = session();
+        let now = Utc::now();
         let failed = |store: &mut Store, at| {
-            let restart = Restart::new(session, Reason::Agent);
+            let restart = Restart::new(launch, conversation, Reason::Agent);
             store.ask(&restart, at).unwrap();
             let why = State::Failed("a plugin is gone".to_owned());
             store.end(restart.id(), &why, at).unwrap();
@@ -309,16 +317,16 @@ mod tests {
         failed(&mut store, now);
 
         assert_eq!(
-            store.take_failure(session).unwrap().as_deref(),
+            store.take_failure(launch).unwrap().as_deref(),
             Some("a plugin is gone")
         );
-        assert_eq!(store.take_failure(session).unwrap(), None);
+        assert_eq!(store.take_failure(launch).unwrap(), None);
 
         failed(&mut store, now + TimeDelta::seconds(1));
         let later = now + TimeDelta::seconds(2);
-        let restart = Restart::new(session, Reason::Agent);
+        let restart = Restart::new(launch, conversation, Reason::Agent);
         store.ask(&restart, later).unwrap();
         store.end(restart.id(), &State::Done, later).unwrap();
-        assert_eq!(store.take_failure(session).unwrap(), None);
+        assert_eq!(store.take_failure(launch).unwrap(), None);
     }
 }

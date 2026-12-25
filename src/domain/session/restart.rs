@@ -7,7 +7,7 @@ pub mod ports;
 
 use newtype_uuid::{GenericUuid as _, TypedUuid, TypedUuidKind, TypedUuidTag};
 
-use super::{Conversation, Handle, Start};
+use super::{Handle, Launch};
 use crate::domain::lane::{Setting, judgement::Judgement};
 
 /// What the agent of a session that carries on by itself is told.
@@ -15,10 +15,11 @@ const CONTINUE: &str = "TJ restarted this session: it is the same conversation, 
                         project's skills and settings as they are now. Go on with the work from \
                         where you stopped.";
 
-/// A restart a conversation is due.
+/// A restart a launch is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restart {
     id: TypedUuid<Restart>,
+    launch: TypedUuid<Launch>,
     conversation: Handle,
     reason: Reason,
 }
@@ -51,30 +52,52 @@ pub enum State {
     Done,
     /// The client stayed open, for this reason.
     Failed(String),
-    /// It is no longer needed: a restart for a lane took its place, or the session closed.
-    Dropped,
+    /// A restart for a lane took its place.
+    Replaced,
+}
+
+/// What a running client does, as a restart sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activity {
+    /// It is in the middle of a turn, which nothing in TJ ends.
+    Working,
+    /// It is between two turns. Its conversation last ran with this model and effort, where the
+    /// client's own history says.
+    Resting(Option<Setting>),
+    /// It can't restart now without losing something, which this says.
+    Unfit(&'static str),
 }
 
 impl Restart {
-    /// A restart of `conversation` that its own agent or a person asked for.
-    pub fn new(conversation: Handle, reason: Reason) -> Self {
-        Self::restore(TypedUuid::new_v4(), conversation, reason)
+    /// A restart of `launch`, on the `conversation` its client has open, that the session's own
+    /// agent or a person asked for.
+    pub fn new(launch: TypedUuid<Launch>, conversation: Handle, reason: Reason) -> Self {
+        Self::restore(TypedUuid::new_v4(), launch, conversation, reason)
     }
 
-    /// The restart of `conversation` onto `setting` that the answer to `judgement` starts. It
-    /// takes the judgement's ID, so one judgement makes one restart.
-    pub fn judged(judgement: TypedUuid<Judgement>, conversation: Handle, setting: Setting) -> Self {
-        Self::restore(
-            TypedUuid::from_untyped_uuid(judgement.into_untyped_uuid()),
-            conversation,
-            Reason::Lane(setting),
-        )
+    /// The restart of `launch` onto `setting`, on the `conversation` its client has open, that
+    /// the answer to `judgement` starts. It takes the judgement's ID, so one judgement makes one
+    /// restart.
+    pub fn judged(
+        judgement: TypedUuid<Judgement>,
+        launch: TypedUuid<Launch>,
+        conversation: Handle,
+        setting: Setting,
+    ) -> Self {
+        let id = TypedUuid::from_untyped_uuid(judgement.into_untyped_uuid());
+        Self::restore(id, launch, conversation, Reason::Lane(setting))
     }
 
     /// A restart as the store holds it.
-    pub fn restore(id: TypedUuid<Self>, conversation: Handle, reason: Reason) -> Self {
+    pub fn restore(
+        id: TypedUuid<Self>,
+        launch: TypedUuid<Launch>,
+        conversation: Handle,
+        reason: Reason,
+    ) -> Self {
         Self {
             id,
+            launch,
             conversation,
             reason,
         }
@@ -83,6 +106,11 @@ impl Restart {
     /// Its ID.
     pub fn id(&self) -> TypedUuid<Self> {
         self.id
+    }
+
+    /// The launch it ends, for another in the same tab.
+    pub fn launch(&self) -> TypedUuid<Launch> {
+        self.launch
     }
 
     /// The conversation it opens again.
@@ -95,44 +123,38 @@ impl Restart {
         &self.reason
     }
 
-    /// Whether it takes the place of `due`, one its conversation already waits for. A lane's does
+    /// Whether it takes the place of `due`, one its launch already waits for. A lane's does
     /// all that a plain one does and also changes the model, so it is never lost to one.
     pub fn replaces(&self, due: &Self) -> bool {
         matches!(self.reason, Reason::Lane(_)) && !matches!(due.reason, Reason::Lane(_))
     }
 
-    /// What the client starts with next: `fresh`, prepared again as the repository is now, on the
-    /// model and effort the conversation runs on, unless the reason changes them.
-    pub fn start(&self, fresh: Start) -> Start {
-        let setting = match &self.reason {
+    /// The model and effort the conversation goes on with, given those it runs on: its own,
+    /// unless a lane changes them.
+    pub fn setting(&self, running: Option<Setting>) -> Option<Setting> {
+        match &self.reason {
             Reason::Lane(setting) => Some(setting.clone()),
-            Reason::Agent | Reason::Person => fresh.setting.clone(),
-        };
-        let prompt = match self.reason {
-            Reason::Lane(_) | Reason::Agent => Some(CONTINUE.to_owned()),
+            Reason::Agent | Reason::Person => running,
+        }
+    }
+
+    /// What its agent is told first: to go on, unless a person types next.
+    pub fn prompt(&self) -> Option<&'static str> {
+        match self.reason {
+            Reason::Lane(_) | Reason::Agent => Some(CONTINUE),
             Reason::Person => None,
-        };
-        Start {
-            conversation: Conversation::Resume(self.conversation),
-            setting,
-            prompt,
-            ..fresh
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use uuid::Uuid;
 
     use super::*;
     use crate::domain::{
         client::Client,
         lane::{Ladder, Lane},
-        session::Launch,
-        standards::Skills,
     };
 
     #[test]
@@ -146,27 +168,13 @@ mod tests {
             (Reason::Agent, runs_on, true),
             (Reason::Person, runs_on, false),
         ] {
-            let fresh = Start {
-                launch: TypedUuid::<Launch>::new_v4(),
-                conversation: Conversation::New,
-                folder: PathBuf::from("project"),
-                plugins: Vec::new(),
-                always_on: Skills::new([]),
-                listing: 0,
-                personal: Vec::new(),
-                notes: None,
-                setting: Some(runs_on.clone()),
-                title: None,
-                tab_named: false,
-                prompt: Some("the first launch's own".to_owned()),
-                scratch: PathBuf::from("scratch"),
-            };
+            let restart = Restart::new(TypedUuid::new_v4(), conversation, reason);
 
-            let start = Restart::new(conversation, reason.clone()).start(fresh);
-
-            assert_eq!(start.conversation, Conversation::Resume(conversation));
-            assert_eq!(start.setting.as_ref(), Some(setting), "{reason:?}");
-            assert_eq!(start.prompt.as_deref(), goes_on.then_some(CONTINUE));
+            assert_eq!(
+                restart.setting(Some(runs_on.clone())).as_ref(),
+                Some(setting)
+            );
+            assert_eq!(restart.prompt().is_some(), goes_on, "{restart:?}");
         }
     }
 }

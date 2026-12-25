@@ -233,6 +233,7 @@ diesel::table! {
 diesel::table! {
     restarts (id) {
         id -> Text,
+        launch -> Text,
         host -> Text,
         native_id -> Text,
         reason -> Text,

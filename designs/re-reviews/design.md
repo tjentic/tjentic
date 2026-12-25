@@ -260,7 +260,7 @@ What each state looks like, and what you do:
 
 - `failure` while a blocker is open, otherwise `success`.
 - A small finding still open doesn't fail the status, so an agent can merge with one. It stays on the comment with its boxes, unless TJ filed it.
-- After a failing round, `tj review` tells the author to run the client's built-in review on the fixes alone before the next round, since most of #611's later blockers were in code added to fix the round before. TJ can't tell whether the author did ([#627](https://github.com/tjentic/tjentic/issues/627)).
+- After a failing round, `tj review` tells the author to check the fixes alone before the next round, since most of #611's later blockers were in code added to fix the round before. Each kind of file gets the review skill the `[review]` table names for it, so a fix that breaks one of the repository's rules shows too, and the client's built-in review where the skill doesn't run it or none is named ([#743](https://github.com/tjentic/tjentic/issues/743)). TJ can't tell whether the author did ([#627](https://github.com/tjentic/tjentic/issues/627)).
 
 ### 4.5 The cap and the handover
 

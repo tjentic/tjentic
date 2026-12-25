@@ -137,7 +137,7 @@ impl<'a> Comment<'a> {
                 candidate.range()
             ),
         };
-        vec![
+        let mut lines = vec![
             format!("## TJ review of `{}`", candidate.head().as_str()),
             String::new(),
             range,
@@ -157,7 +157,15 @@ impl<'a> Comment<'a> {
                     reviewer.lane()
                 ),
             },
-        ]
+        ];
+        if let Some(limited) = reviewer.limited() {
+            lines.push(format!(
+                "`{}` did this review because `{limited}`, the lane's model, reached its usage or \
+                 spend limit. The next review tries `{limited}` first.",
+                reviewer.model()
+            ));
+        }
+        lines
     }
 
     /// `findings` as a table, a row each, saying what happens to each when given `all` the
@@ -1063,7 +1071,7 @@ impl Pages {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
         lane::Lane,
         plugin::{Name, Pin, Revision},
@@ -1160,7 +1168,7 @@ mod tests {
                 reviewer: Reviewer::new(
                     Client::Claude,
                     Lane::L4,
-                    "sonnet".to_owned(),
+                    Family::Sonnet,
                     Effort::new("high".to_owned()).unwrap(),
                 ),
                 standards: Standards::new(

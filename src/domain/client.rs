@@ -142,6 +142,14 @@ impl Family {
             })
     }
 
+    /// The family of the client's model with the ID `model`, such as `claude-opus-5-6`, where
+    /// the ID names one.
+    pub(crate) fn of_model(model: &str, client: Client) -> Option<Self> {
+        model
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .find_map(|word| Self::parse(word, client).ok())
+    }
+
     /// The family that does this one's work while its usage or spend limit is reached, if any.
     pub(crate) fn stand_in(self) -> Option<Self> {
         match self {

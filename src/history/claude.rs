@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use super::{Conversation, Query};
 use crate::domain::{
-    client::Client,
+    client::{Client, Effort, Family},
+    lane::Setting,
     session::{
         Handle,
         ports::{ProcessTableError, Processes},
@@ -92,12 +93,20 @@ struct Entry {
     #[serde_as(as = "DefaultOnError")]
     is_api_error_message: bool,
     #[serde_as(as = "DefaultOnError")]
+    permission_mode: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    effort: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
     message: Option<Message>,
 }
 
+#[serde_as]
 #[derive(Deserialize)]
 struct Message {
     content: Option<Content>,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnError")]
+    model: Option<String>,
 }
 
 /// A message's content: plain text, or parts of which only text parts are read.
@@ -154,6 +163,10 @@ struct LiveProcess {
 /// rather than `idle` while `tj watch` runs beside it, so only this one means work.
 const BUSY: &str = "busy";
 
+/// The statuses of a session at rest, whose next turn hasn't begun. One that asks the user
+/// something, such as for a permission, is in the middle of a turn.
+const RESTING: [&str; 2] = ["idle", "shell"];
+
 /// What a running Claude process does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Activity {
@@ -161,6 +174,19 @@ pub struct Activity {
     pub conversation: Uuid,
     /// Whether it runs a turn or a subagent.
     pub working: bool,
+    /// Whether it is between two turns.
+    pub resting: bool,
+}
+
+/// What a conversation last ran with, as far as its transcript says.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Last {
+    /// The model and effort of its latest reply. One picked since, with nothing sent, isn't
+    /// recorded.
+    pub setting: Option<Setting>,
+    /// Its permission mode, as `--permission-mode` takes it. One the user switched to at rest is
+    /// recorded with their next message, or as Claude closes.
+    pub permission_mode: Option<String>,
 }
 
 impl LiveProcess {
@@ -186,6 +212,7 @@ struct Transcript {
     matched: bool,
     /// Whether its latest message is the error that ended a turn.
     failed: bool,
+    last: Last,
 }
 
 impl Transcript {
@@ -225,12 +252,26 @@ impl Transcript {
         {
             self.cwd = Some(cwd);
         }
+        if !entry.is_sidechain && entry.permission_mode.is_some() {
+            self.last.permission_mode = entry.permission_mode;
+        }
         let role = entry.kind.as_deref();
         if entry.is_sidechain || entry.is_meta || !matches!(role, Some("user" | "assistant")) {
             return;
         }
         self.failed = entry.is_api_error_message;
-        let Some(content) = entry.message.and_then(|m| m.content) else {
+        let Some(message) = entry.message else {
+            return;
+        };
+        // Claude's own messages, such as an error's, name no model of its families.
+        if let Some(family) = message
+            .model
+            .and_then(|model| Family::of_model(&model, Client::Claude))
+            && let Some(effort) = entry.effort.and_then(|effort| Effort::new(effort).ok())
+        {
+            self.last.setting = Some(Setting::new(family, effort));
+        }
+        let Some(content) = message.content else {
             return;
         };
         let said = content.text();
@@ -376,9 +417,11 @@ impl Profile {
         let path = self.root.join("sessions").join(format!("{pid}.json"));
         let record: LiveProcess = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         let current = record.started_at >= since.timestamp_millis();
+        let status = record.status.filter(|_| current)?;
         Some(Activity {
             conversation: Uuid::parse_str(&record.session_id).ok()?,
-            working: record.status.filter(|_| current)? == BUSY,
+            working: status == BUSY,
+            resting: RESTING.contains(&&*status),
         })
     }
 
@@ -401,6 +444,16 @@ impl Profile {
             }
         }
         Ok(false)
+    }
+
+    /// What the conversation `id` last ran with, or `None` while nothing of it is saved.
+    pub fn last(&self, id: Uuid) -> Result<Option<Last>, ReadError> {
+        for (found, path) in self.transcripts()? {
+            if found == id {
+                return Ok(Some(Transcript::read(&path, id, None)?.last));
+            }
+        }
+        Ok(None)
     }
 
     /// The conversations running Claude processes have open, each with whether its process could
@@ -589,24 +642,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_turn_or_subagent_of_this_process_is_work() {
+    fn a_turn_or_subagent_of_this_process_is_work_and_only_its_end_is_rest() {
         let (root, profile) = profile();
         let since = DateTime::from_timestamp_millis(1_000_000).unwrap();
         let record = |started: i64, status: serde_json::Value| {
             json!({"pid": 42, "sessionId": ID, "startedAt": started, "status": status}).to_string()
         };
-        for (record, working) in [
-            (record(1_000_000, json!("busy")), Some(true)),
-            (record(1_000_000, json!("idle")), Some(false)),
-            (record(1_000_000, json!("shell")), Some(false)),
-            (record(1_000_000, json!("waiting")), Some(false)),
+        for (record, does) in [
+            (record(1_000_000, json!("busy")), Some((true, false))),
+            (record(1_000_000, json!("idle")), Some((false, true))),
+            (record(1_000_000, json!("shell")), Some((false, true))),
+            // It asks for a permission, so its turn hasn't ended.
+            (record(1_000_000, json!("waiting")), Some((false, false))),
             (record(999_999, json!("busy")), None),
             (record(1_000_000, json!(null)), None),
             (record(1_000_000, json!("busy"))[..30].to_owned(), None),
         ] {
             write(&root.path().join("sessions/42.json"), &record);
             let activity = profile.activity(42, since);
-            assert_eq!(activity.map(|a| a.working), working, "{record}");
+            assert_eq!(activity.map(|a| (a.working, a.resting)), does, "{record}");
         }
         assert_eq!(profile.activity(43, since), None);
     }
@@ -631,5 +685,38 @@ mod tests {
 
         write(&transcript, &format!("{failed}{}\n", line("user", false)));
         assert!(!profile.turn_failed(id).unwrap());
+    }
+
+    #[test]
+    fn a_conversation_last_ran_with_its_latest_reply_s_model_and_its_latest_mode() {
+        let (root, profile) = profile();
+        let id = Uuid::parse_str(ID).unwrap();
+        assert_eq!(profile.last(id).unwrap(), None);
+        let reply = |model: &str, effort: &str, sidechain: bool| {
+            json!({"type": "assistant", "sessionId": ID, "isSidechain": sidechain,
+                "effort": effort, "message": {"model": model, "content": []}})
+        };
+        let said = |mode: &str| {
+            json!({"type": "user", "sessionId": ID, "permissionMode": mode,
+                "message": {"content": "go"}})
+        };
+        let lines = [
+            said("acceptEdits"),
+            reply("claude-sonnet-5-6", "low", false),
+            said("plan"),
+            reply("claude-opus-5-6", "xhigh", false),
+            // A subagent's, and the message Claude writes when a request fails.
+            reply("claude-haiku-5-5", "low", true),
+            reply("<synthetic>", "low", false),
+            // As Claude closes.
+            json!({"type": "permission-mode", "sessionId": ID, "permissionMode": "default"}),
+        ];
+        let text = lines.map(|line| line.to_string() + "\n").concat();
+        write(&root.path().join(format!("projects/a/{ID}.jsonl")), &text);
+
+        let last = profile.last(id).unwrap().unwrap();
+
+        assert_eq!(last.setting.unwrap().to_string(), "Opus, xhigh");
+        assert_eq!(last.permission_mode.as_deref(), Some("default"));
     }
 }

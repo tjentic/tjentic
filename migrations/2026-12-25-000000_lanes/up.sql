@@ -3,7 +3,7 @@
 -- judgement's own id, so the store takes it once.
 CREATE TABLE judgements(
     id TEXT PRIMARY KEY,
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     native_id TEXT NOT NULL,
     door TEXT NOT NULL, digest BLOB CHECK(digest IS NULL OR length(digest) = 32),
     work_kind TEXT NOT NULL CHECK(work_kind IN ('task')),
@@ -29,7 +29,7 @@ CREATE INDEX judgements_asker ON judgements(host, native_id);
 -- one. `model` and `effort` are a lane's, and one its judgement asked for has the judgement's id.
 CREATE TABLE restarts(
     id TEXT PRIMARY KEY,
-    host TEXT NOT NULL CHECK(host IN ('claude','codex')),
+    host TEXT NOT NULL,
     native_id TEXT NOT NULL,
     reason TEXT NOT NULL CHECK(reason IN ('lane','agent','person')),
     model TEXT, effort TEXT,

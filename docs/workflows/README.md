@@ -117,7 +117,7 @@ A handoff works from any terminal, on Linux, macOS and Windows. TJ writes a scri
 Three terminals take a command that opens a tab beside yours, so TJ tries that first when your session runs in one: tmux, Kitty with remote control on, and Ghostty (1.3 or later on macOS). When the terminal refuses, TJ says so and opens your default terminal instead.
 
 - **On Linux**, the default terminal is `$TERMINAL`, or else what `xdg-terminal-exec` or `x-terminal-emulator` starts. TJ runs `$TERMINAL` with `-e`. When none of them is there, TJ refuses the handoff before it records anything, and asks you to set `$TERMINAL`.
-- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ prints the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
+- **Over SSH, or with no screen**, the recipient runs in a tmux session, and TJ's answer gives the command that attaches to it. Without tmux, and on Windows over SSH, TJ refuses the handoff before it records anything.
 
 To open recipients another way, give the command in the `[terminal]` table of `config.toml` in TJ's settings folder. It comes before everything above, and may be a terminal itself or a command that asks a running one:
 
@@ -126,13 +126,15 @@ To open recipients another way, give the command in the `[terminal]` table of `c
 command = ["wezterm", "cli", "spawn", "--", "{command}"]
 ```
 
+On Linux and macOS, a command that is the terminal itself goes on after your session closes. TJ watches it for 2 seconds, and says why when it fails in that time.
+
 On Windows, the desktop starts this command, with the desktop's variables, so that it doesn't end with your session. Over SSH there is no desktop, and TJ refuses the handoff. TJ then can't see a failure after the start, such as a terminal that wasn't running to be asked. The recipient's offer waits, and `tj handoff --retry` opens it again.
 
 `{command}` stands for the command that runs the script, which sets the folder, the title and the variables itself. An argument that is only `{command}` becomes one argument for each word; inside a longer argument the command is quoted for a POSIX shell. One argument must hold it.
 
 ## Wait for a linked pull request
 
-In `tj codex` or `tj claude`, ask the agent to finish a GitHub issue when its linked PR merges. Include the issue URL. When the PR is the sole remaining condition, the injected `watch_pull_request` tool reads the issue's closing links using your authenticated `gh` CLI and verifies the PR head against the checkout. It records the issue URL as the item name unless the session supplies an existing TJ item name.
+In `tj codex` or `tj claude`, ask the agent to finish a GitHub issue when its linked PR merges. Include the issue URL. When the PR is the sole remaining condition, the injected `watch_pull_request` tool reads the issue's closing links using your authenticated `gh` CLI and verifies the PR head against the checkout. It records the issue URL as the item name unless the session supplies an existing TJ item name. After `/clear`, the new conversation asks again, and the item and its wait are its own from then on.
 
 TJ's background runtime follows the PR after the terminal closes. Starting either managed launcher recovers outstanding waits. A merge of the accepted revision records one local closeout. A changed revision, changed link, or closed-unmerged PR leaves the item open and sends the owner a review event. The owner can explicitly register a replacement PR for the same issue once its head matches the checkout. Earlier observations and notices stay tied to the old registration. Check the result in the item's worktree with `tj item status ITEM`. External issue updates and terminal cleanup are separate operations.
 

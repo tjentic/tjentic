@@ -84,7 +84,8 @@ Agents have the same thing as a tool, `lane`. Every other way to start work asks
 
 - **An item another session gives this one** comes with a judgement in its notice. The agent calls `lane` with
   it, and answers `here`.
-- **An answer counts once.** The same answer again finds the same item, tab, subagent or restart. A different
+- **An answer counts once.** The same answer again finds the same item, tab, subagent or restart,
+  also from a new tab after the first one crashed. A different
   one, another session's or one to a different call is refused.
 - **A conversation you opened inside Codex** with `/resume` or `/fork` starts no work: TJ would act on the one it
   opened in that tab. The refusal names the `tj recover` command that opens yours.

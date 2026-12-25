@@ -246,6 +246,7 @@ src/
 │   └── claude/records.rs, codex/records.rs, codex/rollout.rs   # how each reads its records
 ├── history/claude/spent.rs    # what a Claude conversation's file says it spent
 ├── processes/ending/unix.rs, ending/windows.rs   # closing a client, a file for each platform
+├── terminal/stay.rs, stay/unix.rs, stay/windows.rs   # starts a terminal under no session
 ├── project/lanes.rs           # reads `[lanes] skill` at the default branch's tip
 └── sqlite/judgements.rs, subagents.rs, restarts.rs   # a table each
 migrations/2026-12-25-000000_lanes/   # the three tables, and what a launch or a handoff copies
@@ -327,7 +328,7 @@ Each is decided. Tommy accepted the design on 25 Dec 2026. The subagent's permis
 - A person's `tj handoff`, `--retry` and `--cancel` ask nothing. A person's `tj fork` runs on the conversation's own model, or on the `--lane` they give.
 - Nor does a tab's new session: its handoff was judged.
 - An answer counts only at the door that asked. Any other door refuses it and names the call to repeat. The repeat holds the first call's arguments. The answer's own fields, from `judgement` to `fork`, don't count, and nor do a lane and reason given too early. A tab's title and `fork` are the answer's too, except at `tj handoff` and `tj fork`, whose arguments already say them.
-- Each door takes its caller from the client's live record, not from the ID the client started with. So an item taken after `/clear` belongs to the conversation that took it. `watch_pull_request` does the same.
+- Each door takes its caller from the client's live record, not from the ID the client started with. So an item taken after `/clear` belongs to the conversation that took it. `watch_pull_request` does the same, and takes over an item and wait that the tab had before. The tab can also still cancel or retry an offer it made then.
 - `tj watch` serves every conversation its tab has had open, so nothing already waiting is lost after `/clear`. It leaves one that another tab has open now to that tab. TJ's own message to go on after a sleep goes to the one open now.
 - TJ saves which conversation a copy was made from. It refuses a copy the items of every conversation it descends from, at every door and in `watch_pull_request`.
 - A conversation you open inside Codex with its own `/resume` or `/fork` isn't one TJ opened. The doors and `tj restart` are refused there, and name `tj recover`.
@@ -619,11 +620,13 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | A restart can't be prepared, such as when a plugin can't be fetched | The client stays open and the restart is dropped. The next door says why, and the agent can ask again |
 | An agent is given an item by another session, or its item's next stage, and starts without calling `lane` | Not closed: TJ can't stop work an agent does itself. `tj lane` shows the judgement nobody answered ([#797](https://github.com/tjentic/tjentic/issues/797)) |
 | You pick a model with Claude's `/model`, and restart before sending a message | The restart uses the last turn's model, because Claude records the pick only as text for the screen. Yours prints the model it goes on with |
+| Another process holds the store while the client closes | TJ waits up to a minute for it |
 | The new client doesn't open after the old one has ended | The tab says why and prints the `tj recover` command that opens the conversation |
 | You switch Claude's permission mode in the seconds it is writing the call that starts a subagent or a copy, or run `tj fork` yourself before sending anything | It starts with the mode before. `tj fork` prints the one it uses ([#798](https://github.com/tjentic/tjentic/issues/798)) |
 | Claude freezes, so TJ kills it | It comes back in plan mode, and a build waits until you switch. Safe, but a nuisance |
 | You reach Claude through a gateway that maps `opus` to a model of its own | TJ clears the mapping, as it clears any other ([#799](https://github.com/tjentic/tjentic/issues/799)) |
-| The session closes with a restart still due | The restart is dropped, so nothing surprises you when you reopen it |
+| The session closes with a restart still due | The restart is dropped, so nothing surprises you when you reopen it. After a crash, an agent that gives the same answer again gets it in its new tab |
+| The agent's tool opens a tab with your own terminal command, and its session then closes | A short-lived `tj` starts the terminal and leaves it under no session, so it stays |
 | Codex keeps the always-on standards it started with after a restart, and a copy keeps the original's | Codex applies new ones at its next compaction, a gap the [plan](../../plans/migration/PLAN.md#current-checkpoint) records. On-demand skills are new at once |
 | A structural change to critical code is judged below L3 ([#346](https://github.com/tjentic/tjentic/issues/346)) | TJ can't tell that from a description. The named skill's rule on it is in front of the agent each time. #346 stays open |
 | A usage limit on the lane's model | The next best model takes the work, as [usage limits](../usage-limits.md) says. `here` and a subagent stay on their own client |

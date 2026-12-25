@@ -62,6 +62,8 @@ mod store;
 #[cfg(test)]
 mod stores;
 #[cfg(test)]
+mod terminals;
+#[cfg(test)]
 mod update;
 #[cfg(test)]
 mod waits;
@@ -71,6 +73,7 @@ mod worktree;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
+use easy_ext::ext;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -139,16 +142,15 @@ fn tj(root: &Path) -> Command {
 }
 
 /// Point TJ's folders and both clients' profiles at folders under `root`, and remove every
-/// client's markers, so `command` runs as from a plain shell and never touches the developer's
-/// own: TJ's state folder is [`state`], its settings folder [`settings`], Claude's profile
-/// `root/claude` and Codex's `root/codex`.
+/// client's markers, so `command` runs as from a plain shell, without a terminal, and never
+/// touches the developer's own: TJ's state folder is [`state`], its settings folder [`settings`],
+/// Claude's profile `root/claude` and Codex's `root/codex`.
 fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     for marker in Caller::MARKERS {
         command.env_remove(marker);
     }
-    // Nor the terminal tab the tests run in, which `tj` would name.
-    command.env_remove("KITTY_LISTEN_ON").env_remove("TMUX");
     command
+        .without_terminal()
         .env("XDG_STATE_HOME", root.join("state"))
         .env("LOCALAPPDATA", root.join("state"))
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -156,6 +158,27 @@ fn scratch<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
         .env("CODEX_HOME", root.join("codex"))
+}
+
+#[ext(CommandExt)]
+impl Command {
+    /// Leave the `tj` this runs no way to open a tab or window, or to name the tab the tests run
+    /// in, whatever is on its `PATH`. A test of a terminal sets its stand-in's variables after.
+    fn without_terminal(&mut self) -> &mut Self {
+        for variable in [
+            "GHOSTTY_SURFACE_ID",
+            "KITTY_LISTEN_ON",
+            "TERM_PROGRAM",
+            "TERMINAL",
+            "TMUX",
+        ] {
+            self.env_remove(variable);
+        }
+        // Over SSH `tj` opens only a tmux session, and no tmux server can keep its socket under a
+        // file.
+        self.env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+            .env("TMUX_TMPDIR", "/dev/null")
+    }
 }
 
 /// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with

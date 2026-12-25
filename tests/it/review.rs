@@ -337,6 +337,7 @@ impl Forge {
             .arg("review")
             .arg("--github-api")
             .arg(self.github.api().as_str())
+            .args(["--pause-milliseconds", "20"])
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
@@ -1615,6 +1616,8 @@ fn a_finding_that_can_wait_gets_one_item_however_a_run_stops() {
         "no comment holds it yet"
     );
     fs::remove_file(&refuse).unwrap();
+    // A push drops the review the first run kept, so the next is a review of its own.
+    forge.publish(&[("app.txt", "x = 4\ny = 1\n")]);
     let refuse = forge.path().join("gh/refuse-edits");
     fs::write(&refuse, "").unwrap();
 
@@ -5084,4 +5087,265 @@ fn a_base_branch_force_pushed_back_reads_the_whole_pull_request_again() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(forge.passes() > passes, "the reviewer ran");
     assert_eq!(forge.since(), None);
+}
+
+/// The API path of the pull request's comments, as a `gh` stand-in's rule names a request to
+/// post one.
+const POST_COMMENT: &str = "POST repos/tjentic/demo/issues/7/comments";
+
+impl Forge {
+    /// Have the next requests that each of `rules` names, as `N METHOD path`, fail to connect.
+    fn unreachable(&self, rules: &[&str]) {
+        fs::write(self.path().join("gh/unreachable"), rules.join("\n")).unwrap();
+    }
+
+    /// Review with GitHub taking no comment, so the finished review is kept, and then let
+    /// comments through again.
+    fn keep_a_review(&self) {
+        self.unreachable(&[&format!("99 {POST_COMMENT}")]);
+        let output = self.review(&[]);
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("kept this finished review"),
+            "{}",
+            stderr(&output)
+        );
+        self.unreachable(&[]);
+    }
+}
+
+#[test]
+fn a_connection_lost_while_starting_is_tried_again() {
+    let forge = Forge::new();
+    forge.unreachable(&[
+        "2 GET repos/{owner}/{repo}",
+        "2 GET repos/tjentic/demo/pulls/7",
+        "2 GET repos/tjentic/demo/git/ref/heads/main",
+        "2 GET repos/tjentic/demo/issues/7/comments",
+        "2 POST repos/tjentic/demo/statuses/",
+    ]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_connection_git_loses_while_starting_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = Forge::new();
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let script = forge.path().join("bin/git");
+    let lost = forge.path().join("lost");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \" $* \" in *\" fetch \"*) if [ ! -e '{lost}' ]; then\n\
+             touch '{lost}'\n\
+             echo \"fatal: unable to access 'https://github.com/tjentic/demo.git/': \
+             Could not resolve host: github.com\" >&2\n\
+             exit 128\n\
+             fi;; esac\n\
+             exec '{real}' \"$@\"\n",
+            lost = lost.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert!(lost.exists());
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn a_connection_lost_while_posting_is_tried_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    forge.unreachable(&[&format!("2 {POST_COMMENT}")]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.comments().len(), 1);
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_comment_whose_reply_is_lost_is_found_once_listed_and_never_posted_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    fs::write(forge.path().join("gh/reset-comments"), "").unwrap();
+    fs::write(forge.path().join("gh/list-late"), "3").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.comments().len(), 1);
+    assert_eq!(forge.states(), ["pending", "failure"]);
+}
+
+#[test]
+fn a_finished_review_github_never_got_is_posted_by_the_next_run_with_no_reviewer() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    forge.keep_a_review();
+    assert_eq!(forge.comments(), Vec::<String>::new());
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes, "no reviewer runs");
+    assert!(
+        stdout(&output).contains("Before the next tj review"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(forge.comments().len(), 1);
+    assert!(forge.shown().contains("x is wrong."));
+    assert_eq!(forge.states(), ["pending", "error", "failure"]);
+
+    // The record it holds counts as any other, and nothing is kept any longer.
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert_eq!(forge.comments().len(), 1);
+}
+
+#[test]
+fn a_kept_review_is_dropped_once_the_pull_request_is_not_as_it_reviewed_it() {
+    type Change = fn(&mut Forge);
+    let changes: [(&str, Change); 4] = [
+        ("the head", |forge| {
+            forge.publish(&[("app.txt", "x = 5\n")]);
+        }),
+        ("the base branch's tip", |forge| {
+            forge.advance_main(&[("more.md", "more\n")]);
+        }),
+        ("a ticked decision", |forge| forge.tick("Waive R1-1")),
+        ("the newest record", |forge| {
+            let held = forge.held().pop().unwrap();
+            // The stand-in finds a comment by the ID its line starts with.
+            let newer = format!(
+                r#"{{"id":99,"html_url":{},"body":{},"user":{{"login":"you"}}}}"#,
+                held["html_url"], held["body"]
+            );
+            let file = forge.path().join("gh/comments");
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, format!("{text}{newer}\n")).unwrap();
+        }),
+    ];
+    for (changed, change) in changes {
+        let mut forge = Forge::new();
+        forge.answer("findings.json", &findings(&[DEFECT]));
+        assert_eq!(code(&forge.review(&[])), 1);
+        forge.publish(&[("app.txt", "x = 3\n")]);
+        // It would pass, so posting it where it no longer holds would let a merge through.
+        forge.verdicts(&[("R1-1", true)], &[]);
+        forge.keep_a_review();
+        let passes = forge.passes();
+        let left = forge.comments().len();
+        change(&mut forge);
+        let waived = changed == "a ticked decision";
+        forge.verdicts(if waived { &[] } else { &[("R1-1", false)] }, &[]);
+
+        let output = forge.review(&[]);
+
+        assert!(forge.passes() > passes, "{changed}: a reviewer runs");
+        assert_eq!(forge.comments().len(), left + 1, "{changed}");
+        assert_eq!(
+            code(&output),
+            i32::from(!waived),
+            "{changed}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_part_an_earlier_try_left_is_not_there_twice_once_the_kept_review_is_posted() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    assert_eq!(forge.held().len(), 1);
+    let passes = forge.passes();
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
+    fs::remove_file(forge.path().join("gh/refuse-deletes")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    let bodies: Vec<String> = forge
+        .held()
+        .iter()
+        .map(|comment| comment["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(bodies.len() > 1);
+    for (index, body) in bodies.iter().enumerate() {
+        assert!(
+            !bodies[..index].contains(body),
+            "part {index} is there twice"
+        );
+    }
+    assert!(bodies.last().unwrap().contains("tj-review-record"));
+}
+
+#[test]
+fn a_kept_review_s_finding_that_can_wait_is_filed_once_it_is_posted() {
+    let forge = Forge::with_parts();
+    forge.answer(
+        "findings.json",
+        &can_wait(&rated(&[("MEDIUM", "change", false)])),
+    );
+    forge.keep_a_review();
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes);
+    assert_eq!(forge.issues().len(), 1);
+    assert!(
+        forge.shown().contains("Filed: R1-1 as "),
+        "{}",
+        forge.shown()
+    );
+    assert_eq!(forge.states().last().unwrap(), "success");
+}
+
+#[test]
+fn a_kept_review_tj_cannot_read_is_reviewed_again() {
+    let forge = Forge::new();
+    forge.keep_a_review();
+    let kept = fs::read_dir(super::state(forge.path()))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .unwrap();
+    fs::write(kept, r#"{"version":99}"#).unwrap();
+    let passes = forge.passes();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(stderr(&output).contains("can't use the review it kept"));
+    assert!(forge.passes() > passes);
 }

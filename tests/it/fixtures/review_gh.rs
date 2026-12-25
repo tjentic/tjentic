@@ -16,7 +16,11 @@
 //! edit but reply with a `502`, `unlisted-after-post`, which
 //! holds N and makes it fail to list the comments once more than N have been posted, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
-//! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
+//! turns the repository's Issues off. `unreachable` holds a line `N METHOD path` for requests whose
+//! method and path contain that text, the next N of which can't connect to GitHub;
+//! `reset-comments` makes it post each comment but lose the connection before it replies; and
+//! `list-late` holds N and makes the next N lists after a comment is posted leave out the
+//! newest. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
 //! `issue-N.json`. Its owner's Priority field, issue types and labels are those TJ files with.
 //! Each comment is also kept in `comments`, one JSON line each, oldest first, which a test may
@@ -55,6 +59,44 @@ fn quote(text: &str) -> String {
 fn reply(status: &str, body: &str) -> ! {
     print!("HTTP/2.0 {status}\nContent-Type: application/json\n\n{body}");
     process::exit(0);
+}
+
+/// Whether the scenario's `name`, a count, still has some left, taking one.
+fn take(folder: &Path, name: &str) -> bool {
+    let file = folder.join(name);
+    let left = fs::read_to_string(&file).map_or(0, |left| left.trim().parse::<usize>().unwrap());
+    if left > 0 {
+        fs::write(file, (left - 1).to_string()).unwrap();
+    }
+    left > 0
+}
+
+/// Fail as the GitHub CLI does when it can't connect, if the scenario's `unreachable` says
+/// `request` can't, taking one of its count.
+fn connect(folder: &Path, request: &str) {
+    let file = folder.join("unreachable");
+    let Ok(rules) = fs::read_to_string(&file) else {
+        return;
+    };
+    let mut failed = false;
+    let left: String = rules
+        .lines()
+        .map(|rule| {
+            let (count, text) = rule.split_once(' ').unwrap();
+            let mut count: usize = count.parse().unwrap();
+            if !failed && count > 0 && request.contains(text) {
+                failed = true;
+                count -= 1;
+            }
+            format!("{count} {text}\n")
+        })
+        .collect();
+    if failed {
+        fs::write(file, left).unwrap();
+        eprintln!("error connecting to api.github.com");
+        eprintln!("check your internet connection or https://githubstatus.com");
+        process::exit(1);
+    }
 }
 
 fn log(folder: &Path, line: &str) -> usize {
@@ -121,6 +163,13 @@ fn main() {
         [api, include, hostname, host].map(String::as_str),
         ["api", "-i", "--hostname", "github.com"]
     );
+    // The CLI sends a request with fields as a POST unless told otherwise.
+    let sent = match (method, fields) {
+        ("", []) => "GET",
+        ("", _) => "POST",
+        (method, _) => method,
+    };
+    connect(folder, &format!("{sent} {path}"));
     let repository = fs::read_to_string(folder.join("repository")).unwrap();
     let pull = fs::read_to_string(folder.join("pull")).unwrap();
     let lines: Vec<&str> = pull.lines().collect();
@@ -228,7 +277,10 @@ fn main() {
         }
         let page: usize = field("page").parse().unwrap();
         let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
-        let listed: Vec<&str> = all.lines().skip((page - 1) * 100).take(100).collect();
+        let late = usize::from(posts > 0 && take(folder, "list-late"));
+        let seen = all.lines().count().saturating_sub(late);
+        let listed = all.lines().take(seen).skip((page - 1) * 100).take(100);
+        let listed: Vec<&str> = listed.collect();
         let listed = listed.join(",");
         reply("200 OK", &format!("[{listed}]"));
     }
@@ -351,6 +403,13 @@ fn main() {
             quote(&body)
         )
         .unwrap();
+        if folder.join("reset-comments").exists() {
+            eprintln!(
+                "Post \"https://api.github.com/{path}\": read tcp 10.0.0.2:5->140.82.121.6:443: \
+                 read: connection reset by peer"
+            );
+            process::exit(1);
+        }
         if garbled || folder.join("garble-comments").exists() {
             reply("201 Created", "not JSON");
         }

@@ -3,6 +3,8 @@
 /// The comment a review posts.
 mod comment;
 pub mod filing;
+/// How long a review goes on asking GitHub.
+pub mod patience;
 /// The record that ends the comment, and the boxes before it.
 mod record;
 
@@ -18,10 +20,13 @@ use std::{
 use chrono::{DateTime, Utc};
 use easy_ext::ext;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use self::comment::{Comment, Note, Pages, Tail};
+use self::{
+    comment::{Comment, Note, Pages, Tail},
+    patience::Patience,
+};
 use super::api::{RequestError, Response, Stop, api, read, read_in};
 use crate::{
     domain::{
@@ -32,6 +37,7 @@ use crate::{
             Base, Candidate, Report, Reviewer, Status,
             ports::{Cause, Forge, ForgeError},
             record::{self as kept, Posted, Settlement},
+            unposted::Written,
         },
     },
     escape::StrExt as _,
@@ -190,6 +196,7 @@ pub struct Pull {
     base: Base,
     head: Oid,
     hidden: Hidden,
+    patience: Patience,
     /// The head GitHub reported after the review, once read: the comment and the terminal
     /// say the same.
     moved: OnceLock<Option<Oid>>,
@@ -267,10 +274,20 @@ impl Pull {
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than
-    /// the one the clone at `clone` belongs to, after any rename.
-    pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
-        let own: Hosted = read_in(clone, &["repos/{owner}/{repo}"], Stop::Apart(interrupted))
-            .map_err(|source| ReadError::Clone {
+    /// the one the clone at `clone` belongs to, after any rename. While the connection fails,
+    /// here and in what it is asked later, GitHub is asked again as `patience` allows.
+    pub fn read(named: &Named, clone: &Path, patience: &Patience) -> Result<Self, ReadError> {
+        fn ask<T: DeserializeOwned>(
+            clone: &Path,
+            path: &str,
+            patience: &Patience,
+        ) -> Result<T, RequestError> {
+            patience.ask(RequestError::dropped, || {
+                read_in(clone, &[path], Stop::Apart(patience.stop()))
+            })
+        }
+        let own: Hosted =
+            ask(clone, "repos/{owner}/{repo}", patience).map_err(|source| ReadError::Clone {
                 clone: clone.display().to_string(),
                 source: source.into(),
             })?;
@@ -286,10 +303,10 @@ impl Pull {
             source: source.into(),
         };
         let path = format!("repos/{repository}/pulls/{}", asked.number());
-        let returned: Returned =
-            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(request)?;
+        let returned: Returned = ask(clone, &path, patience).map_err(request)?;
         let base = returned.base.branch.clone();
         let mut pull = Self::try_from(returned)?;
+        pull.patience = patience.clone();
         // A pull request's own `base.sha` can stay where its base branch was long after the
         // branch moves, even across pushes to the head (seen on #189). The review would then
         // cover base commits the head has merged since, so it takes the branch's tip.
@@ -297,14 +314,11 @@ impl Pull {
             "repos/{repository}/git/ref/heads/{}",
             utf8_percent_encode(&base, BRANCH)
         );
-        let branch: Branch =
-            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(|source| {
-                ReadError::Branch {
-                    branch: base,
-                    pull: asked.clone(),
-                    source: source.into(),
-                }
-            })?;
+        let branch: Branch = ask(clone, &path, patience).map_err(|source| ReadError::Branch {
+            branch: base,
+            pull: asked.clone(),
+            source: source.into(),
+        })?;
         pull.base = Base::new(
             pull.base.name().to_owned(),
             Oid::parse(&branch.object.sha).map_err(ReadError::Commit)?,
@@ -397,21 +411,24 @@ impl Pull {
             args.extend(["-f".to_owned(), field]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        // Posting finishes even after a stop, so the status never stays pending.
-        api(&args, None, Stop::Apart(&AtomicBool::new(false)))
-            .map_err(RequestError::Exchange)?
-            .success::<serde::de::IgnoredAny>()
-            .map(drop)
+        // Setting it again changes nothing, so a lost reply doesn't matter. Posting finishes
+        // even after a stop, so the status never stays pending.
+        self.patience.ask(RequestError::dropped, || {
+            api(&args, None, Stop::Apart(&AtomicBool::new(false)))
+                .map_err(RequestError::Exchange)?
+                .success::<serde::de::IgnoredAny>()
+                .map(drop)
+        })
     }
 
-    /// Post each of `pages` as a new comment, in order, returning the first. A comment is
-    /// posted whole or not at all: when GitHub refuses a part, TJ deletes the parts it posted
-    /// before it, so no reader meets findings a retry numbers again. When the reply to a part
-    /// is lost, TJ lists the comments once: a part that is there counts as posted, one that
-    /// isn't counts as refused, and when the list can't be read TJ deletes nothing and names
-    /// the parts posted. The failure carries the whole comment for the terminal.
-    fn post(&self, pages: &Pages) -> Result<kept::Comment, ForgeError> {
-        let texts = pages.texts();
+    /// Post each of `texts`, a comment's parts, as a new comment, in order, returning the
+    /// first. A comment is posted whole or not at all: when GitHub refuses a part, TJ deletes
+    /// the parts it posted before it, so no reader meets findings a retry numbers again. When
+    /// the reply to a part is lost, TJ looks for it as [`Self::look`] does and never posts it
+    /// again: a part that is there counts as posted, one that isn't counts as refused, and when
+    /// the list can't be read TJ deletes nothing and names the parts posted. The failure
+    /// carries the whole comment for the terminal.
+    fn post(&self, texts: &[String]) -> Result<kept::Comment, ForgeError> {
         let whole = || texts.join("\n");
         let mut posted: Vec<kept::Comment> = Vec::new();
         for text in texts {
@@ -425,7 +442,7 @@ impl Pull {
             let sent = source.sent();
             let error = ForgeError::new("post the review comment", source.into());
             if sent {
-                match self.find(text) {
+                match self.look(text) {
                     Ok(Some(comment)) => {
                         posted.push(comment);
                         continue;
@@ -469,32 +486,58 @@ impl Pull {
         Ok(kept::Comment::new(last.id(), first.url().to_owned()))
     }
 
-    /// Post `body` as a new review comment.
+    /// Post `body` as a new review comment, trying again only while no connection opens, since
+    /// GitHub may have posted one whose reply was lost.
     fn create(&self, body: &str) -> Result<kept::Comment, RequestError> {
         let path = format!(
             "repos/{}/issues/{}/comments",
             self.repository(),
             self.reference.number()
         );
-        let posted: Created = api(
-            &[&path, "-F", "body=@-"],
-            Some(body),
-            Stop::Apart(&AtomicBool::new(false)),
-        )
-        .map_err(RequestError::Exchange)
-        .and_then(Response::success)?;
+        let posted: Created = self.patience.ask(
+            |error: &RequestError| error.dropped() && !error.sent(),
+            || {
+                api(
+                    &[&path, "-F", "body=@-"],
+                    Some(body),
+                    Stop::Apart(&AtomicBool::new(false)),
+                )
+                .map_err(RequestError::Exchange)
+                .and_then(Response::success)
+            },
+        )?;
         Ok(kept::Comment::new(posted.id, posted.html_url))
     }
 
     /// The newest comment on the pull request whose text is `body`, after a request to post it
-    /// whose reply was lost.
-    fn find(&self, body: &str) -> Result<Option<kept::Comment>, RequestError> {
-        Ok(self
-            .comments()?
-            .into_iter()
-            .rev()
-            .find(|listed| listed.body.as_deref().map(str::trim_end) == Some(body.trim_end()))
-            .map(|listed| kept::Comment::new(listed.id, listed.html_url)))
+    /// whose reply was lost. GitHub may still be posting it, so TJ lists the comments again
+    /// after each pause until it is there.
+    fn look(&self, body: &str) -> Result<Option<kept::Comment>, RequestError> {
+        let looked = self.patience.ask(Option::is_none, || {
+            let listed = self.comments().map_err(Some)?;
+            listed
+                .into_iter()
+                .rev()
+                .find(|listed| listed.says(body))
+                .map(|listed| kept::Comment::new(listed.id, listed.html_url))
+                .ok_or(None)
+        });
+        match looked {
+            Ok(comment) => Ok(Some(comment)),
+            Err(None) => Ok(None),
+            Err(Some(error)) => Err(error),
+        }
+    }
+
+    /// Delete each comment that is one of `parts`, which an earlier run posted before it
+    /// failed, so posting them all never leaves one twice.
+    fn clear(&self, parts: &[String]) -> Result<(), RequestError> {
+        for listed in self.comments()? {
+            if parts.iter().any(|part| listed.says(part)) {
+                self.delete(&kept::Comment::new(listed.id, listed.html_url))?;
+            }
+        }
+        Ok(())
     }
 
     /// Delete a part of a comment TJ posted.
@@ -504,14 +547,20 @@ impl Pull {
             self.repository(),
             comment.id()
         );
-        // Finishes even after a stop, so no part is left behind.
-        api(
-            &["--method", "DELETE", &path],
-            None,
-            Stop::Apart(&AtomicBool::new(false)),
-        )
-        .map_err(RequestError::Exchange)?
-        .done()
+        // One already deleted by a request whose reply was lost is gone, as asked. Finishes even
+        // after a stop, so no part is left behind.
+        self.patience.ask(RequestError::dropped, || {
+            let response = api(
+                &["--method", "DELETE", &path],
+                None,
+                Stop::Apart(&AtomicBool::new(false)),
+            )
+            .map_err(RequestError::Exchange)?;
+            if response.rejection().gone() {
+                return Ok(());
+            }
+            response.done()
+        })
     }
 
     /// `report`'s comment, as many parts as it needs, the last ending with its record when it
@@ -553,18 +602,13 @@ impl Pull {
         let mut comments = Vec::new();
         for page in 1.. {
             let page = format!("page={page}");
-            let listed: Vec<Listed> = read(
-                &[
-                    "--method",
-                    "GET",
-                    &path,
-                    "-f",
-                    &format!("per_page={PAGE}"),
-                    "-f",
-                    &page,
-                ],
-                Stop::Apart(&AtomicBool::new(false)),
-            )?;
+            let size = format!("per_page={PAGE}");
+            let listed: Vec<Listed> = self.patience.ask(RequestError::dropped, || {
+                read(
+                    &["--method", "GET", &path, "-f", &size, "-f", &page],
+                    Stop::Apart(&AtomicBool::new(false)),
+                )
+            })?;
             let last = listed.len() < PAGE;
             comments.extend(listed);
             if last {
@@ -585,8 +629,10 @@ impl Pull {
             self.repository(),
             utf8_percent_encode(login, BRANCH)
         );
-        let response = api(&[&path], None, Stop::Apart(&AtomicBool::new(false)))
-            .map_err(RequestError::Exchange)?;
+        let response = self.patience.ask(RequestError::dropped, || {
+            api(&[&path], None, Stop::Apart(&AtomicBool::new(false)))
+                .map_err(RequestError::Exchange)
+        })?;
         let writes = if response.status == http::StatusCode::NOT_FOUND {
             false
         } else {
@@ -643,6 +689,10 @@ impl Pull {
 }
 
 impl Forge for Pull {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError> {
         let description = format!(
             "TJ is reviewing {} with {}",
@@ -658,16 +708,27 @@ impl Forge for Pull {
         .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 
-    fn finish(&self, report: &Report<'_>) -> Result<kept::Comment, ForgeError> {
-        let comment = self.post(&self.pages(report)?)?;
-        self.set(
-            report.candidate().head(),
+    fn write(&self, report: &Report<'_>) -> Result<Written, ForgeError> {
+        Ok(Written::new(
             report.status(),
-            &report.to_string(),
-            comment.url(),
-        )
-        .map_err(|source| ForgeError::new("set the review status", source.into()))?;
+            report.to_string(),
+            self.pages(report)?.into_texts(),
+        ))
+    }
+
+    fn finish(&self, head: &Oid, written: &Written) -> Result<kept::Comment, ForgeError> {
+        let comment = self.post(written.parts())?;
+        self.set(head, written.status(), written.verdict(), comment.url())
+            .map_err(|source| ForgeError::new("set the review status", source.into()))?;
         Ok(comment)
+    }
+
+    fn finish_again(&self, head: &Oid, written: &Written) -> Result<kept::Comment, ForgeError> {
+        self.clear(written.parts()).map_err(|source| {
+            ForgeError::new("delete a part an earlier try posted", source.into())
+                .unposted(written.parts().join("\n"))
+        })?;
+        self.finish(head, written)
     }
 
     fn amend(&self, comment: &kept::Comment, report: &Report<'_>) -> Result<(), ForgeError> {
@@ -691,14 +752,16 @@ impl Forge for Pull {
         }
         let edit = |id: u64, text: &str| {
             let path = format!("repos/{}/issues/comments/{id}", self.repository());
-            api(
-                &["--method", "PATCH", &path, "-F", "body=@-"],
-                Some(text),
-                Stop::Apart(&AtomicBool::new(false)),
-            )
-            .map_err(RequestError::Exchange)
-            .and_then(Response::success::<serde::de::IgnoredAny>)
-            .map(drop)
+            self.patience.ask(RequestError::dropped, || {
+                api(
+                    &["--method", "PATCH", &path, "-F", "body=@-"],
+                    Some(text),
+                    Stop::Apart(&AtomicBool::new(false)),
+                )
+                .map_err(RequestError::Exchange)
+                .and_then(Response::success::<serde::de::IgnoredAny>)
+                .map(drop)
+            })
         };
         let changed: Vec<(&Listed, &str)> = parts
             .iter()
@@ -761,7 +824,7 @@ impl Forge for Pull {
                     ForgeError::new("fit the review record in a comment", source.into())
                 })?;
             let pages = Note::new(*settlement, &self.hidden, &tail).pages();
-            self.post(&pages)?.url().to_owned()
+            self.post(pages.texts())?.url().to_owned()
         } else {
             settlement.previous().map_or_else(
                 || self.reference.to_string(),
@@ -969,6 +1032,11 @@ struct Listed {
 }
 
 impl Listed {
+    /// Whether its text is `body`, as TJ posted it.
+    fn says(&self, body: &str) -> bool {
+        self.body.as_deref().map(str::trim_end) == Some(body.trim_end())
+    }
+
     /// The address of the first part of the comment whose last part is `comments[last]`, where
     /// its heading, range and first findings are.
     fn first_part(comments: &[Self], last: usize) -> &str {
@@ -1049,6 +1117,7 @@ impl TryFrom<Returned> for Pull {
             base: Base::new(returned.base.branch, commit(&returned.base.sha)?),
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
+            patience: Patience::default(),
             moved: OnceLock::new(),
         })
     }

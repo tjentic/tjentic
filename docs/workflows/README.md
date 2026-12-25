@@ -265,7 +265,16 @@ Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. W
 
 - GitHub refused the comment, TJ couldn't read the comments to find the newest record, or the record is too large for a comment.
 - GitHub refused a later part of a continued comment. TJ deletes the parts it posted before it, so no reader meets findings a retry numbers again. Any part TJ can't delete is named, for you to delete.
-- GitHub's reply to a part was lost. TJ lists the comments: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+- GitHub's reply to a part was lost. TJ never posts that part again in the same run. It lists the comments, up to 5 times over 15 seconds: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
+
+When the connection to GitHub fails, TJ makes the same call again after 1, 2, 4 and 8 seconds before the review gives up. Ctrl-C ends the pauses. This covers reading the pull request, fetching its commits, setting the status and posting the comment, but not a call GitHub leaves unanswered for a minute.
+
+A finished review whose comment wasn't posted is kept in TJ's state folder on your machine, and the terminal says so. Run `tj review` again: TJ posts it and sets its status without running a reviewer.
+
+- It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
+- It then files the findings that can wait, and names them in a second comment.
+- TJ drops the kept review and reviews again when the head, the base branch or its tip, the newest record or a ticked box has changed. It reads them again just before posting.
+- A review that didn't finish is never kept.
 
 While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 

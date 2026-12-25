@@ -94,6 +94,19 @@ pub enum GitError {
     Encoding(#[source] FromUtf8Error),
 }
 
+impl GitError {
+    /// Whether the connection to the other repository failed, so the same command may get
+    /// through later: Git reached no server, rather than one that refused it with a status.
+    fn is_dropped(&self) -> bool {
+        matches!(
+            self,
+            Self::Rejected { message, .. }
+                if message.contains("unable to access")
+                    && !message.contains("The requested URL returned error")
+        )
+    }
+}
+
 /// A repository or its per-worktree identity could not be inspected.
 #[derive(Debug, Error)]
 pub enum DiscoverError {
@@ -877,6 +890,21 @@ pub struct Detached {
     baseline: Vec<u8>,
     /// Once set, stops its Git commands.
     interrupted: Arc<AtomicBool>,
+}
+
+impl FetchError {
+    /// Whether the head moved after GitHub reported it.
+    pub fn is_moved(&self) -> bool {
+        matches!(self, Self::Moved { .. })
+    }
+
+    /// Whether the connection to the repository failed, so fetching again may work.
+    pub fn is_dropped(&self) -> bool {
+        matches!(
+            self,
+            Self::List { source, .. } | Self::Fetch { source, .. } if source.is_dropped()
+        )
+    }
 }
 
 impl Detached {

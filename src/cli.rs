@@ -1,6 +1,7 @@
 mod arguments;
 mod codex;
 mod handoff;
+mod hook;
 mod items;
 mod lanes;
 mod mcp;
@@ -231,6 +232,9 @@ enum Action {
     /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
+    /// Answer a client that asks before it runs a tool, as the hook TJ gives it.
+    #[command(hide = true)]
+    Hook(hook::Hook),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -874,6 +878,15 @@ impl Cli {
         }
     }
 
+    /// Answer a client's hook, when this is `tj hook`. A client waits for it before each call of a
+    /// tool, so nothing is resolved first that could take time or fail.
+    pub(crate) fn hook(&self) -> Option<ExitCode> {
+        match &self.command {
+            Action::Hook(hook) => Some(hook.run()),
+            _ => None,
+        }
+    }
+
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();
@@ -899,6 +912,7 @@ impl Cli {
                 .run(invocation, credential(), chrono::Utc::now)
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
+            Action::Hook(hook) => Ok(hook.run()),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }

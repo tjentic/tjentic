@@ -10,6 +10,9 @@ use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Wo
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
     let arguments = cli::Cli::parse();
+    if let Some(answered) = arguments.hook() {
+        return answered;
+    }
     let failure = arguments.failure();
     match run(arguments) {
         Ok(code) => code,

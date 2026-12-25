@@ -538,6 +538,27 @@ impl Worktree {
             .map_err(unread)
     }
 
+    /// Every file the checkout changes from its last commit, staged or not, and every new file it
+    /// doesn't ignore, each from the root with `/` between its folders.
+    pub(crate) fn changed(&self) -> Result<Vec<String>, GitError> {
+        let status = self
+            .git(&[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ])
+            .and_then(Answer::printed)?;
+        // Each entry is its two-letter state, a space and its path.
+        Ok(String::from_utf8_lossy(&status)
+            .split('\0')
+            .filter_map(|entry| entry.get(3..))
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
     fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
         let entry = self

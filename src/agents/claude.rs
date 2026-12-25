@@ -21,16 +21,17 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::hook::{self, Carrier, Launch};
 use crate::{
     domain::{
         client::Client,
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
-        standards::{SkillNameError, TagName, TwiceError},
+        standards::{SkillNameError, TagName, TwiceError, coverage::Covered},
     },
     escape::StrExt as _,
-    folders::NotUnicodeError,
+    folders::{NotUnicodeError, PathExt as _},
     notes::claude as memory,
     plugins::{
         claude::{self as installs, Installs},
@@ -47,6 +48,10 @@ const DISALLOWED: [&str; 2] = [
     "--disallowedTools=SendFeedback",
     "--disallowedTools=Bash(gh api *statuses*)",
 ];
+
+/// The tools whose calls TJ's hook is given, besides TJ's own: those that write a file or run a
+/// command, and the one that opens a skill.
+const HOOKED: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Bash", "Skill"];
 
 /// The settings files whose `enabledPlugins` Claude reads in a folder, under `.claude/`.
 const PROJECT_SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
@@ -67,6 +72,9 @@ pub enum StartError {
         /// Why.
         source: io::Error,
     },
+    /// What the selected skills cover couldn't be written for TJ's hook to read.
+    #[error(transparent)]
+    Hook(#[from] hook::WriteError),
     /// The monitor plugin couldn't be written.
     #[error("cannot write TJ's monitor plugin in {}", .folder.display())]
     Monitor {
@@ -78,6 +86,9 @@ pub enum StartError {
     /// The memory notes' folder can't be named in Claude's settings.
     #[error("cannot give Claude the memory notes")]
     Notes(#[source] NotUnicodeError),
+    /// The launch's folder can't be named in Claude's settings.
+    #[error("cannot give Claude TJ's hook")]
+    HookFolder(#[source] NotUnicodeError),
     /// A settings file that enables plugins couldn't be read.
     #[error("cannot read {}", .path.display())]
     Settings {
@@ -221,12 +232,13 @@ impl Driver {
         Ok(settings)
     }
 
-    /// The selected always-on skills' text, with those of each personal plugin from another
-    /// marketplace read from Claude's own install of it, and how many characters Claude's skill
-    /// list spends on every skill, theirs included. Every other skill reaches the session, and
-    /// its subagents, in that list.
-    fn skills(&self, start: &Start) -> Result<(String, usize), StartError> {
+    /// The selected always-on skills' text and the skills that say what they cover, with those of
+    /// each personal plugin from another marketplace read from Claude's own install of it, and how
+    /// many characters Claude's skill list spends on every skill, theirs included. Every skill but
+    /// the always-on ones reaches the session, and its subagents, in that list.
+    fn skills(&self, start: &Start) -> Result<(String, Vec<Covered>, usize), StartError> {
         let mut always_on = start.always_on.clone();
+        let mut covered = start.covered.clone();
         let mut listing = start.listing;
         if !start.personal.is_empty() {
             let installs = Installs::read(&self.profile)?;
@@ -249,10 +261,35 @@ impl Driver {
                             source: Box::new(source),
                         })?;
                 listing += found.listing;
+                covered.extend(found.covered);
                 always_on.add(found.always_on)?;
             }
         }
-        Ok((always_on.to_string(), listing))
+        Ok((always_on.to_string(), covered, listing))
+    }
+
+    /// `hooks` in `--settings`, which Claude runs beside the user's own: TJ's hook on each tool in
+    /// [`HOOKED`] and of TJ's own that [`hook::TOOLS`] names, and after a compaction.
+    fn hooks(&self, scratch: &Path) -> Result<Value, StartError> {
+        let mut arguments = Vec::new();
+        for argument in hook::arguments(Carrier::Reason, scratch) {
+            let argument = Path::new(&argument)
+                .text()
+                .map_err(StartError::HookFolder)?;
+            arguments.push(argument.to_owned());
+        }
+        let run = json!([{
+            "type": "command",
+            "command": self.tj,
+            "args": arguments,
+            "timeout": hook::TIMEOUT,
+        }]);
+        let own = hook::TOOLS.iter().map(|(tool, _)| *tool);
+        let tools: Vec<&str> = HOOKED.into_iter().chain(own).collect();
+        Ok(json!({
+            "PreToolUse": [{ "matcher": tools.join("|"), "hooks": run }],
+            "PostCompact": [{ "hooks": run }],
+        }))
     }
 
     /// `--mcp-config`, naming `tj mcp` as the server of TJ's tools, loaded with the session.
@@ -336,7 +373,7 @@ impl Driver {
             })?;
             Ok::<_, StartError>(file.into_os_string())
         };
-        let (always_on, listing) = self.skills(start)?;
+        let (always_on, covered, listing) = self.skills(start)?;
         let mut hint = format!("{}\n", handoff::hint());
         if let Some(notes) = &start.notes {
             hint = format!("{hint}\n{}\n", notes.rule(str::visible));
@@ -360,8 +397,18 @@ impl Driver {
         let monitor = Monitor::new(&self.tj).write(&self.cache)?;
         arguments.push("--plugin-dir".into());
         arguments.push(monitor.into_os_string());
+        let mut settings = self.settings(start, listing)?;
+        if !covered.is_empty() {
+            let launch = Launch {
+                client: Client::Claude,
+                folder: start.folder.clone(),
+                skills: covered,
+            };
+            launch.write(&start.scratch)?;
+            settings["hooks"] = self.hooks(&start.scratch)?;
+        }
         arguments.push("--settings".into());
-        arguments.push(self.settings(start, listing)?.to_string().into());
+        arguments.push(settings.to_string().into());
         arguments.push("--mcp-config".into());
         arguments.push(self.tools().to_string().into());
         if let Some(setting) = &start.setting {
@@ -449,7 +496,7 @@ mod tests {
             replica::{Generation, Replica},
         },
         session::Title,
-        standards::Skills,
+        standards::{Skills, coverage::Coverage},
     };
 
     const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -490,6 +537,7 @@ mod tests {
                     None,
                 )],
                 always_on: Skills::new([]),
+                covered: Vec::new(),
                 listing: 12_000,
                 personal: Vec::new(),
                 notes: Some(Briefing {
@@ -623,6 +671,49 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "--model" || argument.starts_with("--name"))
         );
+    }
+
+    #[test]
+    fn a_skill_that_covers_something_adds_tj_s_hook_which_no_skill_leaves_out() {
+        let rig = Rig::new("");
+        let mut start = rig.start(Conversation::New);
+        let hooks = |start: &Start| {
+            let arguments = texts(&rig.screen(start));
+            let settings: Value = serde_json::from_str(after(&arguments, "--settings")).unwrap();
+            settings.get("hooks").cloned()
+        };
+        assert_eq!(hooks(&start), None);
+        start.covered = vec![
+            Covered::new(
+                TagName::parse("notes").unwrap(),
+                "pages".to_owned(),
+                rig.path("pages/SKILL.md"),
+                Coverage::parse(["docs/**"], []).unwrap(),
+            )
+            .unwrap(),
+        ];
+
+        let hooks = hooks(&start).unwrap();
+
+        let file = rig.path("scratch").join("skills.json");
+        let run = json!([{
+            "type": "command",
+            "command": "/usr/bin/tj",
+            "args": ["hook", "reason", file],
+            "timeout": 60,
+        }]);
+        assert_eq!(
+            hooks,
+            json!({
+                "PreToolUse": [{
+                    "matcher": "Edit|Write|NotebookEdit|Bash|Skill|mcp__tj__create_item\
+                                |mcp__tj__watch_pull_request",
+                    "hooks": run,
+                }],
+                "PostCompact": [{ "hooks": run }],
+            })
+        );
+        assert!(file.exists());
     }
 
     #[test]

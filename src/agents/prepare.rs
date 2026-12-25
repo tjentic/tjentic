@@ -959,6 +959,10 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
         .collect::<Result<Vec<_>, _>>()?;
     let listing = skills.iter().map(|skills| skills.listing).sum();
+    let covered = skills
+        .iter()
+        .flat_map(|skills| skills.covered.clone())
+        .collect();
     let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
     let notes = notes::brief(
         worktree.as_ref(),
@@ -1014,6 +1018,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             folder: opening.folder,
             plugins: prepared.replicas,
             always_on,
+            covered,
             listing,
             personal,
             notes,

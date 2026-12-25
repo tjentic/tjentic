@@ -3,7 +3,10 @@
 //! It holds whoever asks from inside a session, for any item but its own. A person's own shell
 //! may give an item to any session.
 
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -70,13 +73,13 @@ pub enum CheckError {
     Read(#[source] ReadError),
 }
 
-/// How the owner's repository sets the gate can't be told.
+/// How a repository sets its gates can't be told.
 #[derive(Debug, Error)]
 pub enum ModeError {
-    /// Whether the owner works in a repository, and in which.
+    /// Whether the folder is in a repository, and in which.
     #[error("cannot tell which repository {} is in", folder.display())]
     Worktree {
-        /// The folder the owner works in.
+        /// The folder a session works in.
         folder: PathBuf,
         /// Why.
         #[source]
@@ -172,15 +175,16 @@ impl Change {
 
 /// How the repository `owner` works in sets the gate, wherever the session that asks runs.
 fn mode(owner: &Session) -> Result<Mode, ModeError> {
-    let folder = owner.worktree().unwrap_or(owner.cwd());
+    settings(owner.worktree().unwrap_or(owner.cwd())).map(Settings::owned_items)
+}
+
+/// The gates of the repository `folder` is in. One outside any has none to set them.
+pub(super) fn settings(folder: &Path) -> Result<Settings, ModeError> {
     let worktree = Worktree::discover_if_in_git(folder).map_err(|source| ModeError::Worktree {
         folder: folder.to_path_buf(),
         source,
     })?;
-    // An owner outside any repository has none to set the gate.
-    worktree.map_or(Ok(Mode::default()), |worktree| {
-        Settings::read(&worktree)
-            .map(Settings::owned_items)
-            .map_err(ModeError::Settings)
+    worktree.map_or(Ok(Settings::default()), |worktree| {
+        Settings::read(&worktree).map_err(ModeError::Settings)
     })
 }

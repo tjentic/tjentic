@@ -1,0 +1,400 @@
+//! `tj hook` as a client runs it: a call on standard input, and its answer on standard output.
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tj::{
+    agents::hook::{self, Carrier, Launch},
+    domain::{
+        client::Client,
+        standards::{
+            TagName,
+            coverage::{Coverage, Covered},
+        },
+    },
+};
+
+const CONVERSATION: &str = "019a0000-0000-7000-8000-00000000000a";
+
+/// A session's folder, a repository whose main branch sets the gate, with a skill for its pages
+/// and one for `git commit`.
+struct Session {
+    root: TempDir,
+}
+
+impl Session {
+    fn new(gate: &str) -> Self {
+        let session = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(session.repository().join(".tjentic")).unwrap();
+        fs::create_dir_all(session.repository().join("docs")).unwrap();
+        fs::create_dir_all(session.scratch()).unwrap();
+        session.write(
+            ".tjentic/config.toml",
+            &format!("[gates]\nunread-skills = \"{gate}\"\n"),
+        );
+        session.git(&["init", "--quiet", "--initial-branch=main"]);
+        session.git(&["add", "."]);
+        session.git(&["commit", "--quiet", "--message=Start"]);
+        let skills = vec![
+            session.skill("pages", &["docs/**/*.md"], &[]),
+            session.skill("commits", &[], &["git commit"]),
+        ];
+        let launch = Launch {
+            client: Client::Claude,
+            folder: session.repository(),
+            skills,
+        };
+        launch.write(&session.scratch()).unwrap();
+        session
+    }
+
+    fn repository(&self) -> PathBuf {
+        self.root.path().join("repository")
+    }
+
+    fn scratch(&self) -> PathBuf {
+        self.root.path().join("scratch")
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.repository().join(name), text).unwrap();
+    }
+
+    fn git(&self, arguments: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(arguments)
+            .current_dir(self.repository())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {arguments:?}");
+    }
+
+    /// The skill `name`, whose file holds its text.
+    fn skill(&self, name: &str, files: &[&str], commands: &[&str]) -> Covered {
+        let folder = self.root.path().join("skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("SKILL.md");
+        fs::write(
+            &file,
+            format!("---\nname: {name}\n---\nThe text of {name}."),
+        )
+        .unwrap();
+        let coverage = Coverage::parse(files.iter().copied(), commands.iter().copied()).unwrap();
+        Covered::new(
+            TagName::parse("notes").unwrap(),
+            name.to_owned(),
+            file,
+            coverage,
+        )
+        .unwrap()
+    }
+
+    /// What `tj hook` says of `input`, `None` for nothing. It never fails.
+    fn says(&self, carrier: Carrier, input: &Value) -> Option<Value> {
+        let mut child = super::tj(self.root.path())
+            .args(hook::arguments(carrier, &self.scratch()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        (!output.stdout.is_empty()).then(|| serde_json::from_slice(&output.stdout).unwrap())
+    }
+
+    /// The input of a call of `tool` by `agent`, a subagent's ID or the main conversation's `None`.
+    fn call(&self, agent: Option<&str>, tool: &str, input: &Value) -> Value {
+        let mut call = json!({
+            "session_id": CONVERSATION,
+            "transcript_path": "/transcript.jsonl",
+            "cwd": self.repository(),
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": input,
+            "tool_use_id": "toolu_1",
+        });
+        if let Some(agent) = agent {
+            call["agent_id"] = json!(agent);
+        }
+        call
+    }
+
+    /// The skills whose text stops the main conversation's call of `tool`, in Claude.
+    fn stopped(&self, tool: &str, input: &Value) -> Vec<&'static str> {
+        self.stopped_for(None, tool, input)
+    }
+
+    /// As [`Self::stopped`], for `agent`.
+    fn stopped_for(&self, agent: Option<&str>, tool: &str, input: &Value) -> Vec<&'static str> {
+        let Some(said) = self.says(Carrier::Reason, &self.call(agent, tool, input)) else {
+            return Vec::new();
+        };
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "deny", "{said}");
+        let reason = said["permissionDecisionReason"].as_str().unwrap();
+        ["pages", "commits"]
+            .into_iter()
+            .filter(|name| {
+                let tag = format!("<skill name=\"notes:{name}\">");
+                reason.contains(&tag) && reason.contains(&format!("The text of {name}."))
+            })
+            .collect()
+    }
+
+    fn page(&self) -> Value {
+        json!({ "file_path": self.repository().join("docs/new/page.md"), "content": "x" })
+    }
+
+    /// What `tj report` prints.
+    fn report(&self) -> String {
+        let output = super::tj(self.root.path()).arg("report").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_covered_step_is_stopped_once_with_the_skill_s_text_for_each_agent() {
+    let session = Session::new("refuse");
+    let page = session.page();
+    assert_eq!(
+        session.stopped(
+            "Write",
+            &json!({ "file_path": session.repository().join("a.rs") })
+        ),
+        [""; 0]
+    );
+
+    let said = session
+        .says(Carrier::Reason, &session.call(None, "Write", &page))
+        .unwrap();
+    let reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("- notes:pages covers docs/new/page.md\n"),
+        "{reason}"
+    );
+    assert_eq!(session.stopped("Write", &page), [""; 0]);
+
+    // A subagent starts without what its parent read.
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &page), ["pages"]);
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &page), [""; 0]);
+}
+
+#[test]
+fn each_way_to_take_a_step_is_covered_alike() {
+    let session = Session::new("refuse");
+    let page = session.repository().join("docs/a.md");
+    let calls = [
+        ("Edit", json!({ "file_path": page }), "pages"),
+        (
+            "Bash",
+            json!({ "command": "cd docs && echo x > a.md" }),
+            "pages",
+        ),
+        (
+            "Bash",
+            json!({ "command": "git -C docs commit -m x" }),
+            "commits",
+        ),
+        (
+            "Monitor",
+            json!({ "command": "echo x > docs/a.md" }),
+            "pages",
+        ),
+        ("NotebookEdit", json!({ "notebook_path": page }), "pages"),
+        (
+            "apply_patch",
+            json!({ "command": "*** Begin Patch\n*** Delete File: docs/a.md\n*** End Patch" }),
+            "pages",
+        ),
+    ];
+    for (agent, (tool, input, skill)) in calls.into_iter().enumerate() {
+        // An agent of its own for each, which has had nothing.
+        let stopped = session.stopped_for(Some(&agent.to_string()), tool, &input);
+        assert_eq!(stopped, [skill], "{tool} {input}");
+    }
+}
+
+#[test]
+fn a_tool_of_tj_s_counts_as_its_command() {
+    let session = Session::new("refuse");
+    let launch = Launch {
+        client: Client::Claude,
+        folder: session.repository(),
+        skills: vec![session.skill("pages", &[], &["tj item create"])],
+    };
+    launch.write(&session.scratch()).unwrap();
+
+    let input = json!({ "title": "x", "command": 3 });
+    assert_eq!(session.stopped("mcp__tj__create_item", &input), ["pages"]);
+}
+
+#[test]
+fn a_skill_the_agent_opened_or_read_stops_nothing() {
+    let session = Session::new("refuse");
+    let page = session.page();
+    let read = format!(
+        "cat {}",
+        session.root.path().join("skills/pages/SKILL.md").display()
+    );
+    assert_eq!(
+        session.stopped("Skill", &json!({ "skill": "notes:pages" })),
+        [""; 0]
+    );
+    assert_eq!(
+        session.stopped_for(Some("a1"), "Bash", &json!({ "command": read })),
+        [""; 0]
+    );
+
+    assert_eq!(session.stopped("Write", &page), [""; 0]);
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &page), [""; 0]);
+}
+
+#[test]
+fn a_compaction_forgets_what_that_agent_had() {
+    let session = Session::new("refuse");
+    let page = session.page();
+    session.stopped("Write", &page);
+    session.stopped_for(Some("a1"), "Write", &page);
+    let compacted = json!({
+        "session_id": CONVERSATION,
+        "cwd": session.repository(),
+        "hook_event_name": "PostCompact",
+        "trigger": "auto",
+    });
+
+    assert_eq!(session.says(Carrier::Reason, &compacted), None);
+
+    assert_eq!(session.stopped_for(Some("a1"), "Write", &page), [""; 0]);
+    assert_eq!(session.stopped("Write", &page), ["pages"]);
+}
+
+#[test]
+fn a_commit_writes_every_file_its_repository_changed_whatever_wrote_it() {
+    let session = Session::new("refuse");
+    let commit = json!({ "command": "git add --all && git commit --message x" });
+    assert_eq!(session.stopped("Bash", &commit), ["commits"]);
+    assert_eq!(session.stopped("Bash", &commit), [""; 0]);
+    session.write("docs/page.md", "written by a program no call names");
+
+    assert_eq!(session.stopped("Bash", &commit), ["pages"]);
+}
+
+#[test]
+fn codex_gets_the_text_as_context_since_it_cuts_the_reason() {
+    let session = Session::new("refuse");
+    let call = session.call(None, "Bash", &json!({ "command": "git commit" }));
+
+    let said = session.says(Carrier::Context, &call).unwrap();
+
+    let said = &said["hookSpecificOutput"];
+    let reason = said["permissionDecisionReason"].as_str().unwrap();
+    let context = said["additionalContext"].as_str().unwrap();
+    assert!(
+        reason.contains("notes:commits covers git commit"),
+        "{reason}"
+    );
+    assert!(!reason.contains("The text of"), "{reason}");
+    assert!(context.contains("The text of commits."), "{context}");
+}
+
+#[test]
+fn a_gate_set_to_warn_names_the_skill_once_and_off_says_nothing() {
+    let session = Session::new("warn");
+    let call = session.call(None, "Write", &session.page());
+
+    let said = session.says(Carrier::Reason, &call).unwrap();
+
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said.get("permissionDecision"), None);
+    let context = said["additionalContext"].as_str().unwrap();
+    assert!(context.contains("notes:pages"), "{context}");
+    assert!(!context.contains("The text of"), "{context}");
+    assert_eq!(session.says(Carrier::Reason, &call), None);
+
+    let session = Session::new("off");
+    let call = session.call(None, "Write", &session.page());
+    assert_eq!(session.says(Carrier::Reason, &call), None);
+}
+
+#[test]
+fn an_edited_working_copy_of_the_settings_loosens_nothing() {
+    let session = Session::new("refuse");
+    session.write(".tjentic/config.toml", "[gates]\nunread-skills = \"off\"\n");
+
+    assert_eq!(session.stopped("Write", &session.page()), ["pages"]);
+}
+
+#[test]
+fn a_gate_that_can_not_be_read_warns_and_is_reported() {
+    let session = Session::new("block");
+    let call = session.call(None, "Write", &session.page());
+
+    let said = session.says(Carrier::Reason, &call).unwrap();
+
+    let said = &said["hookSpecificOutput"];
+    assert!(said["additionalContext"].is_string(), "{said}");
+    assert!(session.report().contains("[gates]"), "{}", session.report());
+}
+
+#[test]
+fn a_hook_that_can_not_work_lets_the_call_through_and_is_reported_once_a_launch() {
+    let session = Session::new("refuse");
+    fs::write(session.scratch().join("skills.json"), "{").unwrap();
+    let call = session.call(None, "Write", &session.page());
+
+    assert_eq!(session.says(Carrier::Reason, &call), None);
+    assert_eq!(session.says(Carrier::Reason, &call), None);
+
+    let report = session.report();
+    assert_eq!(report.matches("tj hook").count(), 1, "{report}");
+    assert!(report.contains("skills.json"), "{report}");
+}
+
+#[test]
+fn a_skill_whose_file_is_gone_lets_the_call_through_and_is_reported() {
+    let session = Session::new("refuse");
+    fs::remove_dir_all(session.root.path().join("skills/pages")).unwrap();
+
+    let call = session.call(None, "Write", &session.page());
+    assert_eq!(session.says(Carrier::Reason, &call), None);
+
+    assert!(session.report().contains("notes:pages"));
+}
+
+#[test]
+fn arguments_another_tj_would_give_stop_no_call() {
+    let root = tempfile::tempdir().unwrap();
+    for arguments in [
+        &["hook"][..],
+        &["hook", "--new", "x", "y"],
+        &["hook", "other", "x"],
+    ] {
+        let output = super::tj(root.path())
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+    }
+    assert!(!Path::new(&super::state(root.path())).exists());
+}

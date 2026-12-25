@@ -19,7 +19,7 @@ use super::{
     note::Briefing,
     plugin::{Identity, replica::Replica},
     slug::{self, Slug},
-    standards::Skills,
+    standards::{Skills, coverage::Covered},
     tracker::Reference,
 };
 use ports::{ProcessTableError, Processes};
@@ -1079,12 +1079,15 @@ pub struct Start {
     /// Every other skill reaches the session, and its subagents, through the client's own
     /// skill list.
     pub always_on: Skills,
+    /// The selected plugins' skills that say what they cover, which TJ's hook puts in front of an
+    /// agent before a step they cover.
+    pub covered: Vec<Covered>,
     /// At most how many characters Claude's skill list spends on the selected plugins' skills,
     /// each skill's name and the most of its description Claude may list.
     pub listing: usize,
     /// The plugins of other marketplaces that the clone's personal layer selects, which TJ
-    /// neither pins nor loads: each client adds their always-on skills to TJ's instructions
-    /// from its own install of them.
+    /// neither pins nor loads: each client adds their always-on skills to TJ's instructions, and
+    /// what the others cover to TJ's hook, from its own install of them.
     pub personal: Vec<Identity>,
     /// The memory notes it starts with, and what the check of them found; `None` when TJ can't
     /// tell where they are.

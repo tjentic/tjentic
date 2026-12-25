@@ -990,6 +990,11 @@ impl Store {
         Ok(launches)
     }
 
+    /// Every launch that hasn't recorded its end, oldest first.
+    pub fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        Tables(&mut self.connection).open_launches()
+    }
+
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()

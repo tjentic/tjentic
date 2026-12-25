@@ -382,6 +382,16 @@ impl Profile {
         })
     }
 
+    /// The conversation that the first of the processes `pids` that runs Claude has open now.
+    pub fn conversation_of(&self, pids: &[u32], processes: &impl Processes) -> Option<Uuid> {
+        pids.iter().find_map(|pid| {
+            let path = self.root.join("sessions").join(format!("{pid}.json"));
+            let record: LiveProcess = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            record.runs(processes).ok()?.then_some(())?;
+            Uuid::parse_str(&record.session_id).ok()
+        })
+    }
+
     /// Whether an API error ended the last turn of the conversation `id`, and nothing was said
     /// since.
     pub fn turn_failed(&self, id: Uuid) -> Result<bool, ReadError> {

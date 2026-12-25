@@ -32,7 +32,8 @@ pub(super) const EXIT: i32 = 7;
 /// TJ's instructions to `instructions`, its subagents' to `subagents` and the clone's memory index
 /// to `index`, all in the folder named by its own location's parent. A new conversation, or what it adds to a resumed one, it records in Claude's history,
 /// as Claude does, unless
-/// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
+/// `STAND_IN_NO_RECORD` is set. It runs `STAND_IN_AGENT`, if set, as its agent's shell would, with
+/// what that prints in `agent`. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
@@ -61,6 +62,10 @@ if [ -n "$session" ] && [ -z "$STAND_IN_NO_RECORD" ]; then
     file="${file:-$CLAUDE_CONFIG_DIR/projects/stand-in/$session.jsonl}"
     printf '{"type":"user","sessionId":"%s","cwd":"%s","message":{"content":"go"}}\n' \
         "$session" "$PWD" >> "$file"
+fi
+if [ -n "$STAND_IN_AGENT" ]; then
+    export out CLAUDECODE=1 CLAUDE_CODE_SESSION_ID="$session" CLIENT="$$"
+    sh -c "$STAND_IN_AGENT" > "$out/agent" 2>&1
 fi
 if [ -n "$STAND_IN_WAIT" ]; then
     printf '%s\n' "$$" > "$out/pid.part" && mv "$out/pid.part" "$out/pid"
@@ -499,11 +504,24 @@ impl Rig {
         )
     }
 
-    /// As [`Self::handoff`], from the session `markers` name.
+    /// As [`Self::handoff`], from the session `markers` name, which answers the judgement TJ
+    /// asks for with the lane and reason in `arguments`.
     pub(super) fn handoff_as(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
-        let kitten = self.path("bin/kitten");
-        fs::write(&kitten, KITTEN).unwrap();
-        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
+        let asked = self.hand_off(markers, arguments);
+        let judgement = serde_json::from_slice::<Value>(&asked.stdout)
+            .ok()
+            .and_then(|said| said["judgement"].as_str().map(str::to_owned));
+        match judgement {
+            Some(judgement) => {
+                self.hand_off(markers, &[arguments, &["--judgement", &judgement]].concat())
+            }
+            None => asked,
+        }
+    }
+
+    /// One `tj handoff` with `arguments`, from the session `markers` name.
+    pub(super) fn hand_off(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        self.kitten();
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -518,12 +536,16 @@ impl Rig {
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .envs(markers.iter().copied())
-            .env_remove("TMUX")
-            .env("KITTY_LISTEN_ON", "unix:/kitty")
-            .env("KITTY_WINDOW_ID", "3")
-            .env("KITTY_PID", std::process::id().to_string())
             .stdin(Stdio::null());
+        in_kitty(&mut command);
         command.output().unwrap()
+    }
+
+    /// Put the stand-in `kitten` among the executables.
+    pub(super) fn kitten(&self) {
+        let kitten = self.path("bin/kitten");
+        fs::write(&kitten, KITTEN).unwrap();
+        fs::set_permissions(&kitten, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// `tj item status ITEM --json` in the project.
@@ -666,6 +688,21 @@ fn a_handoff_without_a_lane_or_a_screen_is_refused_before_anything_is_recorded()
     assert!(String::from_utf8_lossy(&refused.stderr).contains("install tmux"));
 }
 
+/// Have `command` run as in a Kitty window.
+pub(super) fn in_kitty(command: &mut Command) {
+    command
+        .env_remove("TMUX")
+        .env("KITTY_LISTEN_ON", "unix:/kitty")
+        .env("KITTY_WINDOW_ID", "3")
+        .env("KITTY_PID", std::process::id().to_string());
+}
+
+/// Runs the command it is given, then again with the judgement that asked for, as an agent does.
+const JUDGED: &str = r#"#!/bin/sh
+judgement="$("$@" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+exec "$@" --judgement "$judgement"
+"#;
+
 /// Take from `command` what would have it open tabs in the terminal these tests run in.
 fn in_no_known_terminal(command: &mut Command) {
     for name in [
@@ -692,6 +729,24 @@ impl Rig {
             ])
             .current_dir(&self.project)
             .env("HOME", self.path("home"))
+            .stdin(Stdio::null());
+        in_no_known_terminal(&mut command);
+        command
+    }
+
+    /// [`Self::plain_handoff`] from a Claude session, which answers the judgement TJ asks for.
+    fn session_handoff(&self) -> Command {
+        self.path_with(&["judged"], JUDGED);
+        let plain = self.plain_handoff();
+        let mut command = Command::new(self.path("bin/judged"));
+        scratch(&mut command, self.root.path());
+        command
+            .arg(plain.get_program())
+            .args(plain.get_args())
+            .current_dir(&self.project)
+            .env("HOME", self.path("home"))
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
             .stdin(Stdio::null());
         in_no_known_terminal(&mut command);
         command
@@ -724,11 +779,9 @@ fn a_handoff_in_any_other_terminal_opens_the_recipient_in_the_user_s_default() {
     );
 
     let offered = rig
-        .plain_handoff()
+        .session_handoff()
         .env("PATH", path)
         .env("DISPLAY", ":0")
-        .env("CLAUDECODE", "1")
-        .env("CLAUDE_CODE_SESSION_ID", Uuid::new_v4().to_string())
         .output()
         .unwrap();
 
@@ -762,13 +815,13 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
          export ONLY_THE_CLIENT_S=1\n\
-         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \
+         CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" judged '{tj}' handoff Task --title 'A task' \
          --lane L4 --reason r > \"$out/said\" 2>&1\n\
-         CODEX_THREAD_ID={thread} '{tj}' handoff Other --title 'Another' \
+         CODEX_THREAD_ID={thread} judged '{tj}' handoff Other --title 'Another' \
          --lane L4 --reason r >> \"$out/said\" 2>&1\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" sh -c '(\n\
          while kill -0 $$ 2> /dev/null; do sleep 0.1; done\n\
-         \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
+         judged \"$0\" handoff Third --title Third --lane L4 --reason r >> \"$1/said\" 2>&1\n\
          : > \"$1/finished\") &' '{tj}' \"$out\"\n\
          tries=0\n\
          while [ ! -e \"$out/finished\" ] && [ $tries -lt 300 ]; do\n\
@@ -778,6 +831,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         thread = Uuid::new_v4()
     );
     rig.path_with(&["claude"], &client);
+    rig.path_with(&["judged"], JUDGED);
     let config = rig.path("config/tjentic");
     fs::create_dir_all(&config).unwrap();
     fs::write(
@@ -856,6 +910,10 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "{}",
         String::from_utf8_lossy(&offered.stderr)
     );
+    // TJ leaves the command running, as one that is itself the terminal.
+    eventually("the command never ran", || {
+        fs::read_to_string(rig.path("given")).is_ok_and(|given| given.lines().count() == 3)
+    });
     let given = fs::read_to_string(rig.path("given")).unwrap();
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();

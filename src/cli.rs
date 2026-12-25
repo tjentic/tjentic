@@ -2,6 +2,7 @@ mod arguments;
 mod codex;
 mod handoff;
 mod items;
+mod lane;
 mod lanes;
 mod mcp;
 mod recover;
@@ -197,6 +198,11 @@ enum Action {
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
     Items(items::Items),
+    /// Judge who does a piece of work, and on which lane, before a session starts it.
+    ///
+    /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
+    /// it by, then with --judgement and the answer, which TJ acts on.
+    Lane(lane::Arguments),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
     ///
@@ -868,6 +874,7 @@ impl Cli {
                 codex::run(invocation, arguments.opening(invocation)?, &arguments.api)
             }
             Action::Handoff(handoff) => handoff.run(invocation),
+            Action::Lane(lane) => lane.run(invocation).map(done),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),

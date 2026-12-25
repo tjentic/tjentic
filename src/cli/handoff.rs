@@ -2,7 +2,13 @@
 //! its own, on the lane's model and effort; and `tj item status`, which shows what became of it.
 
 use std::{
-    ffi::OsString, fmt::Write as _, ops::ControlFlow, path::Path, process::ExitCode,
+    ffi::OsString,
+    fmt::{self, Write as _},
+    fs::File,
+    io::{self, Write as _},
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    process::ExitCode,
     sync::atomic::AtomicBool,
 };
 
@@ -17,11 +23,15 @@ use tj::{
     domain::{
         client::Client,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
-        lane::Lane,
+        lane::{
+            Lane,
+            judgement::{self, Answer, Call, Door, Judgement, Outcome, Place, Reason},
+        },
         session::Handle,
         tab::Items,
         tracker::Reference,
     },
+    folders::{Folders, PathExt as _},
     ipc::runtime::Runtime,
     processes::{Ancestor, Table},
     project::items,
@@ -35,7 +45,10 @@ use tj::{
 };
 use uuid::Uuid;
 
-use super::Invocation;
+use super::{
+    Invocation,
+    lane::{self, Session},
+};
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since a terminal starts a tab from its own environment.
@@ -98,6 +111,10 @@ pub(crate) struct Handoff {
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     reason: Option<String>,
+    /// The judgement --lane and --reason answer. In a session, the first call offers nothing: it
+    /// prints this, and what to judge the work by.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["retry", "cancel"])]
+    judgement: Option<Uuid>,
     /// The client, `claude` or `codex`, when starting a handoff from a plain shell.
     #[arg(long, value_name = "CLIENT", conflicts_with_all = ["retry", "cancel"])]
     host: Option<String>,
@@ -116,8 +133,8 @@ pub(crate) struct StatusArgs {
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
-        let caller = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && caller.is_none() {
+        let named = invocation.caller.conversation();
+        if invocation.caller.client().is_some() && named.is_none() {
             bail!(
                 "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
             );
@@ -134,10 +151,21 @@ impl Handoff {
                 bail!("--next needs the recipient's next action, not a blank one");
             }
         }
+        let folders = &invocation.folders;
+        let state = folders.state()?;
+        if self.cancel.is_none()
+            && let ControlFlow::Break(code) =
+                gate::require_current(&invocation.caller, folders, "handoff", ExitCode::FAILURE)
+        {
+            return Ok(code);
+        }
+        let mut store = Runtime::of(state).store()?;
+        let session = named
+            .map(|named| Session::calling(named, folders, &mut store))
+            .transpose()?;
+        let caller = session.as_ref().map(|session| session.conversation);
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
-            let state = invocation.folders.state()?;
-            let mut store = Runtime::of(state).store()?;
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
@@ -151,38 +179,9 @@ impl Handoff {
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
         }
-        if let ControlFlow::Break(code) = gate::require_current(
-            &invocation.caller,
-            &invocation.folders,
-            "handoff",
-            ExitCode::FAILURE,
-        ) {
-            return Ok(code);
-        }
-        let settings = config::File::new(invocation.folders.config()?);
-        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
-            // The desktop starts it there, so there must be one.
-            if cfg!(windows) {
-                System::detect(|name| std::env::var_os(name))?;
-            }
-            vec![Box::new(template)]
-        } else {
-            let (found, default) =
-                terminal::detect(|name| std::env::var_os(name), &Ancestor::all());
-            if found.is_empty() {
-                default.with_context(|| {
-                    format!(
-                        "TJ can't open the recipient's window; the [terminal] table of {} can \
-                         give a command that does",
-                        settings.path().display()
-                    )
-                })?;
-            }
-            found
-        };
-        let mut store = Runtime::of(invocation.folders.state()?).store()?;
-        let id = match self.retry {
-            Some(retry) => {
+        let opener = Opener::find(invocation, &mut store, caller)?;
+        let opened = match (self.retry, session) {
+            (Some(retry), _) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
                 let handoff = store
                     .handoff(id)?
@@ -198,157 +197,110 @@ impl Handoff {
                 }
                 // Another session may have come to own an item while the offer waited.
                 let item = &handoff.item;
-                Self::refuse_owned(
+                refuse_owned(
                     &mut store,
                     &items::offered(&handoff.transfer, item),
                     item.worktree(),
                     caller,
                 )?;
-                id
+                opener.open(folders, handoff)?
             }
-            None => self.offer(invocation, &mut store, caller)?,
-        };
-        let handoff = store
-            .handoff(id)?
-            .with_context(|| format!("no transfer {id}"))?;
-        let item = &handoff.item;
-        let items = items::offered(&handoff.transfer, item);
-        let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
-        let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
-        let title = items.name(title, &items, &Items::default());
-        let program = program::installed()?;
-        let command: Vec<OsString> = vec![
-            program.into(),
-            item.client().as_str().into(),
-            "--handoff".into(),
-            id.to_string().into(),
-        ];
-        let environment: Vec<(OsString, OsString)> = PASSED
-            .iter()
-            .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
-            .collect();
-        eprintln!("TJ transfer {id}");
-        let script = Script::write(
-            &invocation.folders.state()?.join("transfers"),
-            &title,
-            &command,
-            &environment,
-        )?;
-        let tab = Tab {
-            title: &title,
-            script: &script,
-        };
-        // As the sender's `tj` started, without what its client added for the commands it runs.
-        // The client's process group names that `tj` before the client's session is known.
-        // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
-        // the recorded session names it.
-        let clients = store.groups()?;
-        let recorded = match caller {
-            Some(handle) => store.session(handle)?,
-            None => None,
-        };
-        let sender = Ancestor::all()
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .or_else(|| recorded?.wrapper())
-            .and_then(|wrapper| Table.environment(wrapper))
-            .unwrap_or_else(|| std::env::vars_os().collect());
-        let mut left = terminals.iter();
-        while let Some(terminal) = left.next() {
-            match terminal::open(terminal.as_ref(), tab, &sender, &AtomicBool::new(false)) {
-                Ok(()) => {
-                    if let Some(whereabouts) = terminal.whereabouts(tab) {
-                        eprintln!("{whereabouts}");
-                    }
-                    break;
-                }
-                // One that may have opened the tab isn't followed by another.
-                Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
-                    if left.len() > 0 =>
-                {
-                    eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
-                }
-                Err(error) => return Err(error.into()),
+            (None, Some(session)) => {
+                let judgement = self.judgement;
+                let (lane, reason) = (self.lane.clone(), self.reason.clone());
+                let assignment = self.assignment(invocation, caller)?;
+                let call = assignment.call();
+                let Some(judgement) = judgement else {
+                    // Every refusal comes before the question, since its answer couldn't help.
+                    let text = assignment.item.clone();
+                    let checked = assignment.check(folders, &mut store)?;
+                    checked.transfer(TypedUuid::new_v4())?;
+                    let asked = session.judge(
+                        folders,
+                        &mut store,
+                        judgement::Work::Task(text),
+                        call,
+                        |judgement| {
+                            format!(
+                                "Nothing was offered. Judge the work by `skill`. If a new tab \
+                                 should do it, run the same command again with --judgement \
+                                 {judgement} --lane LANE --reason 'WHY'."
+                            )
+                        },
+                    )?;
+                    println!("{asked}");
+                    return Ok(ExitCode::SUCCESS);
+                };
+                let (Some(lane), Some(reason)) = (lane, reason) else {
+                    bail!("an answer to a judgement needs --lane and --reason");
+                };
+                let Some(title) = assignment.title.clone() else {
+                    bail!("an answer to a judgement needs the --title the first call had");
+                };
+                let judgement = TypedUuid::from_untyped_uuid(judgement);
+                let answer = Answer {
+                    place: Place::Tab {
+                        title,
+                        context: judgement::Context::Task,
+                    },
+                    lane: lane::parse(&lane)?,
+                    reason: Reason::new(&reason)?,
+                };
+                let lane = answer.lane;
+                let (_, outcome) = session.answer(folders, &mut store, judgement, call, answer)?;
+                let Outcome::Tab { setting, .. } = outcome else {
+                    unreachable!("a handoff's answer is a tab");
+                };
+                let decision = Decision {
+                    lane,
+                    setting,
+                    reason,
+                };
+                opener.offer_judged(folders, &mut store, assignment, judgement, &decision)?
             }
+            (None, None) => {
+                if self.judgement.is_some() {
+                    bail!("only the session TJ asked can answer a judgement");
+                }
+                let (Some(lane), Some(reason)) = (self.lane.clone(), self.reason.clone()) else {
+                    bail!(
+                        "a handoff needs --lane and --reason: the lane is the capability the \
+                         work needs, {}, and TJ sets the model and effort",
+                        Lane::purposes()
+                    );
+                };
+                let assignment = self.assignment(invocation, caller)?;
+                let ladder = config::File::new(folders.config()?).ladder()?;
+                let lane = lane::parse(&lane)?;
+                let decision = Decision {
+                    lane,
+                    setting: ladder.setting(lane, assignment.client).clone(),
+                    reason: Reason::new(&reason)?.as_str().to_owned(),
+                };
+                let checked = assignment.check(folders, &mut store)?;
+                let id = match checked.repeated(&mut store, &decision)? {
+                    Some(id) => id,
+                    None => checked.record(&mut store, TypedUuid::new_v4(), &decision)?,
+                };
+                let handoff = store
+                    .handoff(id)?
+                    .with_context(|| format!("no transfer {id}"))?;
+                opener.open(folders, handoff)?
+            }
+        };
+        println!("{}", opened.receipt());
+        if opened.now {
+            eprintln!(
+                "Opened the recipient tab \"{}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
+                opened.title,
+                opened.handoff.item.name()
+            );
         }
-        let lane = handoff.decision.as_ref().map(|decision| {
-            json!({
-                "lane": decision.lane.to_string(),
-                "model": decision.setting.family().to_string(),
-                "effort": decision.setting.effort().as_str(),
-                "reason": decision.reason,
-            })
-        });
-        println!(
-            "{}",
-            json!({
-                "transfer": id.to_string(),
-                "item": item.name(),
-                "state": handoff.transfer.state().to_string(),
-                "tab": title,
-                "lane": lane,
-            })
-        );
-        eprintln!(
-            "Opened the recipient tab \"{title}\" for {}. It takes the item once its client records the session: Claude as it starts, a new Codex thread when it first registers a wait, or once its tab's Codex exits.",
-            item.name()
-        );
         Ok(ExitCode::SUCCESS)
     }
 
-    /// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.
-    fn refuse_owned(
-        store: &mut Store,
-        items: &[Reference],
-        folder: &Path,
-        caller: Option<Handle>,
-    ) -> Result<()> {
-        for item in items {
-            if let Some(owner) = store.item_owner(item)? {
-                let name = item.short(items::tracker(folder).as_ref());
-                return Err(if caller == Some(owner) {
-                    OfferError::OwnItem(name)
-                } else {
-                    let owner = owner.native_id();
-                    OfferError::Owned { name, owner }
-                }
-                .into());
-            }
-        }
-        Ok(())
-    }
-
-    /// Record the offer this command asks for, or find the same one recorded before, and
-    /// return its transfer.
-    fn offer(
-        self,
-        invocation: &Invocation,
-        store: &mut Store,
-        caller: Option<Handle>,
-    ) -> Result<TypedUuid<Transfer>> {
-        let name = self.item.unwrap_or_default();
-        let named_item = self.next.is_some();
-        let next = self.next.unwrap_or_else(|| name.clone());
-        let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
-            bail!(
-                "a handoff needs --lane and --reason: the lane is the capability the work needs, \
-                 {}, and TJ sets the model and effort",
-                Lane::purposes()
-            );
-        };
-        let lane = <Lane as strum::VariantArray>::VARIANTS
-            .iter()
-            .copied()
-            .find(|candidate| candidate.to_string() == lane)
-            .with_context(|| format!("unknown lane {lane:?}: expected one of L1 to L6"))?;
-        if reason.trim().is_empty() {
-            bail!("--reason says why the work has its lane, so it can't be empty");
-        }
+    /// What this command gives away, from the session `sender`, or from a shell.
+    fn assignment(self, invocation: &Invocation, sender: Option<Handle>) -> Result<Assignment> {
         let client = match (invocation.caller.client(), self.host.as_deref()) {
             (Some(client), Some(host)) if host != client.as_str() => {
                 bail!("start the handoff from the sender's own client, {client}")
@@ -357,17 +309,110 @@ impl Handoff {
             (None, Some(host)) => Client::parse(host)?,
             (None, None) => bail!("outside a session, pass --host claude or --host codex"),
         };
-        let title = self
-            .title
-            .as_deref()
-            .map(handoff::TabTitle::new)
-            .transpose()?;
-        let tree = Worktree::discover(invocation.directory()?)?;
+        Ok(Assignment {
+            item: self.item.unwrap_or_default(),
+            next: self.next,
+            to: self.to,
+            title: self
+                .title
+                .as_deref()
+                .map(handoff::TabTitle::new)
+                .transpose()?,
+            client,
+            sender,
+            tree: Worktree::discover(invocation.directory()?)?,
+        })
+    }
+}
+
+/// Refuse to hand off any of `items`, of the project of `folder`, that a session owns.
+fn refuse_owned(
+    store: &mut Store,
+    items: &[Reference],
+    folder: &Path,
+    caller: Option<Handle>,
+) -> Result<()> {
+    for item in items {
+        if let Some(owner) = store.item_owner(item)? {
+            let name = item.short(items::tracker(folder).as_ref());
+            return Err(if caller == Some(owner) {
+                OfferError::OwnItem(name)
+            } else {
+                let owner = owner.native_id();
+                OfferError::Owned { name, owner }
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Work to give a session in a tab of its own, as a command or a tool asked for it.
+pub(super) struct Assignment {
+    /// The task, or with `next` an item's name, or several.
+    pub(super) item: String,
+    /// The recipient's next action, when `item` names an item.
+    pub(super) next: Option<String>,
+    /// The saved session to resume as the recipient.
+    pub(super) to: Option<Uuid>,
+    /// What the work is.
+    pub(super) title: Option<handoff::TabTitle>,
+    /// The client the recipient runs.
+    pub(super) client: Client,
+    /// The session that gives it, or `None` from a shell.
+    pub(super) sender: Option<Handle>,
+    /// The worktree it is given in.
+    pub(super) tree: Worktree,
+}
+
+/// An offer nothing stands in the way of, not yet recorded.
+struct Checked {
+    item: Work,
+    new_item: bool,
+    client: Client,
+    sender: Option<Handle>,
+    next: String,
+    to: Option<Handle>,
+    /// The folder the recipient resumes in.
+    directory: Option<PathBuf>,
+    title: Option<handoff::TabTitle>,
+    /// The item's offer still waiting for a recipient.
+    waiting: Option<Transfer>,
+    tree: Worktree,
+}
+
+impl Assignment {
+    /// The call that gives this, for the judgement it asks for.
+    fn call(&self) -> Call {
+        Call::new(
+            Door::Handoff,
+            [
+                &*self.tree.root().to_string_lossy(),
+                &self.item,
+                self.next.as_deref().unwrap_or_default(),
+                &self.to.map_or_default(|to| to.to_string()),
+            ],
+        )
+    }
+
+    /// Refuse what can't be offered.
+    fn check(self, folders: &Folders, store: &mut Store) -> Result<Checked> {
+        let Self {
+            item: name,
+            next,
+            to,
+            title,
+            client,
+            sender,
+            tree,
+        } = self;
+        let named_item = next.is_some();
+        let next = next.unwrap_or_else(|| name.clone());
         // A named recipient is a saved session of the client, recorded in this worktree, not
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
-        let (to, directory) = match self.to {
+        let (to, directory) = match to {
             Some(thread) => {
-                let saved = recover::saved(thread, Some(client), &invocation.folders)?;
+                let saved = recover::saved(thread, Some(client), folders)?;
                 let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
@@ -385,26 +430,6 @@ impl Handoff {
             }
             None => (None, None),
         };
-        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let decision = Decision {
-            lane,
-            setting: ladder.setting(lane, client).clone(),
-            reason: reason.to_owned(),
-        };
-        let asked = Sha256::digest(
-            [
-                lane.to_string().as_str(),
-                reason,
-                &next,
-                &to.map_or_default(|h| h.native_id().to_string()),
-            ]
-            .join("\0"),
-        );
-        let input_hash = asked.iter().fold(String::new(), |mut text, byte| {
-            // Writing to a `String` can't fail.
-            let _ = write!(text, "{byte:02x}");
-            text
-        });
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
             Some(item) => item.clone(),
@@ -412,7 +437,7 @@ impl Handoff {
                 Uuid::new_v4().simple().to_string(),
                 name.clone(),
                 client,
-                caller,
+                sender,
                 tree.root().to_path_buf(),
                 None,
                 true,
@@ -432,7 +457,7 @@ impl Handoff {
             }
             tracked => tracked.unwrap_or_default(),
         };
-        Self::refuse_owned(store, &tracked, tree.root(), caller)?;
+        refuse_owned(store, &tracked, tree.root(), sender)?;
         // Once an item's session was linked to it, the link says whose it is.
         let linked = match item.owner() {
             Some(owner) => store
@@ -453,23 +478,97 @@ impl Handoff {
                 .into());
             }
         }
-        let waiting = store.waiting_offer(item.key(), item.client())?;
-        if let Some(waiting) = &waiting
-            && waiting.repeats(caller, &next, to)
-        {
-            let recorded = store.handoff(waiting.id())?.and_then(|h| h.input_hash);
-            if recorded.as_deref() != Some(input_hash.as_str()) {
-                bail!(
-                    "transfer {} offered this with another lane or reason; retry it with tj handoff --retry {}, or cancel it first",
-                    waiting.id(),
-                    waiting.id()
-                );
-            }
-            return Ok(waiting.id());
+        Ok(Checked {
+            waiting: store.waiting_offer(item.key(), item.client())?,
+            item,
+            new_item: existing.is_none(),
+            client,
+            sender,
+            next,
+            to,
+            directory,
+            title,
+            tree,
+        })
+    }
+}
+
+impl Checked {
+    /// What the offer was asked with on `decision`'s lane, so a rerun asking otherwise is told
+    /// apart.
+    fn hash(&self, decision: &Decision) -> String {
+        let asked = Sha256::digest(
+            [
+                decision.lane.to_string().as_str(),
+                &decision.reason,
+                &self.next,
+                &self.to.map_or_default(|h| h.native_id().to_string()),
+            ]
+            .join("\0"),
+        );
+        asked.iter().fold(String::new(), |mut text, byte| {
+            // Writing to a `String` can't fail.
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+    }
+
+    /// The same offer made before, on `decision`'s lane, when it still waits.
+    fn repeated(
+        &self,
+        store: &mut Store,
+        decision: &Decision,
+    ) -> Result<Option<TypedUuid<Transfer>>> {
+        let Some(waiting) = &self.waiting else {
+            return Ok(None);
+        };
+        if !waiting.repeats(self.sender, &self.next, self.to) {
+            return Ok(None);
         }
-        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
-        let title = match (item.title(), title) {
-            (Some(kept), Some(given)) if *kept != given => {
+        let recorded = store.handoff(waiting.id())?.and_then(|h| h.input_hash);
+        if recorded.as_deref() != Some(self.hash(decision).as_str()) {
+            bail!(
+                "transfer {} offered this with another lane or reason; retry it with tj handoff --retry {}, or cancel it first",
+                waiting.id(),
+                waiting.id()
+            );
+        }
+        Ok(Some(waiting.id()))
+    }
+
+    /// The offer as the transfer `id`, unless the item's work stays where it is or has no title.
+    fn transfer(&self, id: TypedUuid<Transfer>) -> Result<Transfer> {
+        let transfer = Transfer::offer(
+            id,
+            &self.item,
+            self.client,
+            self.sender,
+            &self.next,
+            self.to,
+            self.waiting.as_ref(),
+        )?;
+        if self.item.title().is_none() && self.title.is_none() {
+            bail!(
+                "a handoff of {} needs --title: what the work is, in at most {} words and {} characters, to name its tab and session",
+                self.item.name(),
+                handoff::TabTitle::WORDS,
+                handoff::TabTitle::CHARACTERS
+            );
+        }
+        Ok(transfer)
+    }
+
+    /// Record the offer as the transfer `id`, on `decision`'s lane.
+    fn record(
+        &self,
+        store: &mut Store,
+        id: TypedUuid<Transfer>,
+        decision: &Decision,
+    ) -> Result<TypedUuid<Transfer>> {
+        let item = &self.item;
+        let transfer = self.transfer(id)?;
+        let title = match (item.title(), &self.title) {
+            (Some(kept), Some(given)) if kept != given => {
                 eprintln!(
                     "tj: {} already has the tab title {:?}, so --title is ignored",
                     item.name(),
@@ -478,27 +577,271 @@ impl Handoff {
                 None
             }
             (Some(_), _) => None,
-            (None, Some(given)) => Some(given),
-            (None, None) => bail!(
-                "a handoff of {} needs --title: what the work is, in at most {} words and {} characters, to name its tab and session",
-                item.name(),
-                handoff::TabTitle::WORDS,
-                handoff::TabTitle::CHARACTERS
-            ),
+            (None, given) => given.as_ref(),
         };
         store.record_offer(&Offer {
-            item: &item,
-            new_item: existing.is_none().then(|| NewItem {
-                git_dir: tree.git_dir(),
+            item,
+            new_item: self.new_item.then(|| NewItem {
+                git_dir: self.tree.git_dir(),
             }),
             transfer: &transfer,
-            decision: &decision,
-            input_hash: &input_hash,
-            title: title.as_ref().map(handoff::TabTitle::as_str),
-            prompt: &transfer.assignment(&item),
-            directory: directory.as_deref().unwrap_or(item.worktree()),
+            decision,
+            input_hash: &self.hash(decision),
+            title: title.map(handoff::TabTitle::as_str),
+            prompt: &transfer.assignment(item),
+            directory: self.directory.as_deref().unwrap_or(item.worktree()),
         })?;
-        Ok(transfer.id())
+        Ok(id)
+    }
+}
+
+/// How a recipient's tab opens from here: the terminals to try, best first, and the variables
+/// the sender's `tj` started with, without what its client added for what it runs.
+pub(super) struct Opener {
+    terminals: Vec<Box<dyn Terminal>>,
+    sender: Vec<(OsString, OsString)>,
+    /// The recipient's.
+    environment: Vec<(OsString, OsString)>,
+}
+
+/// An offer and what became of its tab.
+pub(super) struct Opened {
+    handoff: tj::sqlite::handoffs::Handoff,
+    title: String,
+    /// Whether the tab opened now, rather than for the same call before.
+    now: bool,
+}
+
+impl Opener {
+    /// How the session `caller`, or a shell, opens a tab.
+    pub(super) fn find(
+        invocation: &Invocation,
+        store: &mut Store,
+        caller: Option<Handle>,
+    ) -> Result<Self> {
+        let ancestors = Ancestor::all();
+        // The client's process group names its `tj` before the client's session is known. A
+        // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
+        // the recorded session names it.
+        let clients = store.groups()?;
+        let recorded = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        };
+        let sender: Vec<_> = ancestors
+            .iter()
+            .find_map(|ancestor| {
+                clients
+                    .iter()
+                    .map(|(wrapper, _)| *wrapper)
+                    .find(|wrapper| wrapper.pid() == ancestor.pid)
+            })
+            .or_else(|| recorded?.wrapper())
+            .and_then(|wrapper| Table.environment(wrapper))
+            .unwrap_or_else(|| std::env::vars_os().collect());
+        // Codex starts its tool servers with few of its own variables.
+        let variable = |name: &str| {
+            std::env::var_os(name).or_else(|| {
+                let (_, value) = sender.iter().find(|(key, _)| key == name)?;
+                Some(value.clone())
+            })
+        };
+        let settings = config::File::new(invocation.folders.config()?);
+        let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
+            // The desktop starts it there, so there must be one.
+            if cfg!(windows) {
+                System::detect(variable)?;
+            }
+            vec![Box::new(template)]
+        } else {
+            let (found, default) = terminal::detect(variable, &ancestors);
+            if found.is_empty() {
+                default.with_context(|| {
+                    format!(
+                        "TJ can't open the recipient's window; the [terminal] table of {} can \
+                         give a command that does",
+                        settings.path().display()
+                    )
+                })?;
+            }
+            found
+        };
+        let environment = PASSED
+            .iter()
+            .filter_map(|name| variable(name).map(|value| ((*name).into(), value)))
+            .collect();
+        Ok(Self {
+            terminals,
+            sender,
+            environment,
+        })
+    }
+
+    /// Make the offer `judgement` was answered with, once, and open its tab, once: the same
+    /// answer again finishes only what is missing.
+    pub(super) fn offer_judged(
+        &self,
+        folders: &Folders,
+        store: &mut Store,
+        assignment: Assignment,
+        judgement: TypedUuid<Judgement>,
+        decision: &Decision,
+    ) -> Result<Opened> {
+        let id = TypedUuid::from_untyped_uuid(judgement.into_untyped_uuid());
+        if store.handoff(id)?.is_none() {
+            let made = assignment
+                .check(folders, store)
+                .and_then(|checked| checked.record(store, id, decision));
+            // The same answer given at the same moment may have made it first.
+            if made.is_err() && store.handoff(id)?.is_none() {
+                made?;
+            }
+        }
+        let handoff = store
+            .handoff(id)?
+            .with_context(|| format!("no transfer {id}"))?;
+        if handoff.transfer.state() == State::Cancelled {
+            bail!("transfer {id} was cancelled; ask again to offer the work");
+        }
+        let opening = Opening::take(folders.state()?, id)?;
+        if handoff.transfer.state() == State::Accepted || opening.done()? {
+            return Ok(Opened {
+                title: Self::title(&handoff),
+                handoff,
+                now: false,
+            });
+        }
+        let opened = self.open(folders, handoff)?;
+        opening.finish()?;
+        Ok(opened)
+    }
+
+    /// The name of the tab of `handoff`'s recipient.
+    fn title(handoff: &tj::sqlite::handoffs::Handoff) -> String {
+        let item = &handoff.item;
+        let items = items::offered(&handoff.transfer, item);
+        let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
+        let title = item.title().map_or(item.name(), handoff::TabTitle::as_str);
+        items.name(title, &items, &Items::default())
+    }
+
+    /// Open the tab of `handoff`'s recipient.
+    fn open(&self, folders: &Folders, handoff: tj::sqlite::handoffs::Handoff) -> Result<Opened> {
+        let id = handoff.transfer.id();
+        let title = Self::title(&handoff);
+        let command: Vec<OsString> = vec![
+            program::installed()?.into(),
+            handoff.item.client().as_str().into(),
+            "--handoff".into(),
+            id.to_string().into(),
+        ];
+        eprintln!("TJ transfer {id}");
+        let script = Script::write(
+            &folders.state()?.join("transfers"),
+            &title,
+            &command,
+            &self.environment,
+        )?;
+        let tab = Tab {
+            title: &title,
+            script: &script,
+        };
+        let mut left = self.terminals.iter();
+        while let Some(terminal) = left.next() {
+            match terminal::open(
+                terminal.as_ref(),
+                tab,
+                &self.sender,
+                &AtomicBool::new(false),
+            ) {
+                Ok(()) => {
+                    if let Some(whereabouts) = terminal.whereabouts(tab) {
+                        eprintln!("{whereabouts}");
+                    }
+                    break;
+                }
+                // One that may have opened the tab isn't followed by another.
+                Err(error @ (TabError::Run { .. } | TabError::Refused { .. }))
+                    if left.len() > 0 =>
+                {
+                    eprintln!("tj: {:#}; trying another way", anyhow::Error::new(error));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Opened {
+            handoff,
+            title,
+            now: true,
+        })
+    }
+}
+
+impl Opened {
+    /// What `tj handoff` prints for the agent that ran it.
+    fn receipt(&self) -> serde_json::Value {
+        let lane = self.handoff.decision.as_ref().map(|decision| {
+            json!({
+                "lane": decision.lane.to_string(),
+                "model": decision.setting.family().to_string(),
+                "effort": decision.setting.effort().as_str(),
+                "reason": decision.reason,
+            })
+        });
+        json!({
+            "transfer": self.handoff.transfer.id().to_string(),
+            "item": self.handoff.item.name(),
+            "state": self.handoff.transfer.state().to_string(),
+            "tab": self.title,
+            "lane": lane,
+        })
+    }
+}
+
+impl fmt::Display for Opened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let had = if self.now { "Opened" } else { "Already opened" };
+        write!(f, "{had} \"{}\"", self.title)?;
+        if let Some(decision) = &self.handoff.decision {
+            write!(f, " on {} · {}", decision.lane, decision.setting)?;
+        }
+        write!(f, ".")
+    }
+}
+
+/// The one opening of a judged offer's tab. The system releases its lock when this process ends,
+/// however it ends, so a repeat finishes an opening that was cut short.
+struct Opening(File);
+
+impl Opening {
+    /// Hold the opening of the tab of the transfer `id`, waiting for another call that does.
+    fn take(state: &Path, id: TypedUuid<Transfer>) -> Result<Self> {
+        let folder = state.join("transfers");
+        let path = folder.join(format!("{id}.tab"));
+        let opening = || {
+            folder.create_private()?;
+            let file = File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            file.lock()?;
+            Ok::<_, io::Error>(file)
+        };
+        Ok(Self(opening().with_context(|| {
+            format!("cannot hold {}", path.display())
+        })?))
+    }
+
+    /// Whether the tab was opened before.
+    fn done(&self) -> Result<bool> {
+        Ok(self.0.metadata()?.len() > 0)
+    }
+
+    /// Record that the tab was opened.
+    fn finish(mut self) -> Result<()> {
+        writeln!(self.0, "opened").context("cannot record that the tab opened")
     }
 }
 

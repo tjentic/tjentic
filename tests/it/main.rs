@@ -19,6 +19,8 @@ mod github;
 mod install;
 #[cfg(test)]
 mod items;
+#[cfg(all(test, unix))]
+mod judgements;
 #[cfg(test)]
 mod lanes;
 #[cfg(all(test, unix))]

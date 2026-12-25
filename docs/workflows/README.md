@@ -2,10 +2,8 @@
 
 ## Choose a lane
 
-Every command that starts a delegated session takes the delegation's lane and the
-reason for it: pass `--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the
-command without both. It turns the lane into a model and effort and makes no model
-call of its own, so you never pick a model. Choose the lane the work needs:
+A lane is the capability a piece of work needs. Work that starts in a session of its own takes
+a lane and the reason for it. TJ turns the lane into a model and effort, so nobody picks a model:
 
 - **L1:** critical design or an equally consequential evaluation.
 - **L2:** high-stakes judgment or review.
@@ -18,6 +16,43 @@ A change to the structure of code the project's instructions name as critical,
 adding, removing, renaming, moving or reshaping a module, type, error or public
 interface, uses L3 or a more capable lane unless the design or task already
 decides each part of it, its shape and where it lives.
+
+### How an agent judges a lane
+
+An agent that starts separate work is asked first, whichever way it starts it:
+
+1. **It says what the work is**, with the `lane` tool, `tj lane "WORK"` or `tj handoff`.
+   - Nothing starts. TJ returns a judgement's ID, the skill to judge by and what to call next.
+2. **It answers within 10 minutes**: who does the work, on which lane and why.
+   - TJ then opens the tab, on the lane's model and effort.
+
+```sh
+tj lane "Read the parser for dead code"
+# {"judgement":"3f0c…","next":"Nothing has started. …","skill":"# Capability lanes …"}
+tj lane --judgement 3f0c… --place tab --lane L4 --reason "Ordinary review" --tab-title "Parser review"
+# Opened "Parser review" on L4 · Sonnet, high.
+```
+
+- **An answer counts once.** The same answer again finds the same tab. Another answer, another
+  session's, a late one or one to a different call is refused, and the agent asks again.
+- **`tab` is the only place** an answer can name.
+- **A lane given before the question is ignored**, so an agent can't skip judging.
+- **You aren't asked.** From a plain shell, you give `--lane` and `--reason` yourself.
+
+A project names the skill its agents judge by in `.tjentic/config.toml`, as one of its selected
+plugins' skills:
+
+```toml
+[lanes]
+skill = "agent:lanes"
+```
+
+- TJ reads the setting from the main branch, so a session can't change what it is judged by.
+- A session reads the skill at the pin it started with. One whose plugins lack the skill doesn't
+  start, and TJ names the setting.
+- Without the setting, TJ gives the list of lanes above.
+
+### Change a lane's model or effort
 
 TJ's defaults for each lane live in its code, so TJ needs no settings file;
 `tj lanes` prints them. To change one, set its `model` family, its `effort` or
@@ -40,11 +75,15 @@ decides what replaces it.
 
 ## Hand off a task
 
-From a managed Claude or Codex session in your Git worktree, in any terminal, run the following command.
+From a Claude or Codex session in your Git worktree, in any terminal, the agent runs the command
+twice: first to [be asked](#how-an-agent-judges-a-lane), then with its answer.
 
 ```sh
-tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
+tj handoff "Review the parser change" --title "Parser change review"
+tj handoff "Review the parser change" --title "Parser change review" --judgement ID --lane L4 --reason "Ordinary review of an agreed change"
 ```
+
+From a plain shell, one call does it, with `--host claude` or `--host codex`, `--lane` and `--reason`.
 
 TJ needs `--title` whenever the item has no title yet, as a new task never has.
 A title says what the work is in plain words, at most 6 words and 32
@@ -54,8 +93,8 @@ a later handoff may leave `--title` out, and a different one is ignored with a
 notice. The title names the recipient's tab and
 [its session](../sessions/README.md#session-names), after the tracker items the handoff is of.
 
-TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
-effort from the lane.
+TJ sets the model and effort from the lane. It refuses what can't be handed off at the first call,
+before the agent judges anything.
 
 A handoff opens separate work in a tab of its own. Each item has one owning
 session, and its work stays in that tab: TJ never moves an item to another tab.
@@ -89,7 +128,7 @@ the offer waiting, to retry or cancel.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
-`tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
+`tj handoff ITEM --next "Review the parser change" --title "Parser change review"`, asked the same way.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
@@ -103,7 +142,6 @@ For several items, quote them together, such as `tj handoff "#620 #622"`:
 - **In a project with no [tracker](../items/README.md)**, `#620` is a name like any other, and TJ doesn't check who owns it.
 - **Each is finished by its own pull request**, so the recipient registers each issue's wait on its own.
 
-From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
 A shell can't move an item that a session owns. TJ's refusal names the owning
 session and the `tj recover SESSION_ID` that reopens it. For a shell
 only the ITEM argument counts, in the same spellings. A task's text may mention

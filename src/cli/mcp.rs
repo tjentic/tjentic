@@ -1,6 +1,6 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
 //! client session that starts it. Each tool runs the use case of the command it stands for, `tj
-//! register` or `tj item create`, or saves a memory note, for the calling session, from the
+//! register`, `tj item create` or `tj lane`, or saves a memory note, for the calling session, from the
 //! folder the client started it in.
 
 use std::{
@@ -26,7 +26,8 @@ use tj::{
     agents::codex::driver::Driver,
     domain::{
         client::Client,
-        item::{FieldName, Kind, Request},
+        item::{FieldName, Kind, Request, handoff::TabTitle},
+        lane::Lane,
         note::{self, Note, Replacement},
         part::Parts,
         priority::Priority,
@@ -43,6 +44,7 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
+    lane,
 };
 
 /// `tj mcp`'s arguments.
@@ -116,9 +118,18 @@ const NOTE: &str = "Save or update a memory note for later sessions in this repo
                     issue or pull request, in any repository, that will make it. TJ keeps the \
                     index and moves the note out once that ships.";
 
+/// `lane`'s description.
+const LANE: &str = "Call this before starting separate work, to judge who does it and the lane it \
+                    needs. The first call, with only `work`, starts nothing and returns what to \
+                    judge it by. The second, with that judgement and your answer, does it: `tab` \
+                    opens a new tab whose session does the work, on the model and effort TJ sets \
+                    from the lane.";
+
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
+    /// Judge a piece of work before it starts.
+    Lane,
     /// Wait for the pull request that closes an item.
     Watch,
     /// Create a tracker item.
@@ -134,11 +145,12 @@ impl Name {
             .with_context(|| format!("invalid arguments for {}", self.as_str()))
     }
 
-    const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
+    const ALL: [Self; 4] = [Self::Lane, Self::Watch, Self::Create, Self::Note];
 
     /// The tool's name, which clients show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
+            Self::Lane => "lane",
             Self::Watch => "watch_pull_request",
             Self::Create => "create_item",
             Self::Note => "write_note",
@@ -166,6 +178,53 @@ impl Name {
             )
         };
         let (description, schema) = match self {
+            Self::Lane => (
+                LANE,
+                rmcp::object!({
+                    "type": "object",
+                    "properties": {
+                        "work": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "First call only: the task, as the agent that does it \
+                                            would be told",
+                        },
+                        "judgement": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "Second call: the judgement the first one returned",
+                        },
+                        "place": {
+                            "type": "string",
+                            "enum": ["tab"],
+                            "description": "Who does the work",
+                        },
+                        "lane": {
+                            "type": "string",
+                            "enum": <Lane as strum::VariantNames>::VARIANTS,
+                            "description": format!(
+                                "The capability the work needs: {}",
+                                Lane::purposes()
+                            ),
+                        },
+                        "reason": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Why the work has that place and lane",
+                        },
+                        "tab_title": {
+                            "type": "string",
+                            "description": format!(
+                                "For `tab`: what the work is, in at most {} words and {} \
+                                 characters",
+                                TabTitle::WORDS,
+                                TabTitle::CHARACTERS
+                            ),
+                        },
+                    },
+                    "additionalProperties": false,
+                }),
+            ),
             Self::Watch => (
                 WATCH,
                 rmcp::object!({
@@ -425,6 +484,16 @@ impl Tools {
     /// the request's `_meta` and Claude in the server's environment, and say what happened.
     fn call(&self, tool: Name, arguments: Option<JsonObject>, meta: &JsonObject) -> Result<String> {
         match tool {
+            Name::Lane => {
+                let arguments: lane::Arguments = tool.decode(arguments)?;
+                let named = self.conversation(meta)?.with_context(|| {
+                    format!(
+                        "{} didn't say which conversation calls, so TJ can't tell whose work this is",
+                        self.client.product()
+                    )
+                })?;
+                arguments.call(&self.invocation, named)
+            }
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
                 let thread = match self.client {

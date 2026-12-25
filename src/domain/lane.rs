@@ -1,5 +1,11 @@
 //! Capability lanes: how much model and effort a delegated piece of work gets.
 
+pub mod judgement;
+pub mod ports;
+pub mod service;
+
+use std::fmt;
+
 use enum_map::{Enum, EnumMap};
 use strum::{Display, VariantArray};
 use thiserror::Error;
@@ -107,6 +113,20 @@ impl Setting {
     /// How much reasoning to ask of the model.
     pub fn effort(&self) -> &Effort {
         &self.effort
+    }
+}
+
+impl fmt::Display for Setting {
+    /// As a person reads it: `Opus, xhigh`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let family = self.family.to_string();
+        let (first, rest) = family.split_at(1);
+        write!(
+            f,
+            "{}{rest}, {}",
+            first.to_uppercase(),
+            self.effort.as_str()
+        )
     }
 }
 

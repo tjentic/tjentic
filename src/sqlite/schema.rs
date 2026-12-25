@@ -63,6 +63,28 @@ diesel::table! {
 }
 
 diesel::table! {
+    judgements (id) {
+        id -> Text,
+        host -> Text,
+        native_id -> Text,
+        door -> Text,
+        digest -> Nullable<Binary>,
+        work_kind -> Text,
+        work -> Text,
+        asked_at -> Text,
+        place -> Nullable<Text>,
+        lane -> Nullable<Text>,
+        reason -> Nullable<Text>,
+        tab_title -> Nullable<Text>,
+        fork -> Bool,
+        moves -> Bool,
+        model -> Nullable<Text>,
+        effort -> Nullable<Text>,
+        answered_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     lane_decisions (id) {
         id -> Text,
         lane -> Text,
@@ -316,6 +338,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     copy_files,
     item_requests,
     items,
+    judgements,
     lane_decisions,
     launches,
     loaded,

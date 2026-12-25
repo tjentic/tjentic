@@ -185,12 +185,12 @@ fn both_clients_are_offered_the_same_tools() {
             .collect();
         assert_eq!(
             names,
-            ["watch_pull_request", "create_item", "write_note"],
+            ["lane", "watch_pull_request", "create_item", "write_note"],
             "{arguments:?}"
         );
-        assert_eq!(tools[0]["inputSchema"]["required"], json!(["issue"]));
+        assert_eq!(tools[1]["inputSchema"]["required"], json!(["issue"]));
         assert_eq!(
-            tools[1]["inputSchema"]["required"],
+            tools[2]["inputSchema"]["required"],
             json!([
                 "title",
                 "type",
@@ -205,7 +205,7 @@ fn both_clients_are_offered_the_same_tools() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
         // With no parts to list, each list of parts is free text, `needs` as well as `affects`.
-        let properties = &tools[1]["inputSchema"]["properties"];
+        let properties = &tools[2]["inputSchema"]["properties"];
         for list in ["affects", "needs"] {
             assert_eq!(
                 properties[list]["items"],
@@ -319,7 +319,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     );
 
     let listed = server.request("tools/list", &json!({}));
-    let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+    let properties = &listed["result"]["tools"][2]["inputSchema"]["properties"];
     assert_eq!(
         properties["affects"]["items"]["enum"],
         json!(["ci", "review"])

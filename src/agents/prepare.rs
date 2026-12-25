@@ -73,6 +73,7 @@ use crate::{
     },
     project::{
         items,
+        lanes::{self, Guide},
         pinned::{PrintError, print_notes},
         selection::{self, Checkout},
     },
@@ -166,6 +167,9 @@ pub enum OpenError {
     /// A plugin's skills couldn't be read.
     #[error(transparent)]
     Skills(#[from] TreeSkillsError),
+    /// What its agents judge lanes by couldn't be read.
+    #[error(transparent)]
+    Lanes(#[from] lanes::ReadError),
     /// The session can't be told of the memory notes.
     #[error(transparent)]
     Notes(#[from] BriefError),
@@ -825,6 +829,12 @@ impl Naming {
     }
 }
 
+/// The folder of the launch `id`'s own files in TJ's state folder `state`, which goes when the
+/// launch ends.
+pub fn folder(state: &Path, id: TypedUuid<Launch>) -> PathBuf {
+    state.join("launches").join(id.to_string())
+}
+
 /// Open `opening` in the client of the driver `make` builds on the launch's store and the flag
 /// that says this process was asked to end, from the command `command` (`tj <command>`), which
 /// `caller` runs with `folders`, reading GitHub through `api` where a development build is given
@@ -968,11 +978,21 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         &runtime,
         &endings,
     )?;
-    let scratch = state.join("launches").join(launch.to_string());
+    let guide = match &worktree {
+        Some(tree) if admitted => lanes::text(tree, &prepared.replicas)?,
+        _ => lane::judgement::text(),
+    };
+    let scratch = folder(state, launch);
     fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
         folder: scratch.clone(),
         source,
     })?;
+    Guide::new(Some(scratch.clone()))
+        .write(&guide)
+        .map_err(|source| OpenError::Scratch {
+            folder: scratch.clone(),
+            source,
+        })?;
     if endings.asked() {
         return Ok(ExitCode::from(ENDED));
     }

@@ -445,7 +445,7 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 - The record is never cut. Settled findings leave it first when it gets large. If the open ones alone pass GitHub's limit, the review ends in `error` and posts nothing. That takes about 40 or more open findings of ordinary length. Stopping after 6 failing rounds makes that rare, the findings still reach the terminal, and cutting what the record stores would lose the wording that the handover's recommendations and a filed item quote. Cutting each stored string, as the table cells are cut, is the fix if it happens in practice.
 - Only comments by users with write access are read. A record that doesn't parse is skipped, `skipped` counts it, and the one before counts.
 
-The boxes sit between `<!-- tj-review-decisions -->` and `<!-- /tj-review-decisions -->`, and only the newest comment's final block is read.
+The boxes sit between `<!-- tj-review-decisions -->` and `<!-- /tj-review-decisions -->`, and only the newest comment's final block is read. A comment continued in more puts the record and its boxes in its last part, the newest, so the parts before it hold neither.
 
 </details>
 

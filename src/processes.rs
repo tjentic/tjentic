@@ -484,17 +484,27 @@ impl CodexScreens {
         self.naming(session).next().is_some()
     }
 
-    /// Whether one may still show a session recorded at `recorded`, which ran at that moment: it
-    /// started before then. Its command line and folder rule nothing out, since a screen can
-    /// open another session.
+    /// Whether one may show a session recorded at `recorded`, which ran at that moment: it
+    /// started before then, or it resumed a session its command line doesn't name. Otherwise its
+    /// command line and folder rule nothing out, since a screen can open another session.
     pub fn may_show(&self, recorded: DateTime<Utc>) -> bool {
         self.0.iter().any(|codex| {
-            !codex
-                .arguments
-                .iter()
-                .any(|argument| argument == "app-server")
-                && codex.started_at.is_none_or(|started| started <= recorded)
+            !codex.has("app-server")
+                && (codex.resumed_unnamed()
+                    || codex.started_at.is_none_or(|started| started <= recorded))
         })
+    }
+}
+
+impl Codex {
+    fn has(&self, argument: &str) -> bool {
+        self.arguments.iter().any(|given| given == argument)
+    }
+
+    /// Whether it opened a saved session without its ID, such as `codex resume --last` or one
+    /// picked from the list `codex resume` shows.
+    fn resumed_unnamed(&self) -> bool {
+        self.has("resume") && !self.arguments.iter().any(|a| Uuid::parse_str(a).is_ok())
     }
 }
 
@@ -558,6 +568,28 @@ pub struct WithholdError(#[source] filedescriptor::Error);
 mod tests {
     use super::*;
     use crate::domain::session::Wrapper;
+
+    #[test]
+    fn a_codex_started_later_may_show_a_session_only_when_it_resumed_one_it_does_not_name() {
+        let recorded = DateTime::from_timestamp(1_000_000_000, 0).unwrap();
+        let named = "019a0000-0000-7000-8000-0000000000c7";
+        for (arguments, may) in [
+            (&["codex", "resume", "--last"][..], true),
+            (&["codex", "resume"], true),
+            (&["codex", "resume", "parser work"], true),
+            (&["codex", "resume", named], false),
+            (&["codex"], false),
+            (&["codex", "app-server", "resume"], false),
+        ] {
+            let screens = CodexScreens(vec![Codex {
+                pid: 1,
+                arguments: arguments.iter().map(|&a| a.to_owned()).collect(),
+                started_at: Some(recorded + chrono::TimeDelta::days(1)),
+                ours: false,
+            }]);
+            assert_eq!(screens.may_show(recorded), may, "{arguments:?}");
+        }
+    }
 
     #[test]
     fn this_process_is_running_and_a_shifted_start_time_is_not() {

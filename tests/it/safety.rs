@@ -102,7 +102,9 @@ impl<'a> Terminal<'a> {
         let folder = self.rig.path(&format!("agent {name}"));
         fs::create_dir_all(&folder).unwrap();
         let mut tj = self.rig.command(&self.rig.project, None);
-        tj.env("AGENT", &folder)
+        // The case's own, since `tj` killed at its end leaves its tmux folder there.
+        tj.env("XDG_RUNTIME_DIR", self.folder.path())
+            .env("AGENT", &folder)
             .env("KITTY_LISTEN_ON", "unix:/kitty")
             .env("KITTY_PUBLIC_KEY", "1:key")
             .env("KITTY_WINDOW_ID", "3");

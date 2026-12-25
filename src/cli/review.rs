@@ -2,7 +2,7 @@
 //! set the head's `review` status.
 
 use std::{
-    fs,
+    fmt, fs,
     io::{IsTerminal as _, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -17,13 +17,14 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
+use strum::IntoEnumIterator as _;
 use tj::{
     awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
         client::Client,
-        forge::Repository,
+        forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
         plugin::{self, Identity, Selection},
@@ -31,7 +32,7 @@ use tj::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
-            subject::Subjects,
+            subject::{Subject, Subjects},
         },
         standards,
     },
@@ -416,9 +417,11 @@ impl Review {
             // A closed output can't change how the review ended.
             let _ = writeln!(
                 std::io::stdout(),
-                "Before the next tj review, run your client's built-in review of {}..HEAD, your \
-                 fixes alone, and fix what it finds: a new blocker in a fix costs another round.",
-                &candidate.head().as_str()[..12]
+                "{}",
+                Recheck {
+                    head: candidate.head(),
+                    settings: &settings,
+                }
             );
         }
         // The checkout goes before its folder.
@@ -510,6 +513,42 @@ impl Review {
                 Some(error.as_ref()),
             ),
         }
+    }
+}
+
+/// What the author runs on their fixes to the failed `head` before the next round: the review
+/// skill `settings` name for each kind of file, and the client's built-in review where they name
+/// none.
+struct Recheck<'a> {
+    head: &'a Oid,
+    settings: &'a project::review::Settings,
+}
+
+impl fmt::Display for Recheck<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { head, settings } = self;
+        let head = &head.as_str()[..12];
+        if settings.procedures == Procedures::default() {
+            return write!(
+                f,
+                "Before the next tj review, run your client's built-in review of {head}..HEAD, \
+                 your fixes alone, and fix what it finds: a new blocker in a fix costs another \
+                 round."
+            );
+        }
+        write!(
+            f,
+            "Before the next tj review, check {head}..HEAD, your fixes alone, and fix what that \
+             finds: a new blocker in a fix costs another round. Check each kind of file the \
+             fixes change with:"
+        )?;
+        for subject in Subject::iter().filter(|subject| settings.paths.hold(*subject)) {
+            match settings.procedures.of(subject) {
+                Some(skill) => write!(f, "\n- {subject}: {skill}")?,
+                None => write!(f, "\n- {subject}: your client's built-in review")?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -809,7 +848,7 @@ fn report<R: tj::domain::item::ports::Requests>(
     concluded: Result<Concluded, ReviewError>,
     backlog: Option<&Filing<'_, R>>,
     pull: &Pull,
-    head: &tj::domain::forge::Oid,
+    head: &Oid,
 ) -> ExitCode {
     let mut stderr = std::io::stderr().lock();
     if let Some(backlog) = backlog {

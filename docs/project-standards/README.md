@@ -117,7 +117,7 @@ metadata:
 | Key | What a pattern covers |
 | --- | --- |
 | `covers-files` | Writing a file whose path from its repository's root matches. `*` stays in one folder and `**` crosses folders, and a pattern takes no braces. Reading a file, or writing one outside any repository, is never covered |
-| `covers-commands` | A command by its first words, whatever folder its program is in. Options and their values may stand between them, so `git commit` covers `git -C docs commit -m x`. A word starting with `-` may stand anywhere later |
+| `covers-commands` | A command by its first words, whatever folder its program is in. Options and their values may stand between them, so `git commit` covers `git -C docs commit -m x`. A word starting with `-` may stand anywhere later, and is matched as written, so `-a` doesn't cover `-am` |
 
 An always-on skill needs neither, since every agent starts with its text. A pattern that could cover nothing, an empty value, or a key outside `metadata` stops the start, naming the file.
 
@@ -135,10 +135,10 @@ unread-skills = "refuse"
 | `off` | Lets it, and says nothing |
 
 - **What a step is:** a call to edit, write or patch a file, a shell command, or one of TJ's own tools that does what a command does, such as `create_item` for `tj item create`.
-- **What a shell command writes:** TJ reads the command without running it: its redirections, and what `tee`, `cp`, `mv`, `sed -i`, a patch or a script in the command writes. It leaves out a file only the running shell could name.
-- **What a commit writes:** `git commit` counts as writing every file its repository has changed, staged or not, so a file written in a way TJ couldn't read is still caught before it is committed.
-- **What an agent has had:** a skill TJ gave or named to it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
-- **When TJ can't tell:** the step goes ahead and `tj report` lists why, once for each launch. When only the `[gates]` table can't be read, TJ warns.
+- **What a shell command writes:** TJ reads the command without running it: its redirections, and what `tee`, `cp`, `mv`, `sed -i`, a patch or a script in the command writes. It leaves out a file only the running shell could name, and doesn't read less common forms, such as a patch piped from another command, so only the commit catches their files. A write through a link counts under the link's name and its target's.
+- **What a commit writes:** `git commit` counts as writing every file its repository has changed, staged or not, so a file written in a way TJ couldn't read is still caught before it is committed. Where only the running shell could name the commit's folder, the call's own stands for it. To list the files, TJ runs no monitor, filter or other program that the repository's settings name.
+- **What an agent has had:** a skill TJ gave or named to it, one it opened with Claude's `Skill` tool, and one whose `SKILL.md` a command of its named, once that command wasn't stopped. Each subagent has its own record, compacting a conversation clears that agent's, and each launch starts empty.
+- **When TJ can't tell:** what it can't read stops nothing, the rest of the step is still checked, and `tj report` lists the first reason in each launch. When only the `[gates]` table can't be read, TJ warns.
 - **What it can't stop:** it catches mistakes. Of several calls an agent makes at once, only the first to be covered by a skill is stopped. Turning off every hook in Claude's settings turns this one off too.
 
 TJ asks through a hook that each client runs before such a call, given for that launch alone and beside your own hooks. A session whose skills cover nothing gets no hook. Claude notes in its screen that the hook ran after a compaction.
@@ -164,6 +164,6 @@ Each client that loads such a plugin lists its skills, and the session also gets
 | Claude | Its install at user scope, or at local or project scope anywhere in this repository | A session refuses to start, and says to run `claude plugin install <name>@<marketplace> --scope local` |
 | Codex | The skills Codex says it loads, through its app-server's `skills/list` | A session gets none of its text, as Codex lists none of its skills; `codex plugin add <name>@<marketplace>` installs it |
 
-Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, and the start is refused.
+Two plugins of one name, from different marketplaces, can't both have an always-on skill of one name, or one that covers a step, and the start is refused.
 
 Projects using the older Markdown updater should remove its delimited section from their instruction files when adopting these plugins. Keep handwritten instructions around that section. The old `.tjentic/standards.toml` selected individual documents. The selected plugin delivers the instructions maintained by its publisher.

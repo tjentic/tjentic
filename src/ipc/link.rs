@@ -39,7 +39,7 @@ use crate::{
         session::Handle,
     },
     folders::PathExt as _,
-    revisions::copies::Archives,
+    plugins::revisions::copies::Archives,
     sqlite::{Lease, OpenError},
 };
 

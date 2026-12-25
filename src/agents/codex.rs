@@ -13,6 +13,8 @@ pub mod server;
 pub mod settings;
 /// Which folders Codex's own settings trust.
 pub mod trust;
+/// A session's notices and messages through `codex queue`.
+pub mod watch;
 /// The app-server calls TJ makes, written by hand.
 pub mod wire;
 

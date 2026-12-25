@@ -44,20 +44,22 @@ use tj::{
             filing::{Filing, Target},
         },
     },
-    headless::{
+    ipc::runtime::Runtime,
+    plugins::{
+        revisions::Tree,
+        upstream::{self, Upstream},
+    },
+    project::{self, parts, selection::Checkout},
+    review::{
         Pass,
         claude::{self, Claude},
     },
-    project::{self, parts, selection::Checkout},
-    revisions::Tree,
     sqlite::Store,
+    update::gate,
     worktree::{Detached, FetchError, Worktree},
 };
 
-use super::{
-    Invocation,
-    plugins::{self, GitHubApi, Upstream},
-};
+use super::{Invocation, arguments::GitHubApi};
 
 #[derive(Args)]
 pub(super) struct Review {
@@ -118,9 +120,12 @@ impl Review {
         credential: &azure::Credential,
     ) -> Result<ExitCode> {
         // Before the handler, since an update handles Ctrl-C itself.
-        if let ControlFlow::Break(code) =
-            super::update::require_current(invocation, "tj review", Self::unfinished())
-        {
+        if let ControlFlow::Break(code) = gate::require_current(
+            &invocation.caller,
+            &invocation.folders,
+            "tj review",
+            Self::unfinished(),
+        ) {
             return Ok(code);
         }
         match (self.host, invocation.caller.client()) {
@@ -175,9 +180,7 @@ impl Review {
         let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
         if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
         {
-            let state = invocation.folders.state()?.to_path_buf();
-            let github = tj::github::Client;
-            super::Service { state, github }.linger();
+            Runtime::of(invocation.folders.state()?).linger();
         }
         Ok(code)
     }
@@ -373,7 +376,7 @@ impl Review {
                 candidate.head(),
             )
             .context("can't read which plugins this review applies")?;
-        let upstream = self.api.upstream(&selection, &interrupted)?;
+        let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
@@ -545,7 +548,7 @@ impl Plugins {
             .map(|(identity, _)| identity.to_owned())
             .collect();
         let private = selection.personal().next().is_some();
-        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+        let prepared = upstream::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
             let _ = writeln!(

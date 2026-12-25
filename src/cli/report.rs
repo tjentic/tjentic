@@ -7,6 +7,7 @@ use chrono::SecondsFormat;
 use tj::{
     domain::report::ports::Reports,
     escape::StrExt,
+    ipc::runtime::tokio,
     sqlite::{Store, worker::Worker},
 };
 
@@ -14,7 +15,7 @@ use tj::{
 /// its output indented below them, and a blank line between blocks.
 pub(super) fn run(state: &Path) -> Result<()> {
     let worker = Worker::spawn(Store::open(state)?)?;
-    let reports = super::tokio()?.block_on(worker.list())?;
+    let reports = tokio()?.block_on(worker.list())?;
     // A labelled field stays on its line, so its text can't start a line that reads as a label
     // or as another report.
     let field = |text: &str| {

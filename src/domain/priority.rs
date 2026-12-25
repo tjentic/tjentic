@@ -1,10 +1,10 @@
-use std::{cmp::Ordering, fmt};
+use std::cmp::Ordering;
 
 use thiserror::Error;
 
 /// How soon a work item's work comes: P1 before P2 before P3. A greater priority is the more
 /// important, so `P1 > P2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, strum::IntoStaticStr)]
 pub enum Priority {
     /// Do it now: it stops other work or harms its users, and comes before everything else.
     P1,
@@ -34,11 +34,7 @@ impl Priority {
 
     /// The priority's name.
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::P1 => "P1",
-            Self::P2 => "P2",
-            Self::P3 => "P3",
-        }
+        self.into()
     }
 
     /// Its number, 1 for P1, as Azure Boards' Priority field holds it.
@@ -80,12 +76,6 @@ impl Ord for Priority {
 impl PartialOrd for Priority {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
-    }
-}
-
-impl fmt::Display for Priority {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

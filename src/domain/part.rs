@@ -62,11 +62,6 @@ impl fmt::Display for Name {
 pub struct Part(Name);
 
 impl Part {
-    /// The part's name.
-    pub fn name(&self) -> &Name {
-        &self.0
-    }
-
     /// The part's name as text.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
@@ -135,11 +130,6 @@ impl Parts {
     /// Whether the repository lists no parts.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-
-    /// Each part, by name.
-    pub fn iter(&self) -> impl Iterator<Item = Part> + '_ {
-        self.0.iter().cloned().map(Part)
     }
 
     /// The part `text` names, which must be one of these.

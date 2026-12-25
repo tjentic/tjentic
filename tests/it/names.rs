@@ -174,9 +174,7 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     );
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{renamed}\n")).unwrap();
-    store
-        .link(handle, issue(622), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, handle, issue(622), Role::owner());
     drop(store);
     let ran = recover(&rig, &session);
 
@@ -263,9 +261,7 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
         owner.is_some()
     });
     let link = |store: &mut Store, number, role| {
-        store
-            .link(owner.unwrap(), issue(number), role, Utc::now())
-            .unwrap();
+        super::link(store, owner.unwrap(), issue(number), role);
     };
     link(&mut store, 622, Role::owner());
     eventually("the second item never reached the tab's name", || {
@@ -289,9 +285,7 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
     let session = after(&rig.arguments(), "--session-id").to_owned();
     let handle = Handle::new(Client::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
-    store
-        .link(handle, issue(620), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, handle, issue(620), Role::owner());
     eventually("the item never reached the tab's name", || {
         fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == "#620 Fix the parser")
     });
@@ -345,10 +339,12 @@ fn neighbour(rig: &Rig, item: &Reference) {
     let state = state(rig.root.path());
     let session = Uuid::new_v4().to_string();
     let other = owners::running(&state, Client::Claude, &session, &rig.project, "Other");
-    Store::open(&state)
-        .unwrap()
-        .link(other, item.clone(), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(
+        &mut Store::open(&state).unwrap(),
+        other,
+        item.clone(),
+        Role::owner(),
+    );
 }
 
 /// Long enough for TJ to look at the tab's name again.
@@ -409,9 +405,7 @@ fn a_recipient_shows_the_items_it_owns_beside_those_handed_to_it() {
     let session = after(&rig.arguments(), "--session-id").to_owned();
     let handle = Handle::new(Client::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
-    store
-        .link(handle, issue(7), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, handle, issue(7), Role::owner());
     let transfer = transfer(&rig.handoff(
         &Uuid::new_v4().to_string(),
         &[
@@ -564,7 +558,7 @@ fn a_finished_item_stays_out_of_the_name_of_a_recovered_session_whose_title_star
     let handle = Handle::new(Client::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let link = |store: &mut Store, role| {
-        store.link(handle, issue(620), role, Utc::now()).unwrap();
+        super::link(store, handle, issue(620), role);
     };
     link(&mut store, Role::owner());
     kitty(&rig, "");
@@ -611,9 +605,7 @@ fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");
     refused(&again, &["#620 has an offer waiting", &waiting]);
 
-    store
-        .link(owner, issue(620), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, owner, issue(620), Role::owner());
     let session = owner.native_id().to_string();
     let again = hand_off(&rig, "#7, https://github.com/paper/widget/issues/620");
     refused(&again, &["#620", &session]);

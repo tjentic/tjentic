@@ -690,11 +690,13 @@ impl Service {
         self.take_the_offer_opening(db, owner, &name, &tree)?;
         // Asked before anything is recorded, so a refused wait leaves nothing behind.
         let session = Handle::new(owner.client(), owner.thread());
+        // The issue's own form, since a tracker's reference takes fewer spellings of a URL.
+        let reference = Reference::parse(&issue.to_string(), None)?;
         let change = Change::check(
             db,
             &invocation.folders,
             session,
-            Reference::parse(issue.as_str(), None)?,
+            reference.clone(),
             Role::owner(),
             (!from_shell).then_some(session),
         )?;
@@ -703,7 +705,7 @@ impl Service {
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {
-            if !several.contains(&Reference::parse(issue.as_str(), None)?) {
+            if !several.contains(&reference) {
                 bail!("{issue} is not one of the items {item}");
             }
             // The wait goes under the issue's own name, so the name of them all is checked here.

@@ -825,21 +825,8 @@ impl Store {
         )
     }
 
-    /// Link a recorded session to a tracker item, or change its role on that item.
-    pub fn link(
-        &mut self,
-        handle: Handle,
-        item: Reference,
-        role: Role,
-        now: DateTime<Utc>,
-    ) -> Result<Session, LinkError> {
-        self.connection.write(
-            |e| LinkError::Write(WriteError::storage(e)),
-            |tx| Tables(tx).link(handle, item, role, now),
-        )
-    }
-
-    /// As [`Self::link`], only while `owner`, or no session, still owns the item.
+    /// Link a recorded session to a tracker item, or change its role on that item, only while
+    /// `owner`, or no session, still owns the item.
     pub fn relink(
         &mut self,
         handle: Handle,

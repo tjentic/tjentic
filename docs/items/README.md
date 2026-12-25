@@ -130,7 +130,7 @@ Owners are recorded on this machine only. An item has at most one owner. A sessi
 
 ## Keep an item with its owner
 
-A repository chooses what happens when a session takes an item that another open session owns. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
+A repository chooses what happens when a session takes an item from another that has it open. Set it in `.tjentic/config.toml` and merge it: TJ reads it from the main branch, so a branch can't change it.
 
 ```toml
 [gates]
@@ -143,10 +143,11 @@ owned-items = "refuse"
 | `warn`, the default | Lets it, and names the session it was taken from |
 | `off` | Lets it, and says nothing |
 
-- **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, and `watch_pull_request`. `tj handoff` and `tj item create` always refuse an item another session owns.
-- **What it lets through:** an item whose owner is `closed`, one its owner gives away, and any change you make in your own terminal, outside a session.
-- **Which repository decides:** the one the owner works in. An owner outside any repository gets the default.
-- **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal.
+- **What it covers:** `tj sessions link`, a role other than `owner` for the session that owns the item, `watch_pull_request`, and `tj register` when an agent runs it. `tj handoff` and `tj item create` always refuse an item another session owns.
+- **Which owners count as open:** all but `closed` ones. An `unknown` owner may be open, so its item is held too.
+- **What it lets through:** an item its owner gives away, one owned by another conversation of the same Claude screen, such as the one before `/clear`, and any change you make in your own terminal, outside a session.
+- **Which repository decides:** the one the owner works in. An owner outside any repository gets the default. When TJ can't tell which repository that is, such as after its worktree was removed, or can't read its `[gates]`, a session is refused whatever the value.
+- **What it can't stop:** it catches mistakes. An agent that hides its session from `tj` counts as your own terminal, and a Claude session opened without `tj` in another `CLAUDE_CONFIG_DIR` counts as `closed`.
 
 To move an item between open sessions, run this in your own terminal, or have its owner run it:
 

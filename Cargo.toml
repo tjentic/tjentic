@@ -13,7 +13,6 @@ base64 = "0.23"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
 comfy-table = { version = "8", default-features = false }
-ctrlc = { version = "3.5", features = ["termination"] }
 diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sqlite"] }
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
 display_full_error = { version = "1.1", features = ["alloc"] }
@@ -66,6 +65,11 @@ widestring = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # GNOME's hold on suspend: a workaround `src/awake/gnome.rs` describes.
 zbus = "5"
+# Which process sent a signal, which `ctrlc` doesn't say (#643).
+signal-hook = { version = "0.4.6", default-features = false, features = ["extended-siginfo"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
 
 [lints.rust]
 unsafe_code = "forbid"

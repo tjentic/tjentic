@@ -113,6 +113,59 @@ pub(crate) struct StatusArgs {
     json: bool,
 }
 
+/// Where a handoff comes from, by which TJ finds the terminal to open the recipient's tab in.
+struct Sender {
+    /// The processes it runs under, nearest first.
+    ancestors: Vec<Ancestor>,
+    /// Its variables.
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl Sender {
+    /// The `tj` that runs the client of the session `caller`, as it started, since its client
+    /// isn't given the terminal's address and adds variables of its own; or this process, when
+    /// no such `tj` runs or its variables can't be read.
+    fn find(store: &mut Store, caller: Option<Handle>) -> Result<Self> {
+        // The client's process group names that `tj` before the client's session is known. A
+        // handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
+        // the recorded session names it.
+        let ancestors = Ancestor::all();
+        let clients = store.groups()?;
+        let recorded = match caller {
+            Some(handle) => store.session(handle)?,
+            None => None,
+        };
+        let started = ancestors
+            .iter()
+            .find_map(|ancestor| {
+                clients
+                    .iter()
+                    .map(|(wrapper, _)| *wrapper)
+                    .find(|wrapper| wrapper.pid() == ancestor.pid)
+            })
+            .or_else(|| recorded?.wrapper())
+            .and_then(|wrapper| Some((wrapper, Table.environment(wrapper)?)));
+        Ok(match started {
+            Some((wrapper, environment)) => Self {
+                ancestors: Ancestor::of(wrapper.pid()),
+                environment,
+            },
+            None => Self {
+                ancestors,
+                environment: std::env::vars_os().collect(),
+            },
+        })
+    }
+
+    /// The value of its variable `name`.
+    fn variable(&self, name: &str) -> Option<OsString> {
+        self.environment
+            .iter()
+            .find(|(set, _)| set == name || cfg!(windows) && set.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
+}
+
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
@@ -160,16 +213,19 @@ impl Handoff {
         ) {
             return Ok(code);
         }
+        Runtime::of(invocation.folders.state()?).reach_running();
+        let mut store = Store::open(invocation.folders.state()?)?;
+        let sender = Sender::find(&mut store, caller)?;
+        let variable = |name: &str| sender.variable(name);
         let settings = config::File::new(invocation.folders.config()?);
         let terminals: Vec<Box<dyn Terminal>> = if let Some(template) = settings.terminal()? {
             // The desktop starts it there, so there must be one.
             if cfg!(windows) {
-                System::detect(|name| std::env::var_os(name))?;
+                System::detect(variable)?;
             }
             vec![Box::new(template)]
         } else {
-            let (found, default) =
-                terminal::detect(|name| std::env::var_os(name), &Ancestor::all());
+            let (found, default) = terminal::detect(variable, &sender.ancestors);
             if found.is_empty() {
                 default.with_context(|| {
                     format!(
@@ -181,8 +237,6 @@ impl Handoff {
             }
             found
         };
-        Runtime::of(invocation.folders.state()?).reach_running();
-        let mut store = Store::open(invocation.folders.state()?)?;
         let id = match self.retry {
             Some(retry) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
@@ -240,29 +294,14 @@ impl Handoff {
             title: &title,
             script: &script,
         };
-        // As the sender's `tj` started, without what its client added for the commands it runs.
-        // The client's process group names that `tj` before the client's session is known.
-        // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
-        // the recorded session names it.
-        let clients = store.groups()?;
-        let recorded = match caller {
-            Some(handle) => store.session(handle)?,
-            None => None,
-        };
-        let sender = Ancestor::all()
-            .iter()
-            .find_map(|ancestor| {
-                clients
-                    .iter()
-                    .map(|(wrapper, _)| *wrapper)
-                    .find(|wrapper| wrapper.pid() == ancestor.pid)
-            })
-            .or_else(|| recorded?.wrapper())
-            .and_then(|wrapper| Table.environment(wrapper))
-            .unwrap_or_else(|| std::env::vars_os().collect());
         let mut left = terminals.iter();
         while let Some(terminal) = left.next() {
-            match terminal::open(terminal.as_ref(), tab, &sender, &AtomicBool::new(false)) {
+            match terminal::open(
+                terminal.as_ref(),
+                tab,
+                &sender.environment,
+                &AtomicBool::new(false),
+            ) {
                 Ok(()) => {
                     if let Some(whereabouts) = terminal.whereabouts(tab) {
                         eprintln!("{whereabouts}");

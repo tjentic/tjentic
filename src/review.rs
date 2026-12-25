@@ -32,6 +32,8 @@ use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
+#[cfg(unix)]
+use crate::terminal::tmux::ServerFolder;
 use crate::{
     command::Reading,
     domain::part::{self, NameError, Parts},
@@ -41,6 +43,7 @@ use crate::{
         record::{Action, FindingId, FindingIdError, Recommendation, Record, Verdict},
     },
     domain::standards::Skills,
+    terminal,
     worktree::CommandExt as _,
 };
 
@@ -253,7 +256,11 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
-        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
+        for variable in SESSION_VARIABLES
+            .into_iter()
+            .chain(TOKEN_VARIABLES)
+            .chain(terminal::ADDRESS)
+        {
             command.env_remove(variable);
         }
         command.without_repository();
@@ -263,6 +270,9 @@ impl Pass {
             "XDG_STATE_HOME"
         };
         command.env(state, self.scratch.join("state"));
+        // Nor does a tmux it runs find the developer's server.
+        #[cfg(unix)]
+        command.env(ServerFolder::VARIABLE, &self.scratch);
         // Git in the checkout runs neither the pull request's hooks nor a file monitor.
         command
             .env("GIT_CONFIG_COUNT", "2")

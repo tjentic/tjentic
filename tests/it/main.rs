@@ -51,6 +51,8 @@ mod review;
 mod rulesets;
 #[cfg(test)]
 mod runtime;
+#[cfg(all(test, target_os = "linux"))]
+mod safety;
 #[cfg(test)]
 mod selection;
 #[cfg(test)]

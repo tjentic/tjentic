@@ -698,7 +698,7 @@ impl Rig {
     }
 
     /// The `PATH` with the stand-in `script` first on it as each of `names`.
-    fn path_with(&self, names: &[&str], script: &str) -> std::ffi::OsString {
+    pub(super) fn path_with(&self, names: &[&str], script: &str) -> std::ffi::OsString {
         for name in names {
             let program = self.path("bin").join(name);
             fs::write(&program, script).unwrap();

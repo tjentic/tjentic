@@ -457,6 +457,7 @@ impl Check<'_> {
             commit: &head,
             channel: channel.as_deref(),
             folder: &folder,
+            state: self.state,
         }
         .run(&environment)
         .map_err(|error| CheckError::Build {

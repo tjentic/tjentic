@@ -115,6 +115,18 @@ A Claude session gets the tab's name for itself as it opens: Claude Code shows i
 
 `tj claude` and `tj codex` leave a new tab's name to the client until its session owns an item.
 
+## What an agent can do to other sessions
+
+An agent can't close another session's tab, or ask its `tj` to end. You can do both, as in any terminal.
+
+- **Tabs.** Claude and Codex start without the address of Kitty or tmux: `KITTY_LISTEN_ON`, `KITTY_PUBLIC_KEY`, `TMUX` and `TMUX_PANE`. The session's `tj` keeps it, to open and name tabs.
+- **tmux.** Each session's agent has a tmux server of its own. To attach to what it runs there, ask it for its `TMUX_TMPDIR`, then run `TMUX_TMPDIR=<that folder> tmux attach`. A server it leaves running outlives the session. A Claude session finds it again when you recover it, and so does a Codex session you had recovered before.
+- **`tj` processes, on Linux.** A `tj` keeps running when another session's agent asks it to end, with `SIGTERM`, `SIGINT`, `SIGQUIT` or `SIGHUP`. That covers the session's own `tj`, `tj watch`, `tj mcp`, `tj review`, an update, and the background runtime, which every session uses. TJ sends the agent a message that says whose session it is, at most one a minute for each session.
+- **Your own `kill`** counts as an agent's when you type it as `!kill` in Claude, or in a terminal or editor that an agent opened. Close the tab instead.
+- **A `kill` that has gone** before `tj` could see what started it is refused too, unless it is a `SIGHUP`. That happens now and then with `pkill` or `/usr/bin/kill` on a busy computer: send it again.
+
+This doesn't stop an agent that uses `kill -9`, ends a client itself, looks up the terminal's address, or has systemd end a session. On macOS and Windows any program can end a `tj`. A session that an older `tj` started keeps the terminal's address until you open it again.
+
 ## Keep TJentic current
 
 Before a command that starts or resumes a session, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL Cargo's install record (`.crates2.json`, beside Cargo's `bin` folder) names. `tj claude`, `tj codex`, `tj review`, `tj recover` with a session and `tj handoff` with a task or `--retry` check. Other commands never check.
@@ -127,7 +139,7 @@ The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the 
 
 A build installed from a folder or pinned to a commit starts with a one-line notice, because neither follows a branch. A build run where Cargo built it, such as `cargo run`, starts as it is.
 
-To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced:
+To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced. Do it in a shell of your own, since on Linux TJ [refuses an agent](#what-an-agent-can-do-to-other-sessions):
 
 ```sh
 pkill -f 'tj runtime$'                # Linux and macOS

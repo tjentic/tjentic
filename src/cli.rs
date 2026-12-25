@@ -45,6 +45,7 @@ use tj::{
     folders::Folders,
     github,
     ipc::runtime::Runtime,
+    processes::signals::refuse_other_agents,
     sqlite::{
         Store, lock,
         waits::{BindError, Binding},
@@ -762,6 +763,9 @@ impl Service {
     }
 
     fn run(self, command: Workflow, invocation: &Invocation) -> Result<()> {
+        if let Workflow::Watch { .. } = command {
+            refuse_other_agents(Store::refusing(&self.state))?;
+        }
         // The runtime is reached first, so an older build's runtime has retired before the store
         // is opened. Only `ensure` and `watch` fail without it: `register` saves its wait
         // either way and says so.

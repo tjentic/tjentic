@@ -51,7 +51,7 @@ flowchart TB
 | --- | --- | --- |
 | `tj <command>` | You, or an agent's shell | The command finishes |
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
-| `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
+| `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it [obeys](#who-may-end-a-tj) a signal to end |
 | `tj watch` | A Claude session | The session ends |
 | `tj mcp` | Each Claude or Codex session TJ opens, as its `tj` MCP server, from the session's folder | The session closes its input |
 | `codex app-server` | `tj codex`, to read Codex's settings, hooks and models and find the thread a launch started, and `tj recover` and `tj sessions link`, to read Codex's saved threads, through the `codex` program `tj codex` finds | That command finishes |
@@ -70,7 +70,23 @@ Each hold on idle sleep belongs to the `tj` process that runs the work, so it go
 
 ### Process groups
 
-A session process starts each child in a process group of its own on Unix, an interactive client's in TJ's session and every other child's in a session it leads, or alone in a job on Windows, and records the group in the store's `process_groups` table under itself. The interactive client gets the terminal's foreground, and TJ takes it back with the terminal's settings when the client is ended, also after it crashed in raw mode. Ctrl+Z stops the client and TJ's job together, and `fg` gives the client the terminal again. Ending a session, on `SIGHUP`, `SIGTERM` or `SIGINT`, and after its client exits, sends `SIGTERM` to each group, waits up to 5 seconds, then sends `SIGKILL` to what's left and to each descendant it listed, so a child that left its group with `setsid` ends too, unless its parent had exited before the session ended, leaving nothing to link it to the session; a signal while it ends changes nothing. A process that still runs after `SIGKILL` is reported. On Linux each child gets `SIGTERM` when its session process dies, and the runtime's reaper ends the recorded groups of every session process that no longer runs, when it starts, whenever a session leaves, every 30 seconds and as it leaves, never ending a runtime or a group whose ID has since become another's. On Windows a job ends with everything in it when its session process dies. `tj claude` and `tj codex` start their clients this way ([Rust-only switch](../../designs/rust-only/design.md#213-process-groups-and-the-terminal)).
+A session process starts each child in a process group of its own on Unix, an interactive client's in TJ's session and every other child's in a session it leads, or alone in a job on Windows, and records the group in the store's `process_groups` table under itself. The interactive client gets the terminal's foreground, and TJ takes it back with the terminal's settings when the client is ended, also after it crashed in raw mode. Ctrl+Z stops the client and TJ's job together, and `fg` gives the client the terminal again. Ending a session, on a signal it [obeys](#who-may-end-a-tj) and after its client exits, sends `SIGTERM` to each group, waits up to 5 seconds, then sends `SIGKILL` to what's left and to each descendant it listed, so a child that left its group with `setsid` ends too, unless its parent had exited before the session ended, leaving nothing to link it to the session; a signal while it ends changes nothing. A process that still runs after `SIGKILL` is reported. On Linux each child gets `SIGTERM` when its session process dies, and the runtime's reaper ends the recorded groups of every session process that no longer runs, when it starts, whenever a session leaves, every 30 seconds and as it leaves, never ending a runtime or a group whose ID has since become another's. On Windows a job ends with everything in it when its session process dies. `tj claude` and `tj codex` start their clients this way ([Rust-only switch](../../designs/rust-only/design.md#213-process-groups-and-the-terminal)).
+
+### Who may end a `tj`
+
+On Linux a `tj` that runs a client, `tj watch`, `tj mcp`, `tj review`, an update and the runtime take `SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` with the ID of the process that sent them, and `processes::asker` decides each:
+
+| Sender | Answer |
+| --- | --- |
+| Linux itself, or none named | It ends |
+| Another `tj`, by its program's name | It ends: that is TJ's own work |
+| A session's agent: the nearest of the sender and the programs above it that has `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE` or `CODEX_THREAD_ID` among its variables, or that is a `tj` reached from the client it runs | It ends when it belongs to that session, and otherwise keeps running and stores a message for the agent |
+| Any other program, while it or what started it runs | It ends |
+| One that Linux no longer knows, or that has exited with only systemd above it | `SIGHUP` ends it, and the others don't |
+
+A `tj` belongs to an agent's session when it was started by that session's commands, runs under its client, or runs that client. When the shell that ran `kill` has gone, the store says which session its client's `tj` runs; a store that can't be read refuses, and so does a new Codex thread, whose ID TJ learns only as it ends. The runtime belongs to one only while the command that started it still runs. The first request obeyed counts, and an ending session ignores later ones. `tj watch` and `tj mcp` have nothing to put in order, so an accepted signal ends them at once.
+
+A client's tmux gets its `TMUX_TMPDIR` in `$XDG_RUNTIME_DIR/tjentic/tmux-<part of the conversation's ID>`, or in `tmux/` of the state folder without that variable. TJ removes it as the session ends, unless a server still listens there. The [session safety design](../../designs/session-safety/design.md) gives the reasons.
 
 ## Where state lives
 
@@ -128,7 +144,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `config` | The user's `config.toml` and its `[lanes]`, `[claude]` and `[terminal]` tables |
 | `folders` | `Folders`: TJ's state, settings and cache folders and both clients' profiles, from the platform's variables and the home folder, which `main` resolves once; and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
-| `processes`, `command`, `escape`, `excerpt` | The process table and the children a session starts, commands run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
+| `processes`, `command`, `escape`, `excerpt` | The process table and the children a session starts, who asked a `tj` to end (`processes::asker`), commands run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do. The binary wires both together, and `agents::prepare` does for each session it opens.
 
@@ -138,7 +154,7 @@ The domain modules do no I/O. The adapters around them do. The binary wires both
 
 - Reports are recorded by a store reset and by a launch that can't be bound to its conversation; step 3's `report` tool adds the agent's own. `tj report` lists what is recorded.
 - TJ wakes no Codex session: a Codex notice waits for the session's next start through TJ.
-- Only filing an item for another session, and a sleep that broke a Claude session's turn, send a message. `tj watch` gives it to a Claude session, and a Codex session gets it in its first prompt when next opened. The runtime also delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
+- Only filing an item for another session, a sleep that broke a Claude session's turn, and a refused request to end another session send a message. `tj watch` gives it to a Claude session, and a Codex session gets it in its first prompt when next opened. The runtime also delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.
 - A new build doesn't stop an older runtime before it resets the store, so the reset waits for that runtime and gives up after 10 seconds, saying so.
 - Nothing reads `merge` in `.tjentic/config.toml`. Agents merge with their own `gh`, and the repository's ruleset decides what may merge.

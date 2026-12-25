@@ -174,6 +174,13 @@ fn state(root: &Path) -> PathBuf {
     root.join("state").join("tjentic")
 }
 
+/// A temporary folder to run `tj` with. macOS's own is so deep that a runtime's socket in a scratch
+/// folder there passes the system's limit, and `tj` then uses the real `/tmp`.
+#[cfg(unix)]
+fn shallow_temp() -> tempfile::TempDir {
+    tempfile::tempdir_in("/tmp").expect("create a folder in /tmp")
+}
+
 /// TJ's settings folder under a scratch `root`.
 fn settings(root: &Path) -> PathBuf {
     root.join("config").join("tjentic")

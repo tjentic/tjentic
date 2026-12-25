@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -101,8 +100,9 @@ pub(super) enum Down {
         protocol: u32,
         build: String,
         process: u32,
-        /// When it opened its store, which the builds before 25 Dec 2026 don't say.
-        opened: Option<DateTime<Utc>>,
+        /// The file name of the store it has open, which the builds before the ones that name the
+        /// store for its schema don't say.
+        store: Option<String>,
     },
     /// The runtime is exiting for a newer build; the session connects again.
     Retiring,

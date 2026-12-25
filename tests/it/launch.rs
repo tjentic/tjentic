@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use diesel::connection::SimpleConnection as _;
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -555,17 +556,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
     fs::rename(next, &program).unwrap();
     merge(&rig);
-    let mut items = Command::new(&program);
-    scratch(&mut items, rig.root.path());
-    let path = std::env::join_paths(
-        std::iter::once(rig.path("bin"))
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    items
-        .args(["sessions", "items"])
-        .env("PATH", path)
-        .env("HOME", rig.path("home"));
+    let mut items = items_with_the_forge(&rig, &program);
     let updated = output_of_a_copy(&mut items);
 
     assert!(updated.status.success(), "{}", stderr(&updated));
@@ -575,6 +566,23 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     eventually("the merge was never seen", || {
         Store::open(&state).unwrap().waits().unwrap().is_empty()
     });
+}
+
+/// `tj sessions items`, as the program `tj`, with the `gh` stand-in on the `PATH` it gives a runtime
+/// it starts.
+fn items_with_the_forge(rig: &Rig, tj: &Path) -> Command {
+    let mut command = Command::new(tj);
+    scratch(&mut command, rig.root.path());
+    let path = std::env::join_paths(
+        std::iter::once(rig.path("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    command
+        .args(["sessions", "items"])
+        .env("PATH", path)
+        .env("HOME", rig.path("home"));
+    command
 }
 
 /// The runtimes that logged a start in the state folder `state`.
@@ -608,6 +616,21 @@ fn older_install(rig: &Rig, role: &str, socket: &str) -> Child {
 
 #[test]
 fn another_install_s_runtime_on_the_replaced_store_is_ended_and_its_session_is_not() {
+    ends_another_install_s_runtime(|state| {
+        stores::outdate(state);
+        // The `tj` that updated the store stopped before it reached the runtime.
+        drop(Store::open(state).unwrap());
+    });
+}
+
+#[test]
+fn another_install_s_runtime_is_ended_though_no_store_was_replaced() {
+    ends_another_install_s_runtime(|_| {});
+}
+
+/// Another install's runtime answers once `store` has made this build's store what it is to be:
+/// `tj claude` ends it and starts one that polls the waits, and that install's session stays.
+fn ends_another_install_s_runtime(store: impl FnOnce(&Path)) {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     let state = state(rig.root.path());
@@ -622,11 +645,9 @@ fn another_install_s_runtime_on_the_replaced_store_is_ended_and_its_session_is_n
         .split_once(" started on ")
         .unwrap();
     drop(Reaper(rig.root.path()));
-    stores::outdate(&state);
+    store(&state);
     let mut runtime = older_install(&rig, "runtime", socket);
     let mut session = older_install(&rig, "session", socket);
-    // The `tj` that updated the store stopped before it reached the runtime.
-    drop(Store::open(&state).unwrap());
     merge(&rig);
 
     let launched = rig.claude(&rig.project, None);
@@ -657,6 +678,57 @@ fn an_update_with_no_runtime_running_starts_one() {
     let updated = tj(&rig, &["sessions", "items"]);
 
     assert!(updated.status.success(), "{}", stderr(&updated));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_starts_the_runtime_that_an_update_cut_short_left_waits_without() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    // The old runtime left as it read the seal, and the `tj` that wrote it was stopped.
+    drop(Reaper(rig.root.path()));
+    fs::remove_file(socket).unwrap();
+    merge(&rig);
+
+    let listed = items_with_the_forge(&rig, Path::new(env!("CARGO_BIN_EXE_tj")))
+        .output()
+        .unwrap();
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_runtime_on_this_build_s_store_stays_though_the_clock_was_set_back() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+    let updated = tj(&rig, &["sessions", "items"]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    super::open(&state.join(stores::FIRST))
+        .batch_execute(
+            "UPDATE __diesel_schema_migrations SET run_on = '2099-01-01 00:00:00.000' \
+             WHERE version LIKE 'moved to %'",
+        )
+        .unwrap();
+
+    let listed = tj(&rig, &["sessions", "items"]);
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
     assert_eq!(started(&state), 1);
 }
 

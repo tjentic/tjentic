@@ -1,12 +1,13 @@
 //! The runtime's side of the socket.
 
+#[cfg(unix)]
+use std::io::{Seek, SeekFrom, Write};
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Seek, SeekFrom, Write},
+    io,
     path::PathBuf,
 };
 
-use chrono::{DateTime, Utc};
 use interprocess::local_socket::{
     GenericFilePath, ListenerOptions, ToFsName,
     tokio::{Listener as Socket, Stream, prelude::*},
@@ -17,7 +18,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 
 use super::{
     BUILD, FrameError, PROTOCOL,
-    endpoint::Endpoint,
+    endpoint::{Endpoint, SocketPath},
     wire::{Down, Frames, Held, PluginError, Refusal, Sink, Up},
 };
 use crate::{
@@ -49,9 +50,10 @@ pub enum Lost {
 pub struct Listener {
     // Declared first so it drops first: the socket file goes while the lock is still held.
     socket: Socket,
-    #[cfg(unix)]
-    path: super::endpoint::SocketPath,
+    path: SocketPath,
     lock: File,
+    #[cfg(windows)]
+    record: PathBuf,
     #[cfg(unix)]
     lock_path: PathBuf,
 }
@@ -59,7 +61,10 @@ pub struct Listener {
 impl Drop for Listener {
     /// Clear the recorded socket while the lock is still held, so no session tries it later.
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = self.lock.set_len(0);
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&self.record);
     }
 }
 
@@ -75,8 +80,8 @@ pub enum ListenError {
     /// The socket couldn't be bound.
     #[error("cannot listen on the runtime's socket")]
     Bind(#[source] io::Error),
-    /// The socket's path couldn't be written into the lock file.
-    #[error("cannot record the runtime's socket in its lock file")]
+    /// The socket's path couldn't be written where sessions look for it.
+    #[error("cannot record the runtime's socket")]
     Record(#[source] io::Error),
 }
 
@@ -103,8 +108,8 @@ pub enum RebindError {
     /// The socket couldn't be bound.
     #[error("cannot listen on the runtime's socket")]
     Bind(#[source] io::Error),
-    /// The socket's path couldn't be written into the lock file.
-    #[error("cannot record the runtime's socket in its lock file")]
+    /// The socket's path couldn't be written where sessions look for it.
+    #[error("cannot record the runtime's socket")]
     Record(#[source] io::Error),
 }
 
@@ -125,13 +130,14 @@ impl Listener {
             Err(TryLockError::WouldBlock) => return Err(ListenError::Locked),
             Err(TryLockError::Error(error)) => return Err(ListenError::Lock(error)),
         }
-        let socket = Self::listen(endpoint).map_err(ListenError::Bind)?;
-        Self::record(&lock, endpoint).map_err(ListenError::Record)?;
+        let (socket, path) = Self::listen(endpoint).map_err(ListenError::Bind)?;
+        Self::record(&lock, endpoint, &path).map_err(ListenError::Record)?;
         Ok(Self {
             socket,
-            #[cfg(unix)]
-            path: endpoint.socket().clone(),
+            path,
             lock,
+            #[cfg(windows)]
+            record: endpoint.record(),
             #[cfg(unix)]
             lock_path: endpoint.lock().to_path_buf(),
         })
@@ -141,23 +147,41 @@ impl Listener {
     /// login session's end removes the runtime's folder. It still holds the lock, so no other
     /// runtime can have bound there. Call it inside a tokio runtime.
     pub fn rebind(&mut self, endpoint: &Endpoint) -> Result<(), RebindError> {
-        let socket = Self::listen(endpoint).map_err(RebindError::Bind)?;
+        let (socket, path) = Self::listen(endpoint).map_err(RebindError::Bind)?;
         // The old socket's file is gone; whatever has its path now isn't this listener's.
         self.forsake();
         self.socket = socket;
-        #[cfg(unix)]
-        {
-            self.path = endpoint.socket().clone();
-        }
-        Self::record(&self.lock, endpoint).map_err(RebindError::Record)
+        self.path = path;
+        Self::record(&self.lock, endpoint, &self.path).map_err(RebindError::Record)
     }
 
-    /// Bind `endpoint`'s socket, replacing a file a crashed runtime left.
-    fn listen(endpoint: &Endpoint) -> io::Result<Socket> {
-        let name = endpoint
-            .socket()
-            .as_path()
-            .to_fs_name::<GenericFilePath>()?;
+    /// Where it listens.
+    pub fn socket(&self) -> &SocketPath {
+        &self.path
+    }
+
+    /// Bind `endpoint`'s socket, replacing a file a crashed runtime left, and return where it is.
+    fn listen(endpoint: &Endpoint) -> io::Result<(Socket, SocketPath)> {
+        let own = endpoint.socket().clone();
+        match Self::listen_at(endpoint, &own) {
+            // Sessions still hold the pipe of a runtime that has gone, and Windows makes no new
+            // one of its name until they end. This one holds the lock, so none runs there.
+            #[cfg(windows)]
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let fresh = endpoint.fresh_socket();
+                Ok((Self::listen_at(endpoint, &fresh)?, fresh))
+            }
+            bound => Ok((bound?, own)),
+        }
+    }
+
+    /// Bind the socket `path`, which only `endpoint`'s user can open.
+    #[cfg_attr(
+        unix,
+        allow(unused_variables, reason = "a Unix socket's folder is private")
+    )]
+    fn listen_at(endpoint: &Endpoint, path: &SocketPath) -> io::Result<Socket> {
+        let name = path.as_path().to_fs_name::<GenericFilePath>()?;
         let options = ListenerOptions::new().name(name).try_overwrite(true);
         // The pipe admits its user alone; a Unix socket's folder already does.
         #[cfg(windows)]
@@ -173,13 +197,20 @@ impl Listener {
         options.create_tokio()
     }
 
-    /// Write the socket's path into the held lock file, where a session whose environment names
+    /// Write the socket's `path` into the held lock file, where a session whose environment names
     /// another runtime folder finds it.
-    fn record(mut lock: &File, endpoint: &Endpoint) -> io::Result<()> {
+    #[cfg(unix)]
+    fn record(mut lock: &File, _: &Endpoint, path: &SocketPath) -> io::Result<()> {
         // From the start, since a rebind writes again through the same handle.
         lock.set_len(0)?;
         lock.seek(SeekFrom::Start(0))?;
-        lock.write_all(endpoint.socket().as_bytes())
+        lock.write_all(path.as_bytes())
+    }
+
+    /// Write the pipe's `path` beside the lock file, which nothing else can read while it is held.
+    #[cfg(windows)]
+    fn record(_: &File, endpoint: &Endpoint, path: &SocketPath) -> io::Result<()> {
+        std::fs::write(endpoint.record(), path.as_bytes())
     }
 
     /// Why sessions can no longer reach this listener for its state folder, if they can't. On
@@ -357,14 +388,14 @@ impl Peer {
         }
     }
 
-    /// Answer the greeting with this runtime's protocol, build and process ID, and when it
-    /// `opened` its store, by which a session tells whether an update has replaced that store.
-    pub async fn welcome(&mut self, process: u32, opened: DateTime<Utc>) -> Result<(), ReplyError> {
+    /// Answer the greeting with this runtime's protocol, build and process ID, and the name of its
+    /// `store`, by which a session tells whether it uses the same one.
+    pub async fn welcome(&mut self, process: u32, store: &str) -> Result<(), ReplyError> {
         let hello = Down::Hello {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
             process,
-            opened: Some(opened),
+            store: Some(store.to_owned()),
         };
         self.writer.send(&hello).await.map_err(ReplyError::Write)
     }

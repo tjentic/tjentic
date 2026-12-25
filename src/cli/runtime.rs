@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use file_id::FileId;
 use tj::{
     awake::{self, Awake},
@@ -88,7 +88,10 @@ impl Service {
         };
         let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
-        let opened = Utc::now();
+        let store: Rc<str> = Store::file_in(&state)?
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
+            .into();
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
             // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
@@ -100,7 +103,7 @@ impl Service {
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),
-            endpoint.socket().as_path().display()
+            listener.socket().as_path().display()
         );
         // Without them, a signal ends the runtime at once, leaving its socket to the next one.
         let endings = Endings::take()
@@ -149,7 +152,7 @@ impl Service {
                             retire: Rc::clone(&retire),
                             presence: Rc::clone(&presence),
                             signals: signals.clone(),
-                            opened,
+                            store: Rc::clone(&store),
                         };
                         sessions.spawn_local(attendant.attend(peer));
                     }
@@ -580,8 +583,8 @@ struct Attendant {
     retire: Rc<watch::Sender<bool>>,
     presence: Rc<Presence>,
     signals: mpsc::Sender<Signal>,
-    /// When this runtime opened its store.
-    opened: DateTime<Utc>,
+    /// The file name of this runtime's store.
+    store: Rc<str>,
 }
 
 impl Attendant {
@@ -611,7 +614,7 @@ impl Attendant {
                 .await;
             return;
         }
-        if peer.welcome(std::process::id(), self.opened).await.is_err()
+        if peer.welcome(std::process::id(), &self.store).await.is_err()
             || greeting.protocol != PROTOCOL
         {
             // A session of another protocol runs without a runtime; this one stays.

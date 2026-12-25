@@ -80,6 +80,52 @@ fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started()
     assert!(!log.contains(" exited"), "{log}");
 }
 
+/// On Windows a session that never lets go of its end keeps the pipe of a runtime that has gone.
+#[cfg(windows)]
+#[test]
+fn a_new_runtime_answers_while_a_session_holds_the_pipe_of_the_one_before_it() {
+    use tj::{
+        domain::session::Wrapper,
+        ipc::{
+            link::{Connector, Link},
+            runtime::Runtime,
+        },
+        processes::Table,
+    };
+
+    let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
+    let state = super::state(root.path());
+    let ensure = || {
+        let ensured = tj(&state, &["ensure"], &[]).output().unwrap();
+        assert!(succeeded(&ensured));
+    };
+    let tokio = super::tokio();
+    let connect = || -> Link {
+        // It only connects: a runtime this process started would have its folders, not the test's.
+        let connector = Connector::new(
+            Runtime::of(&state).endpoint().unwrap(),
+            root.path().join("no-such-program"),
+            Vec::new(),
+            fs::canonicalize(&state).unwrap(),
+        );
+        tokio.block_on(connector.connect(None)).unwrap()
+    };
+    ensure();
+    let first = connect();
+    let ended = Wrapper::running(first.process(), &Table).unwrap().unwrap();
+    Table.end_runtime(ended).unwrap();
+    while ended.is_running(&Table).unwrap() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    ensure();
+
+    let second = connect();
+    assert_ne!(second.process(), first.process());
+    assert_eq!(starts(&state), 2);
+}
+
 #[cfg(unix)]
 mod unix {
     use std::{

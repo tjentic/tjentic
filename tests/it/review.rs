@@ -626,7 +626,7 @@ fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
     fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
     let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
     let mut command = Command::new(&program);
-    command
+    super::scratch(&mut command, forge.path())
         .args(plain.get_args())
         .current_dir(plain.get_current_dir().unwrap())
         .stdout(Stdio::null())

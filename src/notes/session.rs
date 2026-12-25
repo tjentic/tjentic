@@ -97,6 +97,11 @@ fn locate(
     Folder::of(worktree, directory, folders.state()?).map_err(LocateError::Clone)
 }
 
+/// Print `text` on standard error, safe for the terminal, whatever a note or a path holds.
+pub fn aloud(text: &str) -> io::Result<()> {
+    writeln!(io::stderr().lock(), "tj: {}", text.for_terminal())
+}
+
 /// Make `notes` where they aren't made yet: a copy of those Claude kept for the repository in its
 /// own default folder. Claude's settings are read only then, to say what they name instead.
 fn ready(
@@ -104,6 +109,7 @@ fn ready(
     worktree: Option<&Worktree>,
     directory: &Path,
     folders: &Folders,
+    say: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<(), ReadyError> {
     if notes.made()? {
         return Ok(());
@@ -162,12 +168,12 @@ pub fn folder(
     folders: &Folders,
 ) -> Result<Folder, FolderError> {
     let notes = locate(worktree, directory, folders)?;
-    ready(&notes, worktree, directory, folders).map_err(FolderError::Ready)?;
+    ready(&notes, worktree, directory, folders, &mut aloud).map_err(FolderError::Ready)?;
     Ok(notes)
 }
 
 /// The notes a session in `directory` starts with, checked first. Nothing that fails here stops
-/// the session: TJ says what failed, and the session starts without what couldn't be read. A
+/// the session: `say` is told what failed, and the session starts without what couldn't be read. A
 /// folder that isn't `admitted`, one you don't trust, gives the session none of its notes' text.
 /// `None` when TJ can't tell where the notes are.
 pub fn brief(
@@ -177,6 +183,7 @@ pub fn brief(
     admitted: bool,
     runtime: &tokio::runtime::Runtime,
     endings: &Endings,
+    say: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<Option<Briefing>, BriefError> {
     let notes = match locate(worktree, directory, folders) {
         Ok(notes) => notes,
@@ -191,7 +198,7 @@ pub fn brief(
     if !admitted {
         return Ok(Some(notes.briefing(Checked::default())));
     }
-    if let Err(error) = ready(&notes, worktree, directory, folders) {
+    if let Err(error) = ready(&notes, worktree, directory, folders, say) {
         say(&format!(
             "could not make this repository's memory notes ready, so this session starts without \
              them: {}",
@@ -199,7 +206,7 @@ pub fn brief(
         ))?;
         return Ok(Some(notes.briefing(Checked::default())));
     }
-    let mut briefing = notes.briefing(check(&notes, runtime, endings)?);
+    let mut briefing = notes.briefing(check(&notes, runtime, endings, say)?);
     match notes.index() {
         Ok(index) => briefing.index = index,
         Err(error) => say(&format!(
@@ -219,6 +226,7 @@ fn check(
     notes: &Folder,
     runtime: &tokio::runtime::Runtime,
     endings: &Endings,
+    say: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> Result<Checked, BriefError> {
     let stop = Arc::new(AtomicBool::new(false));
     let checked = runtime.block_on(async {
@@ -245,9 +253,4 @@ fn check(
             Ok(Checked::default())
         }
     }
-}
-
-/// Print `text` on standard error, safe for the terminal, whatever a note or a path holds.
-fn say(text: &str) -> io::Result<()> {
-    writeln!(io::stderr().lock(), "tj: {}", text.for_terminal())
 }

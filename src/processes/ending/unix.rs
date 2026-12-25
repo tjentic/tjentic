@@ -86,6 +86,8 @@ struct Target {
     listed: HashSet<Wrapper>,
     /// Whether `SIGKILL` was sent to the group, which then takes a moment to empty.
     killed: bool,
+    /// Whether its child had exited by the end of the grace, so nothing killed it.
+    closed: bool,
     state: State,
 }
 
@@ -96,6 +98,7 @@ impl Target {
             child,
             listed: HashSet::new(),
             killed: false,
+            closed: false,
             state: State::Ending(Ok(())),
         }
     }
@@ -438,8 +441,8 @@ impl<P: Processes> Ending<'_, P> {
         }
     }
 
-    /// End them, each outcome in its group's place.
-    fn run(mut self) -> Vec<Result<Ended, EndError>> {
+    /// End them, and give each back in its place with its outcome.
+    fn run(mut self) -> Vec<Target> {
         let (table, booted_at) = (self.table, self.booted_at);
         for target in &mut self.targets {
             target.settle(table, booted_at);
@@ -467,6 +470,10 @@ impl<P: Processes> Ending<'_, P> {
                     target.state.finish(Ok(Ended::Terminated));
                 }
             }
+        }
+        for target in &mut self.targets {
+            let child = target.child.as_mut();
+            target.closed = child.is_some_and(|child| matches!(child.try_collect(), Ok(Some(_))));
         }
         for target in self.left() {
             target.list(table, booted_at);
@@ -499,11 +506,12 @@ impl<P: Processes> Ending<'_, P> {
             }
             thread::sleep(POLL);
         }
-        self.targets.into_iter().map(Target::into_outcome).collect()
+        self.targets
     }
 }
 
-pub(super) fn end(children: Vec<Child>, table: &impl Processes) -> Vec<Result<Ended, EndError>> {
+/// End `children` together, as [`super::end`] says.
+fn end_children(children: Vec<Child>, table: &impl Processes) -> Vec<Target> {
     Ending {
         targets: children
             .into_iter()
@@ -513,6 +521,20 @@ pub(super) fn end(children: Vec<Child>, table: &impl Processes) -> Vec<Result<En
         booted_at: None,
     }
     .run()
+}
+
+pub(super) fn end(children: Vec<Child>, table: &impl Processes) -> Vec<Result<Ended, EndError>> {
+    end_children(children, table)
+        .into_iter()
+        .map(Target::into_outcome)
+        .collect()
+}
+
+pub(super) fn close(child: Child, table: &impl Processes) -> (bool, Result<Ended, EndError>) {
+    let target = end_children(vec![child], table)
+        .pop()
+        .expect("each child given has its outcome");
+    (target.closed, target.into_outcome())
 }
 
 pub(super) fn end_recorded(
@@ -529,6 +551,9 @@ pub(super) fn end_recorded(
         booted_at: Some(booted_at),
     }
     .run()
+    .into_iter()
+    .map(Target::into_outcome)
+    .collect()
 }
 
 #[cfg(test)]

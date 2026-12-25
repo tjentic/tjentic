@@ -7,6 +7,7 @@ mod lanes;
 mod mcp;
 mod recover;
 mod report;
+mod restart;
 mod review;
 mod runtime;
 mod selection;
@@ -203,6 +204,13 @@ enum Action {
     /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
     /// it by, then with --judgement and the answer, which TJ acts on.
     Lane(lane::Arguments),
+    /// Restart a session in its tab, with its project's skills and settings as they are now.
+    ///
+    /// It waits for the session's turn to end, closes the client and opens the same conversation
+    /// again in the same tab, on the model, effort and permissions it had. An agent restarts its
+    /// own session and then goes on. Name another session to restart it from any shell. What the
+    /// session runs in the background ends with it, and so does a message half typed in it.
+    Restart(restart::Arguments),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
     ///
@@ -875,6 +883,7 @@ impl Cli {
             }
             Action::Handoff(handoff) => handoff.run(invocation),
             Action::Lane(lane) => lane.run(invocation).map(done),
+            Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),

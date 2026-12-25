@@ -2,6 +2,9 @@
 //! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
 //! the claim that recipient holds on its transfer; and whether something has a session open.
 
+/// A session's restart, as its tab carries it out.
+mod restart;
+
 #[cfg(unix)]
 use std::io::IsTerminal as _;
 use std::{
@@ -47,7 +50,8 @@ use crate::{
         session::{
             Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Session, Start,
             State as Recorded, Title, Wrapper,
-            ports::{Driver, ProcessTableError, Processes},
+            ports::{Driver, ProcessTableError, Processes, Running},
+            restart::Restart,
         },
         standards::Skills,
         tab::{self, Items},
@@ -67,14 +71,14 @@ use crate::{
     },
     processes::{
         Ancestor, CodexScreens, Table,
-        child::{self, Child, Seat, WaitError},
+        child::{self, Child, Seat, WaitError, Waited},
         ending,
         signals::{AtomicBoolExt as _, Endings, EndingsError},
     },
     project::{
         items,
         lanes::{self, Guide},
-        pinned::{PrintError, print_notes},
+        pinned::{self, PrintError},
         selection::{self, Checkout},
     },
     sqlite::{
@@ -329,6 +333,10 @@ pub struct Opening {
     pub prompt: Option<String>,
     /// The handoff this launch is the recipient of, which fills in the rest from the store.
     pub transfer: Option<TypedUuid<Transfer>>,
+    /// Whether the tab was named as it opened, which only a handoff's is.
+    tab_named: bool,
+    /// The restart this launch carries out.
+    restart: Option<TypedUuid<Restart>>,
 }
 
 impl Opening {
@@ -345,6 +353,8 @@ impl Opening {
             setting: None,
             prompt: None,
             transfer: None,
+            tab_named: false,
+            restart: None,
         }
     }
 
@@ -362,6 +372,7 @@ impl Opening {
     pub fn handoff(folder: &Path, id: TypedUuid<Transfer>) -> Self {
         Self {
             transfer: Some(id),
+            tab_named: true,
             ..Self::new(folder)
         }
     }
@@ -463,6 +474,8 @@ impl Opening {
             setting: handoff.decision.map(|decision| decision.setting),
             prompt: handoff.prompt,
             transfer: Some(id),
+            tab_named: true,
+            restart: None,
         })
     }
 
@@ -909,126 +922,154 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     let admitted = runtime
         .block_on(driver.admits(&opening.folder))
         .map_err(|error| OpenError::Driver(Box::new(error)))?;
-    // Asked to end while starting: nothing has started that needs ending.
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let selection = match &worktree {
-        Some(tree) if admitted => Checkout::new(tree.clone()).selection()?,
-        // Outside Git, or where the client won't load the repository's own selection, a session
-        // loads no plugin of TJ's selection.
-        _ => Selection::default(),
-    };
-    print_notes(&selection)?;
-    let personal = selection
-        .personal()
-        .map(|(identity, _)| identity.clone())
-        .collect();
-    let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives());
-    let pins = Followed::new(upstream.remote(), &worker);
-    // Raced against the ending, so a slow download, which may take minutes, stops at once when
-    // this process is asked to end, which is no failure.
-    let place = driver.place();
-    let prepared: Option<Result<Prepared, _>> = runtime.block_on(async {
-        tokio::select! {
-            prepared = prepare(
-                selection,
-                &place,
-                Ports {
-                    pins: &pins,
-                    revisions: &copies,
-                    reports: &*worker,
-                },
-                Utc::now,
-                env!("CARGO_PKG_VERSION"),
-            ) => Some(prepared),
-            () = endings.flag().until_set() => None,
-        }
-    });
-    let Some(prepared) = prepared else {
-        return Ok(ExitCode::from(ENDED));
-    };
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let prepared = prepared?;
-    if let Some(stale) = &prepared.stale {
-        writeln!(
-            io::stderr().lock(),
-            "tj: used the tommystandards marketplace at {}, as last read, because GitHub \
-             couldn't be asked: {}",
-            stale.commit.as_str(),
-            stale.reason
-        )
-        .map_err(OpenError::Stale)?;
-    }
-    let skills = prepared
-        .replicas
-        .iter()
-        .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
-        .collect::<Result<Vec<_>, _>>()?;
-    let listing = skills.iter().map(|skills| skills.listing).sum();
-    let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
-    let notes = notes::brief(
-        worktree.as_ref(),
-        &opening.folder,
+    let tab = Tab {
         folders,
+        state,
+        api,
+        runtime,
+        background,
+        worker,
+        endings,
         admitted,
-        &runtime,
-        &endings,
-    )?;
-    let guide = match &worktree {
-        Some(tree) if admitted => lanes::text(tree, &prepared.replicas)?,
-        _ => lane::judgement::text(),
     };
-    let scratch = folder(state, launch);
-    fs::create_dir_all(&scratch).map_err(|source| OpenError::Scratch {
-        folder: scratch.clone(),
-        source,
-    })?;
-    Guide::new(Some(scratch.clone()))
-        .write(&guide)
-        .map_err(|source| OpenError::Scratch {
+    let ready = tab.ready(
+        &driver,
+        launch,
+        opening,
+        worktree.as_ref(),
+        claim,
+        &mut notes::aloud,
+    )?;
+    let Some(ready) = ready else {
+        return Ok(ExitCode::from(ENDED));
+    };
+    tab.run(&mut driver, ready, link)
+}
+
+/// What every launch of one tab shares.
+struct Tab<'a> {
+    folders: &'a Folders,
+    /// TJ's state folder.
+    state: &'a Path,
+    api: Option<&'a Url>,
+    runtime: tokio::runtime::Runtime,
+    background: Runtime,
+    worker: Arc<Worker>,
+    endings: Endings,
+    /// Whether the folder's own selection may load, which the user was asked once.
+    admitted: bool,
+}
+
+/// A launch with all its client starts with ready.
+struct Ready {
+    opened: Opened,
+    start: Start,
+    /// The root of its folder's Git worktree.
+    worktree: Option<PathBuf>,
+}
+
+impl Tab<'_> {
+    /// Make `launch` ready to open `opening`, in the Git worktree `worktree` if its folder is in
+    /// one, holding `claim`, with the plugins, skills and notes as they are now. What the user
+    /// should know goes to `say`. `None` once this process is asked to end.
+    fn ready<D: Driver>(
+        &self,
+        driver: &D,
+        launch: TypedUuid<Launch>,
+        mut opening: Opening,
+        worktree: Option<&Worktree>,
+        claim: Option<RecipientClaim>,
+        say: &mut dyn FnMut(&str) -> io::Result<()>,
+    ) -> Result<Option<Ready>, OpenError> {
+        // Asked to end while starting: nothing has started that needs ending.
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        let selection = match worktree {
+            Some(tree) if self.admitted => Checkout::new(tree.clone()).selection()?,
+            // Outside Git, or where the client won't load the repository's own selection, a session
+            // loads no plugin of TJ's selection.
+            _ => Selection::default(),
+        };
+        pinned::note(&selection, say)?;
+        let personal = selection
+            .personal()
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        let Some(prepared) = self.plugins(driver, selection)? else {
+            return Ok(None);
+        };
+        if let Some(stale) = &prepared.stale {
+            say(&format!(
+                "used the tommystandards marketplace at {}, as last read, because GitHub \
+                 couldn't be asked: {}",
+                stale.commit.as_str(),
+                stale.reason
+            ))
+            .map_err(OpenError::Stale)?;
+        }
+        let skills = prepared
+            .replicas
+            .iter()
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()).skills())
+            .collect::<Result<Vec<_>, _>>()?;
+        let listing = skills.iter().map(|skills| skills.listing).sum();
+        let always_on = Skills::new(skills.into_iter().flat_map(|skills| skills.always_on));
+        let notes = notes::brief(
+            worktree,
+            &opening.folder,
+            self.folders,
+            self.admitted,
+            &self.runtime,
+            &self.endings,
+            say,
+        )?;
+        let guide = match worktree {
+            Some(tree) if self.admitted => lanes::text(tree, &prepared.replicas)?,
+            _ => lane::judgement::text(),
+        };
+        let scratch = folder(self.state, launch);
+        let unwritten = |source| OpenError::Scratch {
             folder: scratch.clone(),
             source,
-        })?;
-    if endings.asked() {
-        return Ok(ExitCode::from(ENDED));
-    }
-    let mut opening = opening;
-    let held = opening.hold_notices(&runtime, &worker, folders, D::CLIENT)?;
-    let naming = Naming {
-        tracker: items::tracker(&opening.folder),
-        words: opening.title,
-        items: opening.items,
-        handed: opening.handed,
-        tried: AtomicBool::new(false),
-        had: opening.had,
-    };
-    let title = naming.name();
-    // On Windows only `tj handoff`, whose script does it, names a tab.
-    let tab_named = title.is_some() && (cfg!(unix) || opening.transfer.is_some());
-    let opened = Opened {
-        launch,
-        naming,
-        scratch,
-        worker,
-        transfer: opening.transfer,
-        held: Mutex::new(held),
-        _claim: claim,
-        recorded_in: (D::CLIENT == Client::Claude)
-            .then(|| {
-                folders
-                    .claude()
-                    .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
-            })
-            .transpose()?,
-    };
-    let ran = opened.run(
-        &runtime,
-        &mut driver,
-        &Start {
+        };
+        fs::create_dir_all(&scratch).map_err(unwritten)?;
+        Guide::new(Some(scratch.clone()))
+            .write(&guide)
+            .map_err(unwritten)?;
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        let held = opening.hold_notices(&self.runtime, &self.worker, self.folders, D::CLIENT)?;
+        let naming = Naming {
+            tracker: items::tracker(&opening.folder),
+            words: opening.title,
+            items: opening.items,
+            handed: opening.handed,
+            tried: AtomicBool::new(false),
+            had: opening.had,
+        };
+        let title = naming.name();
+        // On Windows only `tj handoff`, whose script does it, names a tab.
+        let tab_named = title.is_some() && (cfg!(unix) || opening.tab_named);
+        let opened = Opened {
+            launch,
+            naming,
+            scratch,
+            worker: Arc::clone(&self.worker),
+            transfer: opening.transfer,
+            held: Mutex::new(held),
+            _claim: claim,
+            recorded_in: (D::CLIENT == Client::Claude)
+                .then(|| {
+                    self.folders
+                        .claude()
+                        .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
+                })
+                .transpose()?,
+            restart: opening.restart,
+        };
+        let start = Start {
             launch,
             conversation: opening.conversation,
             folder: opening.folder,
@@ -1042,13 +1083,92 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
             tab_named,
             prompt: opening.prompt,
             scratch: opened.scratch.clone(),
-        },
-        worktree.map(|tree| tree.root().to_path_buf()),
-        &endings,
-    );
-    drop(link);
-    opened.settle_held(&runtime, false);
-    Ok(ran?)
+        };
+        Ok(Some(Ready {
+            opened,
+            start,
+            worktree: worktree.map(|tree| tree.root().to_path_buf()),
+        }))
+    }
+
+    /// Hold the plugins of `selection` at their pins where `driver`'s client loads them; `None`
+    /// once this process is asked to end.
+    fn plugins(
+        &self,
+        driver: &impl Driver,
+        selection: Selection,
+    ) -> Result<Option<Prepared>, OpenError> {
+        let upstream = Upstream::new(self.api, &selection, &self.endings.shared_flag())?;
+        let copies = Copies::new(self.background.connector()?, upstream.archives());
+        let pins = Followed::new(upstream.remote(), &self.worker);
+        let place = driver.place();
+        // Raced against the ending, so a slow download, which may take minutes, stops at once when
+        // this process is asked to end, which is no failure.
+        let prepared: Option<Result<Prepared, _>> = self.runtime.block_on(async {
+            tokio::select! {
+                prepared = prepare(
+                    selection,
+                    &place,
+                    Ports {
+                        pins: &pins,
+                        revisions: &copies,
+                        reports: &*self.worker,
+                    },
+                    Utc::now,
+                    env!("CARGO_PKG_VERSION"),
+                ) => Some(prepared),
+                () = self.endings.flag().until_set() => None,
+            }
+        });
+        // One that finished as this process was asked to end changes nothing either.
+        if self.endings.asked() {
+            return Ok(None);
+        }
+        Ok(prepared.transpose()?)
+    }
+
+    /// Run `first`, then each launch that takes over from the one before, until a client exits or
+    /// this process is asked to end. `link` holds TJ's background runtime meanwhile.
+    fn run<D: Driver>(
+        &self,
+        driver: &mut D,
+        first: Ready,
+        link: Link,
+    ) -> Result<ExitCode, OpenError> {
+        let mut ready = first;
+        let mut screen = self
+            .runtime
+            .block_on(driver.start(&ready.start))
+            .map_err(|error| RunError::Start(Box::new(error)));
+        loop {
+            let ran = screen.and_then(|screen| ready.opened.run(self, driver, &screen, &ready));
+            match ran {
+                Ok(Ran::GaveWay(mut next)) => {
+                    screen = Ok(next.take_over(driver));
+                    ready = next.ready;
+                }
+                ended => {
+                    drop(link);
+                    ready.opened.settle_held(&self.runtime, false);
+                    if let Err(error) = &ended {
+                        ready.lost(self, error);
+                    }
+                    let Ran::Exited(code) = ended? else {
+                        unreachable!("a client that gave way was taken over from");
+                    };
+                    return Ok(code);
+                }
+            }
+        }
+    }
+}
+
+/// How a launch's client stopped.
+enum Ran {
+    /// It exited, or was ended as this process was asked to, with this code.
+    Exited(ExitCode),
+    /// It was closed for this launch to take over.
+    GaveWay(Box<restart::Next>),
 }
 
 /// What a resumed Codex session's first prompt holds beside your own words, claimed until TJ
@@ -1155,6 +1275,8 @@ struct Opened {
     /// recipient's conversation must be recorded in before it takes the item; `None` for a client
     /// TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
+    /// The restart this launch carries out, which is done once its client has started.
+    restart: Option<TypedUuid<Restart>>,
 }
 
 /// What a session is told when the computer slept through its turn.
@@ -1166,24 +1288,22 @@ impl Opened {
         reason: "a TJ session is working",
     };
 
-    /// Start the screen `driver` gives for `start`, record the launch, run the client until it
-    /// exits or this process is asked to end, then end what it started and record the end.
+    /// Record the launch, run `screen`, which opens what `ready` holds, until its client exits or
+    /// this process is asked to end, or until it gives way to a restart, then end what it started
+    /// and record the end.
     fn run<D: Driver>(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        tab: &Tab<'_>,
         driver: &mut D,
-        start: &Start,
-        worktree: Option<PathBuf>,
-        endings: &Endings,
-    ) -> Result<ExitCode, RunError> {
-        let screen = runtime
-            .block_on(driver.start(start))
-            .map_err(|error| RunError::Start(Box::new(error)))?;
+        screen: &Screen,
+        ready: &Ready,
+    ) -> Result<Ran, RunError> {
+        let runtime = &tab.runtime;
         let wrapper = Wrapper::running(std::process::id(), &Table)?.ok_or(RunError::NoProcess)?;
         let placement = Placement {
             client: D::CLIENT,
-            cwd: start.folder.clone(),
-            worktree,
+            cwd: ready.start.folder.clone(),
+            worktree: ready.worktree.clone(),
             terminal: None,
             title: self.naming.words.clone(),
             item: None,
@@ -1195,23 +1315,16 @@ impl Opened {
             self.worker
                 .run(move |store| store.open_launch(record, conversation, &Table, Utc::now())),
         )??;
-        let unnamed = conversation.is_none();
-        let ran = self.foreground(
-            runtime,
-            &screen,
-            &start.folder,
-            wrapper,
-            endings,
-            conversation,
-        );
-        if unnamed && ran.is_ok() {
+        let ran = self.foreground(tab, driver, screen, &ready.start, wrapper);
+        if conversation.is_none() && ran.is_ok() {
             self.bind(runtime, driver);
         }
         let reason = EndReason::parse(match &ran {
-            Ok(_) => "closed",
+            Ok(Ran::Exited(_)) => "closed",
+            Ok(Ran::GaveWay(_)) => "restarted",
             Err(_) => "not-started",
         })
-        .expect("both reasons are lowercase words joined by hyphens");
+        .expect("each reason is lowercase words joined by hyphens");
         let launch = self.launch;
         let ended = runtime.block_on(
             self.worker
@@ -1443,21 +1556,23 @@ impl Opened {
         }
     }
 
-    /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
-    /// `wrapper` so the runtime ends it if this process dies, until it exits or this process is
-    /// asked to end; then end everything it started. Once the client has started, a handoff's
-    /// recipient whose conversation is already known, `conversation`, takes the item.
-    fn foreground(
+    /// Run `screen` for `start`, in the foreground in a process group of its own, recorded under
+    /// `wrapper` so the runtime ends it if this process dies, until it exits, this process is
+    /// asked to end, or a restart it is due is ready to take over; then end everything it started.
+    /// Once the client has started, a handoff's recipient whose conversation is already known
+    /// takes the item.
+    fn foreground<D: Driver>(
         &self,
-        runtime: &tokio::runtime::Runtime,
+        tab: &Tab<'_>,
+        driver: &mut D,
         screen: &Screen,
-        folder: &Path,
+        start: &Start,
         wrapper: Wrapper,
-        endings: &Endings,
-        conversation: Option<Handle>,
-    ) -> Result<ExitCode, RunError> {
+    ) -> Result<Ran, RunError> {
+        let (runtime, endings) = (&tab.runtime, &tab.endings);
+        let conversation = screen.conversation;
         let mut command = Command::new(&screen.program);
-        command.args(&screen.arguments).current_dir(folder);
+        command.args(&screen.arguments).current_dir(&start.folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git
         // commands would act on that repository, not the folder's.
@@ -1470,7 +1585,7 @@ impl Opened {
         // The last moment an ending stops the client before it starts; held notices then stay
         // pending, which `run` records.
         if endings.asked() {
-            return Ok(ExitCode::from(ENDED));
+            return Ok(Ran::Exited(ExitCode::from(ENDED)));
         }
         let recipient = self.transfer.zip(conversation);
         let taking = recipient.zip(self.recorded_in.as_ref());
@@ -1484,6 +1599,9 @@ impl Opened {
         let since = Utc::now();
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
+        if let Some(restart) = self.restart {
+            tab.end_restart(restart, restart::State::Done);
+        }
         if let (Some((id, handle)), None) = (recipient, &taking) {
             self.take(runtime, id, handle);
         }
@@ -1538,13 +1656,20 @@ impl Opened {
                     });
                 }
             }
-            let waited = child.wait_unless(endings);
+            let client = Running {
+                launch: self.launch,
+                folder: &start.folder,
+                process: group.leader(),
+                since,
+            };
+            let waited = tab.wait(driver, &mut child, client, self, start);
             stopped.store(true, Ordering::Release);
             drop(running);
             let renamed = named.and_then(|named| named.join().ok().flatten());
             (waited, renamed)
         });
-        if let Err(error) = ending::end(vec![child]) {
+        let (closed, ended) = ending::close(child);
+        if let Err(error) = ended {
             report(&format!(
                 "ending what the client started: {}",
                 error.display_full()
@@ -1561,10 +1686,11 @@ impl Opened {
             self.naming
                 .restore(&*terminal, runtime, &self.worker, conversation, renamed);
         }
-        Ok(match waited? {
-            Some(status) => exit_code(status),
-            None => ExitCode::from(ENDED),
-        })
+        let mut ran = waited?;
+        if let Ran::GaveWay(next) = &mut ran {
+            next.closed = closed;
+        }
+        Ok(ran)
     }
 }
 

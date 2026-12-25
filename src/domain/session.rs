@@ -361,6 +361,11 @@ impl LaunchState {
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Open | Self::Closing { .. })
     }
+
+    /// Whether the tab and its wrapper finished.
+    pub fn has_ended(&self) -> bool {
+        matches!(self, Self::Ended { .. })
+    }
 }
 
 /// A session's link to a tracker item.

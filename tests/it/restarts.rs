@@ -1,0 +1,287 @@
+//! Restarting a session: its client closed between two turns and opened again in the same tab, on
+//! the same conversation, with its project's plugins as they are now.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write as _,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::Duration,
+};
+
+use chrono::Utc;
+use serde_json::json;
+
+use super::{
+    Reaper,
+    claude::{Rig, after, eventually, git},
+    scratch,
+};
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// `tj claude` with a stand-in that runs until it is ended, and what a test makes of it.
+struct Open<'a> {
+    rig: &'a Rig,
+    tab: Child,
+    /// The conversation it opened.
+    id: String,
+    /// The stand-in's process.
+    client: String,
+}
+
+impl<'a> Open<'a> {
+    fn new(rig: &'a Rig) -> Self {
+        Self::with_agent(rig, "")
+    }
+
+    /// One whose agent runs `script` first, each time its client opens, with `$TJ` as `tj`.
+    fn with_agent(rig: &'a Rig, script: &str) -> Self {
+        let tab = rig
+            .command(&rig.project, None)
+            .env("STAND_IN_WAIT", "1")
+            .env("STAND_IN_AGENT", script)
+            .env("TJ", env!("CARGO_BIN_EXE_tj"))
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(rig.path("tab-said")).unwrap())
+            .spawn()
+            .unwrap();
+        eventually("the stand-in never started", || rig.path("pid").exists());
+        let id = after(&rig.arguments(), "--session-id").to_owned();
+        let client = client(rig);
+        Self {
+            rig,
+            tab,
+            id,
+            client,
+        }
+    }
+
+    /// Record, as Claude does, that it is `status` with the conversation `id` open.
+    fn shows(&self, id: &str, status: &str) {
+        let records = self.rig.path("claude/sessions");
+        fs::create_dir_all(&records).unwrap();
+        let record = json!({
+            "pid": self.client.parse::<u32>().unwrap(),
+            "sessionId": id,
+            "startedAt": Utc::now().timestamp_millis(),
+            "status": status,
+        });
+        // Whole at once, as one read while it is written says nothing.
+        let part = records.join("part");
+        fs::write(&part, record.to_string()).unwrap();
+        fs::rename(part, records.join(format!("{}.json", self.client))).unwrap();
+    }
+
+    fn is(&self, status: &str) {
+        self.shows(&self.id, status);
+    }
+
+    /// Save a turn as Claude does: on this model and effort, in this permission mode.
+    fn ran(&self, model: &str, effort: &str, mode: &str) {
+        let transcript = self
+            .rig
+            .path("claude/projects/stand-in")
+            .join(format!("{}.jsonl", self.id));
+        let mut transcript = OpenOptions::new().append(true).open(transcript).unwrap();
+        for entry in [
+            json!({"type": "user", "sessionId": self.id, "permissionMode": mode,
+                "message": {"content": "go on"}}),
+            json!({"type": "assistant", "sessionId": self.id, "effort": effort,
+                "message": {"model": model, "content": []}}),
+        ] {
+            writeln!(transcript, "{entry}").unwrap();
+        }
+    }
+
+    /// `tj` with `arguments`, from a shell outside the session.
+    fn tj(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, self.rig.root.path());
+        command
+            .args(arguments)
+            .current_dir(&self.rig.project)
+            .env("HOME", self.rig.path("home"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn restarted(&self) -> bool {
+        client(self.rig) != self.client
+    }
+
+    /// What the tab's `tj` said.
+    fn said(&self) -> String {
+        fs::read_to_string(self.rig.path("tab-said")).unwrap()
+    }
+
+    /// End the tab, which ends the client.
+    fn end(mut self) {
+        let ended = Command::new("kill").arg(self.tab.id().to_string()).status();
+        assert!(ended.unwrap().success());
+        self.tab.wait().unwrap();
+    }
+}
+
+/// The process of the stand-in that started last.
+fn client(rig: &Rig) -> String {
+    let pid = fs::read_to_string(rig.path("pid")).unwrap();
+    pid.trim().to_owned()
+}
+
+/// Select `acme` beside `example` in the project, and commit it.
+fn select_acme(rig: &Rig) {
+    let settings =
+        r#"{"enabledPlugins": {"acme@tommystandards": true, "example@tommystandards": true}}"#;
+    let codex = "[plugins.\"acme@tommystandards\"]\nenabled = true\n\n\
+                 [plugins.\"example@tommystandards\"]\nenabled = true\n";
+    fs::write(rig.project.join(".claude/settings.json"), settings).unwrap();
+    fs::write(rig.project.join(".codex/config.toml"), codex).unwrap();
+    git(&rig.project, &["add", "."]);
+    git(&rig.project, &["commit", "--quiet", "-m", "Select acme"]);
+}
+
+#[test]
+fn a_person_s_restart_waits_for_the_turn_then_opens_the_same_conversation_with_what_changed() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::new(&rig);
+    session.is("busy");
+    session.ran("claude-sonnet-5-6", "medium", "acceptEdits");
+    select_acme(&rig);
+
+    let asked = session.tj(&["restart", &session.id]).spawn().unwrap();
+    thread::sleep(Duration::from_secs(3));
+    assert!(!session.restarted(), "it restarted in the middle of a turn");
+    session.is("idle");
+    let told = asked.wait_with_output().unwrap();
+
+    assert!(told.status.success(), "{}", stderr(&told));
+    assert_eq!(String::from_utf8_lossy(&told.stdout), "Restarted.\n");
+    eventually("the client never opened again", || session.restarted());
+    let arguments = rig.arguments();
+    assert_eq!(after(&arguments, "--resume"), session.id);
+    assert_eq!(after(&arguments, "--model"), "sonnet");
+    assert_eq!(after(&arguments, "--effort"), "medium");
+    assert!(
+        arguments.contains(&"--permission-mode=acceptEdits".to_owned()),
+        "{arguments:#?}"
+    );
+    assert!(
+        !arguments.iter().any(|argument| argument.contains("Go on")),
+        "a person types next: {arguments:#?}"
+    );
+    let instructions = fs::read_to_string(rig.path("instructions")).unwrap();
+    assert!(instructions.contains("acme's rule"), "{instructions}");
+    session.end();
+}
+
+#[test]
+fn an_agent_restarts_its_own_session_and_goes_on() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::with_agent(
+        &rig,
+        r#"
+        [ -e "$out/asked" ] && exit
+        "$TJ" restart 019a0000-0000-7000-8000-000000000009
+        "$TJ" restart && : > "$out/asked"
+        "#,
+    );
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+    assert!(told.contains("restarts only itself"), "{told}");
+    assert!(told.contains("once your turn ends"), "{told}");
+    session.ran("claude-opus-5-6", "high", "plan");
+    session.is("idle");
+    eventually("the session never restarted", || session.restarted());
+    let arguments = rig.arguments();
+    assert_eq!(after(&arguments, "--resume"), session.id);
+    assert!(
+        arguments.last().unwrap().contains("Go on with the work"),
+        "{arguments:#?}"
+    );
+    session.end();
+}
+
+#[test]
+fn a_restart_that_cannot_be_made_ready_leaves_the_client_open() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::new(&rig);
+    session.ran("claude-opus-5-6", "high", "plan");
+    session.is("idle");
+    // A skill that no selected plugin holds, which stops any start.
+    fs::create_dir_all(rig.project.join(".tjentic")).unwrap();
+    let config = rig.project.join(".tjentic/config.toml");
+    fs::write(config, "[lanes]\nskill = \"example:missing\"\n").unwrap();
+    git(&rig.project, &["add", "."]);
+    git(&rig.project, &["commit", "--quiet", "-m", "Configure"]);
+
+    let said = session.said();
+
+    let told = session.tj(&["restart", &session.id]).output().unwrap();
+
+    assert_eq!(told.status.code(), Some(1));
+    let why = stderr(&told);
+    assert!(
+        why.contains("open as it was") && why.contains("example:missing"),
+        "{why}"
+    );
+    assert!(!session.restarted());
+    assert_eq!(session.said(), said, "it wrote over the client's screen");
+    session.end();
+}
+
+#[test]
+fn a_restart_does_not_open_a_conversation_that_is_no_longer_on_the_screen() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::new(&rig);
+    session.is("busy");
+
+    let asked = session.tj(&["restart", &session.id]).spawn().unwrap();
+    thread::sleep(Duration::from_secs(2));
+    // As after `/clear`.
+    session.shows("019a0000-0000-7000-8000-000000000009", "idle");
+    let told = asked.wait_with_output().unwrap();
+
+    assert_eq!(told.status.code(), Some(1));
+    assert!(
+        stderr(&told).contains("another conversation was opened in it since"),
+        "{}",
+        stderr(&told)
+    );
+    assert!(!session.restarted());
+    session.end();
+}
+
+#[test]
+fn closing_a_session_that_is_due_a_restart_ends_the_wait_for_it() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::new(&rig);
+    session.is("busy");
+
+    let asked = session.tj(&["restart", &session.id]).spawn().unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let mut other = session.tj(&["restart", "019a0000-0000-7000-8000-000000000009"]);
+    session.end();
+    let told = asked.wait_with_output().unwrap();
+
+    assert_eq!(told.status.code(), Some(1));
+    assert!(
+        stderr(&told).contains("closed before it restarted"),
+        "{}",
+        stderr(&told)
+    );
+    let unknown = other.output().unwrap();
+    assert!(
+        stderr(&unknown).contains("tj recover 019a0000-0000-7000-8000-000000000009"),
+        "{}",
+        stderr(&unknown)
+    );
+}

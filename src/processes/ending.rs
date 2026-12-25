@@ -78,6 +78,12 @@ pub fn end(children: Vec<Child>) -> Result<Vec<Ended>, EndError> {
     failure.map_or(Ok(ended), Err)
 }
 
+/// End `child` as [`end`] does, and say too whether it closed by itself, as its client does when
+/// asked to, rather than being killed. What it started may have been killed either way.
+pub fn close(child: Child) -> (bool, Result<Ended, EndError>) {
+    imp::close(child, &Table)
+}
+
 impl Table {
     /// End `groups`, which session processes that have since died started, together as [`end`]
     /// does, checking first that each leader's ID isn't another process's, nor the group one from

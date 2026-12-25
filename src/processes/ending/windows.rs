@@ -76,3 +76,10 @@ pub(super) fn end(children: Vec<Child>, _table: &impl Processes) -> Vec<Result<E
         })
         .collect()
 }
+
+pub(super) fn close(child: Child, table: &impl Processes) -> (bool, Result<Ended, EndError>) {
+    let ended = end(vec![child], table)
+        .pop()
+        .expect("each child given has its outcome");
+    (matches!(ended, Ok(Ended::Gone)), ended)
+}

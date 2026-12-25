@@ -8,22 +8,19 @@ use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::Deserialize;
 use serde_json::json;
 use tj::{
-    agents::prepare,
+    agents::{open::Session, prepare},
     config,
     domain::{
-        client::Client,
         item::handoff::{Decision, TabTitle},
         lane::{
             self,
             judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, Work},
             service::{self, Asked, Given},
         },
-        session::{Handle, Launch},
+        session::Handle,
     },
     folders::Folders,
-    history::claude::Profile as ClaudeProfile,
     ipc::runtime::Runtime,
-    processes::{Ancestor, Table},
     project::lanes::Guide,
     sqlite::Store,
     worktree::Worktree,
@@ -35,41 +32,12 @@ use super::{
     handoff::{Assignment, Opener},
 };
 
-/// The session that calls TJ, as it is now.
-pub(super) struct Session {
-    /// The conversation its client has open.
-    pub(super) conversation: Handle,
-    /// The launch it runs under, unless it was opened without TJ.
-    launch: Option<Launch>,
-}
-
-impl Session {
-    /// The session that calls. Its client named the conversation `named` when it started this
-    /// process, which `/clear` leaves behind in a tool server it started before.
-    pub(super) fn calling(named: Handle, folders: &Folders, store: &mut Store) -> Result<Self> {
-        let ancestors: Vec<u32> = Ancestor::all().iter().map(|process| process.pid).collect();
-        let conversation = match named.client() {
-            Client::Claude => ClaudeProfile::new(folders.claude()?.to_path_buf())
-                .conversation_of(&ancestors, &Table)
-                .map_or(named, |id| Handle::new(Client::Claude, id)),
-            Client::Codex => named,
-        };
-        let launches = store.open_launches()?;
-        let launch = ancestors.iter().find_map(|pid| {
-            launches.iter().find(|launch| {
-                launch.wrapper().pid() == *pid
-                    && launch.wrapper().is_running(&Table).unwrap_or(false)
-            })
-        });
-        Ok(Self {
-            conversation,
-            launch: launch.cloned(),
-        })
-    }
-
+/// What every way of starting work does with the session that starts it.
+#[easy_ext::ext(SessionExt)]
+pub(super) impl Session {
     /// Have its agent judge `work`, which `call` would start, and start nothing: what the agent
     /// reads, ending with what `next` says to call with the judgement.
-    pub(super) fn judge(
+    fn judge(
         &self,
         folders: &Folders,
         store: &mut Store,
@@ -78,10 +46,10 @@ impl Session {
         next: impl FnOnce(TypedUuid<Judgement>) -> String,
     ) -> Result<String> {
         let state = folders.state()?;
-        let launch = self.launch.as_ref();
-        let guide = Guide::new(launch.map(|launch| prepare::folder(state, launch.id())));
+        let launch = self.launch_id();
+        let guide = Guide::new(launch.map(|launch| prepare::folder(state, launch)));
         let Asked { judgement, skill } =
-            service::ask(store, &guide, self.conversation, work, call, Utc::now())?;
+            service::ask(store, &guide, self.conversation(), work, call, Utc::now())?;
         Ok(json!({
             "judgement": judgement.to_string(),
             "skill": skill,
@@ -92,7 +60,7 @@ impl Session {
 
     /// Take its agent's `answer` to `judgement`, given with `call`: the judged work, and what to
     /// do with it.
-    pub(super) fn answer(
+    fn answer(
         &self,
         folders: &Folders,
         store: &mut Store,
@@ -102,7 +70,7 @@ impl Session {
     ) -> Result<(Judgement, Outcome)> {
         let ladder = config::File::new(folders.config()?).ladder()?;
         let given = Given {
-            by: self.conversation,
+            by: self.conversation(),
             running: None,
             call,
             answer,
@@ -185,7 +153,7 @@ impl Arguments {
         )?;
         let (lane, reason) = (answer.lane, answer.reason.clone());
         let judgement = TypedUuid::from_untyped_uuid(judgement);
-        let opener = Opener::find(invocation, &mut store, Some(session.conversation))?;
+        let opener = Opener::find(invocation, &mut store, Some(session.conversation()))?;
         let (judged, outcome) =
             session.answer(folders, &mut store, judgement, Call::lane(), answer)?;
         match outcome {
@@ -196,8 +164,8 @@ impl Arguments {
                     next: None,
                     to: None,
                     title: Some(title),
-                    client: session.conversation.client(),
-                    sender: Some(session.conversation),
+                    client: session.conversation().client(),
+                    sender: Some(session.conversation()),
                     tree: Worktree::discover(invocation.directory()?)?,
                 };
                 let decision = Decision {

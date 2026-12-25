@@ -172,9 +172,14 @@ pub struct Ancestor {
 impl Ancestor {
     /// This process and the ones it runs under, nearest first, or none when they can't be read.
     pub fn all() -> Vec<Self> {
+        Self::of(std::process::id())
+    }
+
+    /// The process `pid` and the ones it runs under, as [`Self::all`] gives them.
+    pub fn of(pid: u32) -> Vec<Self> {
         let mut table = Self::table();
         let mut found = Vec::new();
-        let mut next = std::process::id();
+        let mut next = pid;
         // Taken out as it is found, since a reused ID could name a process under itself.
         while let Some((parent, name)) = table.remove(&next) {
             found.push(Self { pid: next, name });

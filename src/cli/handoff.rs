@@ -18,7 +18,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tj::{
-    agents::prepare::RecipientClaim,
+    agents::{open::Session, prepare::RecipientClaim},
     config,
     domain::{
         client::Client,
@@ -47,7 +47,7 @@ use uuid::Uuid;
 
 use super::{
     Invocation,
-    lane::{self, Session},
+    lane::{self, SessionExt as _},
 };
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
@@ -163,7 +163,7 @@ impl Handoff {
         let session = named
             .map(|named| Session::calling(named, folders, &mut store))
             .transpose()?;
-        let caller = session.as_ref().map(|session| session.conversation);
+        let caller = session.as_ref().map(Session::conversation);
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             let handoff = store

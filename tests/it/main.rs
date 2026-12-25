@@ -47,6 +47,8 @@ mod processes;
 mod python;
 #[cfg(test)]
 mod reports;
+#[cfg(all(test, unix))]
+mod restarts;
 #[cfg(test)]
 mod review;
 #[cfg(test)]

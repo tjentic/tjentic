@@ -1,7 +1,7 @@
 use std::{
     io,
     process::{ChildStdin, ChildStdout, Command, ExitStatus},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
@@ -66,6 +66,17 @@ pub enum StartError {
         /// Why.
         source: HandError,
     },
+}
+
+/// What came of waiting for a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// It exited, like this.
+    Exited(ExitStatus),
+    /// This process was asked to end.
+    Asked,
+    /// It still runs.
+    Running,
 }
 
 /// Whether a child has exited couldn't be told.
@@ -282,16 +293,20 @@ impl Child {
         }
     }
 
-    /// Wait until it exits, returning how, or until this process is asked to end, returning
-    /// `None`. Either way, then end it with [`super::ending::end`], which also ends what it left
+    /// Wait for up to `time` until it exits, unless this process is asked to end first. Once it
+    /// has, or this process is to, end it with [`super::ending::end`], which also ends what it left
     /// running.
-    pub fn wait_unless(&mut self, endings: &Endings) -> Result<Option<ExitStatus>, WaitError> {
+    pub fn wait_for(&mut self, time: Duration, endings: &Endings) -> Result<Waited, WaitError> {
+        let until = Instant::now() + time;
         loop {
             if let Some(status) = self.try_wait()? {
-                return Ok(Some(status));
+                return Ok(Waited::Exited(status));
             }
             if endings.wait(POLL) {
-                return Ok(None);
+                return Ok(Waited::Asked);
+            }
+            if Instant::now() >= until {
+                return Ok(Waited::Running);
             }
         }
     }

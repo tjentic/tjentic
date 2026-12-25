@@ -11,11 +11,18 @@ pub mod prepare;
 /// Whether you trust the folder an agent starts in.
 pub mod trust;
 
+use std::path::Path;
+
 use thiserror::Error;
 
-use crate::domain::{
-    agent::{Agent, Known, NativeIdError, Profile},
-    session::{self, Handle},
+use crate::{
+    domain::{
+        agent::{Agent, Known, NativeIdError, Profile},
+        session::{self, Handle},
+    },
+    folders::Folders,
+    notes::{Kept, KeptError},
+    project::selection::SettingsFile,
 };
 use part::Part;
 
@@ -127,6 +134,31 @@ pub fn tables() -> impl Iterator<Item = &'static str> {
         .map(|part| part.known())
         .filter(|known| known.has_settings)
         .map(|known| known.agent.as_str())
+}
+
+/// The file of each agent in which a repository says which plugins it turns on.
+pub(crate) fn plugin_settings() -> impl Iterator<Item = &'static SettingsFile> {
+    BUILT_IN.iter().filter_map(|part| part.plugin_settings())
+}
+
+/// The memory notes each agent keeps itself for the repository at `root`.
+pub(crate) fn kept_notes(
+    folders: &Folders,
+    root: &Path,
+) -> impl Iterator<Item = Result<Kept, KeptError>> {
+    BUILT_IN
+        .iter()
+        .filter_map(move |part| part.kept_notes(folders, root).transpose())
+}
+
+/// The commands that start each agent without TJ, as a sentence lists them, with `last` before the
+/// last one.
+pub fn commands(last: &str) -> String {
+    let names: Vec<&str> = BUILT_IN.iter().map(|part| part.agent().as_str()).collect();
+    match names.split_last() {
+        Some((end, rest)) if !rest.is_empty() => format!("{} {last} {end}", rest.join(", ")),
+        _ => names.concat(),
+    }
 }
 
 /// What any agent TJ starts loads from a folder by itself, whichever one starts.

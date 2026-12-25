@@ -15,7 +15,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tj::{
     agents::prepare::{Presence, Snapshot},
-    agents::{self, Agents},
+    agents::{self, Agents, notices::Notices},
     azure::{
         self, Boards,
         servers::{Approvals, Server},
@@ -42,7 +42,7 @@ use tj::{
     worktree::Worktree,
 };
 
-use super::{Invocation, Service, TableExt as _, sessions};
+use super::{Invocation, TableExt as _, sessions};
 
 /// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
 /// folder.
@@ -937,7 +937,7 @@ fn watched(
     let Ok(owner) = part.owner(handle.native_id().clone(), folders) else {
         return Ok(false);
     };
-    Ok(Service::at(folders.state()?, agents).subscribed(&owner)?)
+    Ok(Notices::at(folders.state()?, agents).subscribed(&owner)?)
 }
 
 impl Creation {

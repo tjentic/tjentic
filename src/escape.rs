@@ -28,6 +28,10 @@ pub trait StrExt: sealed::Sealed {
     /// in a decomposed `é`.
     fn visible(&self) -> String;
 
+    /// The text as one word of a command for a POSIX shell, quoted when it holds anything but
+    /// plain characters.
+    fn shell_word(&self) -> String;
+
     /// The text as one word of a command for a person to run, quoted when it holds anything but
     /// plain characters: for PowerShell and cmd.exe on Windows, and a POSIX shell elsewhere.
     fn command_word(&self) -> String;
@@ -66,6 +70,11 @@ impl StrExt for str {
         text
     }
 
+    fn shell_word(&self) -> String {
+        // Only a NUL can't be quoted, and no path, name or argument holds one.
+        shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
+    }
+
     fn command_word(&self) -> String {
         if cfg!(windows) {
             // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
@@ -79,8 +88,7 @@ impl StrExt for str {
                 format!("\"{self}\"")
             }
         } else {
-            // Only a NUL can't be quoted, and no path, name or argument holds one.
-            shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
+            self.shell_word()
         }
     }
 }

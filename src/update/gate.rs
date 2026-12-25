@@ -46,7 +46,7 @@ pub fn require_current(
     };
     let program = match program::installed() {
         Ok(program) => program,
-        Err(error) => return refuse(&error, audience.advice()),
+        Err(error) => return refuse(&error, &audience.advice()),
     };
     let check = Check {
         program: &program,
@@ -61,7 +61,7 @@ pub fn require_current(
         Ok(Next::Start) => ControlFlow::Continue(()),
         Ok(Next::Restart(program)) => match restart(&program) {
             Ok(code) => ControlFlow::Break(code),
-            Err(error) => refuse(&error, audience.advice()),
+            Err(error) => refuse(&error, &audience.advice()),
         },
         Err(error) => {
             let advice = error.advice(audience);

@@ -16,12 +16,9 @@ use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use super::{
-    Folder, PrepareError, ReadError,
-    claude::{self as memory, NamedError, Own},
-};
+use super::{Folder, KeptError, PrepareError, ReadError, Uncopied};
 use crate::{
-    agents::claude::PROFILE,
+    agents,
     domain::note::{Briefing, Checked, service},
     escape::StrExt as _,
     folders::{Folders, UnknownError},
@@ -53,13 +50,10 @@ pub enum ReadyError {
     /// Git couldn't tell the clone's main worktree.
     #[error(transparent)]
     Git(#[from] GitError),
-    /// Claude's profile isn't known.
+    /// Those an agent keeps itself couldn't be told.
     #[error(transparent)]
-    Profile(#[from] UnknownError),
-    /// Claude's settings, which may name its own notes, couldn't be read.
-    #[error("cannot look for the memory notes Claude keeps for this repository")]
-    Named(#[source] NamedError),
-    /// Claude's own couldn't be copied.
+    Kept(#[from] KeptError),
+    /// An agent's own couldn't be copied.
     #[error(transparent)]
     Prepare(#[from] PrepareError),
     /// What was copied couldn't be said.
@@ -98,8 +92,8 @@ fn locate(
     Folder::of(worktree, directory, folders.state()?).map_err(LocateError::Clone)
 }
 
-/// Make `notes` where they aren't made yet: a copy of those Claude kept for the repository in its
-/// own default folder. Claude's settings are read only then, to say what they name instead.
+/// Make `notes` where they aren't made yet: a copy of those an agent kept for the repository in its
+/// own default folder. The agent's settings are read only then, to say what they name instead.
 fn ready(
     notes: &Folder,
     worktree: Option<&Worktree>,
@@ -115,20 +109,17 @@ fn ready(
             .unwrap_or_else(|| worktree.root().to_path_buf()),
         None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
-    let profile = folders.profile(PROFILE)?;
-    let named = memory::named(profile).map_err(ReadyError::Named)?;
-    let (own, unknown) = match memory::own(profile, &root) {
-        Own::Folder(folder) => (Some(folder), false),
-        Own::Missing => (None, false),
-        Own::Unknown => (None, true),
-    };
-    // Without the copy, Claude would start on an empty folder and the notes would be missed.
-    let Some(copied) = notes.prepare(own.as_deref())? else {
+    let kept = agents::kept_notes(folders, &root).collect::<Result<Vec<_>, _>>()?;
+    let own = kept
+        .iter()
+        .find_map(|each| Some((each.product, each.folder.as_deref()?)));
+    // Without the copy, the agent would start on an empty folder and the notes would be missed.
+    let Some(copied) = notes.prepare(own.map(|(_, folder)| folder))? else {
         return Ok(());
     };
-    if let Some(own) = own {
+    if let Some((product, own)) = own {
         say(&format!(
-            "copied {} files of Claude's memory notes from {}, which are unchanged",
+            "copied {} files of {product}'s memory notes from {}, which are unchanged",
             copied.files,
             own.display()
         ))
@@ -137,23 +128,25 @@ fn ready(
             say(&format!("did not copy {}", path.display())).map_err(ReadyError::Print)?;
         }
     }
-    if unknown {
-        say(&format!(
-            "copied none of Claude's memory notes: this repository's path is too long to tell \
-             its folder in {} from another repository's, so copy any notes you want into {} \
-             yourself",
-            profile.join("projects").display(),
-            notes.notes().display()
-        ))
-        .map_err(ReadyError::Print)?;
-    }
-    if let Some(named) = named {
-        say(&format!(
-            "copied nothing from {named}, which your Claude settings name for its memory notes: \
-             move the notes you want from there into {} yourself",
-            notes.notes().display()
-        ))
-        .map_err(ReadyError::Print)?;
+    for each in &kept {
+        let product = each.product;
+        for uncopied in &each.uncopied {
+            let said = match uncopied {
+                Uncopied::Unknown { within } => format!(
+                    "copied none of {product}'s memory notes: this repository's path is too long \
+                     to tell its folder in {} from another repository's, so copy any notes you \
+                     want into {} yourself",
+                    within.display(),
+                    notes.notes().display()
+                ),
+                Uncopied::Named { folder } => format!(
+                    "copied nothing from {folder}, which your {product} settings name for its \
+                     memory notes: move the notes you want from there into {} yourself",
+                    notes.notes().display()
+                ),
+            };
+            say(&said).map_err(ReadyError::Print)?;
+        }
     }
     Ok(())
 }

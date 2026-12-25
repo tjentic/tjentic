@@ -16,6 +16,7 @@ use chrono::Utc;
 use file_id::FileId;
 use newtype_uuid::TypedUuid;
 use tj::{
+    agents::notices::{Notices, Signal},
     awake::{self, Awake},
     domain::{
         message::ports::Messages,
@@ -46,8 +47,6 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
-use super::{Service, Signal};
-
 /// How long a session has to send its greeting before the runtime drops it.
 const GREETING: Duration = Duration::from_secs(5);
 
@@ -71,224 +70,224 @@ async fn linger() {
     let _ = holds.await;
 }
 
-impl Service {
-    /// Run as the runtime until no session is connected and no wait remains for `grace`, or until
-    /// a session of a newer build finds this program replaced. Exits at once, successfully, when
-    /// another runtime holds the lock.
-    pub(super) fn serve_until_idle(self, grace: Duration) -> Result<()> {
-        let local = LocalSet::new();
-        tokio()?.block_on(local.run_until(self.serve(grace)))
-    }
+/// Run as the runtime until no session is connected and no wait remains for `grace`, or until
+/// a session of a newer build finds this program replaced. Exits at once, successfully, when
+/// another runtime holds the lock.
+pub(super) fn serve_until_idle(notices: Notices, grace: Duration) -> Result<()> {
+    let local = LocalSet::new();
+    tokio()?.block_on(local.run_until(serve(notices, grace)))
+}
 
-    async fn serve(self, grace: Duration) -> Result<()> {
-        let state = self.runtime.canonical_state()?;
-        let endpoint = self.runtime.endpoint()?;
-        let listener = match Listener::bind(&endpoint) {
-            Err(ListenError::Locked) => return Ok(()),
-            bound => bound?,
-        };
-        let upgrade = Rc::new(Upgrade::new()?);
-        let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
-        let writer = Rc::new(Writer {
-            key: Endpoint::key(&state),
-            // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
-            state: dunce::simplified(&state).to_path_buf(),
-        });
-        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
-        // without keeping sessions waiting: each hold clears first too.
-        writer.start_sweep();
-        eprintln!(
-            "runtime {} started on {}",
-            std::process::id(),
-            endpoint.socket().as_path().display()
-        );
-        // Without them, a signal ends the runtime at once, leaving its socket to the next one.
-        let endings = Endings::take()
-            .map_err(|error| eprintln!("{:#}", anyhow::Error::from(error)))
-            .ok();
+async fn serve(notices: Notices, grace: Duration) -> Result<()> {
+    let state = notices.runtime().canonical_state()?;
+    let endpoint = notices.runtime().endpoint()?;
+    let listener = match Listener::bind(&endpoint) {
+        Err(ListenError::Locked) => return Ok(()),
+        bound => bound?,
+    };
+    let upgrade = Rc::new(Upgrade::new()?);
+    let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+    let writer = Rc::new(Writer {
+        key: Endpoint::key(&state),
+        // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
+        state: dunce::simplified(&state).to_path_buf(),
+    });
+    // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+    // without keeping sessions waiting: each hold clears first too.
+    writer.start_sweep();
+    eprintln!(
+        "runtime {} started on {}",
+        std::process::id(),
+        endpoint.socket().as_path().display()
+    );
+    // Without them, a signal ends the runtime at once, leaving its socket to the next one.
+    let endings = Endings::take()
+        .map_err(|error| eprintln!("{:#}", anyhow::Error::from(error)))
+        .ok();
 
-        // A session process killed outright leaves groups only the runtime can end. It sweeps
-        // first, for sessions that died with an earlier runtime, then whenever a session leaves.
-        let (sweep, sweeps) = mpsc::channel();
-        let reaper = thread::Builder::new().name("reaper".to_owned()).spawn({
-            let state = state.clone();
-            move || reap(&state, &sweeps)
-        })?;
-        let _ = sweep.send(());
+    // A session process killed outright leaves groups only the runtime can end. It sweeps
+    // first, for sessions that died with an earlier runtime, then whenever a session leaves.
+    let (sweep, sweeps) = mpsc::channel();
+    let reaper = thread::Builder::new().name("reaper".to_owned()).spawn({
+        let state = state.clone();
+        move || reap(&state, &sweeps)
+    })?;
+    let _ = sweep.send(());
 
-        let (signals, inbox) = mpsc::channel();
-        let (ended, mut poller_ended) = oneshot::channel();
-        let service = Arc::new(self);
-        let poller = thread::Builder::new().name("poller".to_owned()).spawn({
-            let service = Arc::clone(&service);
-            move || {
-                let polled = service.poll(&inbox);
-                let _ = ended.send(());
-                polled
-            }
-        })?;
+    let (signals, inbox) = mpsc::channel();
+    let (ended, mut poller_ended) = oneshot::channel();
+    let notices = Arc::new(notices);
+    let poller = thread::Builder::new().name("poller".to_owned()).spawn({
+        let notices = Arc::clone(&notices);
+        move || {
+            let polled = notices.poll(&inbox);
+            let _ = ended.send(());
+            polled
+        }
+    })?;
 
-        let (retire, mut retired) = watch::channel(false);
-        let retire = Rc::new(retire);
-        let presence = Rc::new(Presence::new());
-        let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
-        let mut listener = Rc::new(listener);
-        let mut accepting = accept(&listener, arrivals.clone());
-        let mut endpoint = endpoint;
-        let mut sessions = JoinSet::new();
-        let mut tick = interval(Duration::from_secs(1));
-        let mut forsaken = false;
-        loop {
-            tokio::select! {
-                Some(accepted) = arrived.recv() => match accepted {
-                    Ok(peer) => {
-                        let attendant = Attendant {
-                            worker: Rc::clone(&worker),
-                            writer: Rc::clone(&writer),
-                            upgrade: Rc::clone(&upgrade),
-                            retire: Rc::clone(&retire),
-                            presence: Rc::clone(&presence),
-                            signals: signals.clone(),
+    let (retire, mut retired) = watch::channel(false);
+    let retire = Rc::new(retire);
+    let presence = Rc::new(Presence::new());
+    let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let mut listener = Rc::new(listener);
+    let mut accepting = accept(&listener, arrivals.clone());
+    let mut endpoint = endpoint;
+    let mut sessions = JoinSet::new();
+    let mut tick = interval(Duration::from_secs(1));
+    let mut forsaken = false;
+    loop {
+        tokio::select! {
+            Some(accepted) = arrived.recv() => match accepted {
+                Ok(peer) => {
+                    let attendant = Attendant {
+                        worker: Rc::clone(&worker),
+                        writer: Rc::clone(&writer),
+                        upgrade: Rc::clone(&upgrade),
+                        retire: Rc::clone(&retire),
+                        presence: Rc::clone(&presence),
+                        signals: signals.clone(),
+                    };
+                    sessions.spawn_local(attendant.attend(peer));
+                }
+                Err(error) => eprintln!("{:#}", anyhow::Error::from(error)),
+            },
+            _ = retired.changed() => break,
+            // A runtime that no longer polls leaves, so the next session starts one that does.
+            _ = &mut poller_ended => break,
+            _ = tick.tick() => {
+                let mut left = false;
+                while sessions.try_join_next().is_some() {
+                    left = true;
+                }
+                if left {
+                    let _ = sweep.send(());
+                    // A session killed outright held plugin copies: its rows go now, and
+                    // then each folder only it used.
+                    writer.start_sweep();
+                }
+                if endings.as_ref().is_some_and(Endings::asked) {
+                    eprintln!("asked to end; leaving");
+                    break;
+                }
+                match listener.lost() {
+                    None => {}
+                    // Its waits are still this runtime's to poll, so it listens again.
+                    Some(Lost::Socket) => {
+                        accepting.abort();
+                        let _ = (&mut accepting).await;
+                        // Only the accepting task, now ended, shared it.
+                        let mut alone = match Rc::try_unwrap(listener) {
+                            Ok(alone) => alone,
+                            Err(shared) => {
+                                listener = shared;
+                                accepting = accept(&listener, arrivals.clone());
+                                forsaken = true;
+                                break;
+                            }
                         };
-                        sessions.spawn_local(attendant.attend(peer));
-                    }
-                    Err(error) => eprintln!("{:#}", anyhow::Error::from(error)),
-                },
-                _ = retired.changed() => break,
-                // A runtime that no longer polls leaves, so the next session starts one that does.
-                _ = &mut poller_ended => break,
-                _ = tick.tick() => {
-                    let mut left = false;
-                    while sessions.try_join_next().is_some() {
-                        left = true;
-                    }
-                    if left {
-                        let _ = sweep.send(());
-                        // A session killed outright held plugin copies: its rows go now, and
-                        // then each folder only it used.
-                        writer.start_sweep();
-                    }
-                    if endings.as_ref().is_some_and(Endings::asked) {
-                        eprintln!("asked to end; leaving");
-                        break;
-                    }
-                    match listener.lost() {
-                        None => {}
-                        // Its waits are still this runtime's to poll, so it listens again.
-                        Some(Lost::Socket) => {
-                            accepting.abort();
-                            let _ = (&mut accepting).await;
-                            // Only the accepting task, now ended, shared it.
-                            let mut alone = match Rc::try_unwrap(listener) {
-                                Ok(alone) => alone,
-                                Err(shared) => {
-                                    listener = shared;
-                                    accepting = accept(&listener, arrivals.clone());
-                                    forsaken = true;
-                                    break;
-                                }
-                            };
-                            let mut rebind = || -> Result<Endpoint> {
-                                let found = service.runtime.endpoint()?;
-                                alone.rebind(&found)?;
-                                Ok(found)
-                            };
-                            let rebound = rebind();
-                            listener = Rc::new(alone);
-                            match rebound {
-                                Ok(found) => {
-                                    eprintln!(
-                                        "{} was gone; listening again on {}",
-                                        endpoint.socket().as_path().display(),
-                                        found.socket().as_path().display()
-                                    );
-                                    endpoint = found;
-                                    accepting = accept(&listener, arrivals.clone());
-                                }
-                                Err(error) => {
-                                    eprintln!(
-                                        "{} is gone and can't be bound again, so leaving: {error:#}",
-                                        endpoint.socket().as_path().display()
-                                    );
-                                    accepting = accept(&listener, arrivals.clone());
-                                    forsaken = true;
-                                    break;
-                                }
+                        let mut rebind = || -> Result<Endpoint> {
+                            let found = notices.runtime().endpoint()?;
+                            alone.rebind(&found)?;
+                            Ok(found)
+                        };
+                        let rebound = rebind();
+                        listener = Rc::new(alone);
+                        match rebound {
+                            Ok(found) => {
+                                eprintln!(
+                                    "{} was gone; listening again on {}",
+                                    endpoint.socket().as_path().display(),
+                                    found.socket().as_path().display()
+                                );
+                                endpoint = found;
+                                accepting = accept(&listener, arrivals.clone());
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "{} is gone and can't be bound again, so leaving: {error:#}",
+                                    endpoint.socket().as_path().display()
+                                );
+                                accepting = accept(&listener, arrivals.clone());
+                                forsaken = true;
+                                break;
                             }
                         }
-                        // Its database went with the folder, so the waits it polled are gone; a
-                        // session registering one in the new folder starts that folder's runtime,
-                        // which binds this path, so the file is left to it.
-                        Some(Lost::State) => {
-                            eprintln!(
-                                "the state folder {} was replaced; leaving it to the next runtime",
-                                state.display()
-                            );
-                            forsaken = true;
-                            break;
-                        }
-                        // No runtime serves a folder that isn't there, so the socket goes too.
-                        Some(Lost::Removed) => {
-                            eprintln!("the state folder {} was removed; leaving", state.display());
-                            break;
-                        }
                     }
-                    if presence.idle_for().is_some_and(|idle| idle >= grace) {
-                        let none_waiting =
-                            worker.run(|store| store.waits().map(|waits| waits.is_empty())).await;
-                        // A session may have arrived while the store answered.
-                        let still_idle = presence.idle_for().is_some_and(|idle| idle >= grace);
-                        match none_waiting {
-                            Ok(Ok(true)) if still_idle => break,
-                            Ok(Ok(_)) => {}
-                            Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
-                            Err(error) => eprintln!("reading the waits: {error}"),
-                        }
-                        presence.restart();
+                    // Its database went with the folder, so the waits it polled are gone; a
+                    // session registering one in the new folder starts that folder's runtime,
+                    // which binds this path, so the file is left to it.
+                    Some(Lost::State) => {
+                        eprintln!(
+                            "the state folder {} was replaced; leaving it to the next runtime",
+                            state.display()
+                        );
+                        forsaken = true;
+                        break;
                     }
+                    // No runtime serves a folder that isn't there, so the socket goes too.
+                    Some(Lost::Removed) => {
+                        eprintln!("the state folder {} was removed; leaving", state.display());
+                        break;
+                    }
+                }
+                if presence.idle_for().is_some_and(|idle| idle >= grace) {
+                    let none_waiting =
+                        worker.run(|store| store.waits().map(|waits| waits.is_empty())).await;
+                    // A session may have arrived while the store answered.
+                    let still_idle = presence.idle_for().is_some_and(|idle| idle >= grace);
+                    match none_waiting {
+                        Ok(Ok(true)) if still_idle => break,
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
+                        Err(error) => eprintln!("reading the waits: {error}"),
+                    }
+                    presence.restart();
                 }
             }
         }
-
-        // Every open connection hears that this runtime is leaving, and the socket file and the
-        // runtime's lock go, in that order, so a session arriving now starts the next runtime at
-        // once. Its poller waits on `store-poller.lock` while this one finishes its round and any
-        // delivery in progress, and the store finishes its last write.
-        let _ = retire.send(true);
-        // Accept no more, and close each session that arrived but wasn't served yet, so it tries
-        // again and starts the next runtime.
-        accepting.abort();
-        let _ = accepting.await;
-        drop(arrived);
-        let _ = timeout(FAREWELL, async {
-            while sessions.join_next().await.is_some() {}
-        })
-        .await;
-        sessions.abort_all();
-        while sessions.join_next().await.is_some() {}
-        // The accepting task has ended, so this is the last copy.
-        if let Ok(mut listener) = Rc::try_unwrap(listener) {
-            if forsaken {
-                listener.forsake();
-            }
-            drop(listener);
-        }
-        let _ = signals.send(Signal::Stop);
-        match poller.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("the poller stopped: {error:#}"),
-            Err(_) => eprintln!("the poller panicked"),
-        }
-        // It finishes the sweep it is in, ending any group it began to.
-        drop(sweep);
-        if reaper.join().is_err() {
-            eprintln!("the reaper panicked");
-        }
-        // Every task that shared it has ended, so this is the last copy.
-        drop(worker);
-        eprintln!("runtime {} exited", std::process::id());
-        Ok(())
     }
+
+    // Every open connection hears that this runtime is leaving, and the socket file and the
+    // runtime's lock go, in that order, so a session arriving now starts the next runtime at
+    // once. Its poller waits on `store-poller.lock` while this one finishes its round and any
+    // delivery in progress, and the store finishes its last write.
+    let _ = retire.send(true);
+    // Accept no more, and close each session that arrived but wasn't served yet, so it tries
+    // again and starts the next runtime.
+    accepting.abort();
+    let _ = accepting.await;
+    drop(arrived);
+    let _ = timeout(FAREWELL, async {
+        while sessions.join_next().await.is_some() {}
+    })
+    .await;
+    sessions.abort_all();
+    while sessions.join_next().await.is_some() {}
+    // The accepting task has ended, so this is the last copy.
+    if let Ok(mut listener) = Rc::try_unwrap(listener) {
+        if forsaken {
+            listener.forsake();
+        }
+        drop(listener);
+    }
+    let _ = signals.send(Signal::Stop);
+    match poller.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            eprintln!("the poller stopped: {:#}", anyhow::Error::from(error));
+        }
+        Err(_) => eprintln!("the poller panicked"),
+    }
+    // It finishes the sweep it is in, ending any group it began to.
+    drop(sweep);
+    if reaper.join().is_err() {
+        eprintln!("the reaper panicked");
+    }
+    // Every task that shared it has ended, so this is the last copy.
+    drop(worker);
+    eprintln!("runtime {} exited", std::process::id());
+    Ok(())
 }
 
 /// How often the reaper sweeps without being asked, for a session process killed while no

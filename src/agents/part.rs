@@ -21,6 +21,8 @@ use crate::{
     },
     folders::{Folders, UnknownError},
     history::{History, ProfileError, Record, Screens},
+    notes::{Kept, KeptError},
+    project::selection::SettingsFile,
     review::Pass,
 };
 
@@ -46,8 +48,20 @@ pub trait Part: Send + Sync {
     /// Open `opening` on the agent's own screen, and pass on how it exited.
     fn open(&self, opening: Opening, from: From<'_>) -> Result<ExitCode, OpenError>;
 
+    /// The file in which a repository says which plugins it turns on, if TJ reads one.
+    fn plugin_settings(&self) -> Option<&'static SettingsFile> {
+        None
+    }
+
     /// How its running sessions are given what waits for them.
     fn transport(&self) -> &dyn Transport;
+
+    /// The memory notes it keeps itself, without TJ, for the repository at `root`, if it keeps
+    /// any.
+    fn kept_notes(&self, folders: &Folders, root: &Path) -> Result<Option<Kept>, KeptError> {
+        let _ = (folders, root);
+        Ok(None)
+    }
 
     /// Its saved conversations, or `None` when the program that reads them isn't installed.
     fn history(&self, folders: &Folders) -> Result<Option<Box<dyn History>>, ProfileError>;

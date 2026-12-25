@@ -1,6 +1,6 @@
 //! Claude Code's part.
 
-use std::process::ExitCode;
+use std::{path::Path, process::ExitCode};
 
 use super::{Driver, KNOWN, PROFILE, settings::Settings, watch::Monitor};
 use crate::{
@@ -19,7 +19,10 @@ use crate::{
         History, ProfileError, Record, Screens,
         claude::{Open, Profile},
     },
+    notes::{self, Kept, KeptError},
+    plugins,
     processes::Table,
+    project::selection::SettingsFile,
     review::{Pass, claude::Claude as Reviewer},
     update::program,
 };
@@ -43,6 +46,14 @@ impl Part for Claude {
             .with_permission_mode(settings.permission_mode))
         };
         prepare::open(self, make, opening, from)
+    }
+
+    fn plugin_settings(&self) -> Option<&'static SettingsFile> {
+        Some(&plugins::claude::SETTINGS)
+    }
+
+    fn kept_notes(&self, folders: &Folders, root: &Path) -> Result<Option<Kept>, KeptError> {
+        notes::claude::kept(folders.profile(PROFILE)?, root).map(Some)
     }
 
     fn transport(&self) -> &dyn Transport {

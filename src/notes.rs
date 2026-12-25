@@ -1,4 +1,4 @@
-//! A clone's memory notes on disk: one Markdown file each beside the index both clients read, and
+//! A clone's memory notes on disk: one Markdown file each beside the index every agent reads, and
 //! the archive of the notes that left. Every session of the clone shares them.
 
 /// Claude's memory notes, its own and TJ's.
@@ -23,7 +23,7 @@ use crate::{
         Briefing, Checked, Held, INDEX, Note, REPLACED_BY, Replacement, UnnamedError, ports,
     },
     escape::StrExt as _,
-    folders::PathExt as _,
+    folders::{PathExt as _, UnknownError},
     worktree::{GitError, Worktree},
 };
 
@@ -59,6 +59,43 @@ pub struct LockError {
     path: PathBuf,
     #[source]
     source: io::Error,
+}
+
+/// The memory notes an agent keeps itself for a repository, without TJ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// The agent's product name.
+    pub(crate) product: &'static str,
+    /// The folder TJ copies its own from, if it has one.
+    pub(crate) folder: Option<PathBuf>,
+    /// The notes TJ can't copy, for you to copy.
+    pub(crate) uncopied: Vec<Uncopied>,
+}
+
+/// Notes an agent may keep that TJ doesn't copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Uncopied {
+    /// The repository's path is too long to tell its folder in `within` from another's.
+    Unknown { within: PathBuf },
+    /// The agent's settings name `folder` for them, which may hold more than notes.
+    Named { folder: String },
+}
+
+/// The notes an agent keeps itself can't be told.
+#[derive(Debug, Error)]
+pub enum KeptError {
+    /// Its profile isn't known.
+    #[error(transparent)]
+    Profile(#[from] UnknownError),
+    /// Its settings, which may name them, couldn't be read.
+    #[error("cannot look for the memory notes {product} keeps for this repository")]
+    Named {
+        /// The agent's product name.
+        product: &'static str,
+        /// Why.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl ReadError {

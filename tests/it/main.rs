@@ -23,6 +23,8 @@ mod lanes;
 #[cfg(all(test, unix))]
 mod launch;
 #[cfg(test)]
+mod layout;
+#[cfg(test)]
 mod local_github;
 #[cfg(test)]
 mod mcp;

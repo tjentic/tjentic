@@ -27,6 +27,8 @@ use crate::{
         History, ProfileError, Screens,
         codex::{AppServer, ServerError},
     },
+    plugins,
+    project::selection::SettingsFile,
     update::program,
 };
 
@@ -69,6 +71,10 @@ impl Part for Codex {
             ))
         };
         prepare::open(self, make, opening, from)
+    }
+
+    fn plugin_settings(&self) -> Option<&'static SettingsFile> {
+        Some(&plugins::codex::SETTINGS)
     }
 
     fn transport(&self) -> &dyn Transport {

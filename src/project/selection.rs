@@ -1,20 +1,17 @@
-//! The plugins a project's sessions load, read from Claude's and Codex's settings in the
+//! The plugins a project's sessions load, read from each agent's settings in the
 //! repository and from the personal layer in the clone's Git folder.
 //!
 //! The committed settings are read three times: on the default branch, where the checked-out
 //! branch left it, and in the checkout, so that a branch loads the project's selection however
 //! old it is. [`plugin::Selection`] holds the rule. Nothing outside the repository is read.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    string::FromUtf8Error,
-};
+use std::{collections::BTreeSet, path::PathBuf, string::FromUtf8Error};
 
-use serde::{Deserialize, de::IgnoredAny};
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
+    agents,
     config::{self, PathExt, StrExt},
     domain::{
         forge::Oid,
@@ -63,7 +60,7 @@ pub enum ReadError {
         #[source]
         source: config::ReadError,
     },
-    /// A client's settings file, or its folder, is a symbolic link in the checkout.
+    /// An agent's settings file, or its folder, is a symbolic link in the checkout.
     #[error(
         "{} is a symbolic link: the repository must hold the file or folder itself",
         .path.display()
@@ -103,38 +100,29 @@ pub enum ParseError {
     /// The committed file is not text.
     #[error("the file is not UTF-8 text")]
     Encoding(#[source] FromUtf8Error),
-    /// Claude's settings are not JSON with an `enabledPlugins` table.
-    #[error("invalid Claude settings")]
+    /// The settings are not JSON with the expected plugins.
+    #[error("invalid JSON settings")]
     Json(#[source] serde_json::Error),
     /// The personal layer holds a table that only the user's own settings may.
     #[error(
         "the [{0}] table belongs in config.toml in your TJ settings folder, for all your projects, not in a clone's"
     )]
     UserTable(&'static str),
-    /// Codex's or TJ's settings are not TOML with the expected plugins.
+    /// The settings are not TOML with the expected plugins.
     #[error("invalid TOML settings")]
     Toml(#[source] Box<toml::de::Error>),
 }
 
 /// A file that lists plugins, in a folder of the repository or of its Git folder.
-struct SettingsFile {
-    folder: &'static str,
-    name: &'static str,
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsFile {
+    /// The folder's name.
+    pub(crate) folder: &'static str,
+    /// The file's name.
+    pub(crate) name: &'static str,
     /// The `plugin@marketplace` identities that this text of the file turns on.
-    enabled: fn(&str) -> Result<BTreeSet<String>, ParseError>,
+    pub(crate) enabled: fn(&str) -> Result<BTreeSet<String>, ParseError>,
 }
-
-const CLAUDE: SettingsFile = SettingsFile {
-    folder: ".claude",
-    name: "settings.json",
-    enabled: ClaudeSettings::enabled,
-};
-
-const CODEX: SettingsFile = SettingsFile {
-    folder: ".codex",
-    name: "config.toml",
-    enabled: CodexSettings::enabled,
-};
 
 /// The personal layer, in the Git folder: every worktree of a clone shares it, and Git never
 /// commits it.
@@ -144,95 +132,22 @@ const PERSONAL: SettingsFile = SettingsFile {
     enabled: Personal::enabled,
 };
 
-/// The parts of `.claude/settings.json` read here.
-#[derive(Deserialize)]
-struct ClaudeSettings {
-    #[serde(default, rename = "enabledPlugins")]
-    plugins: BTreeMap<String, Switch>,
-}
-
-/// Claude turns a plugin on only for `true`; it accepts a list of versions and leaves it off.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Switch {
-    Flag(bool),
-    Other(IgnoredAny),
-}
-
-/// The parts of `.codex/config.toml` read here.
-#[derive(Deserialize)]
-struct CodexSettings {
-    #[serde(default)]
-    plugins: CodexPlugins,
-}
-
-/// Codex's `[plugins]` table.
-#[derive(Default, Deserialize)]
-struct CodexPlugins {
-    /// `[plugins._default]`, which is no plugin.
-    #[serde(rename = "_default")]
-    fallback: Option<CodexPlugin>,
-    #[serde(flatten)]
-    listed: BTreeMap<String, CodexPlugin>,
-}
-
-#[derive(Deserialize)]
-struct CodexPlugin {
-    enabled: Option<bool>,
-}
-
 /// The parts of the personal layer read here. Its other keys belong to other features.
 #[derive(Deserialize)]
 struct Personal {
     #[serde(default)]
     plugins: BTreeSet<String>,
-    /// How TJ starts Claude Code, which only the user's own `config.toml` sets.
-    claude: Option<IgnoredAny>,
-    /// Which terminal a handoff opens, which only that file sets too.
-    terminal: Option<IgnoredAny>,
-}
-
-impl ClaudeSettings {
-    fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
-        // An empty file is no settings.
-        if text.trim().is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let settings: Self = serde_json::from_str(text).map_err(ParseError::Json)?;
-        Ok(settings
-            .plugins
-            .into_iter()
-            .filter(|(_, switch)| matches!(switch, Switch::Flag(true)))
-            .map(|(identity, _)| identity)
-            .collect())
-    }
-}
-
-impl CodexSettings {
-    fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
-        let plugins = toml::from_str::<Self>(text)
-            .map_err(|source| ParseError::Toml(Box::new(source)))?
-            .plugins;
-        // Codex turns a listed plugin on unless it, or else `_default`, says otherwise.
-        let fallback = plugins
-            .fallback
-            .and_then(|plugin| plugin.enabled)
-            .unwrap_or(true);
-        Ok(plugins
-            .listed
-            .into_iter()
-            .filter(|(_, plugin)| plugin.enabled.unwrap_or(fallback))
-            .map(|(identity, _)| identity)
-            .collect())
-    }
+    #[serde(flatten)]
+    others: toml::Table,
 }
 
 impl Personal {
     fn enabled(text: &str) -> Result<BTreeSet<String>, ParseError> {
         let personal =
             toml::from_str::<Self>(text).map_err(|source| ParseError::Toml(Box::new(source)))?;
-        for (table, set) in [("claude", personal.claude), ("terminal", personal.terminal)] {
-            if set.is_some() {
+        // How TJ starts an agent and which terminal a handoff opens are the user's own to set.
+        for table in agents::tables().chain(["terminal"]) {
+            if personal.others.contains_key(table) {
                 return Err(ParseError::UserTable(table));
             }
         }
@@ -275,10 +190,10 @@ impl Checkout {
             }
             None => Vec::new(),
         };
-        let claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
-        let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
-        let personal = self.personal()?;
-        select(&claude, &codex, personal.as_ref())
+        let committed = agents::plugin_settings()
+            .map(|file| self.versions(file, default.as_ref(), &bases))
+            .collect::<Result<Vec<_>, _>>()?;
+        select(&committed, self.personal()?.as_ref())
     }
 
     /// The plugins a review of a pull request applies, from `repository`, which holds its
@@ -299,10 +214,10 @@ impl Checkout {
             let head = committed(repository, file, head, head.as_str())?;
             Ok(Versions::new(Some(default), inherited, unread, head))
         };
-        let claude = versions(&CLAUDE)?;
-        let codex = versions(&CODEX)?;
-        let personal = self.personal()?;
-        select(&claude, &codex, personal.as_ref())
+        let committed = agents::plugin_settings()
+            .map(versions)
+            .collect::<Result<Vec<_>, _>>()?;
+        select(&committed, self.personal()?.as_ref())
     }
 
     fn versions(
@@ -329,7 +244,7 @@ impl Checkout {
                 source,
             })?
             .unwrap_or_default();
-        // An absent file reads as an empty one, which each client takes as no settings.
+        // An absent file reads as an empty one, which each agent takes as no settings.
         let checkout = file.listing(&text, Location::new(path))?;
         Ok(Versions::new(default, base, unread, checkout))
     }
@@ -351,16 +266,15 @@ impl Checkout {
     }
 }
 
-/// What both clients' files and the personal layer select, naming the versions TJ couldn't
+/// What the agents' files, `committed`, and the personal layer select, naming the versions TJ couldn't
 /// read where they may be why an entry is refused.
 fn select(
-    claude: &Versions,
-    codex: &Versions,
+    committed: &[Versions],
     personal: Option<&Listing>,
 ) -> Result<plugin::Selection, ReadError> {
-    plugin::Selection::from_settings(claude, codex, personal).map_err(|source| {
-        let unread: Vec<String> = [claude, codex]
-            .into_iter()
+    plugin::Selection::from_settings(committed, personal).map_err(|source| {
+        let unread: Vec<String> = committed
+            .iter()
             .flat_map(|versions| versions.unread_behind(&source))
             .map(Location::to_string)
             .collect();
@@ -389,7 +303,7 @@ fn inherited(
             Ok(listing) => base.extend(listing.into_enabled()),
             // Nothing can repair an old commit, so a version TJ can't read there counts as
             // enabling nothing. All the checkout enables in that file then counts as the
-            // branch's own, even what a client read through a link at the time.
+            // branch's own, even what an agent read through a link at the time.
             Err(
                 ReadError::Parse { location, .. }
                 | ReadError::Committed {
@@ -438,57 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_turns_a_plugin_on_only_for_true() {
-        let enabled = ClaudeSettings::enabled(
-            r#"{"permissions": {}, "enabledPlugins": {
-                "example@tommystandards": true, "alpha@tommystandards": false, "omega@tommystandards": ["1.0.0"]}}"#,
-        )
-        .unwrap();
-
-        assert_eq!(enabled, identities(&["example@tommystandards"]));
-    }
-
-    #[test]
-    fn claude_settings_without_plugins_enable_none() {
-        for text in ["", " \n", "{}", r#"{"model": "opus"}"#] {
-            assert_eq!(ClaudeSettings::enabled(text).unwrap(), identities(&[]));
-        }
-    }
-
-    #[test]
-    fn codex_turns_a_listed_plugin_on_unless_it_says_otherwise() {
-        let enabled = CodexSettings::enabled(
-            "model = \"sol\"\n[plugins.\"example@tommystandards\"]\n\
-             [plugins.\"alpha@tommystandards\"]\nenabled = true\n\
-             [plugins.\"omega@tommystandards\"]\nenabled = false\n",
-        )
-        .unwrap();
-
-        assert_eq!(
-            enabled,
-            identities(&["alpha@tommystandards", "example@tommystandards"])
-        );
-    }
-
-    #[test]
-    fn codex_default_settles_only_the_plugins_that_do_not_say() {
-        let enabled = CodexSettings::enabled(
-            "[plugins._default]\nenabled = false\n[plugins.\"example@tommystandards\"]\n\
-             [plugins.\"alpha@tommystandards\"]\nenabled = true\n",
-        )
-        .unwrap();
-
-        assert_eq!(enabled, identities(&["alpha@tommystandards"]));
-    }
-
-    #[test]
-    fn codex_settings_without_plugins_enable_none() {
-        for text in ["", "model = \"sol\"\n", "[plugins]\n"] {
-            assert_eq!(CodexSettings::enabled(text).unwrap(), identities(&[]));
-        }
-    }
-
-    #[test]
     fn the_personal_layer_lists_plugins_beside_other_settings() {
         let enabled =
             Personal::enabled("plugins = [\"zeta@tommystandards\"]\n[tracker]\ndefault = \"x\"\n");
@@ -502,16 +365,10 @@ mod tests {
 
     #[test]
     fn a_byte_order_mark_is_not_part_of_the_settings() {
-        for file in [CLAUDE, CODEX] {
-            let text = if file.folder == ".claude" {
-                "\u{feff}{}"
-            } else {
-                "\u{feff}[plugins]\n"
-            };
+        let text = "\u{feff}plugins = []\n";
 
-            let listing = file.listing(text, Location::new("settings".into()));
+        let listing = PERSONAL.listing(text, Location::new("settings".into()));
 
-            assert_eq!(listing.unwrap().into_enabled(), identities(&[]));
-        }
+        assert_eq!(listing.unwrap().into_enabled(), identities(&[]));
     }
 }

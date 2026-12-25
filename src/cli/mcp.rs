@@ -24,7 +24,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
     agents::part::Part,
-    agents::{self, trust::Trust},
+    agents::{self, notices::Notices, trust::Trust},
     domain::{
         item::{FieldName, Kind, Request},
         note::{self, Note, Replacement},
@@ -41,7 +41,7 @@ use tj::{
 };
 
 use super::{
-    Address, Invocation, Service, credential,
+    Address, Invocation, credential,
     items::{Creation, DesignArg, Given, Spelling},
 };
 
@@ -56,13 +56,13 @@ pub(crate) struct Mcp {
 
 impl Mcp {
     /// Serve TJ's tools until the agent closes standard input.
-    pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
+    pub(crate) fn run(self, notices: Notices, invocation: &Invocation) -> Result<()> {
         // A server that can't tell its agent fails here, where the agent shows it, rather
         // than on the first call.
         let agent = invocation.agent(self.host.as_deref())?;
         let server = Server(Arc::new(Tools {
             agent,
-            service,
+            notices,
             invocation: Invocation {
                 agents: invocation.agents.clone(),
                 caller: invocation.caller.clone(),
@@ -90,7 +90,7 @@ struct Server(Arc<Tools>);
 struct Tools {
     /// The agent that started the server.
     agent: &'static dyn Part,
-    service: Service,
+    notices: Notices,
     invocation: Invocation,
 }
 
@@ -250,7 +250,7 @@ impl Name {
                             "type": "string",
                             "description": "Always give it: the session that does this item's \
                                             work. `self` for yours, or another session as \
-                                            claude:UUID or codex:UUID, which TJ then tells. \
+                                            agent:id, which TJ then tells. \
                                             `none` only when no running session has this work. \
                                             If you don't know the sessions, leave it out: TJ \
                                             creates nothing and lists those running here.",
@@ -430,14 +430,14 @@ impl Tools {
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Store::open(self.invocation.folders.state()?)?;
-                self.service.register(
+                Ok(self.notices.register(
                     &mut store,
                     &owner,
                     item,
                     &issue,
                     self.invocation.directory()?,
                     false,
-                )
+                )?)
             }
             Name::Create => {
                 let arguments: CreateArguments = tool.decode(arguments)?;

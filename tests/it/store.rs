@@ -19,7 +19,7 @@ use std::{
 use tj::sqlite::{OpenError, Store};
 
 /// The baseline's tables, by name, with Diesel's record of the migrations it applied.
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 24] = [
     "__diesel_schema_migrations",
     "copies",
     "copy_files",

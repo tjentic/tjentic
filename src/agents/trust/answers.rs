@@ -284,7 +284,7 @@ mod tests {
         assert!(!yeses.hold(&folder));
         assert_eq!(
             yeses.asked_as(asked).collect::<Vec<_>>(),
-            [repository.clone()]
+            std::slice::from_ref(&repository)
         );
 
         answers.forget(&repository).unwrap();

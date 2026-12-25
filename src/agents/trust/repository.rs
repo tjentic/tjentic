@@ -337,10 +337,6 @@ mod tests {
         folder
     }
 
-    fn of(git: PathBuf) -> Option<Checkout> {
-        Some(Checkout::Repository(git))
-    }
-
     #[test]
     fn a_folder_without_git_is_no_checkout() {
         let (_root, root) = scratch();
@@ -354,8 +350,14 @@ mod tests {
         let main = repository(&root, "main");
         git(&main, &["worktree", "add", "--quiet", "../linked"]);
 
-        assert_eq!(Checkout::read(&main), of(main.join(".git")));
-        assert_eq!(Checkout::read(&root.join("linked")), of(main.join(".git")));
+        assert_eq!(
+            Checkout::read(&main),
+            Some(Checkout::Repository(main.join(".git")))
+        );
+        assert_eq!(
+            Checkout::read(&root.join("linked")),
+            Some(Checkout::Repository(main.join(".git")))
+        );
     }
 
     #[test]
@@ -419,7 +421,10 @@ mod tests {
         // As a submodule's Git folder names its own.
         git(&project, &["config", "core.worktree", "../project"]);
 
-        assert_eq!(Checkout::read(&project), of(root.join("kept.git")));
+        assert_eq!(
+            Checkout::read(&project),
+            Some(Checkout::Repository(root.join("kept.git")))
+        );
     }
 
     #[test]
@@ -440,7 +445,10 @@ mod tests {
         git(&project, &["worktree", "add", "--quiet", "main"]);
         let bare = project.join(".git");
         assert_eq!(Checkout::read(&project), Some(Checkout::Unclaimed));
-        assert_eq!(Checkout::read(&project.join("main")), of(bare.clone()));
+        assert_eq!(
+            Checkout::read(&project.join("main")),
+            Some(Checkout::Repository(bare.clone()))
+        );
 
         // Where Git keeps the setting once worktrees have settings of their own.
         git(&project, &["config", "--unset", "core.bare"]);
@@ -448,7 +456,10 @@ mod tests {
         fs::write(bare.join("config.worktree"), "[core]\n\tbare = true\n").unwrap();
 
         assert_eq!(Checkout::read(&project), Some(Checkout::Unclaimed));
-        assert_eq!(Checkout::read(&project.join("main")), of(bare));
+        assert_eq!(
+            Checkout::read(&project.join("main")),
+            Some(Checkout::Repository(bare))
+        );
     }
 
     fn entries(text: &str) -> Option<Vec<(String, Option<String>)>> {

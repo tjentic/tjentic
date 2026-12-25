@@ -7,6 +7,7 @@ pub mod answers;
 mod repository;
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, BufRead as _, IsTerminal as _, Write as _},
     path::{self, Path, PathBuf},
@@ -77,7 +78,7 @@ pub struct UntrustedError {
 fn word(folder: &Path) -> String {
     let text = folder.to_string_lossy();
     // Only a NUL can't be quoted, and no path holds one.
-    shlex::try_quote(&text).map_or_else(|_| text.to_string(), |quoted| quoted.into_owned())
+    shlex::try_quote(&text).map_or_else(|_| text.to_string(), Cow::into_owned)
 }
 
 /// Something an agent would load from, which needs your yes first.
@@ -387,7 +388,7 @@ impl Subject {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::{process::Command, slice::from_ref};
 
     use tempfile::TempDir;
 
@@ -491,8 +492,8 @@ mod tests {
         let inside = machine.load("work/project/src");
         git(&project, &["worktree", "add", "--quiet", "../linked"]);
         let linked = machine.root.join("work/linked");
-        assert_eq!(machine.missing(&inside), [project.clone()]);
-        assert_eq!(machine.missing(&linked), [linked.clone()]);
+        assert_eq!(machine.missing(&inside), from_ref(&project));
+        assert_eq!(machine.missing(&linked), from_ref(&linked));
 
         machine.say_yes(&inside);
 
@@ -519,7 +520,7 @@ mod tests {
 
         machine.load("plain");
 
-        assert_eq!(machine.missing(&plain), [plain.clone()]);
+        assert_eq!(machine.missing(&plain), from_ref(&plain));
         machine.say_yes(&plain);
         assert_eq!(machine.missing(&plain), NOTHING);
         // The yes is that folder's own.
@@ -551,14 +552,14 @@ mod tests {
         let home = machine.load("home");
         let project = machine.repository("home/project");
         assert_eq!(machine.missing(&home), NOTHING);
-        assert_eq!(machine.missing(&project), [project.clone()]);
+        assert_eq!(machine.missing(&project), from_ref(&project));
         machine.say_yes(&project);
         assert_eq!(machine.missing(&project), NOTHING);
 
         let root = machine.load("");
 
         for folder in [&home, &project] {
-            assert_eq!(machine.missing(folder), [root.clone()]);
+            assert_eq!(machine.missing(folder), from_ref(&root));
         }
     }
 
@@ -572,7 +573,7 @@ mod tests {
 
         machine.load("home/downloads");
 
-        assert_eq!(machine.missing(&downloads), [downloads.clone()]);
+        assert_eq!(machine.missing(&downloads), from_ref(&downloads));
         machine.say_yes(&downloads);
         let below = machine.load("home/downloads/unpacked");
         assert_eq!(machine.missing(&below), [below]);
@@ -619,7 +620,7 @@ mod tests {
         fs::remove_dir_all(&project).unwrap();
 
         for folder in [&tools, &project] {
-            assert_eq!(machine.say_no(folder), [folder.clone()]);
+            assert_eq!(machine.say_no(folder), from_ref(&folder));
             assert_eq!(machine.say_no(folder), NOTHING);
         }
 

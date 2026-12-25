@@ -290,7 +290,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.file.beside(".items.lock"))
+            .open(self.state.join("store.sqlite3.items.lock"))
             .map_err(StoreError::new)
     }
 }

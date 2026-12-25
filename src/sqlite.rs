@@ -1,6 +1,6 @@
-//! TJ's store: `store.sqlite3` in TJ's state folder, built from the embedded baseline.
+//! TJ's store: one `SQLite` file in TJ's state folder for each schema, named for it.
 
-/// The embedded baseline and how a database's schema compares with it.
+/// The embedded migrations, and those a database records.
 pub mod baseline;
 /// The process groups session processes started and haven't yet ended.
 mod groups;
@@ -23,39 +23,38 @@ mod schema;
 pub mod sessions;
 /// The answers to whether Codex may trust a folder that TJ asked for.
 mod trust;
+/// Moving an earlier build's records to this build's store.
+mod upgrade;
 /// Waits on linked pull requests and the review notices they record.
 pub mod waits;
 pub mod worker;
 
 use std::{
     error::Error,
-    fs::{self, TryLockError},
+    fs,
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use diesel::{
-    Connection, ExpressionMethods, NullableExpressionMethods, RunQueryDsl,
-    connection::SimpleConnection,
-    declare_sql_function,
+    Connection, ExpressionMethods, NullableExpressionMethods, RunQueryDsl, declare_sql_function,
     dsl::sql,
     result::{ConnectionError, DatabaseErrorKind, Error as DieselError},
-    sql_types::{BigInt, Binary, Text},
+    sql_types::{BigInt, Binary, Nullable, Text},
     sqlite::SqliteConnection,
     upsert::excluded,
 };
-use diesel_migrations::MigrationHarness;
 use easy_ext::ext;
 use percent_encoding::{AsciiSet, CONTROLS, percent_encode};
 use thiserror::Error;
 
 use crate::{
-    domain::{forge::Oid, report::Failure as ReportFailure, tracker::Reference},
+    domain::{forge::Oid, tracker::Reference},
     folders::PathExt as _,
 };
-use baseline::{Fit, Version};
+use baseline::Version;
+use upgrade::{Current, Stores, UpgradeError};
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);
@@ -63,12 +62,6 @@ const BUSY: Duration = Duration::from_secs(10);
 /// Characters a path keeps percent-encoded in an `SQLite` URI: those that end its path or start
 /// an escape, and controls.
 const URI_PATH: &AsciiSet = &CONTROLS.add(b'%').add(b'?').add(b'#');
-
-/// How often an opener that must build or reset the store checks whether it still must.
-const POLL: Duration = Duration::from_millis(50);
-
-/// The store's file in TJ's state folder.
-const FILE_NAME: &str = "store.sqlite3";
 
 /// The UTC time in the name of a copy of the store, to the microsecond, so names sort by time.
 const COPY_TIME: &str = "%Y%m%dT%H%M%S%.6fZ";
@@ -102,13 +95,35 @@ pub enum StorageError {
     /// The requested SQL operation did not complete.
     #[error("store operation failed")]
     Database(#[source] Box<dyn Error + Send + Sync>),
+    /// A later build's update sealed this store.
+    #[error("this store was replaced")]
+    Replaced(#[source] Superseded),
+}
+
+/// What everything that still uses a sealed store is told. The seal has `SQLite` say it to the
+/// builds before this one, so it holds no quote.
+#[derive(Debug, Clone, Copy, Error)]
+#[error("tj was updated: restart this session with tj recover")]
+pub struct Superseded;
+
+impl Superseded {
+    /// Whether `information`, `SQLite`'s own of a failure, is what the seal has it say.
+    fn is_told_by(self, information: &str) -> bool {
+        information.contains(&self.to_string())
+    }
 }
 
 impl From<DieselError> for StorageError {
     /// A broken uniqueness, foreign key, `NOT NULL` or `CHECK` constraint is a conflict with
-    /// stored data; anything else is the database's failure.
+    /// stored data, and a refusal by the seal means the store was replaced; anything else is the
+    /// database's failure.
     fn from(error: DieselError) -> Self {
         match error {
+            DieselError::DatabaseError(_, information)
+                if Superseded.is_told_by(information.message()) =>
+            {
+                Self::Replaced(Superseded)
+            }
             DieselError::DatabaseError(
                 DatabaseErrorKind::UniqueViolation
                 | DatabaseErrorKind::ForeignKeyViolation
@@ -150,72 +165,86 @@ impl From<ConnectionError> for StorageError {
 #[error("{} cannot be opened by SQLite", .0.display())]
 struct UriError(PathBuf);
 
-/// The store could not be opened, built or reset.
+/// The store could not be opened, or updated from an earlier build's.
 #[derive(Debug, Error)]
 pub enum OpenError {
     /// The state folder must have a stable location.
     #[error("TJ's state folder must be absolute")]
     RelativePath,
-    /// The state folder could not be created.
-    #[error("cannot create TJ's state folder")]
+    /// The state folder could not be created, or its files read or named.
+    #[error("cannot use TJ's state folder")]
     Directory(#[source] std::io::Error),
-    /// Opening, building or resetting the database failed.
+    /// Opening or building the database failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
-    /// A newer build of `tj` wrote the store.
-    #[error("store.sqlite3 holds schema {0}, from a newer build of tj; update tj to open it")]
-    Newer(Version),
-    /// The store's lock file could not be opened, taken or released.
-    #[error("cannot lock store.sqlite3")]
-    Lock(#[source] std::io::Error),
-    /// The store must be built or reset, and another TJ process still has it open.
+    /// The store holds a migration this build doesn't have.
     #[error(
-        "store.sqlite3 must be rebuilt for this build of tj, and another TJ process, such as an \
-         older build's background runtime, has it open; end that process and try again"
+        "TJ's store holds schema change {0}, which this tj doesn't have; use the tj that made it, or a later one"
     )]
-    InUse,
-    /// The store could not be copied before its reset.
-    #[error("cannot copy store.sqlite3 before resetting it")]
-    Backup(#[source] SnapshotError),
-    /// An earlier attempt's copy could not be removed, or the copy moved into place.
-    #[error("cannot write the copy of store.sqlite3 before resetting it")]
-    BackupFile(#[source] std::io::Error),
+    Newer(Version),
+    /// A lock file could not be opened or taken.
+    #[error("cannot lock TJ's store")]
+    Lock(#[source] std::io::Error),
+    /// Another `tj` was still updating the store after a minute.
+    #[error("another tj is still updating TJ's store; try again once it ends")]
+    Updating,
+    /// The store couldn't be updated. Unless only its new name was left to give, it is as it was
+    /// and stays in use.
+    #[error("cannot update TJ's store from schema {from}")]
+    Upgrade {
+        /// The schema it holds.
+        from: Recorded,
+        /// Why.
+        source: UpgradeError,
+    },
+    /// The store was sealed, and the one that replaced it is gone.
+    #[error(
+        "the store that replaced this one is gone from TJ's state folder; put it back{}",
+        .backup.as_ref().map_or_default(|backup| format!(
+            ", or put {} in place of the store it was copied from, losing what was recorded since",
+            backup.display()
+        ))
+    )]
+    Orphaned {
+        /// The store as it was before it was sealed, if its copy is still there.
+        backup: Option<PathBuf>,
+    },
 }
 
 /// The store could not be copied before an update.
 #[derive(Debug, Error)]
 pub enum CopyError {
     /// Whether there is a store to copy couldn't be told.
-    #[error("cannot look for store.sqlite3")]
+    #[error("cannot look for TJ's store")]
     Find(#[source] std::io::Error),
-    /// The store's lock file could not be opened or taken.
-    #[error("cannot lock store.sqlite3")]
-    Lock(#[source] std::io::Error),
     /// The store's schema could not be read.
-    #[error("cannot read store.sqlite3")]
+    #[error("cannot read TJ's store")]
     Read(#[source] StorageError),
     /// The copy could not be taken.
-    #[error("cannot copy store.sqlite3")]
+    #[error("cannot copy TJ's store")]
     Snapshot(#[source] SnapshotError),
     /// The copy's file could not be made or moved into place, or an older copy removed.
-    #[error("cannot write the copy of store.sqlite3 beside it")]
+    #[error("cannot write the copy of TJ's store beside it")]
     File(#[source] std::io::Error),
 }
 
 /// A snapshot of the store could not be written and checked.
 #[derive(Debug, Error)]
 pub enum SnapshotError {
+    /// What an attempt cut short left behind could not be removed.
+    #[error("cannot remove an earlier attempt's copy")]
+    Clear(#[source] std::io::Error),
     /// The store, or the copy as it is checked, could not be read.
-    #[error("cannot read store.sqlite3 or its copy")]
+    #[error("cannot read TJ's store or its copy")]
     Read(#[source] StorageError),
     /// `SQLite` could not write the copy.
-    #[error("cannot write the copy of store.sqlite3")]
+    #[error("cannot write the copy of TJ's store")]
     Write(#[source] StorageError),
     /// The copy could not be synced.
-    #[error("cannot sync the copy of store.sqlite3")]
+    #[error("cannot sync the copy of TJ's store")]
     Sync(#[source] std::io::Error),
     /// The copy does not hold the schema it was taken from.
-    #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
+    #[error("the copy of TJ's store holds schema {saved}, not {found}")]
     Mismatch {
         /// The schema of the store.
         found: Recorded,
@@ -299,6 +328,11 @@ impl str {
             .map(|time| time.with_timezone(&Utc))
             .map_err(|e| ReadError::invalid(column, e))
     }
+
+    /// This name quoted as an `SQL` identifier, for a statement that can't bind it.
+    fn quoted(&self) -> String {
+        format!("\"{}\"", self.replace('"', "\"\""))
+    }
 }
 
 /// Why a transaction ended without committing: its operation's own error, or the database's.
@@ -329,33 +363,25 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     let mut connection = SqliteConnection::establish(uri)?;
     connection.set_busy_timeout(BUSY);
     connection.set_foreign_keys_enabled(true)?;
-    // The journal mode is the file's own, which `build` sets when it creates the store: changing it
-    // needs every other connection closed, which a session can't ensure while the runtime and
-    // other sessions hold theirs, and a reset copies the store with `VACUUM INTO`, which is
-    // consistent in either mode.
+    // The journal mode is the file's own, set when the store is created: changing it needs every
+    // other connection closed, which a session can't ensure while the runtime and other sessions
+    // hold theirs, and an update copies the store with `VACUUM INTO`, which is consistent in
+    // either mode.
     Ok(connection)
 }
 
 /// Connections to the store.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
-    /// Drop every view and table, Diesel's record of migrations included, inside the caller's
-    /// transaction, so the baseline can be built in their place. Newest first, so a child table goes before the table it references: dropping a
-    /// parent first makes the child's implicit row deletion fail with `no such table` when it looks
-    /// the parent up, even with foreign keys deferred. Only this order protects the drop.
-    fn clear(&mut self) -> Result<(), DieselError> {
-        self.batch_execute("PRAGMA defer_foreign_keys=ON")?;
-        for kind in ["view", "table"] {
-            let names: Vec<String> = sql::<Text>("SELECT name FROM sqlite_schema WHERE type=")
-                .bind::<Text, _>(kind)
-                .sql(" AND name NOT GLOB 'sqlite_*' ORDER BY rowid DESC")
-                .load(self)?;
-            for name in names {
-                // A name cannot be bound, so it is quoted as an identifier.
-                self.batch_execute(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")))?;
-            }
-        }
-        Ok(())
+    /// Every table, index, trigger and view, as its kind, name and `SQL`, apart from `SQLite`'s
+    /// own and Diesel's record of migrations, whose text is Diesel's to change.
+    fn schema(&mut self) -> Result<Vec<(String, String, Option<String>)>, StorageError> {
+        Ok(sql::<(Text, Text, Nullable<Text>)>(
+            "SELECT type, name, sql FROM sqlite_schema \
+             WHERE name NOT GLOB 'sqlite_*' AND name <> '__diesel_schema_migrations' \
+             ORDER BY type, name",
+        )
+        .load(self)?)
     }
 
     /// Run `operation` in a write transaction, reserved before it reads so that nothing it reads
@@ -434,6 +460,11 @@ impl Path {
         open_connection(&self.uri("")?)
     }
 
+    /// Open this existing database for reading and writing.
+    fn existing(&self) -> Result<SqliteConnection, StorageError> {
+        open_connection(&self.uri("?mode=rw")?)
+    }
+
     /// Open this existing database for reading only.
     fn read_only(&self) -> Result<SqliteConnection, StorageError> {
         open_connection(&self.uri("?mode=ro")?)
@@ -443,63 +474,47 @@ impl Path {
     fn sync(&self) -> std::io::Result<()> {
         fs::OpenOptions::new().write(true).open(self)?.sync_all()
     }
-}
 
-/// The store's file in a TJ state folder.
-struct StoreFile(PathBuf);
-
-/// The store's lock, held shared without a connection. While it lives no build resets the
-/// store, so the rows that vouch for a session's plugin copies and its holds stay.
-#[derive(Debug)]
-pub struct Lease {
-    _lock: fs::File,
-}
-
-impl Lease {
-    /// Hold the lock of the store in the state folder `state` shared, once the store is
-    /// current: it is opened as [`Store::open`] opens it, building or resetting it first, so the
-    /// lease never keeps the runtime from building a new store.
-    pub fn take(state: &Path) -> Result<Self, OpenError> {
-        let Store { _lock: lock, .. } = Store::open(state)?;
-        Ok(Self { _lock: lock })
+    /// Flush the names of this folder's files to storage, which only Unix lets a program ask for.
+    fn sync_entries(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        fs::File::open(self)?.sync_all()?;
+        Ok(())
     }
 }
 
-/// A copy of the store [`StoreFile::keep_before_update`] took.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A store's file in a TJ state folder.
+struct StoreFile(PathBuf);
+
+/// A copy of a store [`StoreFile::keep_before_update`] took.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct UpdateCopy {
+    at: NaiveDateTime,
     path: PathBuf,
     /// The first [`COPY_COMMIT`] digits of the commit that wrote the store.
     build: String,
 }
 
 impl UpdateCopy {
-    /// The copy `path` names: the store's name, the time, the build's digits, then `.bak`. A
-    /// reset's copy names the schema before its time, so it never matches.
+    /// The copy `path` names: its store's name, the time, the build's digits, then `.bak`. The
+    /// backup of a sealed store names the schema before its time, so it never matches.
     fn parse(path: PathBuf) -> Option<Self> {
-        let rest = path
-            .file_name()?
-            .to_str()?
-            .strip_prefix(FILE_NAME)?
-            .strip_prefix('.')?
-            .strip_suffix(".bak")?;
-        let (time, commit) = rest.rsplit_once('.')?;
-        if NaiveDateTime::parse_from_str(time, COPY_TIME).is_err()
-            || commit.len() != COPY_COMMIT
-            || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        let name = path.file_name()?.to_str()?.strip_suffix(".bak")?;
+        let (store, copy) = name.split_once(".sqlite3.")?;
+        if !store.starts_with("store") {
+            return None;
+        }
+        let (time, commit) = copy.rsplit_once('.')?;
+        let at = NaiveDateTime::parse_from_str(time, COPY_TIME).ok()?;
+        if commit.len() != COPY_COMMIT || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
         let build = commit.to_owned();
-        Some(Self { path, build })
+        Some(Self { at, path, build })
     }
 }
 
 impl StoreFile {
-    fn new(state: &Path) -> Self {
-        Self(state.join(FILE_NAME))
-    }
-
     /// A path beside the store, named after it with `suffix`.
     fn beside(&self, suffix: &str) -> PathBuf {
         let mut name = self.0.clone().into_os_string();
@@ -507,33 +522,14 @@ impl StoreFile {
         PathBuf::from(name)
     }
 
-    /// The file whose lock every process holds, shared, while it has the store open, and
-    /// exclusively while it builds or resets the store. It is never removed, so every process
-    /// locks the same file.
-    fn lock(&self) -> std::io::Result<fs::File> {
-        fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.beside(".lock"))
+    fn folder(&self) -> &Path {
+        self.0.parent().unwrap_or(Path::new("."))
     }
 
-    /// Copy the store beside itself before its reset, as one committed snapshot taken through
-    /// `SQLite`, so it holds what the journal held too. The copy is checked against the schema it
-    /// was taken from before it is moved into place under a name no other copy has.
-    fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
-        let name = format!(".{found}.{}.bak", at.format(COPY_TIME));
-        let copy = self.beside(&name);
-        // One name for every attempt, so a copy an interrupted reset left is replaced.
-        let staging = self.beside(".bak.partial");
-        match fs::remove_file(&staging) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(OpenError::BackupFile(error)),
-        }
-        self.snapshot(&staging, found).map_err(OpenError::Backup)?;
-        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)?;
-        Ok(copy)
+    fn name(&self) -> String {
+        self.0
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     }
 
     /// Write one committed snapshot of the store to the empty or missing file `staging`, synced,
@@ -561,8 +557,8 @@ impl StoreFile {
     }
 
     /// Copy the store beside itself before an update replaces `build`, the build that wrote it,
-    /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last, under the shared lock, so no reset
-    /// runs meanwhile. A store that doesn't exist yet has nothing to copy.
+    /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last. A store that
+    /// doesn't exist yet has nothing to copy.
     fn keep_before_update(
         &self,
         build: &Oid,
@@ -571,22 +567,19 @@ impl StoreFile {
         if !self.0.try_exists().map_err(CopyError::Find)? {
             return Ok(None);
         }
-        let lock = self.lock().map_err(CopyError::Lock)?;
-        lock.lock_shared().map_err(CopyError::Lock)?;
         // Read and write, so SQLite rolls back a write a stopped `tj` left in its journal, which
         // a read-only connection can't do.
         let found = self
             .0
-            .connect()
+            .existing()
             .and_then(|mut source| baseline::applied(&mut source))
             .map_err(CopyError::Read)?;
         let found = Recorded(found.into_iter().next());
-        let folder = self.0.parent().unwrap_or(Path::new("."));
         // A name of its own, so two installs updating over one state folder don't share it.
         let staging = tempfile::Builder::new()
-            .prefix(&format!("{FILE_NAME}."))
+            .prefix(&format!("{}.", self.name()))
             .suffix(".partial")
-            .tempfile_in(folder)
+            .tempfile_in(self.folder())
             .map_err(CopyError::File)?
             .into_temp_path();
         self.snapshot(&staging, &found)
@@ -600,20 +593,19 @@ impl StoreFile {
         Ok(Some(copy))
     }
 
-    /// Keep, of the copies taken before an update, the newest for each of the [`UPDATE_COPIES`]
-    /// builds copied last, and remove the rest, leaving every other file, a reset's copies
-    /// included. An update tried again from one build so replaces its own copy instead of
-    /// pushing out the copies of the builds before it.
+    /// Keep, of the copies taken before an update, whichever store they are of, the newest for
+    /// each of the [`UPDATE_COPIES`] builds copied last, and remove the rest, leaving every other
+    /// file, a sealed store's backup included. An update tried again from one build so replaces
+    /// its own copy instead of pushing out the copies of the builds before it.
     fn prune(&self) -> std::io::Result<()> {
-        let folder = self.0.parent().unwrap_or(Path::new("."));
         let mut copies = Vec::new();
-        for entry in fs::read_dir(folder)? {
+        for entry in fs::read_dir(self.folder())? {
             copies.extend(UpdateCopy::parse(entry?.path()));
         }
-        // The names sort by their time; newest first.
-        copies.sort_by(|a, b| b.path.cmp(&a.path));
+        // By their time; newest first.
+        copies.sort_by(|a, b| b.cmp(a));
         let mut builds: Vec<String> = Vec::new();
-        for UpdateCopy { path, build } in copies {
+        for UpdateCopy { path, build, .. } in copies {
             if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
                 builds.push(build);
             } else {
@@ -628,285 +620,58 @@ impl StoreFile {
         }
         Ok(())
     }
-
-    /// Build the store when it is behind this build, or copy and reset it when it holds a
-    /// replaced baseline, while the caller holds the lock exclusively. A reset clears the
-    /// database, builds the baseline and records a report of it in one transaction, so an
-    /// interrupted reset leaves the old schema, which the next opener copies again.
-    fn build(&self, at: DateTime<Utc>) -> Result<(), OpenError> {
-        self.build_from(baseline::MIGRATIONS, at)
-    }
-
-    /// [`Self::build`] with the `migrations` given, so a test can make one fail.
-    fn build_from(
-        &self,
-        migrations: impl diesel::migration::MigrationSource<diesel::sqlite::Sqlite>,
-        at: DateTime<Utc>,
-    ) -> Result<(), OpenError> {
-        let mut connection = self.0.connect()?;
-        // A brand-new store file gets its journal mode here, deliberately SQLite's rollback journal:
-        // while it holds nothing, no other connection can, so changing the mode can't meet a lock.
-        let objects: i64 = sql::<BigInt>("SELECT count(*) FROM sqlite_schema")
-            .get_result(&mut connection)
-            .map_err(|error| OpenError::Storage(error.into()))?;
-        if objects == 0 {
-            connection
-                .batch_execute("PRAGMA journal_mode = DELETE")
-                .map_err(|error| OpenError::Storage(error.into()))?;
-        }
-        let found = match Fit::read(&mut connection)? {
-            Fit::Current => return Ok(()),
-            Fit::Newer(version) => return Err(OpenError::Newer(version)),
-            Fit::Behind => None,
-            Fit::Older(found) => Some(Recorded(found)),
-        };
-        let copy = found
-            .as_ref()
-            .map(|found| self.preserve(found, at))
-            .transpose()?;
-        let built = connection.write(
-            |e| OpenError::Storage(e.into()),
-            |tx| {
-                if found.is_some() {
-                    tx.clear().map_err(StorageError::from)?;
-                }
-                let applied = tx
-                    .run_pending_migrations(migrations)
-                    .map_err(StorageError::Database)?;
-                if let (Some(found), Some(copy)) = (&found, &copy) {
-                    // The newest migration the store now holds, which may sit on top of the baseline.
-                    let current = applied
-                        .iter()
-                        .map(ToString::to_string)
-                        .max()
-                        .unwrap_or_default();
-                    reports::insert(tx, &reset_report(found, &current, copy, at))
-                        .map_err(StorageError::from)?;
-                }
-                Ok(())
-            },
-        );
-        // A failed reset leaves the store as it was, so its copy adds nothing; removing it keeps
-        // a reset that fails at every open from filling the folder with copies.
-        if let (Err(_), Some(copy)) = (&built, &copy) {
-            let _ = fs::remove_file(copy);
-        }
-        built
-    }
 }
 
-/// The report a reset records: what the store held, what it holds now and where its copy is.
-fn reset_report(found: &Recorded, current: &str, copy: &Path, at: DateTime<Utc>) -> ReportFailure {
-    ReportFailure {
-        at,
-        session: None,
-        tj_version: env!("CARGO_PKG_VERSION").to_owned(),
-        client_version: None,
-        command: "open store.sqlite3".to_owned(),
-        output: format!(
-            "store.sqlite3 held schema {found}, which this build replaced, so it was reset to \
-             schema {current}. Its records are in {}.",
-            copy.display()
-        ),
-    }
-}
-
-/// Owns the connection and its short transactions, and the store's lock, shared, so no other
-/// process resets the store while this one has it open.
+/// Owns the connection and its short transactions.
 pub struct Store {
     connection: SqliteConnection,
-    file: StoreFile,
-    /// Dropped after the connection, so the lock outlives it.
-    _lock: fs::File,
+    state: PathBuf,
+    updated: bool,
 }
 
 impl Store {
+    /// The file this build's store has in the state folder `state`: one name for each schema, so
+    /// no build ever opens another's.
+    pub fn file_in(state: &Path) -> Result<PathBuf, StorageError> {
+        Stores::new(state).own()
+    }
+
     /// Copy the store in the state folder `state` before an update replaces `build`, the build
-    /// whose data it holds, as `store.sqlite3.<UTC time>.<commit>.bak` beside it, and keep the
-    /// newest copy of each of the three builds copied last. The copy is one committed snapshot, checked against the schema it
-    /// was taken from, and is taken under the store's shared lock, so no reset runs meanwhile.
-    /// Returns the copy, or `None` when there is no store yet. A reset's own copies are left.
+    /// whose data it holds, as `<store>.<UTC time>.<commit>.bak` beside it, and keep the newest
+    /// copy of each of the three builds copied last. The copy is one committed snapshot, checked
+    /// against the schema it was taken from. Returns the copy, or `None` when this build has no
+    /// store yet. A sealed store's backup is left.
     pub fn keep_before_update(
         state: &Path,
         build: &Oid,
         at: DateTime<Utc>,
     ) -> Result<Option<PathBuf>, CopyError> {
-        StoreFile::new(state).keep_before_update(build, at)
+        let own = Self::file_in(state).map_err(CopyError::Read)?;
+        StoreFile(own).keep_before_update(build, at)
     }
 
-    /// Open the store in the state folder `state`, building it first when it is new or behind
-    /// this build, or resetting it when it holds a baseline this build replaced. A store from a
-    /// newer build is refused.
-    ///
-    /// Openers take turns: each holds the store's lock shared while it has the store open, and
-    /// exclusively while it builds or resets it, so a reset never happens while another TJ
-    /// process has the store open. An opener that must build waits for the others to close it,
-    /// for as long as a connection waits for `SQLite`'s own lock, then fails.
+    /// Open this build's store in the state folder `state`, making it first when it isn't there:
+    /// from the records of an earlier build's store, which is then sealed, or empty when there is
+    /// none. No other process that has a store open delays it, except while one writes.
     pub fn open(state: &Path) -> Result<Self, OpenError> {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);
         }
         state.create_private().map_err(OpenError::Directory)?;
-        let file = StoreFile::new(state);
-        let deadline = Instant::now() + BUSY;
-        loop {
-            // Opened afresh each time, so a state folder moved aside and made again while this
-            // waits is locked where its store now is, rather than through the moved one's file.
-            let lock = file.lock().map_err(OpenError::Lock)?;
-            lock.lock_shared().map_err(OpenError::Lock)?;
-            let mut connection = file.0.connect()?;
-            match Fit::read(&mut connection)? {
-                Fit::Current => {
-                    return Ok(Self {
-                        connection,
-                        file,
-                        _lock: lock,
-                    });
-                }
-                Fit::Newer(version) => return Err(OpenError::Newer(version)),
-                Fit::Behind | Fit::Older(_) => {}
-            }
-            drop(connection);
-            lock.unlock().map_err(OpenError::Lock)?;
-            match lock.try_lock() {
-                Ok(()) => {
-                    let built = file.build(Utc::now());
-                    lock.unlock().map_err(OpenError::Lock)?;
-                    built?;
-                }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(POLL),
-                Err(TryLockError::WouldBlock) => return Err(OpenError::InUse),
-                Err(TryLockError::Error(error)) => return Err(OpenError::Lock(error)),
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use diesel::{
-        connection::BoxableConnection,
-        migration::{
-            self, Migration, MigrationMetadata, MigrationName, MigrationSource, MigrationVersion,
-        },
-        sql_types::BigInt,
-        sqlite::Sqlite,
-    };
-
-    use super::*;
-
-    const OLDER: &str = "20200101000000";
-    const FAILING: &str = "99991231000000";
-
-    /// A migration after the baseline that creates a table and then fails.
-    struct Failing;
-
-    impl std::fmt::Display for Failing {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(FAILING)
-        }
+        let stores = Stores::new(state);
+        let Current { path, updated } = stores.current()?;
+        let mut connection = path.existing()?;
+        stores.admit(baseline::applied(&mut connection)?)?;
+        Ok(Self {
+            connection,
+            state: state.to_path_buf(),
+            updated,
+        })
     }
 
-    impl MigrationName for Failing {
-        fn version(&self) -> MigrationVersion<'_> {
-            MigrationVersion::from(FAILING)
-        }
-    }
-
-    impl MigrationMetadata for Failing {}
-
-    impl Migration<Sqlite> for Failing {
-        fn run(&self, connection: &mut dyn BoxableConnection<Sqlite>) -> migration::Result<()> {
-            connection
-                .batch_execute("CREATE TABLE half(value TEXT); INSERT INTO missing VALUES(1)")?;
-            Ok(())
-        }
-
-        fn revert(&self, _: &mut dyn BoxableConnection<Sqlite>) -> migration::Result<()> {
-            Ok(())
-        }
-
-        fn metadata(&self) -> &dyn MigrationMetadata {
-            self
-        }
-
-        fn name(&self) -> &dyn MigrationName {
-            self
-        }
-    }
-
-    /// The baseline, then [`Failing`].
-    struct BaselineThenFailing;
-
-    impl MigrationSource<Sqlite> for BaselineThenFailing {
-        fn migrations(&self) -> migration::Result<Vec<Box<dyn Migration<Sqlite>>>> {
-            let mut migrations = baseline::MIGRATIONS.migrations()?;
-            migrations.push(Box::new(Failing));
-            Ok(migrations)
-        }
-    }
-
-    fn count(connection: &mut diesel::SqliteConnection, query: &str) -> i64 {
-        sql::<BigInt>(query).get_result(connection).unwrap()
-    }
-
-    fn recorded(connection: &mut diesel::SqliteConnection) -> Vec<String> {
-        sql::<Text>("SELECT version FROM __diesel_schema_migrations ORDER BY version")
-            .load(connection)
-            .unwrap()
-    }
-
-    #[test]
-    fn a_reset_whose_migration_fails_leaves_the_old_store_and_no_copy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = StoreFile::new(tmp.path());
-        let mut old = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
-        old.batch_execute(&format!(
-            "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
-             INSERT INTO __diesel_schema_migrations(version) VALUES('{OLDER}');
-             CREATE TABLE deliveries(id TEXT PRIMARY KEY);
-             INSERT INTO deliveries VALUES('kept');"
-        ))
-        .unwrap();
-        drop(old);
-
-        let built = file.build_from(BaselineThenFailing, Utc::now());
-
-        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
-        let mut old = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
-        assert_eq!(recorded(&mut old), [OLDER]);
-        assert_eq!(count(&mut old, "SELECT count(*) FROM deliveries"), 1);
-        assert_eq!(
-            count(
-                &mut old,
-                "SELECT count(*) FROM sqlite_schema WHERE name IN ('half', 'items')"
-            ),
-            0
-        );
-        let copies = fs::read_dir(tmp.path())
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".bak")
-            })
-            .count();
-        // The store is as it was, so the copy made of it is gone.
-        assert_eq!(copies, 0);
-    }
-
-    #[test]
-    fn a_fresh_store_whose_migration_fails_is_left_without_tables() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = StoreFile::new(tmp.path());
-
-        let built = file.build_from(BaselineThenFailing, Utc::now());
-
-        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
-        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
-        assert_eq!(count(&mut store, "SELECT count(*) FROM sqlite_schema"), 0);
+    /// Whether opening it updated it from an earlier build's store, so that build's background
+    /// runtime and open sessions are left on the old one.
+    pub fn was_updated(&self) -> bool {
+        self.updated
     }
 }

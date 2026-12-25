@@ -330,6 +330,31 @@ mod unix {
     }
 
     #[test]
+    fn a_runtime_that_cannot_start_shows_its_own_error_in_the_terminal() {
+        let rig = Rig::new();
+        // Its lock can't be opened, which only a runtime does.
+        let lock = rig.endpoint.lock();
+        fs::create_dir_all(lock).unwrap();
+
+        let refused = tj(
+            &super::super::state(rig.root.path()),
+            &["ensure"],
+            &[("XDG_RUNTIME_DIR", &rig.root.path().join("run"))],
+        )
+        .output()
+        .unwrap();
+
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        let log = fs::read_to_string(rig.state().join("store-runtime.log")).unwrap();
+        let (_, reason) = log.lines().next().unwrap().split_once(" failed: ").unwrap();
+        assert!(
+            error.contains(&format!("runtime failed to start: {reason}")),
+            "{error}\n{log}"
+        );
+    }
+
+    #[test]
     fn replacing_the_program_retires_the_runtime_for_the_next_session() {
         let rig = Rig::new();
         let program = rig.installed();

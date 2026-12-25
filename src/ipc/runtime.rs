@@ -18,7 +18,11 @@ use super::{
 };
 use crate::{
     folders::PathExt as _,
-    update::program::{self, UnknownError},
+    sqlite::{OpenError, Store},
+    update::{
+        outdated::Outdated,
+        program::{self, UnknownError},
+    },
 };
 
 /// How long the runtime keeps the computer awake after work that asked it to: enough for the
@@ -195,19 +199,23 @@ impl Runtime {
         });
     }
 
-    /// Reach this state folder's runtime, when one may be running, before the caller opens the
-    /// store. Reaching it is what makes an older build's runtime retire, and one that has the
-    /// store open keeps a newer build from resetting it, so a command that opened the store
-    /// first would fail with "another TJ process has it open" after an update. With no socket
-    /// none is running, and starting one would only cost a process for the next thirty seconds,
-    /// which the commands that need one start for themselves. A runtime that can't be reached
-    /// doesn't stop a command that needs none: the store then says what holds it.
-    pub fn reach_running(&self) {
+    /// Open this state folder's store, as every command that uses it does, and then reach the
+    /// runtime, so an older build's retires. The store comes first, since updating it from an
+    /// earlier build's may take longer than a session waits for its runtime. The command that
+    /// updated it starts the new runtime, so waits are still polled, and names the sessions to
+    /// restart. With no socket none runs, and any other command that needs one starts it itself.
+    /// A runtime that can't be reached doesn't stop a command that needs none.
+    pub fn store(&self) -> Result<Store, OpenError> {
+        let mut store = Store::open(&self.state)?;
+        Outdated::announce(&mut store);
         let reached = self
             .endpoint()
             .map_err(|error| EnsureError::Connector(error.into()))
             .and_then(|endpoint| {
-                if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
+                if store.was_updated()
+                    || endpoint.socket().as_path().exists()
+                    || endpoint.recorded().is_some()
+                {
                     self.ensure()
                 } else {
                     Ok(())
@@ -215,9 +223,10 @@ impl Runtime {
             });
         if let Err(error) = reached {
             eprintln!(
-                "tj: cannot reach TJ's background runtime, which an older build may have left holding the store: {}",
+                "tj: cannot reach TJ's background runtime: {}",
                 error.display_full()
             );
         }
+        Ok(store)
     }
 }

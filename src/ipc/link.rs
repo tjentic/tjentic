@@ -4,6 +4,7 @@
 use std::{
     error::Error as StdError,
     ffi::{OsStr, OsString},
+    fmt,
     fs::OpenOptions,
     io,
     path::PathBuf,
@@ -40,7 +41,6 @@ use crate::{
     },
     folders::PathExt as _,
     plugins::revisions::copies::Archives,
-    sqlite::{Lease, OpenError},
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -53,6 +53,35 @@ const FIRST_WAIT: Duration = Duration::from_millis(50);
 const LAST_WAIT: Duration = Duration::from_millis(400);
 /// How long the last try, at the deadline, has to connect and read the runtime's greeting.
 const LAST_TRY: Duration = Duration::from_millis(500);
+
+/// Where a runtime writes its errors, in its state folder.
+const LOG: &str = "store-runtime.log";
+
+/// What a runtime says as it fails, before its reason: its process ID tells whoever started it
+/// which line of the log it shares with others is its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Failure {
+    process: u32,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "runtime {} failed", self.process)
+    }
+}
+
+impl Failure {
+    /// The failure of the runtime `process`.
+    pub fn of(process: u32) -> Self {
+        Self { process }
+    }
+
+    /// The reason `line` gives for it.
+    fn reason(self, line: &str) -> Option<&str> {
+        line.split_once(&format!("{self}: "))
+            .map(|(_, reason)| reason)
+    }
+}
 
 /// Connects a session to the runtime for its state folder, starting one when none answers.
 #[derive(Debug, Clone)]
@@ -73,6 +102,12 @@ pub enum ConnectError {
         program: PathBuf,
         /// Why it failed.
         source: io::Error,
+    },
+    /// The runtime this started failed, for the reason it gave in `store-runtime.log`.
+    #[error("TJ's background runtime failed to start: {reason}")]
+    Failed {
+        /// Its own line, or how it ended when it wrote none.
+        reason: String,
     },
     /// No runtime answered within five seconds of the first try.
     #[error("no runtime answered within {} seconds; see store-runtime.log in TJ's state folder", PATIENCE.as_secs())]
@@ -156,11 +191,18 @@ impl Connector {
             if Instant::now() >= deadline {
                 return Err(ConnectError::Timeout);
             }
-            // Start one when none is starting: the last one started may have lost the lock to a
-            // runtime that has since retired.
-            let running = match started.as_mut().map(|child| child.try_wait()) {
-                Some(Ok(None)) => true,
-                Some(Ok(Some(_)) | Err(_)) | None => false,
+            // Start one when none is starting: the last one started may have lost the lock, and
+            // so exited cleanly, to a runtime that has since retired.
+            let running = match started.as_mut().map(|child| (child.id(), child.try_wait())) {
+                Some((_, Ok(None))) => true,
+                Some((process, Ok(Some(status)))) if !status.success() => {
+                    return Err(ConnectError::Failed {
+                        reason: self
+                            .failure_of(process)
+                            .unwrap_or_else(|| format!("it ended with {status}")),
+                    });
+                }
+                Some((_, Ok(Some(_)) | Err(_))) | None => false,
             };
             if !running {
                 *started = Some(self.start().map_err(|source| ConnectError::Start {
@@ -171,6 +213,15 @@ impl Connector {
             sleep(wait.min(deadline.saturating_duration_since(Instant::now()))).await;
             wait = (wait * 2).min(LAST_WAIT);
         }
+    }
+
+    /// The line the runtime `process` wrote in `store-runtime.log` as it failed.
+    fn failure_of(&self, process: u32) -> Option<String> {
+        let log = std::fs::read(self.folder.join(LOG)).ok()?;
+        String::from_utf8_lossy(&log)
+            .lines()
+            .rev()
+            .find_map(|line| Failure::of(process).reason(line).map(str::to_owned))
     }
 
     /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
@@ -280,7 +331,7 @@ impl Connector {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.folder.join("store-runtime.log"))?;
+            .open(self.folder.join(LOG))?;
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
             if Variable(&name).belongs_to_one_session() {
@@ -473,26 +524,18 @@ impl Link {
 
 /// The plugin copies, as a session reaches them: through its state folder's runtime, the only
 /// process that writes them.
-///
-/// It holds the store's lock shared for as long as it lives, so no newer build resets the
-/// store, forgetting the holds that keep these copies, while the session uses them. A launcher
-/// keeps it until its client exits.
 pub struct Copies {
     connector: Connector,
     archives: Archives,
-    _lease: Lease,
 }
 
 impl Copies {
-    /// The copies `connector`'s runtime holds, downloaded through `archives`, once the store is
-    /// current and no other process is building or resetting it.
-    pub fn new(connector: Connector, archives: Archives) -> Result<Self, OpenError> {
-        let lease = Lease::take(&connector.folder)?;
-        Ok(Self {
+    /// The copies `connector`'s runtime holds, downloaded through `archives`.
+    pub fn new(connector: Connector, archives: Archives) -> Self {
+        Self {
             connector,
             archives,
-            _lease: lease,
-        })
+        }
     }
 
     /// A new link to the runtime, starting one when none answers.

@@ -58,6 +58,8 @@ mod sessions;
 #[cfg(test)]
 mod store;
 #[cfg(test)]
+mod stores;
+#[cfg(test)]
 mod update;
 #[cfg(test)]
 mod waits;
@@ -190,8 +192,13 @@ fn tokio() -> tokio::runtime::Runtime {
         .expect("start tokio")
 }
 
+/// This build's store in the state folder `state`.
+fn store_file(state: &Path) -> PathBuf {
+    tj::sqlite::Store::file_in(state).expect("name the store")
+}
+
 fn sql(path: &Path) -> SqliteConnection {
-    open(&path.join("store.sqlite3"))
+    open(&store_file(path))
 }
 
 /// Open a fixture database file, creating it when absent, and wait up to five seconds for another

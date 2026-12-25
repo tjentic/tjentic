@@ -93,7 +93,7 @@ impl Service {
             // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
             state: dunce::simplified(&state).to_path_buf(),
         });
-        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+        // What a crash left behind goes, once a retiring runtime's copy work ends,
         // without keeping sessions waiting: each hold clears first too.
         writer.start_sweep();
         eprintln!(
@@ -475,7 +475,7 @@ impl Writer {
         tokio::task::spawn_blocking(move || exclusive(&state, &key, work)).await?
     }
 
-    /// Clear what a crash or a reset left in TJ's own folder and the Codex profiles the store
+    /// Clear what a crash left in TJ's own folder and the Codex profiles the store
     /// names, in the background.
     fn start_sweep(&self) {
         let (state, key) = (self.state.clone(), self.key.clone());

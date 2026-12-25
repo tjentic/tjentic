@@ -137,8 +137,7 @@ impl Handoff {
         if let Some(cancel) = self.cancel {
             let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             let state = invocation.folders.state()?;
-            Runtime::of(state).reach_running();
-            let mut store = Store::open(state)?;
+            let mut store = Runtime::of(state).store()?;
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
@@ -181,8 +180,7 @@ impl Handoff {
             }
             found
         };
-        Runtime::of(invocation.folders.state()?).reach_running();
-        let mut store = Store::open(invocation.folders.state()?)?;
+        let mut store = Runtime::of(invocation.folders.state()?).store()?;
         let id = match self.retry {
             Some(retry) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
@@ -508,7 +506,7 @@ impl Handoff {
 /// request waits and each notice's receipt.
 pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
     let tree = Worktree::discover(invocation.directory()?)?;
-    let mut store = Store::open(invocation.folders.state()?)?;
+    let mut store = Runtime::of(invocation.folders.state()?).store()?;
     let status = store
         .item_status(tree.root(), &args.item)?
         .with_context(|| {

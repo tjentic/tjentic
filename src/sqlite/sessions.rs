@@ -23,6 +23,7 @@ use super::{
         item_requests, launches, session_links, session_resumes, sessions, tracker_references,
         worktree_claims,
     },
+    upgrade::Stores,
 };
 use crate::domain::{
     item::assignment::Assignment,
@@ -574,6 +575,20 @@ impl Tables<'_> {
             .collect()
     }
 
+    /// Every launch that hasn't recorded its end, oldest first.
+    fn open_launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::ended_at.is_null())
+            .order_by(launches::id)
+            .select(rows::Launch::as_select())
+            .load(self.0)?
+            .into_iter()
+            .map(Launch::try_from)
+            .collect()
+    }
+
     fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         let links: Vec<(rows::Link, HandleColumns)> = session_links::table
             .inner_join(tracker_references::table)
@@ -934,6 +949,18 @@ impl Store {
                     .into_boxed(),
             )
         })
+    }
+
+    /// Every launch that hasn't recorded its end and was recorded before the store was last
+    /// updated from an earlier build's, oldest first: none when it never was. An older build
+    /// can't record a launch's end once its store is sealed.
+    pub fn launches_before_update(&mut self) -> Result<Vec<Launch>, ReadError> {
+        let Some(updated) = Stores::new(&self.state).updated_at()? else {
+            return Ok(Vec::new());
+        };
+        let mut launches = Tables(&mut self.connection).open_launches()?;
+        launches.retain(|launch| launch.created_at() < updated);
+        Ok(launches)
     }
 
     /// Every tracker item that has linked sessions.

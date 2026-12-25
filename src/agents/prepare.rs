@@ -82,7 +82,7 @@ use crate::{
         worker::{SpawnError, Stopped, Worker},
     },
     terminal::{self, Called, Renames},
-    update::gate,
+    update::{gate, outdated::Outdated},
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
 
@@ -119,7 +119,7 @@ pub enum OpenError {
     /// The background runtime didn't answer.
     #[error("cannot reach TJ's background runtime")]
     Runtime(#[source] ConnectError),
-    /// The store couldn't be opened, or another process was still building or resetting it.
+    /// The store couldn't be opened, or updated from an earlier build's.
     #[error(transparent)]
     Store(#[from] sqlite::OpenError),
     /// The store's thread couldn't be started.
@@ -856,13 +856,15 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     let endings = Endings::take()?;
     let background = Runtime::of(state);
     let runtime = tokio()?;
+    // Before the runtime is reached: updating the store may take longer than that waits.
+    let mut store = Store::open(state)?;
+    Outdated::announce(&mut store);
     // Held while the session runs, so the runtime polls its waits, and sweeps whatever it leaves
-    // when this process is killed. It is reached first, so an older build's runtime has retired
-    // before the store is opened.
+    // when this process is killed.
     let link: Link = runtime
         .block_on(background.connector()?.connect(None))
         .map_err(OpenError::Runtime)?;
-    let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    let worker = Arc::new(Worker::spawn(store)?);
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
     let claim = opening
         .transfer
@@ -913,7 +915,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .map(|(identity, _)| identity.clone())
         .collect();
     let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives())?;
+    let copies = Copies::new(background.connector()?, upstream.archives());
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
     // this process is asked to end, which is no failure.
@@ -1965,7 +1967,7 @@ mod tests {
 
     /// Another process's lock on the store of `state`, until it is dropped.
     fn lock(state: &Path) -> diesel::SqliteConnection {
-        let file = state.join("store.sqlite3");
+        let file = Store::file_in(state).unwrap();
         let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
         other.batch_execute("BEGIN EXCLUSIVE").unwrap();
         other

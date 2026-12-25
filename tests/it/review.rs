@@ -2703,14 +2703,6 @@ impl Forge {
             })
             .collect()
     }
-
-    /// The newest status's description.
-    fn described(&self) -> String {
-        self.statuses().pop().unwrap()["description"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
 }
 
 #[test]
@@ -2744,7 +2736,7 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
         assert_eq!(code(&output), 0, "{pass}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran);
         assert_eq!(forge.states(), ["pending", "success"]);
-        let described = forge.described();
+        let described = forge.said();
         assert!(
             described.starts_with("By opus, as fable hit its limit: No blocking findings in "),
             "{described}"
@@ -2767,9 +2759,9 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
             ["native fable xhigh", "judge fable xhigh"]
         );
         assert!(
-            forge.described().starts_with("No blocking findings in "),
+            forge.said().starts_with("No blocking findings in "),
             "{}",
-            forge.described()
+            forge.said()
         );
         let comment = forge.comments().pop().unwrap();
         assert!(!comment.contains(stood_in), "{comment}");
@@ -2785,7 +2777,7 @@ fn a_limit_on_opus_too_ends_in_error_and_says_opus_tried() {
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(forge.ran(), ["native fable xhigh", "native opus xhigh"]);
-    let described = forge.described();
+    let described = forge.said();
     assert!(
         described.starts_with(
             "By opus, as fable hit its limit: Review did not finish: claude failed (exit "
@@ -2823,7 +2815,7 @@ fn a_failure_other_than_fable_s_limit_is_reported_on_the_model_that_failed() {
 
         assert_eq!(code(&output), 2, "{behaviour}: {}", stderr(&output));
         assert_eq!(forge.ran(), [format!("native {model} xhigh")]);
-        let described = forge.described();
+        let described = forge.said();
         assert!(
             described.starts_with(&format!("Review did not finish: {reason}")),
             "{described}"

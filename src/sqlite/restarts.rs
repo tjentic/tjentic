@@ -1,0 +1,324 @@
+use chrono::{DateTime, Utc};
+use diesel::{
+    ExpressionMethods, Insertable, OptionalExtension, QueryDsl, QueryResult, Queryable,
+    RunQueryDsl, Selectable, SelectableHelper,
+    sqlite::{Sqlite, SqliteConnection},
+};
+use newtype_uuid::TypedUuid;
+use uuid::Uuid;
+
+use super::{DateTimeExt as _, ReadError, StorageError, Store, schema::restarts};
+use crate::domain::{
+    client::{Client, Effort, Family},
+    lane::Setting,
+    session::{
+        Handle,
+        restart::{
+            Reason, Restart, State,
+            ports::{FindError, Restarts, SaveError},
+        },
+    },
+};
+
+const LANE: &str = "lane";
+const AGENT: &str = "agent";
+const PERSON: &str = "person";
+
+const DUE: &str = "due";
+const DONE: &str = "done";
+const FAILED: &str = "failed";
+const DROPPED: &str = "dropped";
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = restarts, check_for_backend(Sqlite))]
+struct RestartRow {
+    id: String,
+    host: String,
+    native_id: String,
+    reason: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// A stored value of a restart that TJ never writes.
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not one of its values")]
+struct Unexpected(String);
+
+impl TryFrom<RestartRow> for Restart {
+    type Error = ReadError;
+
+    fn try_from(row: RestartRow) -> Result<Self, Self::Error> {
+        let client = Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?;
+        let native =
+            Uuid::parse_str(&row.native_id).map_err(|e| ReadError::invalid("native_id", e))?;
+        let reason = match (row.reason.as_str(), row.model, row.effort) {
+            (LANE, Some(model), Some(effort)) => Reason::Lane(Setting::new(
+                Family::parse(&model, client).map_err(|e| ReadError::invalid("model", e))?,
+                Effort::new(effort).map_err(|e| ReadError::invalid("effort", e))?,
+            )),
+            (AGENT, None, None) => Reason::Agent,
+            (PERSON, None, None) => Reason::Person,
+            _ => return Err(ReadError::invalid("reason", Unexpected(row.reason))),
+        };
+        Ok(Self::restore(
+            row.id.parse().map_err(|e| ReadError::invalid("id", e))?,
+            Handle::new(client, native),
+            reason,
+        ))
+    }
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = restarts)]
+struct NewRestart<'a> {
+    id: String,
+    host: &'static str,
+    native_id: String,
+    reason: &'static str,
+    model: Option<String>,
+    effort: Option<&'a str>,
+    asked_at: String,
+}
+
+impl<'a> NewRestart<'a> {
+    fn of(restart: &'a Restart, now: DateTime<Utc>) -> Self {
+        let (reason, setting) = match restart.reason() {
+            Reason::Lane(setting) => (LANE, Some(setting)),
+            Reason::Agent => (AGENT, None),
+            Reason::Person => (PERSON, None),
+        };
+        Self {
+            id: restart.id().to_string(),
+            host: restart.conversation().client().as_str(),
+            native_id: restart.conversation().native_id().to_string(),
+            reason,
+            model: setting.map(|setting| setting.family().to_string()),
+            effort: setting.map(|setting| setting.effort().as_str()),
+            asked_at: now.stamp(),
+        }
+    }
+}
+
+/// The statement failed, or a row it read holds what TJ never writes.
+#[derive(Debug, thiserror::Error)]
+enum AskError {
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Read(#[from] ReadError),
+}
+
+impl From<diesel::result::Error> for AskError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+fn due(conn: &mut SqliteConnection, conversation: Handle) -> QueryResult<Option<RestartRow>> {
+    restarts::table
+        .filter(restarts::host.eq(conversation.client().as_str()))
+        .filter(restarts::native_id.eq(conversation.native_id().to_string()))
+        .filter(restarts::state.eq(DUE))
+        .select(RestartRow::as_select())
+        .first(conn)
+        .optional()
+}
+
+fn end(
+    conn: &mut SqliteConnection,
+    id: TypedUuid<Restart>,
+    state: &State,
+    now: DateTime<Utc>,
+) -> QueryResult<usize> {
+    let (state, failure) = match state {
+        State::Due => return Ok(0),
+        State::Done => (DONE, None),
+        State::Failed(why) => (FAILED, Some(why)),
+        State::Dropped => (DROPPED, None),
+    };
+    diesel::update(
+        restarts::table
+            .find(id.to_string())
+            .filter(restarts::state.eq(DUE)),
+    )
+    .set((
+        restarts::state.eq(state),
+        restarts::failure.eq(failure),
+        restarts::ended_at.eq(now.stamp()),
+    ))
+    .execute(conn)
+}
+
+impl Restarts for Store {
+    fn ask(&mut self, restart: &Restart, now: DateTime<Utc>) -> Result<Restart, SaveError> {
+        self.connection
+            .immediate_transaction(|conn| {
+                let saved: Option<RestartRow> = restarts::table
+                    .find(restart.id().to_string())
+                    .select(RestartRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                if let Some(saved) = saved {
+                    return Ok(Restart::try_from(saved)?);
+                }
+                if let Some(waits) = due(conn, restart.conversation())? {
+                    let waits = Restart::try_from(waits)?;
+                    if !restart.replaces(&waits) {
+                        return Ok(waits);
+                    }
+                    end(conn, waits.id(), &State::Dropped, now)?;
+                }
+                diesel::insert_into(restarts::table)
+                    .values(NewRestart::of(restart, now))
+                    .execute(conn)?;
+                Ok::<_, AskError>(restart.clone())
+            })
+            .map_err(|e| SaveError(Box::new(e)))
+    }
+
+    fn due(&mut self, conversation: Handle) -> Result<Option<Restart>, FindError> {
+        due(&mut self.connection, conversation)
+            .map_err(|e| FindError(Box::new(StorageError::from(e))))?
+            .map(Restart::try_from)
+            .transpose()
+            .map_err(|e| FindError(Box::new(e)))
+    }
+
+    fn state(&mut self, id: TypedUuid<Restart>) -> Result<Option<State>, FindError> {
+        let row: Option<(String, Option<String>)> = restarts::table
+            .find(id.to_string())
+            .select((restarts::state, restarts::failure))
+            .first(&mut self.connection)
+            .optional()
+            .map_err(|e| FindError(Box::new(StorageError::from(e))))?;
+        row.map(|(state, failure)| match (state.as_str(), failure) {
+            (DUE, None) => Ok(State::Due),
+            (DONE, None) => Ok(State::Done),
+            (FAILED, Some(why)) => Ok(State::Failed(why)),
+            (DROPPED, None) => Ok(State::Dropped),
+            _ => Err(FindError(Box::new(ReadError::invalid(
+                "state",
+                Unexpected(state),
+            )))),
+        })
+        .transpose()
+    }
+
+    fn end(
+        &mut self,
+        id: TypedUuid<Restart>,
+        state: &State,
+        now: DateTime<Utc>,
+    ) -> Result<(), SaveError> {
+        end(&mut self.connection, id, state, now)
+            .map(drop)
+            .map_err(|e| SaveError(Box::new(StorageError::from(e))))
+    }
+
+    fn take_failure(&mut self, conversation: Handle) -> Result<Option<String>, SaveError> {
+        self.connection
+            .immediate_transaction(|conn| {
+                let last: Option<(String, Option<String>, bool)> = restarts::table
+                    .filter(restarts::host.eq(conversation.client().as_str()))
+                    .filter(restarts::native_id.eq(conversation.native_id().to_string()))
+                    .filter(restarts::state.ne(DUE))
+                    .order(restarts::ended_at.desc())
+                    .select((restarts::id, restarts::failure, restarts::told))
+                    .first(conn)
+                    .optional()?;
+                let Some((id, Some(why), false)) = last else {
+                    return Ok(None);
+                };
+                diesel::update(restarts::table.find(id))
+                    .set(restarts::told.eq(true))
+                    .execute(conn)?;
+                Ok(Some(why))
+            })
+            .map_err(|e: diesel::result::Error| SaveError(Box::new(StorageError::from(e))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+
+    use super::*;
+    use crate::domain::lane::{Ladder, Lane};
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        (root, store)
+    }
+
+    fn conversation() -> Handle {
+        Handle::new(Client::Claude, Uuid::new_v4())
+    }
+
+    fn judged(conversation: Handle) -> Restart {
+        let setting = Ladder::default().setting(Lane::L2, Client::Claude).clone();
+        Restart::judged(TypedUuid::new_v4(), conversation, setting)
+    }
+
+    #[test]
+    fn a_conversation_is_due_one_restart_and_a_lane_s_is_never_lost_to_a_plain_one() {
+        let (_root, mut store) = store();
+        let (session, now) = (conversation(), Utc::now());
+        let person = Restart::new(session, Reason::Person);
+        let agent = Restart::new(session, Reason::Agent);
+        let lane = judged(session);
+
+        assert_eq!(store.ask(&person, now).unwrap(), person);
+        assert_eq!(store.ask(&agent, now).unwrap(), person);
+        assert_eq!(store.ask(&lane, now).unwrap(), lane);
+        assert_eq!(store.ask(&agent, now).unwrap(), lane);
+
+        assert_eq!(store.due(session).unwrap(), Some(lane));
+        assert_eq!(store.state(person.id()).unwrap(), Some(State::Dropped));
+        assert_eq!(store.state(agent.id()).unwrap(), None);
+        assert_eq!(store.due(conversation()).unwrap(), None);
+    }
+
+    #[test]
+    fn one_judgement_makes_one_restart_also_after_it_ended() {
+        let (_root, mut store) = store();
+        let (session, now) = (conversation(), Utc::now());
+        let lane = judged(session);
+        store.ask(&lane, now).unwrap();
+        store.end(lane.id(), &State::Done, now).unwrap();
+
+        assert_eq!(store.ask(&lane, now).unwrap(), lane);
+
+        assert_eq!(store.due(session).unwrap(), None);
+        // What became of it doesn't change after.
+        store.end(lane.id(), &State::Dropped, now).unwrap();
+        assert_eq!(store.state(lane.id()).unwrap(), Some(State::Done));
+    }
+
+    #[test]
+    fn a_failure_is_told_once_and_not_after_a_later_restart_worked() {
+        let (_root, mut store) = store();
+        let (session, now) = (conversation(), Utc::now());
+        let failed = |store: &mut Store, at| {
+            let restart = Restart::new(session, Reason::Agent);
+            store.ask(&restart, at).unwrap();
+            let why = State::Failed("a plugin is gone".to_owned());
+            store.end(restart.id(), &why, at).unwrap();
+        };
+        failed(&mut store, now);
+
+        assert_eq!(
+            store.take_failure(session).unwrap().as_deref(),
+            Some("a plugin is gone")
+        );
+        assert_eq!(store.take_failure(session).unwrap(), None);
+
+        failed(&mut store, now + TimeDelta::seconds(1));
+        let later = now + TimeDelta::seconds(2);
+        let restart = Restart::new(session, Reason::Agent);
+        store.ask(&restart, later).unwrap();
+        store.end(restart.id(), &State::Done, later).unwrap();
+        assert_eq!(store.take_failure(session).unwrap(), None);
+    }
+}

@@ -1,5 +1,6 @@
 /// The operating-system boundary the session area needs.
 pub mod ports;
+pub mod restart;
 pub mod service;
 
 use std::{

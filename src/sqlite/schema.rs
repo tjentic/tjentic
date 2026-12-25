@@ -231,6 +231,22 @@ diesel::table! {
 }
 
 diesel::table! {
+    restarts (id) {
+        id -> Text,
+        host -> Text,
+        native_id -> Text,
+        reason -> Text,
+        model -> Nullable<Text>,
+        effort -> Nullable<Text>,
+        asked_at -> Text,
+        state -> Text,
+        failure -> Nullable<Text>,
+        ended_at -> Nullable<Text>,
+        told -> Bool,
+    }
+}
+
+diesel::table! {
     session_links (session, reference) {
         session -> BigInt,
         reference -> BigInt,
@@ -351,6 +367,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     receipts,
     recipient_launches,
     reports,
+    restarts,
     session_links,
     session_resumes,
     sessions,

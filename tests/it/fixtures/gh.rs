@@ -161,8 +161,10 @@ fn main() {
         // The issues in the state asked for, two to a page, which starts after the issue the
         // cursor names.
         (_, ["graphql"]) if params.iter().any(|p| p.starts_with("states[]=")) => {
-            if once(directory, "list").is_some() {
-                respond("502 Bad Gateway", r#"{"message":"Server Error"}"#);
+            match once(directory, "list").as_deref() {
+                Some("fail") => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
+                Some("pause") => pause(directory),
+                _ => {}
             }
             let closed = params.iter().any(|p| p == "states[]=CLOSED");
             let after = params

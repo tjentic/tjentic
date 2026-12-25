@@ -1,7 +1,12 @@
 //! The `likely-duplicates` gate: an item like one already in the tracker is filed only once its
 //! filer says how it differs, as `tj item create` and the `create_item` tool run it.
 
-use std::fs;
+use std::{
+    fs,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
 
 use chrono::{TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -143,6 +148,49 @@ fn a_tracker_that_cannot_be_searched_stops_an_item_only_where_the_gate_refuses()
         );
         assert_eq!(project.calls(POST), usize::from(files));
     }
+}
+
+#[test]
+fn a_repeat_sent_while_the_first_is_filed_returns_its_item() {
+    let project = project(Some("refuse"));
+    project.once("list", "pause");
+    let repeat = project
+        .command(&titled(AGAIN, &[]))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(50);
+    while !project.fixture().join("posting").exists() {
+        assert!(Instant::now() < deadline, "the repeat never searched");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let first = printed(&project.run(&titled(AGAIN, &[])));
+    assert_eq!(first["outcome"], "created");
+    fs::write(project.fixture().join("release"), "").unwrap();
+
+    let repeated = printed(&repeat.wait_with_output().unwrap());
+    assert_eq!(repeated["outcome"], "recorded");
+    assert_eq!(repeated["ref"], first["ref"]);
+}
+
+#[test]
+fn a_warning_is_given_though_the_item_could_not_be_finished() {
+    let project = project(None);
+    hold(&project, 505, FIRST, None);
+    project.once("link", "fail");
+    let error = failure(&project.run(&titled(AGAIN, &["--parent", "#505"])));
+    assert!(error.contains("this item looks like"), "{error}");
+    assert_eq!(project.calls(POST), 1);
+}
+
+#[test]
+fn a_refused_request_with_its_own_id_needs_another() {
+    let project = project(Some("refuse"));
+    hold(&project, 505, FIRST, None);
+    let id = "bdad00c3-2cb6-45da-ad44-9995fdf85de1";
+    let error = failure(&project.run(&titled(AGAIN, &["--request-id", id])));
+    assert!(error.contains("with another --request-id"), "{error}");
 }
 
 #[test]

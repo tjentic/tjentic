@@ -97,8 +97,9 @@ likely-duplicates = "refuse"
 | `warn`, the default | Files it, and names each item it is like under `warning` |
 | `off` | Files it without looking |
 
-- **If it is the same work,** add what is new to the item TJ names, and reopen that one if it is closed.
-- **If it is other work,** send the request again and say how it differs from each item named. TJ writes that under the new item's details. The tool's field is `differs`, such as `{"#505": "It adds Ghostty alone"}`.
+- **If it is the same work,** add what is new to the item TJ names, and reopen that one if it is closed. Where TJ only warned, also close the item it just filed.
+- **If it is other work and TJ refused it,** send the request again and say how it differs from each item named. With `--request-id`, give another UUID. TJ writes the reason under the new item's details. The tool's field is `differs`, such as `{"#505": "It adds Ghostty alone"}`.
+- **If it is other work and TJ only warned,** leave it. Sending it again with a reason files a second one.
 
 ```sh
 tj item create ... --differs '#505=It adds Ghostty alone'
@@ -106,8 +107,9 @@ tj item create ... --differs '#505=It adds Ghostty alone'
 
 When two titles are alike:
 
-- They have the same words, or share at least six and at least half of all the words in either. Common words such as "the" don't count, and "opens" is the same word as "open".
-- Two titles that each have a number the other lacks, such as two stages or versions, are never alike.
+- They have the same words in the same order, or share at least six and at least half of all the words in either. Common words such as "the" don't count, and "opens" is the same word as "open".
+- Two titles that each name something the other doesn't, such as a version, number, address or file, are never alike.
+- Nor are two that say the opposite, such as "on" and "off", or where only one says "not".
 - Titles are read as English. In another language fewer of them match.
 
 What it doesn't catch:

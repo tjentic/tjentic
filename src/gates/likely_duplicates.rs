@@ -160,50 +160,107 @@ impl Doubt {
     }
 }
 
-/// The words of a title that say what it is about, each cut to its stem, so that "opens" is
-/// "open". Titles are read as English; in another language fewer of them match.
-#[derive(Debug, PartialEq, Eq)]
-struct Words(BTreeSet<String>);
+/// What a title says. Titles are read as English; in another language fewer of them match.
+#[derive(Debug)]
+struct Words {
+    /// The words that say what it is about, in order, each cut to its stem, so that "opens" is
+    /// "open".
+    telling: Vec<String>,
+    /// The common words it uses, such as "the" and "on".
+    common: BTreeSet<String>,
+}
 
 impl Words {
-    /// The fewest words two titles share before they are alike. Tried on this repository's 533 items
-    /// in December 2026: six refuses no item wrongly, and five refuses two.
+    /// The fewest words two titles share before they are alike. Tried on this repository's 533
+    /// items in December 2026: six refuses no item wrongly, and five refuses two.
     const SHARED: usize = 6;
+
+    /// Common words that turn a title into its opposite.
+    const OPPOSITES: [(&str, &str); 6] = [
+        ("on", "off"),
+        ("before", "after"),
+        ("above", "below"),
+        ("up", "down"),
+        ("in", "out"),
+        ("over", "under"),
+    ];
 
     fn of(title: &str) -> Self {
         static STEMMER: LazyLock<Stemmer> = LazyLock::new(|| Stemmer::create(Algorithm::English));
-        let common = stop_words::lookup("en").unwrap_or_default();
-        Self(
-            title
-                .to_lowercase()
-                .replace('’', "'")
-                .split_whitespace()
-                // Items about one page aren't alike for naming its address.
-                .filter(|word| !word.contains("://"))
-                .flat_map(|word| word.split(|c: char| !c.is_alphanumeric() && c != '\''))
-                .map(|word| word.trim_matches('\''))
-                .filter(|word| !word.is_empty() && !common.contains(word))
-                .map(|word| STEMMER.stem(word).into_owned())
+        let title = title.to_lowercase().replace('’', "'");
+        let (common, telling): (Vec<&str>, Vec<&str>) = title
+            .split_whitespace()
+            .flat_map(Self::split)
+            .partition(|word| stop_words::lookup("en").is_some_and(|common| common.contains(word)));
+        Self {
+            telling: telling
+                .into_iter()
+                .map(|word| {
+                    if Self::is_name(word) {
+                        word.to_owned()
+                    } else {
+                        STEMMER.stem(word).into_owned()
+                    }
+                })
                 .collect(),
-        )
+            common: common.into_iter().map(str::to_owned).collect(),
+        }
     }
 
-    /// Whether two titles say much the same: all their words are the same, or they share
-    /// [`Self::SHARED`] and at least half of all the words in either.
+    /// The words in `text`, which holds no space. An address, a version such as `1.1.0`, a file
+    /// name and a language such as `c++` or `c#` each stay one word.
+    fn split(text: &str) -> Vec<&str> {
+        if text.contains("://") {
+            return vec![text.trim_end_matches(|c: char| !c.is_alphanumeric())];
+        }
+        text.split(|c: char| !c.is_alphanumeric() && !"'.+#".contains(c))
+            .map(|word| {
+                word.trim_start_matches(|c: char| !c.is_alphanumeric())
+                    .trim_end_matches(['\'', '.'])
+            })
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+
+    /// Whether `word` names one thing, as a number, version, address or file name does.
+    fn is_name(word: &str) -> bool {
+        word.contains(|c: char| !c.is_alphabetic() && c != '\'')
+    }
+
+    /// Whether two titles say much the same: the same words in the same order, or
+    /// [`Self::SHARED`] in common that are at least half of all the words in either.
     fn are_like(&self, other: &Self) -> bool {
-        let shared = self.0.intersection(&other.0).count();
-        let all = self.0.union(&other.0).count();
-        shared > 0
-            && (shared == all || (shared >= Self::SHARED && shared * 2 >= all))
-            && !(self.numbers_beyond(other) && other.numbers_beyond(self))
+        let words = |title: &Self| title.telling.iter().cloned().collect::<BTreeSet<_>>();
+        let (one, two) = (words(self), words(other));
+        let shared = one.intersection(&two).count();
+        let same = !self.telling.is_empty() && self.telling == other.telling;
+        let close = shared >= Self::SHARED && shared * 2 >= one.union(&two).count();
+        (same || close) && !self.is_told_apart(other)
     }
 
-    /// Whether this title has a number `other` lacks. Two titles that each do name different
-    /// things, such as two stages or two versions.
-    fn numbers_beyond(&self, other: &Self) -> bool {
-        self.0
-            .difference(&other.0)
-            .any(|word| word.contains(|c: char| c.is_ascii_digit()))
+    /// Whether the titles name different things, such as two stages or versions, or one says the
+    /// opposite of the other.
+    fn is_told_apart(&self, other: &Self) -> bool {
+        let names = |one: &Self, two: &Self| {
+            one.telling
+                .iter()
+                .any(|word| Self::is_name(word) && !two.telling.contains(word))
+        };
+        let only = |one: &Self, two: &Self, word: &str| {
+            one.common.contains(word) && !two.common.contains(word)
+        };
+        (names(self, other) && names(other, self))
+            || self.is_negated() != other.is_negated()
+            || Self::OPPOSITES.iter().any(|(this, that)| {
+                (only(self, other, this) && only(other, self, that))
+                    || (only(self, other, that) && only(other, self, this))
+            })
+    }
+
+    fn is_negated(&self) -> bool {
+        self.common.iter().chain(&self.telling).any(|word| {
+            ["no", "nor", "not", "never"].contains(&word.as_str()) || word.ends_with("n't")
+        })
     }
 }
 
@@ -211,7 +268,7 @@ impl Words {
 mod tests {
     use super::*;
 
-    /// Titles of this repository's own items, but for the last two pairs.
+    /// The first six pairs are titles of this repository's own items.
     #[test]
     fn titles_are_alike_only_when_they_say_much_the_same() {
         for (one, other, alike) in [
@@ -247,6 +304,25 @@ mod tests {
                 false,
             ),
             ("Fix the login", "Fixing login", true),
+            ("Turn notifications on", "Turn notifications off", false),
+            ("Reviews merge", "Reviews don't merge", false),
+            (
+                "Move items from GitHub to Azure",
+                "Move items from Azure to GitHub",
+                false,
+            ),
+            ("Port the C++ standards", "Port the C# standards", false),
+            ("Release 1.1.0", "Release 1.0.1", false),
+            (
+                "Update the Rust crate zbus in the desktop package to 5.1.0",
+                "Update the Rust crate zbus in the desktop package to 5.1.1.",
+                false,
+            ),
+            (
+                "Review https://example.com/1",
+                "Review https://example.com/2",
+                false,
+            ),
             (
                 "Update the Rust crate zbus in the desktop package to v6",
                 "Update the Rust crate zbus in the desktop package to v7",

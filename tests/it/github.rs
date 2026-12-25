@@ -393,7 +393,7 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     assert!(error.contains("GitHub declares no field area"), "{error}");
     assert_eq!(none.calls(""), 0);
     assert_eq!(denied.calls(""), 0);
-    assert_eq!(fields.calls(POST), 0);
+    assert_eq!(fields.calls(""), 0);
 }
 
 #[test]

@@ -737,6 +737,16 @@ impl CreateError {
             _ => None,
         }
     }
+
+    /// The error, its causes, what the caller can do, then `after`.
+    fn explained(&self, after: &str) -> anyhow::Error {
+        let error = self.to_string_full();
+        match self.hint() {
+            Some(hint) => anyhow::anyhow!("{error}. {hint}{after}"),
+            None if after.is_empty() => anyhow::anyhow!(error),
+            None => anyhow::anyhow!("{error}.{after}"),
+        }
+    }
 }
 
 /// The adapter for `tracker`, a project's selected destination: the project's settings choose
@@ -804,17 +814,24 @@ impl Place {
     }
 
     /// Ask the repository's `likely-duplicates` gate whether `item` may be filed, given how it
-    /// `differs` from the items it is like. Returns what to warn of.
+    /// `differs` from the items it is like. Returns what to warn of. A request `keyed` by a
+    /// UUID its caller chose needs another once its details change.
     fn doubt(
         &self,
         item: &Item,
         differs: &[Difference],
         spelling: Spelling,
+        keyed: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<String>> {
         let tracker = self.tracker.as_ref();
         match Doubt::check(item, differs, tracker, &self.worktree, now) {
-            Ok(doubt) => Ok(doubt.map(|doubt| doubt.to_string_full())),
+            Ok(doubt) => Ok(doubt.map(|doubt| match doubt {
+                Doubt::Alike(_) => format!(
+                    "{doubt}. If it is the same work, add what is new there and close this one"
+                ),
+                Doubt::Unsearched(_) => doubt.to_string_full(),
+            })),
             Err(likely_duplicates::CheckError::Refused(Doubt::Alike(alike))) => {
                 let named: Vec<String> =
                     alike.iter().map(|alike| self.short(alike.item())).collect();
@@ -832,10 +849,15 @@ impl Place {
                         format!("`differs`: {{{}}}", named.join(", "))
                     }
                 };
+                let another = match spelling {
+                    _ if !keyed => "",
+                    Spelling::Command => ", with another --request-id",
+                    Spelling::Tool => ", with another `request_id`",
+                };
                 bail!(
                     "nothing was created: {}. If it is the same work, add what is new there, and \
-                     reopen it if it is closed. If it is other work, send this again and say how \
-                     it differs, which TJ writes in the new item: {differs}",
+                     reopen it if it is closed. If it is other work, send this again{another} and \
+                     say how it differs, which TJ writes in the new item: {differs}",
                     Doubt::Alike(alike)
                 )
             }
@@ -1069,11 +1091,25 @@ impl Creation {
         let now = clock();
         let id = request_id
             .unwrap_or_else(|| Request::id_for(place.tracker.destination(), &item, &placement));
-        // A repeat would be refused for the very item it created.
-        let warning = if store.request(id)?.is_some_and(|request| request.is_sent()) {
+        let warning = if is_sent(&mut store, id)? {
             None
         } else {
-            place.doubt(&item, &differs, spelling, now)?
+            // What the tracker would refuse anyway is said before the search, which takes seconds.
+            place
+                .tracker
+                .check(&item, &placement)
+                .map_err(|error| CreateError::Check(error).explained(""))?;
+            let doubt = place.doubt(&item, &differs, spelling, request_id.is_some(), now);
+            // The same request, sent by another caller during the search, would be refused for the
+            // very item it created. That caller holds the requests until it is recorded.
+            if matches!(doubt, Ok(None)) || {
+                let _guard = store.exclusive()?;
+                !is_sent(&mut store, id)?
+            } {
+                doubt?
+            } else {
+                None
+            }
         };
         let submitted = item.submit(
             &mut store,
@@ -1097,16 +1133,13 @@ impl Creation {
             request,
             source,
             lacks,
-        } = submitted
-            // The error, its causes, then what the caller can do.
-            .map_err(|error| match error.hint() {
-                Some(hint) => anyhow::anyhow!(
-                    "{}. {hint}{}",
-                    error.to_string_full(),
-                    given.unwrap_or_default()
-                ),
-                None => error.into(),
-            })?;
+        } = submitted.map_err(|error| {
+            // A repeat of a request already sent isn't compared again, so this says it now.
+            let also = warning
+                .as_ref()
+                .map_or_default(|warning| format!(" Also, {warning}."));
+            error.explained(&format!("{}{also}", given.unwrap_or_default()))
+        })?;
         let told = match &recipient {
             Some(recipient) => recipient.take(&mut store, &request, filer, now)?,
             None => None,
@@ -1130,6 +1163,11 @@ impl Creation {
         }
         .line())
     }
+}
+
+/// Whether the request `id` was sent to its tracker, so a repeat finishes it.
+fn is_sent(store: &mut Store, id: TypedUuid<Request>) -> Result<bool> {
+    Ok(store.request(id)?.is_some_and(|request| request.is_sent()))
 }
 
 /// The session that owns each item one does.

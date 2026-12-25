@@ -955,7 +955,7 @@ struct User {
 /// A page of a repository's issues in `$states`, changed at or after `$since` where it is given,
 /// oldest first. It starts after an issue, not at a page number, so an issue closed while the pages
 /// are read moves no other one off them.
-const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!],$since:DateTime,$after:String){repository(owner:$owner,name:$repo){issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
+const LISTED: &str = "query($owner:String!,$repo:String!,$states:[IssueState!]!,$since:DateTime,$after:String){repository(owner:$owner,name:$repo){issues(states:$states,filterBy:{since:$since},first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url closedAt}pageInfo{hasNextPage endCursor}}}}";
 
 /// GitHub's reply to [`LISTED`].
 #[derive(Deserialize)]

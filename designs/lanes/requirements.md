@@ -126,7 +126,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 ## 4. Non-goals
 
 - **TJ's code, or a separate model run, judging the lane.** Considered and dropped: Tommy decided the agent judges.
-- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([decided](#8-open-questions)).
+- **Stopping work an agent quietly does itself,** such as long reading, or an item it was given and starts without asking. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([decided](#8-open-questions)).
 - **Stopping an agent in the turn that judged the work.** TJ moves the conversation when that turn ends, and never ends a client mid-turn.
 - **Deciding when a design is accepted.** That moment belongs to `tj design` ([#497](https://github.com/tjentic/tjentic/issues/497)). This gives it the judgement to run there.
 - **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#6-done-when)).

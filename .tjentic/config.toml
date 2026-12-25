@@ -13,5 +13,6 @@ needs = ["review", "ci"]
 [review]
 code = "dev:review"
 documents = "documentation:review"
+design = "design:review"
 design-paths = ["designs/**"]
 critical-paths = ["src/**", "migrations/**"]

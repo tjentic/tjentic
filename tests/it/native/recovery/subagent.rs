@@ -2,6 +2,8 @@
 //! no agent of its client's own, and its session hears that it finished and reads what it answered
 //! and was refused.
 
+use std::{fs, io::Write as _};
+
 use serde_json::{Value, json};
 
 use super::{
@@ -38,6 +40,12 @@ fn offered(request: &Value) -> String {
 fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client) {
     let model = Model::start();
     let profile = Profile::new(&model);
+    // This user switched on the newer of Codex's two kinds of subagent tools, which Sol has.
+    let config = profile.folder("codex/config.toml");
+    let mut config = fs::File::options().append(true).open(config).unwrap();
+    config
+        .write_all(b"[features]\nmulti_agent_v2 = true\n")
+        .unwrap();
     let (github, project) = (skills::github(), skills::project(&profile));
     let tab = Tab::selecting(client, &profile, &model, &project, &github);
     let refused = match client {
@@ -53,7 +61,7 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
     };
     model.only_when_asked(TASK);
 
-    let told = tab.judges(TASK, "agents:l6");
+    let told = tab.judges(TASK, "agents:l3");
 
     let (_, rest) = told
         .split_once("subagent ")
@@ -79,8 +87,11 @@ fn a_subagent_works_on_its_lane_and_its_session_reads_its_answer(client: Client)
 
     let request = model.request_with(TASK).unwrap();
     let ran = client.runs_on(&request);
-    let (family, effort) = client.clerical();
-    assert!(ran.0.contains(family) && ran.1 == effort, "{ran:?}");
+    let family = match client {
+        Client::Claude => "opus",
+        Client::Codex => "sol",
+    };
+    assert!(ran.0.contains(family) && ran.1 == "high", "{ran:?}");
     assert!(request.to_string().contains("You are a subagent"));
     let session = model.request_with("What did it say?").unwrap();
     for (who, request) in [("the subagent", &request), ("its session", &session)] {

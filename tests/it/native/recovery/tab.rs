@@ -142,6 +142,8 @@ impl<'a> Tab<'a> {
     /// what it is told.
     pub(super) fn calls(&self, name: &str, prompt: &str, arguments: Value) -> String {
         let call = self.model.call_tj(name, arguments);
+        // A subagent of it may be asking the model something at the same moment.
+        self.model.only_when_asked(prompt);
         self.say(prompt);
         self.until("TJ's tool never answered", || {
             self.model.output(&call).is_some()
@@ -149,13 +151,15 @@ impl<'a> Tab<'a> {
         self.model.output(&call).unwrap()
     }
 
-    /// Have the agent judge `work` and answer with the place `place` on L6: what it is told.
+    /// Have the agent judge `work` and answer with the place `place`, on L6 unless that names its
+    /// lane: what it is told.
     pub(super) fn judges(&self, work: &str, place: &str) -> String {
         let answer = self.answer(work, json!({"place": place}));
         self.calls("lane", "Now answer.", answer)
     }
 
-    /// Have the agent judge `work`: the arguments that answer with `place` on L6.
+    /// Have the agent judge `work`: the arguments that answer with `place`, on L6 unless that names
+    /// its lane.
     pub(super) fn answer(&self, work: &str, mut place: Value) -> Value {
         let asked = self.calls("lane", "Judge the work.", json!({"work": work}));
         // Codex puts how long the call took before what it said.
@@ -163,7 +167,9 @@ impl<'a> Tab<'a> {
         let mut asked = serde_json::Deserializer::from_str(asked).into_iter::<Value>();
         let asked = asked.next().expect("the tool said nothing").unwrap();
         place["judgement"] = asked["judgement"].clone();
-        place["lane"] = json!("L6");
+        if !place["place"].to_string().contains("agents:") {
+            place["lane"] = json!("L6");
+        }
         place["reason"] = json!("an inventory");
         place
     }

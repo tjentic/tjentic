@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 25 Dec 2026 |
+| Status | Accepted by Tommy, 25 Dec 2026 |
 | Requirements | [Requirements](requirements.md) |
 | Work item | [#641](https://github.com/tjentic/tjentic/issues/641) |
 | Replaces | The store's lock and reset in the [Rust-only design](../rust-only/design.md#28-the-store) |
@@ -128,10 +128,10 @@ INSERT INTO __diesel_schema_migrations(version)       -- sorts after every date,
 | Decision | Status | Why | What it affects |
 | --- | --- | --- | --- |
 | The store is updated and its records kept, never reset | Decided by Tommy, 25 Dec 2026 | An empty store loses links, waits and handoffs | Your data |
-| From now on a schema change is a migration added to the last, never a rewritten baseline | Proposed | It's what lets any older store catch up | It ends the "in development" reset the Rust-only design accepted |
-| One file for each schema | Proposed | An open old session can't see tables it wasn't built for | A new file in the state folder; the old one is kept |
-| The old store is sealed, and says so | Proposed | A write to it would be lost, and a session listening to it would wait for ever | An old session keeps its conversation, and `tj` commands in its shell work. Its built-in `tj` tools stop until you restart it |
-| Tracker-item requests from before #611 stay in the old store | Proposed | They lack the type, priority and other fields now required, and TJ would have to invent them | A request left unfinished before 23 Dec is made again. Items already created are unaffected |
+| From now on a schema change is a migration added to the last, never a rewritten baseline | Accepted | It's what lets any older store catch up | It ends the "in development" reset the Rust-only design accepted |
+| One file for each schema | Accepted | An open old session can't see tables it wasn't built for | A new file in the state folder; the old one is kept |
+| The old store is sealed, and says so | Accepted | A write to it would be lost, and a session listening to it would wait for ever | An old session keeps its conversation, and `tj` commands in its shell work. Its built-in `tj` tools stop until you restart it |
+| Tracker-item requests from before #611 stay in the old store | Accepted | They lack the type, priority and other fields now required, and TJ would have to invent them | A request left unfinished before 23 Dec is made again. Items already created are unaffected |
 
 ---
 
@@ -251,7 +251,7 @@ By hand before merging, in scratch folders: a real `tj claude` of the 5 Dec buil
 
 ## 8. Delivery
 
-One pull request, which closes #641: the store, then the order of opening, then the runtime's error, then the docs that describe the reset. Whichever of [#722](https://github.com/tjentic/tjentic/pull/722) and this merges second adapts to the other. [#535](https://github.com/tjentic/tjentic/pull/535)'s migrations are dated before 20 Dec, so it renames them to later dates. #614 drops its store part.
+One pull request, which closes #641: the store, then the order of opening, then the runtime's error, then the docs that describe the reset. It is based on [#722](https://github.com/tjentic/tjentic/pull/722), whose folders it uses, and merges after it. It merges before the pull requests that add tables: [#713](https://github.com/tjentic/tjentic/pull/713)'s three, and the [anywhere design](../anywhere/design.md)'s. Both planned to start the store empty, and add a migration instead. [#535](https://github.com/tjentic/tjentic/pull/535)'s migrations are dated before 20 Dec, so it renames them to later dates. #614 drops its store part.
 
 ---
 

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 25 Dec 2026 |
+| Status | Accepted by Tommy, 25 Dec 2026 |
 | Level | Full ([blast radius](#6-blast-radius-and-level)) |
 | Work item | [#641](https://github.com/tjentic/tjentic/issues/641) |
 | Decided | Tommy, 25 Dec 2026: "surely the auto refresh should update the schemas. That's the whole point of a schema update. If it needs to do a quick migration update and then point to the new database, how is that a [...] issue? I think starting empty would be really silly." |

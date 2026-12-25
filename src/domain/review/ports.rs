@@ -43,6 +43,9 @@ pub enum PassError {
         /// The last line it printed about the failure.
         #[source]
         said: Said,
+        /// Whether it stopped because its model reached a usage or spend limit, so the same
+        /// pass can still run on another model.
+        limited: bool,
     },
     /// The pass ran past its deadline and was stopped, with everything it started.
     #[error("{program} did not finish within {} seconds", .limit.as_secs())]
@@ -180,6 +183,12 @@ pub trait Backlog {
 pub trait Passes {
     /// Who reviews: the client, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
+
+    /// These passes on the model that stands in for theirs once it reaches its usage or spend
+    /// limit, if one does.
+    fn stand_in(&self) -> Option<Self>
+    where
+        Self: Sized;
 
     /// The client's built-in review of the range `candidate`'s round reads: the whole pull
     /// request, or the change since the last review, as the text it ends with.

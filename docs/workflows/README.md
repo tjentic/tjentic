@@ -166,6 +166,10 @@ The lane comes from what the pull request changes:
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
 - **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+- **Fable at its limit.** When Claude says Fable reached a usage or spend limit, TJ runs both passes again on Opus, at the same effort.
+  - The comment and the `review` status say that Opus did the review, and why.
+  - Your `[lanes]` settings stay as they are, and the next review tries Fable first.
+  - A limit on any other model, or on Opus too, ends the review in `error`, as any other failure does.
 
 TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 

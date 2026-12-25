@@ -394,12 +394,7 @@ impl Review {
             interrupted,
         )
         .listing(listed);
-        let passes = Claude::new(
-            pass,
-            setting.family().to_string(),
-            setting.effort().clone(),
-            lane,
-        )?;
+        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
         let concluded = service::review(
             &Ports {
                 forge: &pull,

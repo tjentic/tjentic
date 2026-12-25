@@ -23,7 +23,7 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort},
+    client::{Client, Effort, Family},
     forge::Oid,
     lane::Lane,
     part,
@@ -1121,24 +1121,38 @@ impl Standards {
     }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives.
+/// Who reviews: the client, the lane, and the model and effort the lane gives, or the model that
+/// stands in for the lane's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
     client: Client,
     lane: Lane,
-    model: String,
+    model: Family,
     effort: Effort,
+    /// The lane's model, when it reached its limit and `model` stands in for it.
+    limited: Option<Family>,
 }
 
 impl Reviewer {
     /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: String, effort: Effort) -> Self {
+    pub fn new(client: Client, lane: Lane, model: Family, effort: Effort) -> Self {
         Self {
             client,
             lane,
             model,
             effort,
+            limited: None,
         }
+    }
+
+    /// This reviewer on the model that [stands in](Family::stand_in) for its own, which reached
+    /// its limit, at the same effort. None where no model does.
+    pub(crate) fn stand_in(&self) -> Option<Self> {
+        Some(Self {
+            model: self.model.stand_in()?,
+            limited: Some(self.model),
+            ..self.clone()
+        })
     }
 
     pub(crate) fn client(&self) -> Client {
@@ -1149,8 +1163,13 @@ impl Reviewer {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> &str {
-        &self.model
+    pub(crate) fn model(&self) -> Family {
+        self.model
+    }
+
+    /// The lane's model, when it reached its limit and [`Self::model`] stands in for it.
+    pub(crate) fn limited(&self) -> Option<Family> {
+        self.limited
     }
 
     pub(crate) fn effort(&self) -> &Effort {
@@ -1294,6 +1313,14 @@ impl<'a> Report<'a> {
 impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let range = self.candidate.short_range();
+        // First, because GitHub's length limit cuts a status's end.
+        if let Some(limited) = self.reviewer.limited() {
+            write!(
+                f,
+                "By {}, as {limited} hit its limit: ",
+                self.reviewer.model()
+            )?;
+        }
         match self.outcome {
             Outcome::Incomplete(reason) => {
                 // Only what failed: the errors behind it can hold a client's or Git's output
@@ -1664,7 +1691,7 @@ mod tests {
         let reviewer = Reviewer::new(
             Client::Claude,
             Lane::L4,
-            "sonnet".to_owned(),
+            Family::Sonnet,
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

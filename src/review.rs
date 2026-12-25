@@ -409,6 +409,7 @@ impl Pass {
             program,
             status: status.to_string(),
             said: Said::new(said),
+            limited: false,
         })
     }
 }

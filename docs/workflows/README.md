@@ -57,6 +57,23 @@ notice. The title names the recipient's tab and
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
 
+### When a model is at its limit
+
+Before it opens the tab, TJ asks the client which models are at a usage or spend limit. That takes a few seconds and uses no model. While the lane's model is at one, the tab opens on the first of these with room:
+
+1. The same lane on the other client, such as Codex's L1 for Claude's.
+2. The next lane down on your own client, then on the other, and so on to L6.
+3. The lanes above yours, the nearest first.
+
+- **You and the recipient both read which model runs, and why:** `tj: opening on codex astra (L1), because claude fable is at its limit until 30 Dec, 02:00`.
+- **The recipient gets the same task on either client.** A session named with `--to` stays on its own client, which holds its conversation.
+- **`--own-model` keeps the work on its lane's own model.** While that model is at its limit, TJ opens no tab and says when it resets. A retry keeps this choice.
+- **When every model is at its limit,** TJ opens no tab, and names each with the time it resets.
+- **When your own client can't say what it has left,** the tab opens on the lane's own model. When the other client can't, TJ passes it over. Usage you pay for beyond a plan counts as room.
+- **Your `[lanes]` settings stay as they are,** and the next handoff asks again.
+
+A session that is already running stays on its model when that reaches a limit.
+
 A handoff opens separate work in a tab of its own. Each item has one owning
 session, and its work stays in that tab: TJ never moves an item to another tab.
 When the session's context fills, the client compacts it in the same tab. TJ
@@ -110,8 +127,8 @@ only the ITEM argument counts, in the same spellings. A task's text may mention
 an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj item status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
-reuses the recorded lane. Repeating the original command with a different lane
-or reason is refused.
+reuses the recorded lane, and asks again which model has room. Repeating the original command with a different lane,
+reason or `--own-model` is refused.
 
 A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
 

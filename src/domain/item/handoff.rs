@@ -164,9 +164,10 @@ pub struct StateError(String);
 /// The lane an offer was made on, and what it gives the recipient's client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
-    /// The lane.
+    /// The lane the work needs.
     pub lane: Lane,
-    /// Its model family and effort on the recipient's client.
+    /// The model family and effort the recipient opens with, whose family says its client: the
+    /// lane's own, or another's while that model is at its limit.
     pub setting: Setting,
     /// Why the work has that lane.
     pub reason: String,

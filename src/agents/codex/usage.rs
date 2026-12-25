@@ -1,0 +1,189 @@
+//! What Codex's account has left, from its app-server, which uses no model.
+
+use chrono::{DateTime, Local};
+
+use super::{
+    FindError, Program,
+    server::{self, Server},
+    wire::{Model, RateLimits, RateLimitsRead, Snapshot, Window},
+};
+use crate::domain::{
+    client::Client,
+    usage::{Limit, Limits},
+};
+
+/// The limit that counts every model's use, by Codex's name for it.
+const EVERY_MODEL: &str = "codex";
+
+/// Codex didn't say what its account has left.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Codex isn't installed.
+    #[error(transparent)]
+    Missing(#[from] FindError),
+    /// Its app-server didn't answer, as when it isn't signed in.
+    #[error(transparent)]
+    Server(#[from] server::Error),
+}
+
+/// The limits Codex's account is at now.
+///
+/// # Errors
+///
+/// [`Error`] when Codex is missing, not signed in or doesn't answer.
+pub fn limits() -> Result<Limits, Error> {
+    let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
+    let read = server.call(&RateLimitsRead {})?;
+    server.close();
+    Ok(read.into())
+}
+
+impl From<RateLimits> for Limits {
+    fn from(read: RateLimits) -> Self {
+        let snapshots = match read.rate_limits_by_limit_id {
+            Some(each) if !each.is_empty() => each.into_values().collect(),
+            _ => vec![read.rate_limits],
+        };
+        let refused = read.ordinary_usage_allowed == Some(false);
+        Self::new(
+            snapshots
+                .into_iter()
+                .filter_map(|snapshot| snapshot.limit(refused))
+                .collect(),
+        )
+    }
+}
+
+impl Snapshot {
+    /// The limit this is once reached, or `None` while it has room or stops no model TJ uses.
+    /// `refused` says that Codex allows no more use within the plan.
+    fn limit(self, refused: bool) -> Option<Limit> {
+        let every = self.limit_id.as_deref().is_none_or(|id| id == EVERY_MODEL);
+        let family = if every {
+            None
+        } else {
+            let model = Model {
+                model: self.normal_model_slug?,
+            };
+            Some(
+                Client::Codex
+                    .families()
+                    .find(|family| model.release(*family).is_some())?,
+            )
+        };
+        let windows = [self.primary, self.secondary];
+        let full = || windows.iter().flatten().filter(|window| window.is_full());
+        let used =
+            self.rate_limit_reached_type.is_some() || full().next().is_some() || (every && refused);
+        // Past the plan's limits, work goes on while the account has credits.
+        let pays = self
+            .credits
+            .is_some_and(|credits| credits.has_credits || credits.unlimited);
+        let spent = self.spend_control_reached == Some(true);
+        if !spent && (!used || pays) {
+            return None;
+        }
+        let resets = if spent {
+            self.individual_limit.map(|limit| limit.resets_at)
+        } else {
+            full().filter_map(|window| window.resets_at).max()
+        };
+        Some(Limit {
+            family,
+            until: resets
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+                .map(|at| at.with_timezone(&Local).fixed_offset()),
+        })
+    }
+}
+
+impl Window {
+    fn is_full(&self) -> bool {
+        self.used_percent >= 100
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::domain::client::Family;
+
+    const RESETS: i64 = 1_798_774_364;
+
+    /// A snapshot as Codex 0.172.0 writes one.
+    fn snapshot(id: &str, model: Option<&str>, used: u32, credits: bool) -> Value {
+        json!({
+            "limitId": id,
+            "normalModelSlug": model,
+            "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": RESETS + 60},
+            "secondary": {"usedPercent": used, "windowDurationMins": 10080, "resetsAt": RESETS},
+            "credits": {"hasCredits": credits, "unlimited": false, "balance": "0"},
+            "individualLimit": null,
+            "spendControlReached": false,
+            "rateLimitReachedType": null,
+        })
+    }
+
+    fn read(allowed: &Value, snapshots: &[Value]) -> Limits {
+        let each: serde_json::Map<_, _> = snapshots
+            .iter()
+            .map(|one| (one["limitId"].as_str().unwrap().to_owned(), one.clone()))
+            .collect();
+        let read: RateLimits = serde_json::from_value(json!({
+            "ordinaryUsageAllowed": allowed,
+            "rateLimits": snapshots[0],
+            "rateLimitsByLimitId": each,
+        }))
+        .unwrap();
+        read.into()
+    }
+
+    fn stopped(family: Option<Family>) -> Limit {
+        Limit {
+            family,
+            until: DateTime::from_timestamp(RESETS, 0).map(|at| at.fixed_offset()),
+        }
+    }
+
+    #[test]
+    fn a_full_window_stops_its_model_or_every_model_unless_the_account_has_credits() {
+        let astra = Some("gpt-6.1-astra");
+        let room = snapshot("codex", None, 40, false);
+        let mut spent = snapshot("codex", None, 100, true);
+        spent["spendControlReached"] = json!(true);
+        spent["individualLimit"] =
+            json!({"limit": "10", "used": "10", "remainingPercent": 0, "resetsAt": RESETS});
+        let cases: [(Vec<Value>, &[Option<Family>]); 6] = [
+            (vec![room.clone()], &[]),
+            (vec![snapshot("codex", None, 100, false)], &[None]),
+            (vec![snapshot("codex", None, 100, true)], &[]),
+            (vec![spent], &[None]),
+            (
+                vec![room.clone(), snapshot("astra", astra, 100, false)],
+                &[Some(Family::Astra)],
+            ),
+            (vec![room, snapshot("other", None, 100, false)], &[]),
+        ];
+        for (snapshots, expected) in cases {
+            let limits = read(&json!(true), &snapshots);
+
+            let expected = expected.iter().copied().map(stopped).collect();
+            assert_eq!(limits, Limits::new(expected), "{snapshots:?}");
+        }
+    }
+
+    #[test]
+    fn codex_saying_no_more_use_is_allowed_stops_every_model() {
+        let limits = read(&json!(false), &[snapshot("codex", None, 40, false)]);
+
+        assert_eq!(
+            limits,
+            Limits::new(vec![Limit {
+                family: None,
+                until: None
+            }])
+        );
+    }
+}

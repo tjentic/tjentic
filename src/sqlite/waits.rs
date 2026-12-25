@@ -25,7 +25,7 @@ use crate::{
         delivery::{self, Failure, Notice, Submission},
         forge::IssueRef,
         id::Id,
-        item::handoff,
+        item::handoff::{self, Work},
         message::{Message, ports::PendingError},
         owner::Owner,
         session::Handle,
@@ -173,6 +173,36 @@ pub enum SaveOutcome {
 }
 
 impl Store {
+    /// Make `item`, with its wait, `to`'s, whose tab had its owner's conversation open before.
+    pub fn pass_on(&mut self, item: &Work, to: &Owner) -> Result<(), StorageError> {
+        let from = item.owner().map(|owner| owner.native_id().to_string());
+        let (host, thread) = (to.client().as_str(), to.thread().to_string());
+        self.connection.write(StorageError::from, |tx| {
+            diesel::update(
+                schema::items::table
+                    .find(item.key())
+                    .filter(schema::items::thread.nullable().eq(&from)),
+            )
+            .set((
+                schema::items::host.eq(host),
+                schema::items::thread.eq(&thread),
+            ))
+            .execute(tx)?;
+            diesel::update(
+                pr_waits::table
+                    .find(item.key())
+                    .filter(pr_waits::thread.nullable().eq(&from)),
+            )
+            .set((
+                pr_waits::host.eq(host),
+                pr_waits::profile.eq(to.profile_str()),
+                pr_waits::thread.eq(&thread),
+            ))
+            .execute(tx)?;
+            Ok(())
+        })
+    }
+
     /// Register this exact item, owner, checkout, and accepted Git revision.
     pub fn bind(&mut self, b: &Binding<'_>) -> Result<Wait, BindError> {
         use schema::worktree_ids;

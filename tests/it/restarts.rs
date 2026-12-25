@@ -10,12 +10,13 @@ use std::{
 };
 
 use chrono::Utc;
+use diesel::connection::SimpleConnection as _;
 use serde_json::json;
 
 use super::{
     Reaper,
     claude::{Rig, after, eventually, git, in_kitty},
-    scratch,
+    scratch, sql, state,
 };
 
 fn stderr(output: &Output) -> String {
@@ -254,6 +255,38 @@ fn a_restart_that_cannot_be_made_ready_leaves_the_client_open() {
     );
     assert!(!session.restarted());
     assert_eq!(session.said(), said, "it wrote over the client's screen");
+    session.end();
+}
+
+#[test]
+fn a_restart_outlasts_a_store_that_another_process_holds() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    // What it runs takes a moment to end, in which its client is closed and the next isn't open.
+    let session = Open::with_agent(
+        &rig,
+        r#"
+        [ -e "$out/asked" ] && exit
+        : > "$out/asked"
+        sh -c 'trap ": > \"$out/closing\"; sleep 1; exit" TERM; while :; do sleep 0.1; done' &
+        "#,
+    );
+    session.ran("claude-opus-5-6", "high", "plan");
+    session.is("idle");
+    let mut held = sql(&state(rig.root.path()));
+    held.batch_execute("PRAGMA busy_timeout=20000").unwrap();
+
+    let asked = session.tj(&["restart", &session.id]).spawn().unwrap();
+    eventually("the client never closed", || rig.path("closing").exists());
+    held.batch_execute("BEGIN IMMEDIATE").unwrap();
+    // Longer than recording that one launch ended and the next one started each wait.
+    thread::sleep(Duration::from_secs(23));
+    assert!(!session.restarted(), "nothing held it up");
+    held.batch_execute("COMMIT").unwrap();
+
+    let told = asked.wait_with_output().unwrap();
+    assert!(told.status.success(), "{}", stderr(&told));
+    eventually("the session stayed closed", || session.restarted());
     session.end();
 }
 

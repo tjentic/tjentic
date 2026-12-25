@@ -159,13 +159,17 @@ impl Restarts for Store {
     fn ask(&mut self, restart: &Restart, now: DateTime<Utc>) -> Result<Restart, SaveError> {
         self.connection
             .immediate_transaction(|conn| {
-                let saved: Option<RestartRow> = restarts::table
+                let saved: Option<(RestartRow, String)> = restarts::table
                     .find(restart.id().to_string())
-                    .select(RestartRow::as_select())
+                    .select((RestartRow::as_select(), restarts::state))
                     .first(conn)
                     .optional()?;
-                if let Some(saved) = saved {
-                    return Ok(Restart::try_from(saved)?);
+                if let Some((saved, state)) = saved {
+                    let saved = Restart::try_from(saved)?;
+                    if state != DUE || saved.launch() == restart.launch() {
+                        return Ok(saved);
+                    }
+                    diesel::delete(restarts::table.find(restart.id().to_string())).execute(conn)?;
                 }
                 if let Some(waits) = due(conn, restart.launch())? {
                     let waits = Restart::try_from(waits)?;
@@ -301,6 +305,29 @@ mod tests {
         // What became of it doesn't change after.
         store.end(lane.id(), &State::Replaced, now).unwrap();
         assert_eq!(store.state(lane.id()).unwrap(), Some(State::Done));
+    }
+
+    #[test]
+    fn a_restart_still_due_in_a_tab_that_closed_is_due_in_the_one_that_asks_again() {
+        let (_root, mut store) = store();
+        let now = Utc::now();
+        let (closed, conversation) = session();
+        let judgement = TypedUuid::new_v4();
+        let judged = |launch| {
+            let setting = Ladder::default().setting(Lane::L2, Client::Claude).clone();
+            Restart::judged(judgement, launch, conversation, setting)
+        };
+        store.ask(&judged(closed), now).unwrap();
+        let open = TypedUuid::new_v4();
+        let person = Restart::new(open, conversation, Reason::Person);
+        store.ask(&person, now).unwrap();
+        let again = judged(open);
+
+        assert_eq!(store.ask(&again, now).unwrap(), again);
+
+        assert_eq!(store.due(open).unwrap(), Some(again));
+        assert_eq!(store.due(closed).unwrap(), None);
+        assert_eq!(store.state(person.id()).unwrap(), Some(State::Replaced));
     }
 
     #[test]

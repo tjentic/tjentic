@@ -63,6 +63,8 @@ use tj::{
 };
 use uuid::Uuid;
 
+use self::lane::SessionExt as _;
+
 /// How long the poller waits between rounds at first, and at most.
 const FIRST_INTERVAL: Duration = Duration::from_secs(15);
 const LAST_INTERVAL: Duration = Duration::from_mins(2);
@@ -224,9 +226,10 @@ enum Action {
     /// Restart a session in its tab, with its project's skills and settings as they are now.
     ///
     /// It waits for the session's turn to end, closes the client and opens the same conversation
-    /// again in the same tab, on the model, effort and permissions it had. An agent restarts its
-    /// own session and then goes on. Name another session to restart it from any shell. What the
-    /// session runs in the background ends with it, and so does a message half typed in it.
+    /// again in the same tab, on the newest model of the family it ran on, with the effort and
+    /// permissions it had. An agent restarts its own session and then goes on. Name another
+    /// session to restart it from any shell. What the session runs in the background ends with it,
+    /// and so does a message half typed in it.
     Restart(restart::Arguments),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.
@@ -799,6 +802,20 @@ impl Service {
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
+        if let Some(caller) = &caller {
+            // The item of several has its own name beside theirs.
+            for name in [name.as_str(), issue.as_str()] {
+                let Some(had) = db.handoff_item(tree.root(), name)? else {
+                    continue;
+                };
+                if let Some(before) = had.owner()
+                    && before != caller.conversation()
+                    && caller.left(before, folders, db)?
+                {
+                    db.pass_on(&had, owner)?;
+                }
+            }
+        }
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {

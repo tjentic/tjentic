@@ -406,7 +406,7 @@ fn a_tab_hears_what_waits_for_each_conversation_it_has_had_open() {
 }
 
 #[test]
-fn a_wait_is_for_the_conversation_the_tab_has_open_now() {
+fn what_a_tab_had_before_clear_is_the_conversation_s_it_has_open_now() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
     let now = saved(&rig, &rig.project);
@@ -423,15 +423,27 @@ fn a_wait_is_for_the_conversation_the_tab_has_open_now() {
         json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}});
     fs::write(rig.path("bin/forge.json"), forge.to_string()).unwrap();
     let script = format!(
-        r#"{clear}
+        r#"
+        offer() {{ "$TJ" handoff 'Read the parser' --title 'Parser review' "$@"; }}
+        judgement="$(offer | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+        transfer="$(offer --judgement "$judgement" --lane L6 --reason 'an inventory' |
+            sed 's/.*"transfer":"\([^"]*\)".*/\1/')"
         "$TJ" register --item widget --issue {ISSUE}
+        {clear}
+        "$TJ" register --item widget --issue {ISSUE}
+        "$TJ" handoff --cancel "$transfer"
         "#,
         clear = clear(&now),
     );
 
-    let told = agent(&rig, &rig.project, &script);
+    rig.kitten();
+    let mut tab = agent_command(&rig, &rig.project, &script);
+    in_kitty(&mut tab);
+    assert_eq!(tab.output().unwrap().status.code(), Some(EXIT));
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
 
-    assert!(told.contains("Registered widget"), "{told}");
+    assert_eq!(told.matches("Registered widget").count(), 2, "{told}");
+    assert!(told.contains("Cancelled transfer"), "{told}");
     let store = store_file(&state(rig.root.path()));
     let threads: Vec<String> = dsl::sql::<Text>("SELECT thread FROM pr_waits")
         .load(&mut read_only(&store))

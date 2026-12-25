@@ -48,8 +48,11 @@ use uuid::Uuid;
 
 use super::{
     Invocation,
-    lane::{self, AskedExt as _, SessionExt as _},
+    lane::{self, AskedExt as _, PlaceExt as _, SessionExt as _},
 };
+
+/// What comes before the model a tab opens on, where that isn't its lane's own.
+const OPENING: &str = "opening on";
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
 /// profiles, since a terminal starts a tab from its own environment.
@@ -174,7 +177,9 @@ impl Handoff {
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
-            if caller.is_some() && !handoff.transfer.sent_by(caller) {
+            if let Some(session) = &session
+                && !session.sent(&handoff.transfer, folders, &mut store)?
+            {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
             let Some(_claim) = RecipientClaim::take(state, id)? else {
@@ -186,7 +191,7 @@ impl Handoff {
         }
         let opener = Opener::find(invocation, &mut store, caller)?;
         let opened = match (self.retry, session) {
-            (Some(retry), _) => {
+            (Some(retry), session) => {
                 let id = TypedUuid::from_untyped_uuid(retry);
                 let handoff = store
                     .handoff(id)?
@@ -197,7 +202,9 @@ impl Handoff {
                         handoff.transfer.state()
                     );
                 }
-                if caller.is_some() && !handoff.transfer.sent_by(caller) {
+                if let Some(session) = &session
+                    && !session.sent(&handoff.transfer, folders, &mut store)?
+                {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
                 // Another session may have come to own an item while the offer waited.
@@ -208,11 +215,11 @@ impl Handoff {
                     item.worktree(),
                     caller,
                 )?;
-                Self::place_again(folders, &mut store, &handoff)?;
+                let notes = Self::place_again(folders, &mut store, &handoff)?;
                 let handoff = store
                     .handoff(id)?
                     .with_context(|| format!("no transfer {id}"))?;
-                opener.open(folders, handoff)?
+                opener.open(folders, handoff, notes)?
             }
             (None, Some(session)) => {
                 let judgement = self.judgement;
@@ -282,21 +289,22 @@ impl Handoff {
                 };
                 let assignment = self.assignment(invocation, caller)?;
                 let checked = assignment.check(folders, &mut store)?;
-                let id = match checked.repeated(&mut store, &terms)? {
-                    Some(waiting) => {
-                        Self::place_again(folders, &mut store, &waiting)?;
-                        waiting.transfer.id()
-                    }
-                    None => {
-                        checked.record(folders, &mut store, TypedUuid::new_v4(), Some(&terms))?
-                    }
+                let (id, notes) = if let Some(waiting) = checked.repeated(&mut store, &terms)? {
+                    let notes = Self::place_again(folders, &mut store, &waiting)?;
+                    (waiting.transfer.id(), notes)
+                } else {
+                    let id = TypedUuid::new_v4();
+                    (id, checked.record(folders, &mut store, id, Some(&terms))?)
                 };
                 let handoff = store
                     .handoff(id)?
                     .with_context(|| format!("no transfer {id}"))?;
-                opener.open(folders, handoff)?
+                opener.open(folders, handoff, notes)?
             }
         };
+        for note in &opened.notes {
+            eprintln!("tj: {note}");
+        }
         println!("{}", opened.receipt());
         if opened.now {
             eprintln!(
@@ -345,14 +353,14 @@ impl Handoff {
     }
 
     /// Choose again where the waiting offer `handoff` opens, since a limit may have been reached
-    /// or reset since it was made.
+    /// or reset since it was made: what to tell of the model, one line each.
     fn place_again(
         folders: &Folders,
         store: &mut Store,
         handoff: &handoffs::Handoff,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let Some(decision) = &handoff.decision else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let transfer = &handoff.transfer;
         let id = transfer.id();
@@ -384,15 +392,16 @@ impl Handoff {
             own_client: transfer.requested().is_some() || handoff.copy_of.is_some(),
         };
         let place = asked.place_now(folders, handoff.item.worktree())?;
+        let notes = place.notes(OPENING);
         let prompt = Self::prompt(transfer, &handoff.item, &place);
         if place.setting == decision.setting && handoff.prompt.as_ref() == Some(&prompt) {
-            return Ok(());
+            return Ok(notes);
         }
         let Some(_claim) = RecipientClaim::take(folders.state()?, id)? else {
             bail!("a recipient is opening transfer {id}, so it can't move to another model now");
         };
         store.place_offer(id, &place.setting, &prompt)?;
-        Ok(())
+        Ok(notes)
     }
 }
 
@@ -683,14 +692,15 @@ impl Checked {
     }
 
     /// Record the offer as the transfer `id`: on `terms`, for the first model with room, or
-    /// without any, for a copy that keeps its original's model.
+    /// without any, for a copy that keeps its original's model. Returns what to tell of the model,
+    /// one line each.
     pub(super) fn record(
         &self,
         folders: &Folders,
         store: &mut Store,
         id: TypedUuid<Transfer>,
         terms: Option<&Terms>,
-    ) -> Result<TypedUuid<Transfer>> {
+    ) -> Result<Vec<String>> {
         let item = &self.item;
         let transfer = self.transfer(id)?;
         let title = match (item.title(), &self.title) {
@@ -705,7 +715,7 @@ impl Checked {
             (Some(_), _) => None,
             (None, given) => given.as_ref(),
         };
-        let (prompt, decision) = match terms {
+        let (prompt, decision, notes) = match terms {
             Some(terms) => {
                 let asked = Asked {
                     client: self.client,
@@ -722,9 +732,10 @@ impl Checked {
                 (
                     Handoff::prompt(&transfer, item, &place),
                     Some((decision, self.hash(terms))),
+                    place.notes(OPENING),
                 )
             }
-            None => (transfer.assignment(item), None),
+            None => (transfer.assignment(item), None, Vec::new()),
         };
         store.record_offer(&Offer {
             // As the store holds it, so an item a session took meanwhile is told apart.
@@ -741,7 +752,7 @@ impl Checked {
             directory: self.directory.as_deref().unwrap_or(item.worktree()),
             copy_of: self.copy_of,
         })?;
-        Ok(id)
+        Ok(notes)
     }
 }
 
@@ -760,6 +771,9 @@ pub(super) struct Opened {
     title: String,
     /// Whether the tab opened now, rather than for the same call before.
     now: bool,
+    /// Why it runs on another model than its lane's own, and where it is when no screen shows it,
+    /// one line each.
+    notes: Vec<String>,
 }
 
 impl Opener {
@@ -838,13 +852,16 @@ impl Opener {
         terms: &Terms,
     ) -> Result<Opened> {
         let id = TypedUuid::from_untyped_uuid(judgement.into_untyped_uuid());
+        let mut notes = Vec::new();
         if store.handoff(id)?.is_none() {
             let made = assignment
                 .check(folders, store)
                 .and_then(|checked| checked.record(folders, store, id, Some(terms)));
-            // The same answer given at the same moment may have made it first.
-            if made.is_err() && store.handoff(id)?.is_none() {
-                made?;
+            match made {
+                Ok(told) => notes = told,
+                // The same answer given at the same moment may have made it first.
+                Err(_) if store.handoff(id)?.is_some() => {}
+                Err(error) => return Err(error),
             }
         }
         let handoff = store
@@ -859,9 +876,10 @@ impl Opener {
                 title: Self::title(&handoff),
                 handoff,
                 now: false,
+                notes,
             });
         }
-        let opened = self.open(folders, handoff)?;
+        let opened = self.open(folders, handoff, notes)?;
         opening.finish()?;
         Ok(opened)
     }
@@ -875,8 +893,13 @@ impl Opener {
         items.name(title, &items, &Items::default())
     }
 
-    /// Open the tab of `handoff`'s recipient.
-    pub(super) fn open(&self, folders: &Folders, handoff: handoffs::Handoff) -> Result<Opened> {
+    /// Open the tab of `handoff`'s recipient, of whose model there is `notes` to tell.
+    pub(super) fn open(
+        &self,
+        folders: &Folders,
+        handoff: handoffs::Handoff,
+        mut notes: Vec<String>,
+    ) -> Result<Opened> {
         let id = handoff.transfer.id();
         let title = Self::title(&handoff);
         let command: Vec<OsString> = vec![
@@ -905,9 +928,7 @@ impl Opener {
                 &AtomicBool::new(false),
             ) {
                 Ok(()) => {
-                    if let Some(whereabouts) = terminal.whereabouts(tab) {
-                        eprintln!("{whereabouts}");
-                    }
+                    notes.extend(terminal.whereabouts(tab));
                     break;
                 }
                 // One that may have opened the tab isn't followed by another.
@@ -923,11 +944,17 @@ impl Opener {
             handoff,
             title,
             now: true,
+            notes,
         })
     }
 }
 
 impl Opened {
+    /// What there is to tell beside that it opened, one line each.
+    pub(super) fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
     /// What `tj handoff` prints for the agent that ran it.
     fn receipt(&self) -> serde_json::Value {
         let lane = self.handoff.decision.as_ref().map(|decision| {

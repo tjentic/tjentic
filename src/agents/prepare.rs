@@ -92,7 +92,7 @@ use crate::{
         selection::{self, Checkout},
     },
     sqlite::{
-        self, Store, lock, sessions,
+        self, Store, lock,
         waits::{self, Claim, Claimed},
         worker::{SpawnError, Stopped, Worker},
     },
@@ -254,12 +254,9 @@ pub enum RunError {
     /// This process isn't in the process table.
     #[error("cannot find tj's own process")]
     NoProcess,
-    /// The store's thread ended.
-    #[error(transparent)]
-    Stopped(#[from] Stopped),
     /// The launch couldn't be recorded.
     #[error(transparent)]
-    Record(#[from] sessions::OpenError),
+    Record(Cause),
     /// The client's program couldn't be started.
     #[error(transparent)]
     Child(#[from] child::StartError),
@@ -1313,6 +1310,13 @@ enum Kept<'a> {
     Message(&'a Message),
 }
 
+/// Why a launch ended whose client closed for a restart.
+const GAVE_WAY: &str = "restarted";
+
+/// How long a restart waits for a store that another process holds, since giving up leaves its
+/// session closed.
+const REOPENS: Duration = Duration::from_mins(1);
+
 /// How often a handoff's recipient looks for its conversation's record in the client's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
 
@@ -1387,7 +1391,7 @@ impl Opened {
             let ran = self.foreground(tab, driver, screen, &ready.start)?;
             let reason = match ran {
                 Ran::Exited(_) => "closed",
-                Ran::GaveWay(_) => "restarted",
+                Ran::GaveWay(_) => GAVE_WAY,
             };
             Ok((ran, reason))
         });
@@ -1422,22 +1426,37 @@ impl Opened {
         };
         let record = Launch::start(self.launch, placement, tab.wrapper, Utc::now());
         let mut conversation = screen.conversation;
-        runtime.block_on(
-            self.worker
-                .run(move |store| store.open_launch(record, conversation, &Table, Utc::now())),
-        )??;
+        let patience = |restarts: bool| Some(if restarts { REOPENS } else { Duration::ZERO });
+        lock::outlast(patience(self.restart.is_some()), || {
+            let record = record.clone();
+            settled(
+                runtime.block_on(
+                    self.worker.run(move |store| {
+                        store.open_launch(record, conversation, &Table, Utc::now())
+                    }),
+                ),
+            )
+        })
+        .map_err(RunError::Record)?;
         let ran = client(driver);
         if conversation.is_none() && ran.is_ok() {
             conversation = self.bind(runtime, driver);
         }
-        let reason = EndReason::parse(ran.as_ref().map_or("not-started", |(_, reason)| *reason))
-            .expect("each reason is lowercase words joined by hyphens");
+        let reason = ran.as_ref().map_or("not-started", |(_, reason)| *reason);
+        let restarts = reason == GAVE_WAY;
+        let reason =
+            EndReason::parse(reason).expect("each reason is lowercase words joined by hyphens");
         let launch = self.launch;
-        let ended = runtime.block_on(
-            self.worker
-                .run(move |store| store.end_launch(launch, &reason, Utc::now())),
-        );
-        if let Err(error) = settled(ended) {
+        let ended = lock::outlast(patience(restarts), || {
+            let reason = reason.clone();
+            settled(
+                runtime.block_on(
+                    self.worker
+                        .run(move |store| store.end_launch(launch, &reason, Utc::now())),
+                ),
+            )
+        });
+        if let Err(error) = ended {
             report(&format!(
                 "recording the launch's end: {}",
                 error.display_full()

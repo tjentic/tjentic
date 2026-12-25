@@ -127,6 +127,34 @@ fn a_subagent_does_its_task_on_its_lane_with_its_session_s_permissions_and_wait_
 }
 
 #[test]
+fn an_answer_repeated_after_its_subagent_ended_starts_nothing_and_says_where_its_result_is() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let repeats = r#"
+        judgement="$("$TJ" lane 'Read the parser' | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+        answer() { "$TJ" lane --judgement "$judgement" --place agents:l6 --reason 'an inventory'; }
+        answer
+        for _ in $(seq 100); do
+            answer > "$out/again"
+            grep -q 'did this before' "$out/again" && exit
+            sleep 0.1
+        done
+    "#;
+    let session = Open::with_subagent(&rig, repeats, ANSWERS);
+
+    let again = fs::read_to_string(rig.path("again")).unwrap();
+
+    let agent = started(&rig);
+    assert!(
+        again.contains("did this before") && again.contains(&agent),
+        "{again}"
+    );
+    let (failed, said) = call(&rig, &session.id, "wait", &agent);
+    assert!(!failed && said.contains("3 parts"), "{said}");
+    session.end();
+}
+
+#[test]
 fn a_session_hears_of_a_subagent_that_ended_while_nothing_waited() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
@@ -266,8 +294,10 @@ fn work_judged_onto_a_lane_whose_model_is_at_its_limit_gets_the_next_model() {
         : > "$out/asked"
         judged() {
             judgement="$("$TJ" lane "$1" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
-            "$TJ" lane --judgement "$judgement" --place "$2" --lane L1 --reason 'Critical design'
+            shift
+            "$TJ" lane --judgement "$judgement" --lane L1 --reason 'Critical design' --place "$@"
         }
+        judged 'Design the checker' tab --tab-title Checker 2> /dev/null
         judged 'Design the parser' agents:l1
         judged 'Design the lexer' here
     "#;
@@ -280,8 +310,11 @@ fn work_judged_onto_a_lane_whose_model_is_at_its_limit_gets_the_next_model() {
         told.contains("this conversation restarts on L1 · Opus, xhigh"),
         "{told}"
     );
-    let why = "TJ chose claude opus (L2), because claude fable is at its limit until 30 Dec";
-    assert_eq!(told.matches(why).count(), 2, "{told}");
+    let why = "claude opus (L2), because claude fable is at its limit until 30 Dec";
+    for (how, times) in [("TJ chose", 2), ("opening on", 1)] {
+        let said = told.matches(&format!("{how} {why}")).count();
+        assert_eq!(said, times, "{told}");
+    }
     call(&rig, &session.id, "wait", &started(&rig));
     let arguments = fs::read_to_string(rig.path("subagent-args")).unwrap();
     let arguments: Vec<String> = arguments.lines().map(str::to_owned).collect();

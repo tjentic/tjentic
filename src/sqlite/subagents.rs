@@ -137,6 +137,17 @@ impl Subagents for Store {
             .on_conflict_do_nothing()
             .execute(&mut self.connection)
             .map_err(unsaved)?;
+        diesel::update(
+            subagents::table
+                .find(subagent.id().to_string())
+                .filter(subagents::state.eq(WAITING)),
+        )
+        .set((
+            subagents::tab.eq(i64::from(subagent.tab().pid())),
+            subagents::tab_started_at.eq(subagent.tab().started_at().stamp()),
+        ))
+        .execute(&mut self.connection)
+        .map_err(unsaved)?;
         let row: (SubagentRow, AskerRow) = subagents::table
             .inner_join(judgements::table)
             .filter(subagents::id.eq(subagent.id().to_string()))

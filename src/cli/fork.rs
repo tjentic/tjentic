@@ -200,15 +200,17 @@ impl Arguments {
         let opener = Opener::find(invocation, store, None)?;
         let id = TypedUuid::new_v4();
         let checked = assignment.check(folders, store)?;
-        checked.record(folders, store, id, terms.as_ref())?;
+        let notes = checked.record(folders, store, id, terms.as_ref())?;
         let handoff = store
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let last = Last::of(original, folders)?;
-        let opened = opener.open(folders, handoff)?;
-        Ok(format!(
+        let opened = opener.open(folders, handoff, notes)?;
+        let mut told = vec![format!(
             "{opened} It may do without asking what session {from} may: {}.",
             last.permissions
-        ))
+        )];
+        told.extend_from_slice(opened.notes());
+        Ok(told.join("\n"))
     }
 }

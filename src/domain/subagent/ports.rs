@@ -20,7 +20,7 @@ pub struct FindError(#[source] pub Box<dyn Error + Send + Sync>);
 /// The subagents TJ started, and what came of them.
 pub trait Subagents {
     /// Save `subagent`, asked for at `now`, unless one with its ID is saved. Returns the saved
-    /// one.
+    /// one, which is this tab's from then on if it still waited for another, which closed first.
     fn add(&mut self, subagent: &Subagent, now: DateTime<Utc>) -> Result<Subagent, SaveError>;
 
     /// The one with this ID, if there is one.

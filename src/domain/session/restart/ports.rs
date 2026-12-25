@@ -21,7 +21,8 @@ pub struct FindError(#[source] pub Box<dyn Error + Send + Sync>);
 pub trait Restarts {
     /// Save `restart`, asked for at `now`, unless its launch is due one it doesn't replace.
     /// Returns the restart that counts: this one, or the one already due. One saved before is
-    /// returned as it was, whatever became of it.
+    /// returned as it was, whatever became of it, unless it is still due for another launch, whose
+    /// tab closed first: then it is this launch's.
     fn ask(&mut self, restart: &Restart, now: DateTime<Utc>) -> Result<Restart, SaveError>;
 
     /// The one `launch` waits for.

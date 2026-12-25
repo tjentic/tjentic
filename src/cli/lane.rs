@@ -22,7 +22,7 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{Decision, TabTitle},
+        item::handoff::{Decision, TabTitle, Transfer},
         lane::{
             self, Lane,
             judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, State, Work},
@@ -38,6 +38,7 @@ use tj::{
     },
     folders::Folders,
     ipc::runtime::Runtime,
+    processes::Table,
     project::lanes::Guide,
     sqlite::Store,
     worktree::Worktree,
@@ -104,13 +105,27 @@ pub(super) impl Session {
         self.told(store, &asked, &next(judged.work()))
     }
 
-    /// Whether its tab had `conversation`, whose notice its agent read, open before: its client
-    /// opened with that one, or opened it itself since, as `/clear` does, which TJ knows by having
-    /// opened it in no tab, and by no client having it open now.
+    /// Whether it offered `transfer`, or a conversation its tab had open before did.
+    fn sent(&self, transfer: &Transfer, folders: &Folders, store: &mut Store) -> Result<bool> {
+        let own = self.conversation();
+        Ok(match transfer.sender() {
+            Some(sender) if sender == own.native_id() => true,
+            Some(sender) => self.left(Handle::new(own.client(), sender), folders, store)?,
+            None => false,
+        })
+    }
+
+    /// Whether its tab had `conversation` open before: its client opened with that one, or opened
+    /// it itself since, as `/clear` does, which TJ knows by having opened it in no tab, and by no
+    /// client having it open now. One that is open inside a client that TJ opened on another has
+    /// left none.
     fn left(&self, conversation: Handle, folders: &Folders, store: &mut Store) -> Result<bool> {
         let Some(launch) = self.launch() else {
             return Ok(false);
         };
+        if self.refuse_inside(folders).is_err() {
+            return Ok(false);
+        }
         if launch.session() == Some(conversation) {
             return Ok(true);
         }
@@ -209,7 +224,7 @@ pub(super) impl Session {
             // An offer chooses its own, on either client.
             Place::Tab { .. } => (None, false),
         };
-        let mut notice = None;
+        let mut notes = Vec::new();
         if new && moves {
             let asked = usage::Asked {
                 client,
@@ -218,7 +233,7 @@ pub(super) impl Session {
                 own_client: true,
             };
             let place = asked.place_now(folders, invocation.directory()?)?;
-            notice = place.notice();
+            notes = place.notes("TJ chose");
             setting = place.setting;
         }
         if moves && running.as_ref() != Some(&setting) {
@@ -235,7 +250,7 @@ pub(super) impl Session {
         Ok(Taken {
             judged,
             outcome,
-            notice,
+            notes,
             opener: None,
         })
     }
@@ -352,8 +367,8 @@ pub(super) struct Taken {
     judged: Judgement,
     /// What TJ does.
     outcome: Outcome,
-    /// The model it chose and why, where that isn't the lane's own.
-    notice: Option<String>,
+    /// What to tell of the model it chose, one line each.
+    notes: Vec<String>,
     /// How its tab opens, where it is one.
     opener: Option<Opener>,
 }
@@ -400,6 +415,7 @@ impl Taken {
             }
             Context::Task => Ok(String::new()),
         };
+        let mut notes = self.notes;
         let said = match self.outcome {
             Outcome::Tab { context, .. } => {
                 let offer = session.offer(invocation, &answer.place, task, next)?;
@@ -411,6 +427,7 @@ impl Taken {
                 };
                 let opener = self.opener.context("no way to open the tab was found")?;
                 let opened = opener.offer_judged(folders, store, offer, judgement, &terms)?;
+                notes.extend_from_slice(opened.notes());
                 format!("{opened}{}", copied(context)?)
             }
             Outcome::Stay(setting) => format!(
@@ -423,30 +440,33 @@ impl Taken {
                 let folder = invocation.directory()?.to_path_buf();
                 let subagent = Subagent::new(&self.judged, tab, folder);
                 let subagent = Subagents::add(store, &subagent, Utc::now())?;
+                let (lane, id) = (lane.subagent(), subagent.id());
                 let copy = match context {
                     Context::Conversation => ", as a copy of this conversation",
                     Context::Task => "",
                 };
-                format!(
-                    "Started {} on {setting}{copy}: subagent {}. Go on with your own work, or \
-                     call `wait` with it for what it says. `stop` ends it.",
-                    lane.subagent(),
-                    subagent.id()
-                )
+                if subagent.state().ended() || !subagent.tab().is_running(&Table).unwrap_or(true) {
+                    format!(
+                        "{lane} did this before, as subagent {id}: call `wait` with it for what \
+                         came of it"
+                    )
+                } else {
+                    format!(
+                        "Started {lane} on {setting}{copy}: subagent {id}. Go on with your own \
+                         work, or call `wait` with it for what it says. `stop` ends it."
+                    )
+                }
             }
         };
-        Ok(match self.notice {
-            Some(notice) => format!("{said}\nTJ chose {notice}."),
-            None => said,
-        })
+        notes.insert(0, said);
+        Ok(notes.join("\n"))
     }
 }
 
 /// Where work opens as the accounts are now.
 #[easy_ext::ext(AskedExt)]
 pub(super) impl usage::Asked {
-    /// Where this opens in `folder`, telling the user when that isn't its lane's own model or a
-    /// client can't be chosen.
+    /// Where this opens in `folder`.
     fn place_now(&self, folders: &Folders, folder: &Path) -> Result<usage::Place> {
         // Without its own profile, the client the work is asked from couldn't open it.
         match self.client {
@@ -455,14 +475,20 @@ pub(super) impl usage::Asked {
         };
         let ladder = config::File::new(folders.config()?).ladder()?;
         let accounts = Accounts { folders, folder };
-        let place = self.place(&ladder, &accounts)?;
-        if let Some(unusable) = &place.unusable {
-            eprintln!("tj: {}", unusable.display_full());
-        }
-        if let Some(notice) = place.notice() {
-            eprintln!("tj: opening on {notice}");
-        }
-        Ok(place)
+        Ok(self.place(&ladder, &accounts)?)
+    }
+}
+
+/// What whoever asked is told of where work opens.
+#[easy_ext::ext(PlaceExt)]
+pub(super) impl usage::Place {
+    /// Why a client can't be chosen, and `chose` with the model TJ took where that isn't the
+    /// lane's own, one line each.
+    fn notes(&self, chose: &str) -> Vec<String> {
+        let unusable = self.unusable.as_ref();
+        let unusable = unusable.map(|unusable| unusable.display_full().to_string());
+        let chosen = self.notice().map(|notice| format!("{chose} {notice}"));
+        unusable.into_iter().chain(chosen).collect()
     }
 }
 

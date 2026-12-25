@@ -84,22 +84,29 @@ impl Issues {
         api::read(args, self.stop.as_deref().into())
     }
 
-    /// Every open issue, oldest first, as [`OPEN`]'s optional variables in `variables` narrow it.
-    fn open_issues(&self, variables: &[&str]) -> Result<Vec<OpenIssue>, Cause> {
+    /// Every open issue, oldest first, or with `creator` only those they created, each with its
+    /// body.
+    fn open_issues(&self, creator: Option<&User>) -> Result<Vec<OpenIssue>, OpenError> {
         let (query, owner) = (
             format!("query={OPEN}"),
             format!("owner={}", self.repository.owner()),
         );
         let name = format!("repo={}", self.repository.name());
+        let you = creator.map(|user| format!("you={}", user.login));
         let mut open = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let mut args = vec!["graphql", "-f", &query, "-f", &owner, "-f", &name];
-            args.extend(variables);
+            if let Some(you) = &you {
+                args.extend(["-f", you, "-F", "bodies=true"]);
+            }
             if let Some(after) = &after {
                 args.extend(["-f", after]);
             }
-            let page = self.read::<OpenReply>(&args)?.page()?;
+            let page = self
+                .read::<OpenReply>(&args)
+                .map_err(OpenError::Request)?
+                .page()?;
             open.extend(page.nodes);
             match page.page_info {
                 PageInfo {
@@ -109,7 +116,7 @@ impl Issues {
                 PageInfo {
                     has_next_page: true,
                     end_cursor: None,
-                } => return Err(OpenError::Unfinished.into()),
+                } => return Err(OpenError::Unfinished),
                 PageInfo { .. } => return Ok(open),
             }
         }
@@ -552,10 +559,9 @@ impl Tracker for Issues {
         };
         // Only your own, so nobody else can plant the marker.
         let you: User = self.read(&["user"]).map_err(|error| failed(error.into()))?;
-        let you = format!("you={}", you.login);
         // Every open issue is read, since search is indexed late and may miss a new one.
-        self.open_issues(&["-f", &you, "-F", "bodies=true"])
-            .map_err(failed)?
+        self.open_issues(Some(&you))
+            .map_err(|error| failed(error.into()))?
             .into_iter()
             .filter(|issue| {
                 issue
@@ -576,8 +582,8 @@ impl Tracker for Issues {
             tracker: TRACKER,
             source,
         };
-        self.open_issues(&[])
-            .map_err(failed)?
+        self.open_issues(None)
+            .map_err(|error| failed(error.into()))?
             .into_iter()
             .map(|issue| {
                 Ok(Listed {
@@ -991,9 +997,12 @@ struct PageInfo {
     end_cursor: Option<String>,
 }
 
-/// GitHub's reply doesn't hold a page of open issues.
+/// The open issues couldn't all be read.
 #[derive(Debug, Error)]
 enum OpenError {
+    /// A page of them could not be read.
+    #[error("could not read a page of the open issues")]
+    Request(#[source] RequestError),
     /// It refused the query, or part of it.
     #[error("GitHub refused to list the open issues: {0}")]
     Refused(String),

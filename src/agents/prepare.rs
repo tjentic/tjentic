@@ -39,7 +39,7 @@ use uuid::Uuid;
 use self::subagents::Started;
 use super::{
     codex::{self, Program, binding, server::Server},
-    open::{self, Last},
+    records::{self, Last},
 };
 use crate::{
     awake::{self, Awake, Sleeps, turns::Turns},
@@ -219,7 +219,7 @@ pub enum ResolveError {
     Read(#[from] sqlite::ReadError),
     /// What the conversation to copy runs with couldn't be told.
     #[error("cannot tell what the conversation to copy runs with")]
-    Last(#[from] open::FindError),
+    Last(#[from] records::ReadError),
     /// The store has no such transfer.
     #[error("no transfer {0}")]
     Unknown(TypedUuid<Transfer>),

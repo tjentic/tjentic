@@ -757,20 +757,26 @@ impl Service {
         Ok(())
     }
 
-    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
-    /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `caller` is the session whose agent called, which waits with the conversation it has open
-    /// now, or `None` from a shell, whose session can't see where the wait is.
+    /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree that
+    /// `invocation` is in, and say what was recorded and what the session does next, one line each.
+    /// `named` is the conversation of the agent that called, whose session waits with the one it
+    /// has open now, or `None` from a shell, whose session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
         owner: &Owner,
         item: &str,
         issue: &str,
-        directory: &Path,
-        caller: Option<&Session>,
+        invocation: &Invocation,
+        named: Option<Handle>,
     ) -> Result<String> {
+        let folders = &invocation.folders;
+        let directory = invocation.directory()?;
+        let caller = named
+            .map(|named| Session::calling(named, folders, db))
+            .transpose()?;
         let live = caller
+            .as_ref()
             .map(|caller| {
                 let now = caller.conversation();
                 Owner::new(now.client(), owner.profile().to_path_buf(), now.native_id())
@@ -779,8 +785,9 @@ impl Service {
         let owner = live.as_ref().unwrap_or(owner);
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
-        if let Some(caller) = caller {
-            caller.may_have(db, &Reference::parse(issue.as_str(), None)?)?;
+        if let Some(caller) = &caller {
+            let item = Reference::parse(issue.as_str(), None)?;
+            caller.may_have(folders, db, &item)?;
         }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
@@ -908,19 +915,8 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
-                let caller = invocation
-                    .caller
-                    .conversation()
-                    .map(|named| Session::calling(named, &invocation.folders, &mut db))
-                    .transpose()?;
-                let report = self.register(
-                    &mut db,
-                    &owner,
-                    &item,
-                    &issue,
-                    invocation.directory()?,
-                    caller.as_ref(),
-                )?;
+                let named = invocation.caller.conversation();
+                let report = self.register(&mut db, &owner, &item, &issue, invocation, named)?;
                 println!("{report}");
                 Ok(())
             }

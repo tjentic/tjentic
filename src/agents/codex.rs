@@ -9,8 +9,10 @@ pub mod driver;
 pub mod instructions;
 /// What a thread may do without asking, and a run of `codex exec` with the same.
 mod permissions;
+/// What Codex says of its threads.
+pub(super) mod records;
 /// What a thread's rollout says of its latest turn.
-pub(super) mod rollout;
+mod rollout;
 /// A `codex app-server` TJ talks to.
 pub mod server;
 /// The `-c` settings TJ passes.

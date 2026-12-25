@@ -26,7 +26,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    agents::{codex::driver::Driver, open::Session},
+    agents::codex::driver::Driver,
     domain::{
         client::Client,
         item::{FieldName, Kind, Request, handoff::TabTitle},
@@ -656,17 +656,15 @@ impl Tools {
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let folders = &self.invocation.folders;
-                let mut store = Runtime::of(folders.state()?).store()?;
+                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
                 let named = Handle::new(owner.client(), owner.thread());
-                let caller = Session::calling(named, folders, &mut store)?;
                 self.service.register(
                     &mut store,
                     &owner,
                     item,
                     &issue,
-                    self.invocation.directory()?,
-                    Some(&caller),
+                    &self.invocation,
+                    Some(named),
                 )
             }
             Name::Create => {

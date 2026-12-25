@@ -17,7 +17,7 @@ const ON_REQUEST: &str = "on-request";
 
 /// What a thread may do without asking, as its rollout last recorded it.
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::agents) struct Permissions {
+pub(super) struct Permissions {
     sandbox: Sandbox,
     /// When the model asks for a yes.
     policy: String,

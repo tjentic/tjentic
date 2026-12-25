@@ -14,8 +14,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tj::{
     agents::{
-        open::{FindError, Last, Session},
+        open::Session,
         prepare,
+        records::{Last, ReadError},
         usage::Accounts,
     },
     config,
@@ -329,7 +330,7 @@ impl Taken {
         let copied = |context| match context {
             Context::Conversation => {
                 let permissions = Last::of(conversation, folders)?.permissions;
-                Ok::<_, FindError>(format!(
+                Ok::<_, ReadError>(format!(
                     " It may do without asking what this one may: {permissions}."
                 ))
             }

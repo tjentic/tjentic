@@ -208,7 +208,7 @@ fn take(
 ) -> Result<String> {
     let own = calling.conversation();
     let folder = invocation.directory()?;
-    calling.may_have(store, item)?;
+    calling.may_have(&invocation.folders, store, item)?;
     let name = items::name(item, folder);
     let mut taken = None;
     if reply.judgement().is_some() || store.item_owner(item)? != Some(own) {

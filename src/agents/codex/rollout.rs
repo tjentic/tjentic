@@ -27,7 +27,7 @@ const DEFAULT_MODE: &str = "default";
 
 /// A thread's rollout, read from where the last read of it stopped.
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::agents) struct Rollout {
+pub(super) struct Rollout {
     thread: Uuid,
     path: PathBuf,
     /// Up to where it has been read, the end of a whole line.
@@ -37,18 +37,18 @@ pub(in crate::agents) struct Rollout {
 
 /// What a rollout last said.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(in crate::agents) struct Latest {
+pub(super) struct Latest {
     /// Whether a turn has begun and not ended.
     pub(super) in_turn: bool,
     /// The model and effort the thread runs with, a switch at rest included. `None` when it
     /// leaves the effort to the model, or the model is of no family TJ knows.
-    pub(in crate::agents) setting: Option<Setting>,
+    pub(super) setting: Option<Setting>,
     /// Whether it is in Codex's Plan mode, or another that isn't the default.
     pub(super) planning: bool,
     /// What it may do without asking.
-    pub(in crate::agents) permissions: Option<Permissions>,
+    pub(super) permissions: Option<Permissions>,
     /// What its own replies used.
-    pub(in crate::agents) spent: Spent,
+    pub(super) spent: Spent,
 }
 
 #[derive(Deserialize)]
@@ -175,10 +175,7 @@ impl Latest {
 impl Rollout {
     /// The rollout `server` keeps `thread` in, none of it read yet, or `None` where it has no
     /// such thread.
-    pub(in crate::agents) fn of(
-        server: &mut Server,
-        thread: Uuid,
-    ) -> Result<Option<Self>, server::Error> {
+    pub(super) fn of(server: &mut Server, thread: Uuid) -> Result<Option<Self>, server::Error> {
         let found = server.call(&ThreadNamed {
             current_account_only: true,
             model_providers: Vec::new(),
@@ -208,7 +205,7 @@ impl Rollout {
     }
 
     /// What it says now, read on from the last whole line.
-    pub(in crate::agents) fn latest(&mut self) -> io::Result<&Latest> {
+    pub(super) fn latest(&mut self) -> io::Result<&Latest> {
         let mut file = BufReader::new(File::open(&self.path)?);
         file.seek(SeekFrom::Start(self.read))?;
         let mut line = Vec::new();

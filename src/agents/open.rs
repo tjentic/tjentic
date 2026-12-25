@@ -1,20 +1,12 @@
 //! Which open session a command is about: the one that runs it, or one a person names.
 
-use std::io;
-
 use chrono::{DateTime, Utc};
 use newtype_uuid::TypedUuid;
+use strum::VariantArray as _;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{
-    claude::STRICTEST,
-    codex::{
-        self, Program, binding,
-        rollout::{Latest, Rollout},
-        server::Server,
-    },
-};
+use super::records::{self, Last};
 use crate::{
     domain::{
         client::Client,
@@ -28,8 +20,7 @@ use crate::{
         },
         tracker::Reference,
     },
-    folders::{Folders, UnknownError},
-    history::claude::{Profile, ReadError as HistoryError},
+    folders::Folders,
     processes::{Ancestor, Table},
     sqlite::{ReadError, Store},
 };
@@ -41,73 +32,15 @@ pub struct Session {
     launch: Option<Launch>,
 }
 
-/// What a conversation last ran with, as its client's history says. A switch made since its last
-/// message may not be there yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Last {
-    /// Its model and effort, where the history says.
-    pub setting: Option<Setting>,
-    /// What it may do without asking, in its client's words, which a copy of it may too: the
-    /// strictest there is where the history doesn't say.
-    pub permissions: String,
-}
-
-impl Last {
-    /// What `conversation` last ran with.
-    pub fn of(conversation: Handle, folders: &Folders) -> Result<Self, FindError> {
-        let id = conversation.native_id();
-        match conversation.client() {
-            Client::Claude => {
-                let last = Profile::new(folders.claude()?.to_path_buf()).last(id)?;
-                let (setting, mode) =
-                    last.map_or((None, None), |last| (last.setting, last.permission_mode));
-                Ok(Self {
-                    setting,
-                    permissions: mode.unwrap_or_else(|| STRICTEST.to_owned()),
-                })
-            }
-            Client::Codex => {
-                let program = Program::find()?;
-                let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))?;
-                let rollout = Rollout::of(&mut server, id)?;
-                server.close();
-                let latest = match rollout {
-                    Some(mut rollout) => rollout.latest().map_err(FindError::Rollout)?.clone(),
-                    None => Latest::default(),
-                };
-                Ok(Self {
-                    setting: latest.setting,
-                    permissions: latest.permissions.unwrap_or_default().to_string(),
-                })
-            }
-        }
-    }
-}
-
 /// Which open session it is couldn't be told.
 #[derive(Debug, Error)]
 pub enum FindError {
-    /// A client's profile isn't known.
-    #[error(transparent)]
-    Folders(#[from] UnknownError),
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
-    /// What Claude has open couldn't be read.
+    /// What its client has open couldn't be read.
     #[error(transparent)]
-    Claude(#[from] HistoryError),
-    /// Codex's program couldn't be found.
-    #[error(transparent)]
-    Program(#[from] codex::FindError),
-    /// Codex's app server couldn't be started.
-    #[error("cannot start Codex to read its threads")]
-    Server(#[from] codex::server::Error),
-    /// Codex's threads couldn't be read.
-    #[error("cannot read which Codex threads are open")]
-    Threads(#[from] binding::SearchError),
-    /// What Codex saved of the thread couldn't be read.
-    #[error("cannot read what Codex saved of the conversation")]
-    Rollout(#[source] io::Error),
+    Records(#[from] records::ReadError),
 }
 
 /// No `tj` of this version runs the session's tab, so nothing can be done there.
@@ -164,23 +97,26 @@ pub enum RestartError {
 }
 
 impl Session {
+    /// The one that has `conversation` open, under `launch` when TJ started it.
+    pub(super) fn new(conversation: Handle, launch: Option<Launch>) -> Self {
+        Self {
+            conversation,
+            launch,
+        }
+    }
+
     /// The session that calls. Its client named the conversation `named` when it started this
     /// process, which `/clear` leaves behind in a tool server it started before.
     pub fn calling(named: Handle, folders: &Folders, store: &mut Store) -> Result<Self, FindError> {
         let above = Ancestor::all();
-        let conversation = match named.client() {
-            Client::Claude => {
-                let pids: Vec<u32> = above.iter().map(|process| process.pid).collect();
-                Profile::new(folders.claude()?.to_path_buf())
-                    .conversation_of(&pids, &Table)
-                    .map_or(named, |id| Handle::new(Client::Claude, id))
-            }
-            Client::Codex => named,
-        };
-        let launch = Self::launches(store)?.under(&above);
+        let pids: Vec<u32> = above.iter().map(|process| process.pid).collect();
+        let client = named.client();
+        let open = records::of(client, folders)
+            .map_err(records::ReadError::from)?
+            .open_in(&pids);
         Ok(Self {
-            conversation,
-            launch,
+            conversation: open.map_or(named, |id| Handle::new(client, id)),
+            launch: Self::launches(store)?.under(&above),
         })
     }
 
@@ -192,18 +128,13 @@ impl Session {
         store: &mut Store,
     ) -> Result<Option<Self>, FindError> {
         let launches = Self::launches(store)?;
-        let claude = Profile::new(folders.claude()?.to_path_buf());
-        if let Some(process) = claude.running(id, &Table)? {
-            return Ok(Some(Self {
-                conversation: Handle::new(Client::Claude, id),
-                launch: launches.under(&Ancestor::of(process)),
-            }));
+        for &client in Client::VARIANTS {
+            let mut records = records::of(client, folders).map_err(records::ReadError::from)?;
+            if let Some(session) = records.session(id, &launches)? {
+                return Ok(Some(session));
+            }
         }
-        let conversation = Handle::new(Client::Codex, id);
-        Ok(launches.showing(conversation)?.map(|launch| Self {
-            conversation,
-            launch: Some(launch),
-        }))
+        Ok(None)
     }
 
     fn launches(store: &mut Store) -> Result<Launches, ReadError> {
@@ -223,17 +154,22 @@ impl Session {
     }
 
     /// The model and effort its conversation last ran with, where its client's history says.
-    pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, FindError> {
+    pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, records::ReadError> {
         Ok(Last::of(self.conversation, folders)?.setting)
     }
 
     /// Refuse it `item` when that belongs to a conversation it is a copy of, or that one is, and
     /// so on: its history says the item's work is its own.
-    pub fn may_have(&self, store: &mut Store, item: &Reference) -> Result<(), ItemError> {
+    pub fn may_have(
+        &self,
+        folders: &Folders,
+        store: &mut Store,
+        item: &Reference,
+    ) -> Result<(), ItemError> {
         let Some(owner) = store.item_owner(item).map_err(FindError::Launches)? else {
             return Ok(());
         };
-        if self.originals(store)?.contains(&owner) {
+        if self.originals(folders, store)?.contains(&owner) {
             return Err(ItemError::Originals {
                 item: item.clone(),
                 owner: owner.native_id(),
@@ -243,28 +179,22 @@ impl Session {
     }
 
     /// The conversations it descends from as a copy, the nearest first.
-    fn originals(&self, store: &mut Store) -> Result<Vec<Handle>, FindError> {
+    fn originals(&self, folders: &Folders, store: &mut Store) -> Result<Vec<Handle>, FindError> {
         let known = store.originals(self.conversation)?;
-        // Which thread a Codex launch opened is recorded only once Codex exits.
-        let unbound = self.launch.as_ref().filter(|launch| {
-            known.is_empty()
-                && launch.session().is_none()
-                && self.conversation.client() == Client::Codex
-        });
+        // What a client's launch opened may be recorded only once the client exits.
+        let unbound = self
+            .launch
+            .as_ref()
+            .filter(|launch| known.is_empty() && launch.session().is_none());
         let Some(launch) = unbound else {
             return Ok(known);
         };
         let Some(original) = launch.placement().copy_of else {
             return Ok(known);
         };
-        let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
-        let copy = binding::first(
-            &mut server,
-            &launch.placement().cwd,
-            launch.created_at().timestamp(),
-            launch.id(),
-        )?;
-        server.close();
+        let copy = records::of(self.conversation.client(), folders)
+            .map_err(records::ReadError::from)?
+            .opened_by(launch)?;
         if copy != Some(self.conversation.native_id()) {
             return Ok(known);
         }
@@ -312,11 +242,11 @@ impl Session {
 }
 
 /// The launches whose `tj` runs.
-struct Launches(Vec<Launch>);
+pub(super) struct Launches(Vec<Launch>);
 
 impl Launches {
     /// The one that the nearest of the processes `above` belongs to.
-    fn under(self, above: &[Ancestor]) -> Option<Launch> {
+    pub(super) fn under(&self, above: &[Ancestor]) -> Option<Launch> {
         above.iter().find_map(|process| {
             let mut launches = self.0.iter();
             launches
@@ -325,31 +255,9 @@ impl Launches {
         })
     }
 
-    /// The one of Codex's that shows `conversation`: the last thread its label is on, which `/new`
-    /// opens, or else the one it resumed.
-    fn showing(self, conversation: Handle) -> Result<Option<Launch>, FindError> {
-        let mut launches = self.0;
-        launches.retain(|launch| launch.placement().client == Client::Codex);
-        if launches.is_empty() {
-            return Ok(None);
-        }
-        let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
-        let mut showing = None;
-        for launch in launches {
-            let newest = binding::newest(
-                &mut server,
-                &launch.placement().cwd,
-                launch.created_at().timestamp(),
-                launch.id(),
-            )?;
-            if newest.map_or(launch.session() == Some(conversation), |id| {
-                id == conversation.native_id()
-            }) {
-                showing = Some(launch);
-                break;
-            }
-        }
-        server.close();
-        Ok(showing)
+    /// Those that opened `client`.
+    pub(super) fn of(&self, client: Client) -> impl Iterator<Item = &Launch> {
+        let launches = self.0.iter();
+        launches.filter(move |launch| launch.placement().client == client)
     }
 }

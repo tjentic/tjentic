@@ -234,15 +234,16 @@ src/
 │   ├── mcp.rs                 # the lane, wait and stop tools; create_item asks first
 │   └── items.rs, sessions.rs, handoff.rs   # ask first when an agent calls them
 ├── agents/
-│   ├── open.rs                # which open session a call comes from, and what it runs on
+│   ├── open.rs                # which open session a call comes from
+│   ├── records.rs             # what a client's own records say of a conversation: its model,
+│   │                          # its permissions and what it spent
 │   ├── prepare.rs             # opens a client, and opens it again when a restart is due
 │   ├── prepare/restart.rs     # the only code that ends a client to start it again
 │   ├── prepare/subagents.rs   # a tab starts its subagents and sees to those that ended
 │   ├── prepare/headless.rs    # one subagent's own process: runs its client without a screen
-│   ├── spent.rs               # what a conversation of either client spent
 │   ├── claude/subagent.rs, claude/model.rs   # a headless Claude; the model it really gets
-│   └── codex/subagent.rs, codex/rollout.rs, codex/permissions.rs   # the same for Codex, and
-│                              # what its own record says a conversation ran with
+│   ├── codex/subagent.rs, codex/permissions.rs   # the same for Codex
+│   └── claude/records.rs, codex/records.rs, codex/rollout.rs   # how each reads its records
 ├── history/claude/spent.rs    # what a Claude conversation's file says it spent
 ├── processes/ending/unix.rs, ending/windows.rs   # closing a client, a file for each platform
 ├── project/lanes.rs           # reads `[lanes] skill` at the default branch's tip
@@ -251,6 +252,7 @@ migrations/2026-12-25-000000_lanes/   # the three tables, and what a launch or a
 docs/lanes/README.md           # how it works, written from the code as built
 ```
 
+- Code that only one client needs sits in that client's folder, behind one shared interface, as the [accepted layout](../anywhere/design.md#6-file-layout) says.
 - Code that differs by platform sits in a file for each platform, behind one shared interface. Tommy asked for that on 25 Dec 2026. The files this build doesn't touch are [#754](https://github.com/tjentic/tjentic/issues/754).
 
 ### 1.2 Decisions

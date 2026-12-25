@@ -8,7 +8,7 @@ use comfy_table::{CellAlignment, Table};
 use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
-    agents::spent::Reader,
+    agents::records::Every,
     domain::{
         lane::judgement::{Context, Judgement, Outcome, State},
         session::{Handle, Session, spent::Tokens},
@@ -149,14 +149,14 @@ fn spent(store: &mut Store, folders: &Folders, sessions: &[Handle]) -> Result<St
     for column in table.column_iter_mut().skip(3) {
         column.set_cell_alignment(CellAlignment::Right);
     }
-    let mut reader = Reader::new(folders);
+    let mut records = Every::new(folders);
     let mut unread = BTreeSet::new();
     for &session in sessions {
         let recorded = store.session(session)?;
         let name = recorded.map_or_default(|recorded| sessions::name(&recorded, folders));
         let mut lead = [session.to_string(), name];
         let originals = store.originals(session)?;
-        let spent = reader.spent(session, &originals).unwrap_or_else(|error| {
+        let spent = records.spent(session, &originals).unwrap_or_else(|error| {
             unread.insert(error.display_full().to_string());
             None
         });
@@ -185,7 +185,6 @@ fn spent(store: &mut Store, folders: &Folders, sessions: &[Handle]) -> Result<St
             table.add_row([session, name, model, new, cached, written]);
         }
     }
-    reader.close();
     for error in unread {
         eprintln!("tj: {error}");
     }

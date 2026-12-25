@@ -6,6 +6,8 @@ pub(crate) mod model;
 mod monitor;
 /// What would stop a session nobody watches from opening.
 pub mod questions;
+/// What Claude's profile says of its conversations.
+pub(super) mod records;
 /// A subagent on Claude, without a screen.
 mod subagent;
 /// What Claude's account has left.

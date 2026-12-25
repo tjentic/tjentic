@@ -27,6 +27,7 @@ tj restart SESSION_UUID  # you, from any shell
 ```
 
 - **It waits for the turn to end,** then takes a second or two. After its own restart an agent goes on by itself; after yours, the session waits for you.
+- **Yours prints the model it goes on with.** Claude records one you pick with `/model` only with your next message, so a restart before that goes on with the one before.
 - **It keeps the model, effort and permissions the session has.** Only [a lane that an agent judged](../lanes/README.md#here) moves it to another model. A Claude that had to be killed comes back in plan mode, and its tab says so.
 - **You lose** a message half typed in it, and what it runs in the background. Its [subagents](../lanes/README.md#a-subagent) go on.
 - **It is refused** for a session that is closed or that TJ didn't open, and to another session's agent. `tj recover` opens a closed one.

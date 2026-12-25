@@ -1,0 +1,351 @@
+//! What a session hears of open work on the files its item names, and what its pull request must
+//! say before TJ waits for it.
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    ISSUE, PR, Reaper,
+    github::{Project, SELECTION, failure, json},
+};
+
+const SESSION: &str = "019a0000-0000-7000-8000-0000000000c1";
+const FILE: &str = "src/cli/handoff.rs";
+
+/// An open pull request that changes `files`, as GitHub's GraphQL lists it.
+fn pull(number: u32, branch: &str, base: &str, files: &[&str]) -> Value {
+    let files: Vec<Value> = files.iter().map(|path| json!({"path": path})).collect();
+    json!({
+        "number": number,
+        "title": format!("Change {branch}"),
+        "body": "",
+        "headRefName": branch,
+        "headRefOid": "c".repeat(40),
+        "baseRefName": base,
+        "isCrossRepository": false,
+        "files": {"nodes": files, "pageInfo": {"hasNextPage": false, "endCursor": null}},
+    })
+}
+
+/// Git's output for `arguments` in `folder`.
+fn git(folder: &std::path::Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(arguments)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{arguments:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A project on GitHub whose main branch holds [`FILE`] and sets the gate to `mode`.
+struct Hosted {
+    project: Project,
+}
+
+impl Hosted {
+    fn new(mode: &str) -> Self {
+        let project = Project::new(Some(SELECTION));
+        let hosted = Self { project };
+        let checkout = hosted.checkout();
+        let settings = checkout.join(".tjentic/config.toml");
+        let parts = fs::read_to_string(&settings).unwrap();
+        fs::write(
+            &settings,
+            format!("{parts}[gates]\noverlapping-work = \"{mode}\"\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(checkout.join("src/cli")).unwrap();
+        fs::write(checkout.join(FILE), "").unwrap();
+        git(
+            &checkout,
+            &["remote", "add", "origin", "https://github.com/paper/widget"],
+        );
+        git(&checkout, &["add", "."]);
+        git(&checkout, &["commit", "-q", "-m", "Start"]);
+        hosted
+    }
+
+    fn checkout(&self) -> PathBuf {
+        self.project.root.path().join("checkout")
+    }
+
+    /// Write `value` where the GitHub stand-in reads `name`.
+    fn serve(&self, name: &str, value: &Value) {
+        let folder = self.project.root.path().join("bin");
+        fs::write(folder.join(name), value.to_string()).unwrap();
+    }
+
+    /// The open issue `number` with this title and description.
+    fn issue(&self, number: u32, title: &str, body: &str) {
+        fs::create_dir_all(self.project.root.path().join("bin/issues")).unwrap();
+        self.serve(
+            &format!("issues/{number}.json"),
+            &json!({
+                "number": number,
+                "id": 1000 + number,
+                "html_url": format!("https://github.com/paper/widget/issues/{number}"),
+                "title": title,
+                "body": body,
+                "created_at": "2026-11-27T12:00:00Z",
+            }),
+        );
+    }
+
+    /// `tj` with `arguments`, run by the Claude session [`SESSION`].
+    fn tj(&self, arguments: &[&str]) -> Output {
+        // The project's command has the stand-in first on its `PATH`.
+        let item = self.project.command(&[]);
+        let path = item.get_envs().find(|(name, _)| *name == "PATH");
+        super::tj(self.project.root.path())
+            .args(arguments)
+            .current_dir(self.checkout())
+            .env("PATH", path.unwrap().1.unwrap())
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", SESSION)
+            .output()
+            .unwrap()
+    }
+
+    /// Link [`SESSION`] to the issue `number` as its owner, and what it is told.
+    fn take(&self, number: u32) -> String {
+        let folder = self.project.root.path().join("claude/projects/p");
+        fs::create_dir_all(&folder).unwrap();
+        let line = json!({"type": "user", "sessionId": SESSION, "cwd": self.checkout(),
+            "message": {"role": "user", "content": "Start"}});
+        fs::write(folder.join(format!("{SESSION}.jsonl")), format!("{line}\n")).unwrap();
+        let session = format!("claude:{SESSION}");
+        let item = format!("#{number}");
+        let taken = self.tj(&["sessions", "link", "--session", &session, "--item", &item]);
+        let said = String::from_utf8(taken.stderr).unwrap();
+        assert!(taken.status.success(), "{said}");
+        said
+    }
+}
+
+#[test]
+fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
+    let hosted = Hosted::new("refuse");
+    hosted.issue(3, "Split the handoff", &format!("Start with `{FILE}`."));
+    hosted.issue(
+        4,
+        "Restructure the commands",
+        "Everything in src/cli moves.",
+    );
+    hosted.issue(
+        5,
+        "Fix the docs",
+        "docs/README.md is out of date, and/or wrong.",
+    );
+    let mut large = pull(8, "feature/large", "main", &["README.md"]);
+    large["files"]["pageInfo"]["hasNextPage"] = json!(true);
+    let mut files: Vec<String> = (0..120).map(|n| format!("docs/{n}.md")).collect();
+    files.push(FILE.to_owned());
+    hosted.serve("files-8.json", &json!(files));
+    hosted.serve(
+        "pulls.json",
+        &json!([
+            pull(6, "feature/lanes", "main", &["Cargo.toml", FILE]),
+            pull(7, "docs/fix", "main", &["docs/README.md"]),
+            large,
+        ]),
+    );
+
+    let said = hosted.take(3);
+
+    assert!(
+        said.contains(&format!(
+            "- #6 \"Change feature/lanes\", branch feature/lanes: {FILE}\n"
+        )),
+        "{said}"
+    );
+    assert!(said.contains("#8 \"Change feature/large\""), "{said}");
+    assert!(!said.contains("#7"), "{said}");
+    assert!(said.contains("Not stacked on #6, #8: WHY"), "{said}");
+    assert!(said.contains("#4 \"Restructure the commands\""), "{said}");
+    assert!(!said.contains("#5"), "{said}");
+    assert!(!said.contains("#3 \""), "{said}");
+
+    // An item that names no file overlaps nothing.
+    hosted.issue(9, "Say hello", "Politely.");
+    assert_eq!(hosted.take(9), "");
+}
+
+#[test]
+fn github_failing_stops_no_session_from_taking_an_item() {
+    let hosted = Hosted::new("refuse");
+    hosted.issue(3, "Split the handoff", FILE);
+
+    let said = hosted.take(3);
+
+    assert!(said.contains("TJ couldn't look"), "{said}");
+    assert!(said.contains("HTTP 502"), "{said}");
+}
+
+#[test]
+fn a_repository_can_turn_the_overlaps_off() {
+    let hosted = Hosted::new("off");
+    hosted.issue(3, "Split the handoff", FILE);
+    hosted.serve(
+        "pulls.json",
+        &json!([pull(6, "feature/lanes", "main", &[FILE])]),
+    );
+
+    assert_eq!(hosted.take(3), "");
+}
+
+#[test]
+fn a_session_that_files_its_own_item_is_shown_what_overlaps_it() {
+    let hosted = Hosted::new("warn");
+    hosted.serve(
+        "pulls.json",
+        &json!([pull(6, "feature/lanes", "main", &[FILE])]),
+    );
+    let create = |owner: &str, title: &str| {
+        json(&hosted.tj(&[
+            "item",
+            "create",
+            "--title",
+            title,
+            "--type",
+            "Bug",
+            "--priority",
+            "P2",
+            "--affects",
+            "review",
+            "--needs",
+            "none",
+            "--problem",
+            &format!("{FILE} is long."),
+            "--done-when",
+            "It is short",
+            "--owner",
+            owner,
+        ]))
+    };
+
+    let own = create("self", "Split the handoff");
+    let unowned = create("none", "Split it again");
+
+    let told = own["overlapping"].as_str().unwrap();
+    assert!(told.contains("branch feature/lanes"), "{told}");
+    assert_eq!(unowned.get("overlapping"), None);
+}
+
+impl Hosted {
+    /// Serve these pull requests, the last one [`PR`], which closes [`ISSUE`] and is checked out.
+    fn open(&self, others: &[Value], base: &str, body: &str) {
+        let head = git(&self.checkout(), &["rev-parse", "HEAD"]);
+        let mut own = pull(17, "feature/own", base, &[FILE]);
+        own["headRefOid"] = json!(head);
+        own["body"] = json!(body);
+        self.serve("pulls.json", &json!([others, &[own]].concat()));
+        let links = json!({"totalCount": 1, "nodes": [
+            {"url": PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
+        ]});
+        self.serve(
+            "forge.json",
+            &json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": links}}}}),
+        );
+    }
+
+    fn wait(&self) -> Output {
+        self.tj(&[
+            "register", "--host", "claude", "--thread", SESSION, "--item", "own", "--issue", ISSUE,
+        ])
+    }
+
+    fn waits(&self) -> usize {
+        let state = super::state(self.project.root.path());
+        let mut store = tj::sqlite::Store::open(&state).unwrap();
+        store.waits().unwrap().len()
+    }
+}
+
+#[test]
+fn a_pull_request_that_overlaps_an_earlier_one_says_whether_it_is_stacked_before_tj_waits() {
+    let hosted = Hosted::new("refuse");
+    let _reaper = Reaper(hosted.project.root.path());
+    let earlier = pull(6, "feature/lanes", "main", &[FILE]);
+
+    hosted.open(std::slice::from_ref(&earlier), "main", "Refs #3");
+    let error = failure(&hosted.wait());
+    assert!(error.contains("branch feature/lanes"), "{error}");
+    assert!(error.contains("Not stacked on #6: WHY"), "{error}");
+    assert_eq!(hosted.waits(), 0);
+
+    // Each way to record the choice, and a pull request that had none to make.
+    let later = pull(30, "feature/later", "main", &[FILE]);
+    let apart = pull(6, "docs/fix", "main", &["docs/README.md"]);
+    for (other, base, body) in [
+        (&earlier, "feature/lanes", ""),
+        (&earlier, "main", "Not stacked on #6: it waits for a design"),
+        (&later, "main", ""),
+        (&apart, "main", ""),
+    ] {
+        hosted.open(std::slice::from_ref(other), base, body);
+        let waited = hosted.wait();
+        let said = String::from_utf8(waited.stderr).unwrap();
+        assert!(waited.status.success(), "{other} {base} {body}: {said}");
+    }
+    assert_eq!(hosted.waits(), 1);
+}
+
+#[test]
+fn a_repository_that_only_warns_waits_and_says_what_overlaps() {
+    let hosted = Hosted::new("warn");
+    let _reaper = Reaper(hosted.project.root.path());
+    hosted.open(&[pull(6, "feature/lanes", "main", &[FILE])], "main", "");
+
+    let waited = hosted.wait();
+
+    assert!(waited.status.success());
+    let said = String::from_utf8(waited.stdout).unwrap();
+    assert!(said.contains("Not stacked on #6: WHY"), "{said}");
+    assert_eq!(hosted.waits(), 1);
+}
+
+/// The acceptance case: work on a file an open pull request changes starts with that pull request
+/// and its branch in the new session's first prompt.
+#[cfg(unix)]
+#[test]
+fn a_handoff_s_recipient_starts_with_the_open_pull_requests_on_the_files_its_task_names() {
+    use super::claude::{Rig, compiled};
+
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+    git(
+        &rig.project,
+        &["remote", "add", "origin", "https://github.com/paper/widget"],
+    );
+    fs::write(
+        rig.path("bin/pulls.json"),
+        json!([pull(6, "feature/lanes", "main", &[FILE])]).to_string(),
+    )
+    .unwrap();
+    let task = format!("Starting work on {FILE}");
+    let offered = json(&rig.handoff(
+        &Uuid::new_v4().to_string(),
+        &[&task, "--title", "A task", "--lane", "L4", "--reason", "r"],
+    ));
+
+    rig.command(&rig.project, None)
+        .args(["--handoff", offered["transfer"].as_str().unwrap()])
+        .output()
+        .unwrap();
+
+    let prompt = rig.arguments().join("\n");
+    assert!(prompt.contains(&task), "{prompt}");
+    assert!(
+        prompt.contains(&format!("branch feature/lanes: {FILE}")),
+        "{prompt}"
+    );
+}

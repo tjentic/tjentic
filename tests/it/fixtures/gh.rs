@@ -5,7 +5,8 @@
 //! then lose the reply), `drop` (create without type, labels and fields, as GitHub does without
 //! push access) or `pause`. `repository.json` and `fields.json` replace what the repository and
 //! its owner's issue fields reply; `refuse-field-values` refuses each issue field value with a 422;
-//! `labels` lists the repository's labels, one a line. While a
+//! `labels` lists the repository's labels, one a line. `pulls.json` lists the open pull requests as
+//! GraphQL's nodes, without which that query fails, and `files-N.json` the files of number N. While a
 //! `signed-out` file exists, every call, or only each call with input when the file says
 //! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
 
@@ -160,6 +161,8 @@ fn main() {
     match (method.as_str(), segments.as_slice()) {
         // The open issues, two to a page, which starts after the issue the cursor names.
         (_, ["graphql"]) if params.iter().any(|p| p.contains("issues(states:OPEN")) => {
+            let entry = |p: &String| p.contains("page:issues");
+            let list = if params.iter().any(entry) { "page" } else { "issues" };
             let after = params
                 .iter()
                 .find_map(|p| p.strip_prefix("after="))
@@ -184,6 +187,7 @@ fn main() {
                         ("number", Json::Number(number.to_string())),
                         ("title", field("title")),
                         ("url", field("html_url")),
+                        ("body", text(issue.get("body").and_then(Json::as_str).unwrap_or(""))),
                     ])
                     .to_string()
                 })
@@ -191,10 +195,33 @@ fn main() {
             respond(
                 "200 OK",
                 &format!(
-                    r#"{{"data":{{"repository":{{"issues":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{more},"endCursor":{cursor}}}}}}}}}}}"#,
+                    r#"{{"data":{{"repository":{{"{list}":{{"nodes":[{}],"pageInfo":{{"hasNextPage":{more},"endCursor":{cursor}}}}}}}}}}}"#,
                     nodes.join(",")
                 ),
             )
+        }
+        (_, ["graphql"]) if params.iter().any(|p| p.contains("pullRequests(states:OPEN")) => {
+            match fs::read_to_string(directory.join("pulls.json")) {
+                Ok(pulls) => respond(
+                    "200 OK",
+                    &format!(
+                        r#"{{"data":{{"repository":{{"page":{{"nodes":{pulls},"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}"#
+                    ),
+                ),
+                Err(_) => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
+            }
+        }
+        ("GET", ["repos", _, _, "pulls", number, "files"]) => {
+            let files = fs::read_to_string(directory.join(format!("files-{number}.json"))).unwrap();
+            let page: usize = page.parse().unwrap();
+            let files: Vec<String> = Json::parse(&files)
+                .items()
+                .iter()
+                .skip((page - 1) * 100)
+                .take(100)
+                .map(|file| object([("filename", file.clone())]).to_string())
+                .collect();
+            respond("200 OK", &format!("[{}]", files.join(",")))
         }
         (_, ["graphql"]) => {
             print!("{}", fs::read_to_string(directory.join("forge.json")).unwrap());

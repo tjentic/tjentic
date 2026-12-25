@@ -16,7 +16,7 @@ use tj::{
     },
     escape::StrExt,
     folders::Folders,
-    gates::owned_items::Change,
+    gates::{overlapping_work, owned_items::Change},
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
@@ -139,6 +139,16 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 eprintln!("tj: {}", broken.to_string().for_terminal());
             }
             change.record(&mut store, now)?;
+            if role == Role::owner()
+                && let Some(worktree) = invocation
+                    .directory()
+                    .ok()
+                    .and_then(|folder| Worktree::discover(folder).ok())
+                && let Some(overlapping) =
+                    overlapping_work::on_take(&worktree, "", std::slice::from_ref(&item))
+            {
+                eprintln!("tj: {}", overlapping.for_terminal());
+            }
             format!("linked {handle} to {item} as {}", role.as_str())
         }
         Command::Show { session } => {

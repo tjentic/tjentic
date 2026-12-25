@@ -4,12 +4,14 @@
 //! ```toml
 //! [gates]
 //! owned-items = "refuse"   # or "warn", the default, or "off"
+//! overlapping-work = "refuse"
 //! ```
 //!
 //! They are read from the main branch, so a branch can't loosen what it is held to. A new gate is
 //! a key of [`Settings`] and a file here of the same name, which finds what breaks the rule and
 //! gives it to [`Mode::hold`].
 
+pub mod overlapping_work;
 pub mod owned_items;
 
 use serde::Deserialize;
@@ -53,6 +55,7 @@ impl Mode {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
     owned_items: Mode,
+    overlapping_work: Mode,
 }
 
 /// The keys this module reads; the file's other keys belong to other settings.
@@ -103,6 +106,12 @@ impl Settings {
     pub fn owned_items(self) -> Mode {
         self.owned_items
     }
+
+    /// Whether a pull request that changes the files of an earlier open one may leave out
+    /// whether it is stacked on it.
+    pub fn overlapping_work(self) -> Mode {
+        self.overlapping_work
+    }
 }
 
 #[cfg(test)]
@@ -134,9 +143,8 @@ mod tests {
     #[test]
     fn this_repository_s_own_gates_are_valid() {
         let text = include_str!("../.tjentic/config.toml");
-        assert_eq!(
-            Settings::parse(text, "the checkout").unwrap().owned_items(),
-            Mode::Refuse
-        );
+        let gates = Settings::parse(text, "the checkout").unwrap();
+        assert_eq!(gates.owned_items(), Mode::Refuse);
+        assert_eq!(gates.overlapping_work(), Mode::Refuse);
     }
 }

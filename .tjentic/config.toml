@@ -21,3 +21,5 @@ critical-paths = ["src/**", "migrations/**"]
 [gates]
 # A session doesn't take an item another open session owns.
 owned-items = "refuse"
+# A pull request that changes the files of an earlier open one is stacked on one, or says why not.
+overlapping-work = "refuse"

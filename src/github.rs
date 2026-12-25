@@ -4,6 +4,8 @@
 mod api;
 /// GitHub Issues as an item tracker.
 pub mod issues;
+/// The open pull requests and issues of a clone's repository.
+pub(crate) mod open;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
 /// The issues and pull requests that replace memory notes, in any repository.

@@ -444,6 +444,20 @@ impl Worktree {
         }))
     }
 
+    /// Whether a remote's address names GitHub, as an SSH alias for it may too.
+    pub(crate) fn is_on_github(&self) -> Result<bool, GitError> {
+        let remotes = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
+        let remotes = String::from_utf8_lossy(&remotes).to_ascii_lowercase();
+        Ok(remotes.contains("github"))
+    }
+
+    /// Whether the checked-out branch's history holds `commit`. One this clone never fetched
+    /// isn't in it.
+    pub(crate) fn contains(&self, commit: &Oid) -> bool {
+        self.head()
+            .is_ok_and(|head| self.is_ancestor(commit, &head).unwrap_or(false))
+    }
+
     /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
     /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
     fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {

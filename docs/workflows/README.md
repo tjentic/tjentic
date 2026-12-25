@@ -168,6 +168,46 @@ Before sending a review event, the listener rechecks the item’s owner and acce
 
 Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a Codex session yet. It holds the notice and adds it to the session's first prompt when you next open the session with `tj recover SESSION_UUID`, so a notice is never lost. Routine merges and unchanged CI use zero model requests.
 
+TJ first checks that [the pull request says whether it is stacked](#stack-on-overlapping-work) on an earlier one that changes the same files.
+
+## Stack on overlapping work
+
+TJ shows a session the open work that its own would conflict with, then holds its pull request to a choice: stack on it, or say why not. A repository sets how firmly in `.tjentic/config.toml`, which TJ reads from the main branch:
+
+```toml
+[gates]
+overlapping-work = "refuse"
+```
+
+| Value | When a session takes an item | When it waits for its pull request |
+| --- | --- | --- |
+| `refuse` | Shows what overlaps | Doesn't wait until the choice is recorded |
+| `warn`, the default | Shows what overlaps | Waits, and says the choice is missing |
+| `off` | Says nothing | Waits, and says nothing |
+
+1. **The session takes an item.** TJ reads the files and folders that the item's title and description name, such as `src/cli/handoff.rs` or `src/cli`, and a handoff's task and next action too.
+   - It shows each open pull request that changes one of them, with its branch, and up to 5 open issues that name the same ones.
+   - A handoff's recipient gets this in its first prompt, `tj sessions link` prints it, and a session that files an item for itself gets it in the result as `overlapping`.
+2. **The session chooses, before it opens a branch.** It starts from one of those branches and opens its pull request against it, or writes why not in the pull request's description:
+
+   ```text
+   Not stacked on #755: that one is waiting for a design
+   ```
+
+3. **The session waits for its pull request,** with `watch_pull_request` or `tj register`. TJ compares the files it really changes with those of every earlier open pull request.
+   - It passes when its base is another open pull request's branch, or its description has that line with a reason.
+   - A later pull request is never the reason to refuse an earlier one.
+
+What it doesn't cover:
+
+- **Branches and pull requests a session opens itself**, such as with `git switch -c` or `gh pr create`. TJ doesn't see those commands.
+- **A pull request nobody waits for.** `tj review` doesn't check the choice.
+- **An item filed for another session.** That session isn't shown what overlaps.
+- **Pull requests outside GitHub**, and the text of an item that isn't one of the clone's own GitHub issues.
+- **Work that names no file.** Nothing overlaps it until its pull request is open.
+
+When GitHub can't be read, TJ says so and lets the work go on.
+
 ## Review a pull request
 
 Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Claude reviews from a Claude or a Codex session; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.

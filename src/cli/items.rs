@@ -37,6 +37,7 @@ use tj::{
     },
     escape::StrExt as _,
     folders::Folders,
+    gates::overlapping_work,
     github::issues::Issues,
     ipc::runtime::Runtime,
     project::{self, Purpose, design, parts::Settings},
@@ -507,6 +508,9 @@ struct Printed<'a> {
     /// How that session hears of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     told: Option<&'static str>,
+    /// What is open on the files the item names, when the session that filed it owns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlapping: Option<String>,
     /// What the caller does next, when the request is not complete or its item lacks a field.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<String>,
@@ -546,6 +550,7 @@ impl<'a> Printed<'a> {
             missing: Vec::new(),
             owner: None,
             told: None,
+            overlapping: None,
             next: None,
         }
     }
@@ -1010,11 +1015,24 @@ impl Creation {
             Some(created) => owned(&mut store)?.remove(created.reference()),
             None => None,
         };
+        let overlapping = match request.progress().item() {
+            Some(created) if filer.is_some() && owner == filer => overlapping_work::on_take(
+                &place.worktree,
+                &format!(
+                    "{}\n{}",
+                    request.item().title().as_str(),
+                    request.item().description().render()
+                ),
+                std::slice::from_ref(created.reference()),
+            ),
+            _ => None,
+        };
         Ok(Printed {
             owner: Some(
                 owner.map_or_else(|| Assignee::NOBODY.to_owned(), |owner| owner.to_string()),
             ),
             told,
+            overlapping,
             outcome: Some(source.as_str()),
             tracker: Some(&place.name),
             next: (!lacks.is_empty()).then(|| Gap::ADVICE.to_owned()),

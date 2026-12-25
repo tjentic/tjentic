@@ -54,6 +54,7 @@ use crate::{
         tracker::{self, Reference},
     },
     folders::{Folders, PathExt as _, UnknownError},
+    gates::overlapping_work,
     history::{self, claude::Profile as ClaudeProfile},
     ipc::{
         link::{ConnectError, Copies, Link},
@@ -439,6 +440,10 @@ impl Opening {
         let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
         // A task's text that mentions an item is no item's name.
         let handed = items::offered(&handoff.transfer, &handoff.item);
+        let work = [handoff.item.name(), handoff.transfer.next_action()].join("\n");
+        let overlapping = Worktree::discover(handoff.item.worktree())
+            .ok()
+            .and_then(|worktree| overlapping_work::on_take(&worktree, &work, &handed));
         for item in &handed {
             for list in [&mut items, &mut had] {
                 if !list.contains(item) {
@@ -457,7 +462,10 @@ impl Opening {
             had,
             saved: None,
             setting: handoff.decision.map(|decision| decision.setting),
-            prompt: handoff.prompt,
+            prompt: match (handoff.prompt, overlapping) {
+                (Some(prompt), Some(overlapping)) => Some(format!("{prompt}\n\n{overlapping}")),
+                (prompt, _) => prompt,
+            },
             transfer: Some(id),
         })
     }

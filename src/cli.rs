@@ -43,7 +43,7 @@ use tj::{
         wait::{Candidate, ItemName},
     },
     folders::Folders,
-    gates::owned_items::Change,
+    gates::{overlapping_work, owned_items::Change},
     github,
     ipc::{link::Failure, runtime::Runtime},
     sqlite::{
@@ -699,6 +699,7 @@ impl Service {
             (!from_shell).then_some(session),
         )?;
         let broken = change.broken().map(ToString::to_string);
+        let unrecorded = overlapping_work::on_wait(&tree, &candidate)?;
         // A handoff of several items has one name, and each item's own pull request finishes it.
         let several = tj::project::items::named(item, tree.root()).unwrap_or_default();
         let (item, name) = if several.len() > 1 {
@@ -781,6 +782,7 @@ impl Service {
                 "This session has taken the issue from another, which TJ hasn't told: {broken}."
             ));
         }
+        lines.extend(unrecorded);
         if let Some(error) = unowned {
             lines.push(format!(
                 "TJ couldn't record that this session owns {issue}, so tj item list won't show it: {error:#}"

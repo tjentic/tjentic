@@ -1302,7 +1302,7 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
         error.contains(&format!("run `tj item allow \"{url}\"` once")),
         "{error}"
     );
-    assert!(!state.join("store.sqlite3").exists());
+    assert!(!super::store_file(&state).exists());
     let allowed = tj(&["allow", &format!("{url}/")]);
     assert!(
         allowed.status.success(),
@@ -1326,8 +1326,7 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
     );
     assert!(error.contains("az login"), "{error}");
     assert!(error.contains("Nothing was sent"), "{error}");
-    let mut db =
-        SqliteConnection::establish(state.join("store.sqlite3").to_str().unwrap()).unwrap();
+    let mut db = SqliteConnection::establish(super::store_file(&state).to_str().unwrap()).unwrap();
     let recorded: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM item_requests")
         .get_result(&mut db)
         .unwrap();

@@ -146,10 +146,7 @@ fn waits_for_the_calling_conversation(client: Client) {
         .unwrap_or_else(|| panic!("{client:?} returned no result for watch_pull_request"));
 
     assert!(output.contains("Registered widget"), "{output}");
-    let store = profile
-        .folder("state")
-        .join("tjentic")
-        .join("store.sqlite3");
+    let store = super::super::store_file(&profile.folder("state").join("tjentic"));
     let waits: Vec<(String, String)> =
         dsl::sql::<(Text, Text)>("SELECT host, thread FROM pr_waits")
             .load(&mut super::super::read_only(&store))

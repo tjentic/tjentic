@@ -38,6 +38,7 @@ use tj::{
     escape::StrExt as _,
     folders::Folders,
     github::issues::Issues,
+    ipc::runtime::Runtime,
     project::{self, Purpose, design, parts::Settings},
     sqlite::Store,
     worktree::Worktree,
@@ -958,7 +959,7 @@ impl Creation {
             .map(|text| place.reference(text))
             .transpose()?;
         let placement = Placement::new(declared, parent)?;
-        let mut store = Store::open(invocation.folders.state()?)?;
+        let mut store = Runtime::of(invocation.folders.state()?).store()?;
         let recipient = Recipient::resolve(
             owner.as_deref(),
             filer,
@@ -1135,7 +1136,7 @@ impl Items {
                 let open = place.tracker.open()?;
                 owners(
                     &open,
-                    &mut Store::open(state)?,
+                    &mut Runtime::of(state).store()?,
                     &invocation.folders,
                     invocation.caller.conversation(),
                     unowned,
@@ -1233,7 +1234,7 @@ impl Items {
                 absent,
                 tracker,
             } => {
-                let mut store = Store::open(state)?;
+                let mut store = Runtime::of(state).store()?;
                 let resolution = match (created, absent) {
                     (Some(text), false) => {
                         let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;

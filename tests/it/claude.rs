@@ -865,7 +865,15 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         "{}",
         String::from_utf8_lossy(&offered.stderr)
     );
-    let given = fs::read_to_string(rig.path("given")).unwrap();
+    // `tj` doesn't wait for the terminal it starts.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let given = loop {
+        match fs::read_to_string(rig.path("given")) {
+            Ok(given) if given.lines().count() == 3 => break given,
+            _ => assert!(Instant::now() < deadline, "the terminal never started"),
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
     let script = given.trim().strip_prefix("--\nsh\n").unwrap();
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains(" claude --handoff "), "{script}");

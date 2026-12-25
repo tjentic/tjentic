@@ -17,9 +17,11 @@ use tj::{
     escape::StrExt,
     folders::Folders,
     history::Profiles,
+    ipc::runtime::Runtime,
     processes::Table as ProcessTable,
     project::items::reference,
     sqlite::{Store, sessions::LinkedItem},
+    update::outdated::Outdated,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -62,6 +64,9 @@ pub(crate) enum Command {
     },
     /// Show one recorded session.
     Show { session: String },
+    /// List the open sessions that an update of tj left on its previous store, in every
+    /// project, to restart.
+    Outdated,
     /// List every tracker item with linked sessions.
     Items,
     /// List the sessions linked to a tracker item.
@@ -103,7 +108,7 @@ impl Owner {
 }
 
 pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>) -> Result<()> {
-    let mut store = Store::open(invocation.folders.state()?)?;
+    let mut store = Runtime::of(invocation.folders.state()?).store()?;
     let output = match command {
         Command::Link {
             session,
@@ -130,6 +135,14 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 .session(handle)?
                 .with_context(|| format!("session {handle} is not registered"))?;
             show(&found)
+        }
+        Command::Outdated => {
+            let outdated = Outdated::read(&mut store)?;
+            if outdated.is_empty() {
+                "every open session uses this tj's store".to_owned()
+            } else {
+                format!("restart each of these sessions to use this tj's store:\n{outdated}")
+            }
         }
         Command::Items => items(&store.items()?),
         Command::Linked { item: text } => {

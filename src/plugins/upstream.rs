@@ -31,7 +31,7 @@ use crate::{
     },
     processes::signals::AtomicBoolExt as _,
     sqlite::{
-        OpenError, Store,
+        OpenError,
         worker::{SpawnError, Worker},
     },
 };
@@ -76,7 +76,7 @@ pub enum ReadError {
 /// A selection's plugins couldn't be held at their pins.
 #[derive(Debug, Error)]
 pub enum PrepareError {
-    /// The store couldn't be opened, or another process was still building or resetting it.
+    /// The store couldn't be opened, or another process was still updating it.
     #[error(transparent)]
     Store(OpenError),
     /// The store's thread couldn't be started.
@@ -135,8 +135,7 @@ impl Upstream {
 /// The marketplace's pins now, or as the store under `state` kept them last when GitHub can't
 /// be asked, saying why.
 pub fn pins(state: &Path, upstream: &Upstream) -> Result<Reading, ReadError> {
-    Runtime::of(state).reach_running();
-    let worker = Worker::spawn(Store::open(state)?)?;
+    let worker = Worker::spawn(Runtime::of(state).store()?)?;
     let pins = Followed::new(upstream.remote(), &worker);
     Ok(tokio()?.block_on(pins.read())?)
 }
@@ -151,10 +150,9 @@ pub fn prepare(
     upstream: &Upstream,
     stop: &AtomicBool,
 ) -> Result<Prepared, PrepareError> {
-    Runtime::of(state).reach_running();
-    let worker = Worker::spawn(Store::open(state).map_err(PrepareError::Store)?)?;
-    let connector = Runtime::of(state).connector()?;
-    let copies = Copies::new(connector, upstream.archives()).map_err(PrepareError::Store)?;
+    let runtime = Runtime::of(state);
+    let worker = Worker::spawn(runtime.store().map_err(PrepareError::Store)?)?;
+    let copies = Copies::new(runtime.connector()?, upstream.archives());
     let pins = Followed::new(upstream.remote(), &worker);
     let ports = Ports {
         pins: &pins,

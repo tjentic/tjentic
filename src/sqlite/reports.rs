@@ -8,7 +8,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt, schema::reports, worker::Worker,
+    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store, StrExt, schema::reports,
+    worker::Worker,
 };
 use crate::domain::{
     client::Client,
@@ -131,9 +132,10 @@ impl Store {
         // A damaged row numbered below 0 makes SQLite number the new one below 1 too, which is
         // refused, so the insert commits only with a number that can be read back.
         self.connection.write(
-            |e| RecordError::Unavailable(Box::new(e)),
+            |e| RecordError::Unavailable(Box::new(StorageError::from(e))),
             |tx| {
-                let id = insert(tx, failure).map_err(|e| RecordError::Unavailable(Box::new(e)))?;
+                let id = insert(tx, failure)
+                    .map_err(|e| RecordError::Unavailable(Box::new(StorageError::from(e))))?;
                 Id::try_from(NumberRow { id }).map_err(|e| RecordError::Unavailable(Box::new(e)))
             },
         )
@@ -144,7 +146,7 @@ impl Store {
             .select(ReportRow::as_select())
             .order_by(reports::id)
             .load(&mut self.connection)
-            .map_err(|e| ListError::Unavailable(Box::new(e)))?
+            .map_err(|e| ListError::Unavailable(Box::new(StorageError::from(e))))?
             .into_iter()
             .map(|row| Report::try_from(row).map_err(|e| ListError::Unavailable(Box::new(e))))
             .collect()

@@ -33,7 +33,7 @@ pub mod processes;
 pub mod project;
 /// The clients' headless modes, as a review runs them.
 pub mod review;
-/// TJ's store, `store.sqlite3` in its state folder.
+/// TJ's store, one `SQLite` file in its state folder.
 pub mod sqlite;
 /// The terminal a handoff opens its recipient's tab in, and how each one opens it.
 pub mod terminal;

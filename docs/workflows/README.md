@@ -166,6 +166,18 @@ The lane comes from what the pull request changes:
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
 - **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
+- **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
+
+  | The lane's model | Then |
+  | --- | --- |
+  | Fable | Opus, then Sonnet |
+  | Opus | Sonnet |
+  | Sonnet | Opus |
+  | Haiku | Sonnet, then Opus |
+
+  - The comment and the `review` status name the model that did the review, and why.
+  - Your `[lanes]` settings stay as they are, and the next review tries the lane's model first.
+  - When each of them is at a limit, the review ends in `error`, as after any other failure.
 
 TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 
@@ -205,6 +217,12 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `failure` | It holds at least one, from this round or an earlier one: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file, that isn't fixed, waived or filed | 1 |
 | `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, left out a verdict on an open finding, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or TJ couldn't read the pull request's comments again just before posting or GitHub refused the comment | 2 |
 
+When the findings don't fit in one GitHub comment, TJ continues them in as many more as they need:
+
+- Each part after the first is headed `part 2 of 3` and so on, and each before the last names the next.
+- The status links to the first part. The tick boxes and the record are in the last.
+- When TJ updates the comment to name what it filed, it edits each part in place. If one edit fails, TJ puts back the parts it already edited, and the terminal says the comment doesn't name what was filed. When TJ can't put a part back, the terminal says the parts are mixed.
+
 The reviewer rates each finding by how likely it is in real use and what it does then, whatever the client's built-in reviewer rated it. So a case that needs several unlikely events at once doesn't hold a merge.
 
 A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment lists the blocking findings the [record](#re-reviews) holds open, whichever round found them, and marks each of this round's other findings:
@@ -214,7 +232,17 @@ A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a sec
 - **Outside this change, filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. Each issue has every work item field: a Bug for a defect and a Task otherwise, P2 for a `MEDIUM` finding and P3 for a `LOW` one, affecting the part the reviewer names from those `.tjentic/config.toml` lists on the base branch, and needing none. Its problem is the finding's summary and consequence, it is done when a review no longer reports it at that file, and its details hold the rest. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own. A finding you tick to file gets the same fields, P1 when it blocks.
 - **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/config.toml` may list no parts, or its `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or an owner's Priority field may have options other than `P1`, `P2` and `P3`, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status. TJ keeps each finding it didn't file in its [record](#re-reviews), open and not blocking, so it isn't lost. Where TJ can file, the comment offers a File box for it: tick it and run `tj review` again to file it as its own item. A finding whose record doesn't say its kind, severity and part, such as one recorded by a `tj` from before work items had fields or while the base branch listed no parts, gets no File box, since no later review adds them; file it with `tj item create`. TJ checks the tracker takes both a Bug and a Task before it offers any box, and a ticked finding it can't file stays open without stopping the others. TJ doesn't retry on its own. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
 
-`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in, the head moved, the pull request is closed or merged, it changes nothing against its base branch's tip, or its newest record was written by a newer `tj`, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When GitHub refuses the comment or doesn't confirm that it posted it, TJ can't read the comments to find the newest record, or the record is too large for a comment, `tj review` prints the comment in the terminal and says which, so its findings aren't lost, and sets `error`.
+`tj review` also exits 2 when it stops before setting a status, so exit 1 always means a finding blocks the merge. It stops when, for example:
+
+- `gh` isn't signed in, the head GitHub reports still differs from the fetched one after 15 seconds of reading again, or the pull request is closed or merged.
+- The pull request changes nothing against its base branch's tip.
+- Its newest record was written by a newer `tj`.
+
+Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`. When TJ can't post the comment, it sets `error` and prints the whole comment in the terminal, so its findings aren't lost, and says why:
+
+- GitHub refused the comment, TJ couldn't read the comments to find the newest record, or the record is too large for a comment.
+- GitHub refused a later part of a continued comment. TJ deletes the parts it posted before it, so no reader meets findings a retry numbers again. Any part TJ can't delete is named, for you to delete.
+- GitHub's reply to a part was lost. TJ lists the comments: when the part is there, it counts as posted and TJ goes on. When it isn't, TJ deletes the parts before it as for a refused part. When the list can't be read, TJ deletes nothing and names the parts it posted, since GitHub may have posted the last one.
 
 While a review runs, from its start until its verdict is posted, TJ [keeps the computer awake](../sessions/README.md#keep-the-computer-awake):
 
@@ -249,7 +277,17 @@ Every comment with an open finding offers a box to waive it and, where TJ can fi
 - Ticking runs nothing: run `tj review` again, and TJ applies the ticks first, whether or not anything was pushed.
 - When both are ticked for one finding, it's filed. A filing that fails leaves the finding open, and the comment says why.
 
-After a failing round, `tj review` prints the range that holds only your fixes from then on. Run your client's built-in review on it, and fix what it finds, before the next round.
+After a failing round, `tj review` prints the range that holds only your fixes from then on, and how to check them. Do that, and fix what it finds, before the next round:
+
+- **Each kind of file** gets the skill the `[review]` table names for it. Run your client's built-in review too where that skill doesn't run it.
+- **A kind with no skill**, or a repository that names none, gets your client's built-in review.
+
+```text
+Before the next tj review, check 1f0c2d9a7b3e..HEAD, your fixes alone, and fix what that finds: a new blocker in a fix costs another round. Check each kind of file the fixes change as follows, and run your client's built-in review too where a skill doesn't run it:
+- critical code: <plugin>:<skill>
+- code: <plugin>:<skill>
+- documents: your client's built-in review
+```
 
 #### After 3 failing rounds
 

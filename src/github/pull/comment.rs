@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, mem};
 
 use thiserror::Error;
 
@@ -13,10 +13,13 @@ use crate::domain::review::{
 };
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
-/// fewer, so the comment fits whatever it holds.
+/// fewer, so each comment fits whatever it holds.
 const LIMIT: usize = 60_000;
-/// What the built-in reviewer's output keeps however long the findings are.
-const NATIVE_ROOM: usize = 5_000;
+/// What a continued comment keeps for its own heading and for repeating the header of the
+/// table or folded block a break splits.
+const OPENING: usize = 1_000;
+/// What a comment that continues in the next keeps for closing a folded block and saying so.
+const ENDING: usize = 200;
 
 /// What the comment keeps for the rest when the record ends it: GitHub's limit less this is
 /// the most the boxes and the record may take.
@@ -134,7 +137,7 @@ impl<'a> Comment<'a> {
                 candidate.range()
             ),
         };
-        vec![
+        let mut lines = vec![
             format!("## TJ review of `{}`", candidate.head().as_str()),
             String::new(),
             range,
@@ -154,7 +157,20 @@ impl<'a> Comment<'a> {
                     reviewer.lane()
                 ),
             },
-        ]
+        ];
+        if let Some((lane, others)) = reviewer.limited().split_first() {
+            let others: Vec<String> = others
+                .iter()
+                .map(|other| format!(" and `{other}`"))
+                .collect();
+            lines.push(format!(
+                "`{}` did this review because `{lane}`, the lane's model,{others} reached a usage \
+                 or spend limit. The next review tries `{lane}` first.",
+                reviewer.model(),
+                others = others.concat()
+            ));
+        }
+        lines
     }
 
     /// `findings` as a table, a row each, saying what happens to each when given `all` the
@@ -309,14 +325,14 @@ impl<'a> Comment<'a> {
         lines
     }
 
-    fn reviewed(&self, findings: &Findings, native: &str, room: usize) -> Vec<String> {
+    fn reviewed(&self, findings: &Findings, native: &str) -> Vec<String> {
         let mut lines = self.header();
         lines.push(String::new());
         let round = self.0.round();
         if let Some(round) = round {
             lines.extend(self.round(round, findings));
         }
-        // Before the tables, which a long comment cuts, so the reason always stays.
+        // Before the tables, so a comment continued in others says it in its first.
         if let Some(reason) = findings.unfiled() {
             lines.extend([
                 format!(
@@ -361,7 +377,7 @@ impl<'a> Comment<'a> {
                 String::new(),
             ]);
         }
-        // Before the tables, which a long comment cuts, so it always names what TJ filed.
+        // Before the tables, so a comment continued in others names what TJ filed in its first.
         let mut filed: Vec<&str> = Vec::new();
         for place in findings
             .others()
@@ -470,15 +486,13 @@ impl<'a> Comment<'a> {
                     .map(|gap| format!("- {}", self.inline(gap))),
             );
         }
-        let mut lines = Body(lines).within(room.saturating_sub(NATIVE_ROOM));
-        let used: usize = lines.iter().map(|line| line.len() + 1).sum();
         let native = self.1.apply(native);
         lines.extend(
             Details {
                 summary: "The built-in reviewer's output",
                 text: &native,
             }
-            .lines(room.saturating_sub(used)),
+            .lines(LIMIT - OPENING - ENDING),
         );
         lines
     }
@@ -799,8 +813,14 @@ impl<'a> Note<'a> {
     }
 }
 
-impl fmt::Display for Note<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Note<'_> {
+    /// The note as GitHub takes it: one comment, or as many as it needs.
+    pub(super) fn pages(&self) -> Pages {
+        Pages::new(self.0.head().as_str(), self.lines(), Some(self.2))
+    }
+
+    /// The note's lines before its tail.
+    fn lines(&self) -> Vec<String> {
         let settlement = &self.0;
         let ledger = settlement.ledger();
         let record: &Record = ledger.record();
@@ -848,22 +868,20 @@ impl fmt::Display for Note<'_> {
         }
         let said = settlement.description(|file| self.1.path(file).inline());
         lines.push(format!("**{said}.**"));
-        let lines = Body(lines).within(LIMIT - self.2.len());
-        for line in lines {
-            writeln!(f, "{}", line.respell())?;
-        }
-        for line in &self.2.0 {
-            writeln!(f, "{line}")?;
-        }
-        Ok(())
+        lines.iter().map(|line| line.respell()).collect()
     }
 }
 
-impl fmt::Display for Comment<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let room = LIMIT - self.2.map_or(0, Tail::len);
+impl Comment<'_> {
+    /// The comment as GitHub takes it: one comment, or as many as its findings need.
+    pub(super) fn pages(&self) -> Pages {
+        Pages::new(self.0.candidate().head().as_str(), self.lines(), self.2)
+    }
+
+    /// The comment's lines before its tail.
+    fn lines(&self) -> Vec<String> {
         let lines = match self.0.outcome() {
-            Outcome::Reviewed { findings, native } => self.reviewed(findings, native, room),
+            Outcome::Reviewed { findings, native } => self.reviewed(findings, native),
             Outcome::Incomplete(reason) => {
                 let mut lines = self.header();
                 lines.extend([
@@ -880,10 +898,18 @@ impl fmt::Display for Comment<'_> {
                 lines
             }
         };
-        for line in lines {
-            writeln!(f, "{}", line.respell())?;
-        }
-        for line in self.2.iter().flat_map(|tail| &tail.0) {
+        lines.iter().map(|line| line.respell()).collect()
+    }
+}
+
+/// The whole comment as one text, however long, as the terminal shows it.
+impl fmt::Display for Comment<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for line in self
+            .lines()
+            .iter()
+            .chain(self.2.iter().flat_map(|tail| &tail.0))
+        {
             writeln!(f, "{line}")?;
         }
         Ok(())
@@ -933,48 +959,116 @@ impl Details<'_> {
             String::new(),
             format!("<details><summary>{summary}</summary>"),
             String::new(),
-            format!("{fence}text"),
-            text,
-            fence,
+            // One element, so a comment continued in more never splits the fence from its text.
+            format!("{fence}text\n{text}\n{fence}"),
             String::new(),
             "</details>".to_owned(),
         ]
     }
 }
 
-/// A comment's lines before the built-in reviewer's output.
+/// A run's comment as GitHub takes it: as many comments as its text needs, each within
+/// [`LIMIT`], in the order TJ posts them. A break inside a table repeats the table's header, and
+/// one inside a folded block closes it and folds the rest again, so each comment reads alone. The
+/// tail ends the last, so the newest comment holds the record and its boxes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Body(Vec<String>);
+pub(super) struct Pages(Vec<String>);
 
-impl Body {
-    /// The lines that fit in `limit` bytes, and a note of how many didn't. A cut inside a
-    /// `<details>` block closes it, so it folds nothing after it.
-    fn within(self, limit: usize) -> Vec<String> {
+impl Pages {
+    /// `lines`, then `tail`, for the review of `head`, split where they pass [`LIMIT`]. Each
+    /// line is far shorter than a comment: a finding's text is cut to `ITEM_LIMIT` characters
+    /// and the built-in reviewer's output to a comment's room.
+    fn new(head: &str, lines: Vec<String>, tail: Option<&Tail>) -> Self {
         const CLOSE: &str = "</details>";
-        let mut used = CUT.len() + 40 + CLOSE.len() + 2;
-        let total = self.0.len();
-        let mut kept = Vec::with_capacity(total);
-        let mut open = false;
-        for (index, line) in self.0.into_iter().enumerate() {
-            used += line.len() + 1;
-            if used > limit {
-                if open {
-                    kept.extend([String::new(), CLOSE.to_owned()]);
+        let mut done: Vec<Vec<String>> = Vec::new();
+        let mut current: Vec<String> = Vec::new();
+        let mut used = 0;
+        let mut table: Option<[String; 2]> = None;
+        let mut folded: Option<String> = None;
+        for line in lines {
+            let row = line.starts_with('|');
+            let rule = line.starts_with("| ---");
+            if used + line.len() + 1 + ENDING > LIMIT {
+                // A table's header row goes with its rule.
+                let header = if rule { current.pop() } else { None };
+                if folded.is_some() {
+                    current.extend([String::new(), CLOSE.to_owned()]);
                 }
-                kept.extend([
-                    String::new(),
-                    format!("{CUT} {} more lines.", total - index),
-                ]);
-                return kept;
+                done.push(mem::take(&mut current));
+                used = OPENING;
+                if let Some(summary) = &folded {
+                    current.extend([summary.clone(), String::new()]);
+                }
+                match (header, &table) {
+                    (Some(header), _) => current.push(header),
+                    (None, Some(header)) if row => current.extend(header.iter().cloned()),
+                    (None, _) => {}
+                }
+            }
+            if rule {
+                table = current.last().map(|header| [header.clone(), line.clone()]);
+            } else if !row {
+                table = None;
             }
             if line.starts_with("<details>") {
-                open = true;
+                folded = Some(line.clone());
             } else if line == CLOSE {
-                open = false;
+                folded = None;
             }
-            kept.push(line);
+            used += line.len() + 1;
+            current.push(line);
         }
-        kept
+        if let Some(tail) = tail {
+            if used + tail.len() > LIMIT {
+                done.push(mem::take(&mut current));
+            }
+            current.extend(tail.0.iter().cloned());
+        }
+        done.push(current);
+        let count = done.len();
+        let pages = done
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut lines)| {
+                if index > 0 {
+                    lines.splice(
+                        0..0,
+                        [
+                            format!("## TJ review of `{head}`, part {} of {count}", index + 1),
+                            String::new(),
+                        ],
+                    );
+                }
+                if index + 1 < count {
+                    lines.extend([
+                        String::new(),
+                        format!(
+                            "**Continued in part {} of {count}, the next comment.**",
+                            index + 2
+                        ),
+                    ]);
+                }
+                lines
+                    .iter()
+                    .flat_map(|line| [line.as_str(), "\n"])
+                    .collect()
+            })
+            .collect();
+        Self(pages)
+    }
+
+    /// The comments' texts, in the order TJ posts them: never none.
+    pub(super) fn texts(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The comments, the first beginning with `lead`.
+    #[must_use]
+    pub(super) fn lead(mut self, lead: &str) -> Self {
+        if let Some(first) = self.0.first_mut() {
+            first.insert_str(0, lead);
+        }
+        self
     }
 }
 
@@ -982,7 +1076,7 @@ impl Body {
 mod tests {
     use super::*;
     use crate::domain::{
-        client::{Client, Effort},
+        client::{Client, Effort, Family},
         forge::Oid,
         lane::Lane,
         plugin::{Name, Pin, Revision},
@@ -1009,21 +1103,59 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_inside_a_folded_block_closes_it() {
-        let lines = vec![
-            "Before.".to_owned(),
+    fn a_break_inside_a_folded_block_or_a_table_closes_the_block_and_repeats_the_header() {
+        let row = format!("| {} |", "x".repeat(10_000));
+        let mut lines = vec![
             "<details><summary>Folded</summary>".to_owned(),
             String::new(),
-            "x".repeat(200),
-            "</details>".to_owned(),
+            "| Finding |".to_owned(),
+            "| --- |".to_owned(),
         ];
-        let kept = Body(lines).within(CUT.len() + 40 + 12 + 60);
-        assert_eq!(
-            kept.iter().filter(|line| *line == "</details>").count(),
-            1,
-            "{kept:?}"
+        lines.extend((0..12).map(|_| row.clone()));
+        lines.push("</details>".to_owned());
+
+        let pages = Pages::new("abc", lines, None);
+
+        let texts = pages.texts();
+        assert!(texts.len() > 1, "{}", texts.len());
+        for (index, text) in texts.iter().enumerate() {
+            assert!(text.len() <= LIMIT, "{}", text.len());
+            assert_eq!(text.matches("<details>").count(), 1, "{text}");
+            assert_eq!(text.matches("</details>").count(), 1, "{text}");
+            assert!(text.contains("| Finding |\n| --- |\n| x"), "{text}");
+            if index > 0 {
+                assert!(text.starts_with(&format!(
+                    "## TJ review of `abc`, part {} of {}",
+                    index + 1,
+                    texts.len()
+                )));
+            }
+            if index + 1 < texts.len() {
+                assert!(text.ends_with("the next comment.**\n"), "{text}");
+            }
+        }
+        assert_eq!(texts.concat().matches(&row).count(), 12);
+    }
+
+    #[test]
+    fn a_table_s_header_row_stays_with_its_rule() {
+        let lines = vec![
+            "x".repeat(LIMIT - ENDING - 20),
+            "| Finding |".to_owned(),
+            "| --- |".to_owned(),
+            "| y |".to_owned(),
+        ];
+
+        let pages = Pages::new("abc", lines, None);
+
+        let texts = pages.texts();
+        assert_eq!(texts.len(), 2);
+        assert!(!texts[0].contains("| Finding |"), "{}", texts[0]);
+        assert!(
+            texts[1].contains("| Finding |\n| --- |\n| y |"),
+            "{}",
+            texts[1]
         );
-        assert!(kept.last().unwrap().starts_with(CUT), "{kept:?}");
     }
 
     struct Fixture {
@@ -1041,7 +1173,7 @@ mod tests {
                 reviewer: Reviewer::new(
                     Client::Claude,
                     Lane::L4,
-                    "sonnet".to_owned(),
+                    Family::Sonnet,
                     Effort::new("high".to_owned()).unwrap(),
                 ),
                 standards: Standards::new(
@@ -1073,6 +1205,15 @@ mod tests {
                 None,
             )
             .to_string()
+        }
+
+        fn pages(&self, outcome: Outcome<'_>) -> Pages {
+            Comment::new(
+                Report::new(&self.candidate, &self.reviewer, &self.standards, outcome),
+                &self.hidden,
+                None,
+            )
+            .pages()
         }
     }
 
@@ -1191,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_comment_still_names_what_tj_filed_or_why_not_and_asks_no_fix_of_none() {
+    fn a_continued_comment_names_what_tj_filed_or_why_not_in_its_first_and_asks_no_fix_of_none() {
         let fixture = Fixture::new();
         let long = "y".repeat(crate::github::pull::ITEM_LIMIT);
         let kept = || {
@@ -1216,24 +1357,26 @@ mod tests {
             |finding| finding.location().to_string(),
             |_| Ok(Filed::new("#9".to_owned(), None)),
         );
-        let text = fixture.comment(Outcome::Reviewed {
+        let pages = fixture.pages(Outcome::Reviewed {
             findings: &findings,
             native: "",
         });
-        assert!(text.contains(CUT), "{text}");
-        assert!(!text.contains("Old leak."));
-        assert!(text.contains("Filed outside this change: #9."));
+        let texts = pages.texts();
+        assert!(texts.len() > 1, "{}", texts.len());
+        assert!(texts[0].contains("Filed outside this change: #9."));
+        let text = texts.concat();
+        assert!(text.contains("Old leak."), "{text}");
         assert!(!text.contains("Fix each marked"));
         let mut refused = Findings::new(kept(), Vec::new(), Vec::new());
         refused.file(
             |finding| finding.location().to_string(),
             |_| Err(FileError::Refused("HTTP 410".into())),
         );
-        let text = fixture.comment(Outcome::Reviewed {
+        let pages = fixture.pages(Outcome::Reviewed {
             findings: &refused,
             native: "",
         });
-        assert!(text.contains(CUT), "{text}");
+        let text = &pages.texts()[0];
         assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change `"));
     }
 
@@ -1343,39 +1486,50 @@ mod tests {
             text: "a ```` b ``````````` c",
         }
         .lines(1000);
-        assert_eq!(lines[3], "`````text");
-        assert_eq!(lines[4], "a ```` b [11 backticks] c");
-        assert_eq!(lines[5], "`````");
+        assert_eq!(lines[3], "`````text\na ```` b [11 backticks] c\n`````");
         let cut = Details {
             summary: "s",
             text: &"é".repeat(200),
         }
         .lines(51 + 1 + CUT.len() + 100);
-        assert!(cut[4].ends_with(CUT));
+        assert!(cut[3].ends_with(&format!("{CUT}\n```")), "{cut:?}");
         assert_eq!(
             Details {
                 summary: "s",
                 text: "plain"
             }
-            .lines(100)[3],
-            "```text"
+            .lines(1000)[3],
+            "```text\nplain\n```"
         );
     }
 
     #[test]
-    fn a_long_comment_keeps_within_the_limit_and_says_what_it_cut() {
+    fn a_long_comment_continues_in_more_each_within_the_limit_and_loses_no_finding() {
         let fixture = Fixture::new();
         let many: Vec<Finding> = (0..200)
-            .map(|index| finding(Kind::Defect, &format!("{index} {}", "y".repeat(1_000))))
+            .map(|index| finding(Kind::Defect, &format!("F{index}. {}", "y".repeat(1_000))))
             .collect();
         let findings = Findings::new(many, Vec::new(), Vec::new());
         let native = "z".repeat(100_000);
-        let text = fixture.comment(Outcome::Reviewed {
+        let pages = fixture.pages(Outcome::Reviewed {
             findings: &findings,
             native: &native,
         });
-        assert!(text.len() <= LIMIT, "{}", text.len());
-        assert!(text.contains("more lines."));
+        let texts = pages.texts();
+        assert!(texts.len() > 1, "{}", texts.len());
+        for text in texts {
+            assert!(text.len() <= LIMIT, "{}", text.len());
+            // Every fence the part opens, it closes: the output is never shown as Markdown.
+            let fences = text.lines().filter(|line| line.starts_with("```")).count();
+            assert_eq!(fences % 2, 0, "{text}");
+        }
+        let text = texts.concat();
+        for index in 0..200 {
+            assert!(
+                text.contains(&format!("` F{index}. y")),
+                "F{index} is missing"
+            );
+        }
         assert!(text.contains(&format!("zzz\n{CUT}")));
     }
 }

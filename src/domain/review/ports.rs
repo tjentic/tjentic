@@ -43,6 +43,9 @@ pub enum PassError {
         /// The last line it printed about the failure.
         #[source]
         said: Said,
+        /// Whether it stopped because its model reached a usage or spend limit, so the same
+        /// pass can still run on another model.
+        limited: bool,
     },
     /// The pass ran past its deadline and was stopped, with everything it started.
     #[error("{program} did not finish within {} seconds", .limit.as_secs())]
@@ -181,6 +184,12 @@ pub trait Passes {
     /// Who reviews: the client, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
 
+    /// These passes on the next model that stands in for the lane's, now that theirs reached a
+    /// usage or spend limit, if one is left.
+    fn stand_in(&self) -> Option<Self>
+    where
+        Self: Sized;
+
     /// The client's built-in review of the range `candidate`'s round reads: the whole pull
     /// request, or the change since the last review, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
@@ -268,7 +277,8 @@ impl ForgeError {
         self
     }
 
-    /// The report GitHub didn't confirm posting, as it would have been posted.
+    /// The report GitHub didn't confirm posting, for the terminal: as it would have been posted,
+    /// every part of it, after any line naming the parts left on the pull request.
     pub fn report(&self) -> Option<&str> {
         self.unposted.as_deref()
     }
@@ -284,16 +294,21 @@ pub trait Forge {
     /// Set `pending` on the head, saying who is reviewing.
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
 
-    /// Post the report as one comment, then set its status on the head, linked to the
-    /// comment, so a verdict is never set without its findings: if either call fails,
-    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment. An
-    /// error for a comment that wasn't posted, or that GitHub may have posted without saying
-    /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
+    /// Post the report as one comment, or as many as its findings need with the record in the
+    /// last, then set its status on the head, linked to the first, so a verdict is never set
+    /// without its findings: if a call fails, `pending` stays until [`Forge::abandon`] replaces
+    /// it. Returns the comment: the last part's ID, which holds the record, and the first
+    /// part's address. An error for a comment that wasn't posted, or that GitHub may have
+    /// posted without saying so, keeps the whole comment, every part, as
+    /// [`ForgeError::report`], after a line naming any part TJ posted and left on the pull
+    /// request; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<Comment, ForgeError>;
 
     /// Bring `comment`, which [`Forge::finish`] just posted, up to `report`, once TJ filed
-    /// findings from the record it holds. The status stays as set, since another review may have
-    /// set the head's since.
+    /// findings from the record it holds, editing each part in place. It refuses when `report`
+    /// needs another number of parts than were posted, and when GitHub refuses an edit it puts
+    /// back the parts it edited before. The status stays as set, since another
+    /// review may have set the head's since.
     fn amend(&self, comment: &Comment, report: &Report<'_>) -> Result<(), ForgeError>;
 
     /// The report's comment as the terminal shows it when it can't be posted: its findings,
@@ -310,8 +325,8 @@ pub trait Forge {
     fn record(&self) -> Result<Option<Posted>, ForgeError>;
 
     /// Report a run that reviewed nothing: post a comment with the record when the run changed
-    /// it, then set the status on its head. Returns the comment's address, which is the
-    /// earlier one when it posts none.
+    /// it, continued in more as [`Forge::finish`] does, then set the status on its head.
+    /// Returns the first comment's address, which is the earlier one when it posts none.
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError>;
 }
 

@@ -23,7 +23,7 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort},
+    client::{Client, Effort, Family},
     forge::Oid,
     lane::Lane,
     part,
@@ -1121,24 +1121,42 @@ impl Standards {
     }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives.
+/// Who reviews: the client, the lane, and the model and effort the lane gives, or the model that
+/// stands in for the lane's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
     client: Client,
     lane: Lane,
-    model: String,
+    model: Family,
     effort: Effort,
+    /// The models that reached a limit before `model` stood in, the lane's own first.
+    limited: Vec<Family>,
 }
 
 impl Reviewer {
     /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: String, effort: Effort) -> Self {
+    pub fn new(client: Client, lane: Lane, model: Family, effort: Effort) -> Self {
         Self {
             client,
             lane,
             model,
             effort,
+            limited: Vec::new(),
         }
+    }
+
+    /// This reviewer on the next model that [stands in](Family::stand_ins) for the lane's, now
+    /// that its own reached a limit too, at the same effort. None once each has.
+    pub(crate) fn stand_in(&self) -> Option<Self> {
+        let lane = self.limited.first().copied().unwrap_or(self.model);
+        let model = *lane.stand_ins().get(self.limited.len())?;
+        let mut limited = self.limited.clone();
+        limited.push(self.model);
+        Some(Self {
+            model,
+            limited,
+            ..self.clone()
+        })
     }
 
     pub(crate) fn client(&self) -> Client {
@@ -1149,8 +1167,13 @@ impl Reviewer {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> &str {
-        &self.model
+    pub(crate) fn model(&self) -> Family {
+        self.model
+    }
+
+    /// The models that reached a limit before [`Self::model`] stood in, the lane's own first.
+    pub(crate) fn limited(&self) -> &[Family] {
+        &self.limited
     }
 
     pub(crate) fn effort(&self) -> &Effort {
@@ -1294,6 +1317,17 @@ impl<'a> Report<'a> {
 impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let range = self.candidate.short_range();
+        // First, because GitHub's length limit cuts a status's end.
+        let limited = self.reviewer.limited();
+        if !limited.is_empty() {
+            let limited: Vec<String> = limited.iter().map(Family::to_string).collect();
+            write!(
+                f,
+                "By {}, as {} hit a limit: ",
+                self.reviewer.model(),
+                limited.join(" and ")
+            )?;
+        }
         match self.outcome {
             Outcome::Incomplete(reason) => {
                 // Only what failed: the errors behind it can hold a client's or Git's output
@@ -1664,7 +1698,7 @@ mod tests {
         let reviewer = Reviewer::new(
             Client::Claude,
             Lane::L4,
-            "sonnet".to_owned(),
+            Family::Sonnet,
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

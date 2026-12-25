@@ -2,7 +2,8 @@
 //!
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
-//! `hang`, `linger`, `nap`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
+//! `hang`, `limit` and the models at their limit, `linger`, `nap`, `plain`, `refuse`, `silent`,
+//! `throttle` or `write`), `native-text` the built-in review's text and
 //! `findings.json` the second pass's findings. Each call, with the diffs it was given, is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
@@ -180,11 +181,33 @@ fn main() {
     drop(log);
     let read = |name: &str| fs::read_to_string(folder.join(name)).ok();
     let behaviour = read(step).unwrap_or_else(|| "answer".to_owned());
+    // As Claude Code 2.1.358 ends when its model is at a limit, and at a passing rate limit,
+    // which has no `api_error`.
+    let refuse = |api_error: &str, result: &str| {
+        println!(
+            "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"terminal_reason\":\"api_error\",\"api_error_status\":429,\"api_error_type\":\"rate_limit_error\"{api_error},\"result\":{}}}",
+            quote(result)
+        );
+        process::exit(1);
+    };
+    let model = args
+        .iter()
+        .position(|arg| arg == "--model")
+        .and_then(|index| args.get(index + 1));
+    if let Some(limited) = behaviour.trim().strip_prefix("limit ")
+        && limited.split(' ').any(|limited| Some(limited) == model.map(String::as_str))
+    {
+        refuse(
+            ",\"api_error\":\"usage_limit_reached\"",
+            "You've hit your monthly spend limit",
+        );
+    }
     match behaviour.trim() {
         "crash" => {
             eprintln!("the reviewer crashed");
             process::exit(1);
         }
+        "throttle" => refuse("", "Server is temporarily limiting requests"),
         "hang" => thread::sleep(Duration::from_mins(2)),
         // What a sleep does to a review: `tj` stops for longer than any pause, and finds its
         // reviewer gone when it goes on. The next run answers.

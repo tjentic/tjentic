@@ -2,7 +2,7 @@
 //! set the head's `review` status.
 
 use std::{
-    fs,
+    fmt, fs,
     io::{IsTerminal as _, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -17,13 +17,14 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use clap::Args;
+use strum::IntoEnumIterator as _;
 use tj::{
     awake::{self, Awake, Sleeps},
     azure::{self, servers::Approvals},
     config,
     domain::{
         client::Client,
-        forge::Repository,
+        forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
         plugin::{self, Identity, Selection},
@@ -31,7 +32,7 @@ use tj::{
             Part, Procedure, Procedures, Skill, Standards, Status,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
-            subject::Subjects,
+            subject::{Subject, Subjects},
         },
         standards,
     },
@@ -44,20 +45,22 @@ use tj::{
             filing::{Filing, Target},
         },
     },
-    headless::{
+    ipc::runtime::Runtime,
+    plugins::{
+        revisions::Tree,
+        upstream::{self, Upstream},
+    },
+    project::{self, parts, selection::Checkout},
+    review::{
         Pass,
         claude::{self, Claude},
     },
-    project::{self, parts, selection::Checkout},
-    revisions::Tree,
     sqlite::Store,
-    worktree::{Detached, Worktree},
+    update::gate,
+    worktree::{Detached, FetchError, Worktree},
 };
 
-use super::{
-    Invocation,
-    plugins::{self, GitHubApi, Upstream},
-};
+use super::{Invocation, arguments::GitHubApi};
 
 #[derive(Args)]
 pub(super) struct Review {
@@ -118,9 +121,12 @@ impl Review {
         credential: &azure::Credential,
     ) -> Result<ExitCode> {
         // Before the handler, since an update handles Ctrl-C itself.
-        if let ControlFlow::Break(code) =
-            super::update::require_current(invocation, "tj review", Self::unfinished())
-        {
+        if let ControlFlow::Break(code) = gate::require_current(
+            &invocation.caller,
+            &invocation.folders,
+            "tj review",
+            Self::unfinished(),
+        ) {
             return Ok(code);
         }
         match (self.host, invocation.caller.client()) {
@@ -175,9 +181,7 @@ impl Review {
         let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
         if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
         {
-            let state = invocation.folders.state()?.to_path_buf();
-            let github = tj::github::Client;
-            super::Service { state, github }.linger();
+            Runtime::of(invocation.folders.state()?).linger();
         }
         Ok(code)
     }
@@ -224,15 +228,39 @@ impl Review {
                 None => pull,
             }
         };
-        let (candidate, checkout) = Detached::fetch(
-            &pull.clone_url(),
-            pull.reference(),
-            pull.base(),
-            pull.head(),
-            &scratch.path().join("checkout"),
-            Path::new(claude::DIFF),
-            &interrupted,
-        )?;
+        let folder = scratch.path().join("checkout");
+        // GitHub updates a pull request's reported head and its `refs/pull/N/head` apart, so
+        // the two can differ for a moment, after a push or without one: read both again
+        // before refusing.
+        let mut waits = MOVED_WAITS.iter();
+        let mut pull = pull;
+        let (candidate, checkout) = loop {
+            match Detached::fetch(
+                &pull.clone_url(),
+                pull.reference(),
+                pull.base(),
+                pull.head(),
+                &folder,
+                Path::new(claude::DIFF),
+                &interrupted,
+            ) {
+                Ok(fetched) => break fetched,
+                Err(moved @ FetchError::Moved { .. }) => {
+                    let Some(&wait) = waits.next() else {
+                        return Err(anyhow::Error::new(moved).context(
+                            "GitHub's reported head and the fetched one still differed after 15 \
+                             seconds of reading them again",
+                        ));
+                    };
+                    pause(wait, &interrupted)?;
+                    fs::remove_dir_all(&folder).with_context(|| {
+                        format!("cannot empty {} to fetch again", folder.display())
+                    })?;
+                    pull = Pull::read(&named, clone.root(), &interrupted)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
         let pull = hide(pull.hiding(checkout.root(), pull::CHECKOUT));
@@ -349,7 +377,7 @@ impl Review {
                 candidate.head(),
             )
             .context("can't read which plugins this review applies")?;
-        let upstream = self.api.upstream(&selection, &interrupted)?;
+        let upstream = Upstream::new(self.api.url(), &selection, &interrupted)?;
         let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         let standards = plugins.standards(&subjects, &settings.procedures)?;
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
@@ -366,12 +394,7 @@ impl Review {
             interrupted,
         )
         .listing(listed);
-        let passes = Claude::new(
-            pass,
-            setting.family().to_string(),
-            setting.effort().clone(),
-            lane,
-        )?;
+        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
         let concluded = service::review(
             &Ports {
                 forge: &pull,
@@ -392,9 +415,11 @@ impl Review {
             // A closed output can't change how the review ended.
             let _ = writeln!(
                 std::io::stdout(),
-                "Before the next tj review, run your client's built-in review of {}..HEAD, your \
-                 fixes alone, and fix what it finds: a new blocker in a fix costs another round.",
-                &candidate.head().as_str()[..12]
+                "{}",
+                Recheck {
+                    head: candidate.head(),
+                    settings: &settings,
+                }
             );
         }
         // The checkout goes before its folder.
@@ -489,6 +514,43 @@ impl Review {
     }
 }
 
+/// What the author runs on their fixes to the failed `head` before the next round: the review
+/// skill `settings` name for each kind of file, and the client's built-in review where they name
+/// none.
+struct Recheck<'a> {
+    head: &'a Oid,
+    settings: &'a project::review::Settings,
+}
+
+impl fmt::Display for Recheck<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { head, settings } = self;
+        let head = &head.as_str()[..12];
+        if settings.procedures == Procedures::default() {
+            return write!(
+                f,
+                "Before the next tj review, run your client's built-in review of {head}..HEAD, \
+                 your fixes alone, and fix what it finds: a new blocker in a fix costs another \
+                 round."
+            );
+        }
+        write!(
+            f,
+            "Before the next tj review, check {head}..HEAD, your fixes alone, and fix what that \
+             finds: a new blocker in a fix costs another round. Check each kind of file the \
+             fixes change as follows, and run your client's built-in review too where a skill \
+             doesn't run it:"
+        )?;
+        for subject in Subject::iter().filter(|subject| settings.paths.hold(*subject)) {
+            match settings.procedures.of(subject) {
+                Some(skill) => write!(f, "\n- {subject}: {skill}")?,
+                None => write!(f, "\n- {subject}: your client's built-in review")?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
 /// of other and replaced marketplaces, which the review names as not reviewed against.
 struct Plugins {
@@ -521,7 +583,7 @@ impl Plugins {
             .map(|(identity, _)| identity.to_owned())
             .collect();
         let private = selection.personal().next().is_some();
-        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+        let prepared = upstream::prepare(selection, state, upstream, interrupted)
             .context("can't hold the plugins this review applies at their pins")?;
         if let Some(stale) = &prepared.stale {
             let _ = writeln!(
@@ -626,6 +688,30 @@ impl Plugins {
 /// The file a review holds locked in its folder while it runs, and in the folder of all reviews
 /// while it removes ended reviews' folders and makes its own.
 const LOCK: &str = "lock";
+
+/// How long TJ waits before reading a pull request's head again, each time its two reads differ:
+/// 15 seconds in all, then it refuses the run.
+const MOVED_WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+
+/// Wait `wait`, ending early with an error when `interrupted` is set.
+fn pause(wait: Duration, interrupted: &AtomicBool) -> Result<()> {
+    let step = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    while waited < wait {
+        ensure!(
+            !interrupted.load(Ordering::SeqCst),
+            "the review was stopped before it started"
+        );
+        std::thread::sleep(step);
+        waited += step;
+    }
+    Ok(())
+}
 
 /// This review's folder, for its checkout, files and TJ state, removed when dropped, its lock
 /// file last. It is in TJ's cache folder, since a checkout can be large. It holds a locked file
@@ -761,7 +847,7 @@ fn report<R: tj::domain::item::ports::Requests>(
     concluded: Result<Concluded, ReviewError>,
     backlog: Option<&Filing<'_, R>>,
     pull: &Pull,
-    head: &tj::domain::forge::Oid,
+    head: &Oid,
 ) -> ExitCode {
     let mut stderr = std::io::stderr().lock();
     if let Some(backlog) = backlog {

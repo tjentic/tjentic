@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 use serde_json::{Value, json};
-use tj::{codex::settings::TOOL_VARIABLES, folders::Folders};
+use tj::{agents::codex::settings::TOOL_VARIABLES, folders::Folders};
 
 use super::profile::{self, Profile};
 

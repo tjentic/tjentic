@@ -6,7 +6,15 @@
 //! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
-//! each comment, `refuse-edits`, which makes it refuse each edit of one, `garble-comments`, which makes it post each comment but reply in a form TJ
+//! each comment, `refuse-comments-from`, which holds N and makes it refuse each comment once the
+//! pull request has N, `lose-comments-from`, which holds N and makes it fail each comment with
+//! a `502` and post nothing once the pull request has N, `garble-comments-from`, which holds N
+//! and makes it post each comment but reply in a form TJ can't read once the pull request has
+//! N, `refuse-deletes`, which makes it refuse to delete a comment, `refuse-edits`, which makes it
+//! refuse each edit of one, `refuse-edit`, which holds numbers N, one a line, and makes it refuse
+//! the Nth edit asked for with a `403`, `lose-edit`, which holds N and makes it apply the Nth
+//! edit but reply with a `502`, `unlisted-after-post`, which
+//! holds N and makes it fail to list the comments once more than N have been posted, `garble-comments`, which makes it post each comment but reply in a form TJ
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
@@ -208,6 +216,16 @@ fn main() {
                 .to_owned()
         };
         assert_eq!(field("per_page"), "100");
+        let posts = fs::read_to_string(folder.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"comment\""))
+            .count();
+        if fs::read_to_string(folder.join("unlisted-after-post"))
+            .is_ok_and(|after| posts > after.trim().parse::<usize>().unwrap())
+        {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
         let page: usize = field("page").parse().unwrap();
         let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
         let listed: Vec<&str> = all.lines().skip((page - 1) * 100).take(100).collect();
@@ -228,13 +246,46 @@ fn main() {
             Err(_) => reply("404 Not Found", "{\"message\":\"Not Found\"}"),
         }
     }
+    if method == "DELETE" {
+        if folder.join("refuse-deletes").exists() {
+            reply("403 Forbidden", "{\"message\":\"Must have admin rights\"}");
+        }
+        let id = path
+            .rsplit_once("/issues/comments/")
+            .map(|(_, id)| id.to_owned())
+            .unwrap_or_else(|| panic!("DELETE of {path}"));
+        let all = fs::read_to_string(folder.join("comments")).unwrap_or_default();
+        let marker = format!("{{\"id\":{id},");
+        let kept: String = all
+            .lines()
+            .filter(|line| !line.starts_with(&marker))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(folder.join("comments"), kept).unwrap();
+        log(folder, &format!("{{\"deleted\":{id}}}"));
+        reply("204 No Content", "");
+    }
     if let Some((_, id)) = path.split_once("/issues/comments/") {
         assert_eq!((method, fields), ("PATCH", &["-F".to_owned(), "body=@-".to_owned()][..]));
         let mut body = String::new();
         std::io::stdin().read_to_string(&mut body).unwrap();
+        let tried = folder.join("edits-tried");
+        let count = fs::read_to_string(&tried)
+            .map_or(0, |count| count.trim().parse::<usize>().unwrap())
+            + 1;
+        fs::write(&tried, count.to_string()).unwrap();
         if folder.join("refuse-edits").exists() {
             reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
         }
+        if fs::read_to_string(folder.join("refuse-edit")).is_ok_and(|refused| {
+            refused
+                .lines()
+                .any(|line| line.trim().parse::<usize>().unwrap() == count)
+        }) {
+            reply("403 Forbidden", "{\"message\":\"Forbidden\"}");
+        }
+        let lost = fs::read_to_string(folder.join("lose-edit"))
+            .is_ok_and(|lost| lost.trim().parse::<usize>().unwrap() == count);
         log(folder, &format!("{{\"edit\":{id},\"body\":{}}}", quote(&body)));
         let comments = folder.join("comments");
         let held = fs::read_to_string(&comments).unwrap();
@@ -249,15 +300,36 @@ fn main() {
                 _ => format!("{line}\n"),
             })
             .collect();
-        assert_ne!(held, edited, "no comment {id} to change");
+        assert!(
+            held.lines().any(|line| line.starts_with(&start)),
+            "no comment {id} to change"
+        );
         fs::write(comments, edited).unwrap();
+        if lost {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
         reply("200 OK", "{}");
     }
     if path.ends_with("/issues/7/comments") {
         assert_eq!(fields, ["-F", "body=@-"]);
         let mut body = String::new();
         std::io::stdin().read_to_string(&mut body).unwrap();
-        if folder.join("refuse-comments").exists() {
+        let held = fs::read_to_string(folder.join("comments"))
+            .unwrap_or_default()
+            .lines()
+            .count();
+        let from = |name: &str| {
+            fs::read_to_string(folder.join(name))
+                .ok()
+                .map(|from| from.trim().parse::<usize>().unwrap())
+        };
+        let refused_from = from("refuse-comments-from");
+        if from("lose-comments-from").is_some_and(|from| held >= from) {
+            reply("502 Bad Gateway", "{\"message\":\"Server Error\"}");
+        }
+        let garbled = from("garble-comments-from").is_some_and(|from| held >= from);
+        if folder.join("refuse-comments").exists() || refused_from.is_some_and(|from| held >= from)
+        {
             reply(
                 "422 Unprocessable Entity",
                 "{\"message\":\"Validation Failed\"}",
@@ -279,7 +351,7 @@ fn main() {
             quote(&body)
         )
         .unwrap();
-        if folder.join("garble-comments").exists() {
+        if garbled || folder.join("garble-comments").exists() {
             reply("201 Created", "not JSON");
         }
         reply(

@@ -23,7 +23,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    codex::driver::Driver,
+    agents::codex::driver::Driver,
     domain::{
         client::Client,
         item::{FieldName, Kind, Request},
@@ -33,6 +33,8 @@ use tj::{
         session::{Caller, Handle},
     },
     github::replacements::Replacements,
+    ipc::runtime::tokio,
+    notes,
     project::parts::Settings,
     sqlite::Store,
     worktree::Worktree,
@@ -42,7 +44,6 @@ use uuid::Uuid;
 use super::{
     Address, Invocation, Service, client, credential,
     items::{Creation, DesignArg, Given, Spelling},
-    notes, tokio,
 };
 
 /// `tj mcp`'s arguments.
@@ -481,7 +482,8 @@ impl Tools {
                     }
                 }
                 let worktree = Worktree::discover_if_in_git(directory)?;
-                let notes = notes::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
+                let notes =
+                    notes::session::folder(worktree.as_ref(), directory, &self.invocation.folders)?;
                 // Nothing stops this read early but its own time limit.
                 let written = note::service::write(
                     &notes,

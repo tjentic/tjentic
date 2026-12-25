@@ -88,7 +88,7 @@
 | N4 | 4 Dec | Sessions in tjentic edited skills without `template`'s rules and put a source line in `design:levels` ([tommystandards/design#17]). | Harness gap | tjentic selects `template` ([PR #343]) |
 | N5 | 5 Dec | `tj review` failed repeatedly under load: "Claude plugin list timed out" ([#405]). | Harness gap | `tj review` reads its own plugin copies, so it no longer calls that list ([#355]) |
 
-Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since, checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](https://github.com/tjentic/tjentic/blob/33a7f20e5dc1b5f57b895342a7333a26d16b955d/VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues, and Claude transcripts since 30 Nov for P1.
+Sources, read 5 Dec 2026, with each linked issue's state, and what shipped since, checked on 16 Dec 2026: [migration plan](PLAN.md), [vision](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md), [contributor instructions](../../AGENTS.md), [core design §6](../../designs/core.md#6-build-order), [Rust-only design](../../designs/rust-only/design.md), this repository's issues, and Claude transcripts since 30 Nov for P1.
 
 [cb7d04c]: https://github.com/tjentic/tjentic/commit/cb7d04c
 [55705af]: https://github.com/tjentic/tjentic/commit/55705af

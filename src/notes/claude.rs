@@ -9,8 +9,8 @@ use std::{
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use super::SettingsFile;
 use crate::{
+    agents::claude::SettingsFile,
     domain::note::Briefing,
     folders::{NotUnicodeError, PathExt as _},
 };
@@ -98,7 +98,7 @@ fn project(root: &Path) -> String {
 
 /// Put `notes` in `settings`: Claude loads their index, its file tools and the shell commands it
 /// recognises can't change them, and TJ's tool saves one without asking.
-pub(super) fn add(settings: &mut Value, notes: &Briefing) -> Result<(), NotUnicodeError> {
+pub(crate) fn add(settings: &mut Value, notes: &Briefing) -> Result<(), NotUnicodeError> {
     settings[DIRECTORY] = json!(notes.notes.text()?);
     settings["permissions"] = json!({
         // `Edit` covers every tool that changes a file, `Write` included.
@@ -111,7 +111,7 @@ pub(super) fn add(settings: &mut Value, notes: &Briefing) -> Result<(), NotUnico
 /// The permission pattern for everything in the folder `path`: two slashes mean the whole file
 /// system, and a Windows drive is its first folder. Claude 2.1.332 doesn't match a bracket, brace
 /// or backslash of a path literally, so each is any one character.
-pub(super) fn pattern(path: &str) -> String {
+pub(crate) fn pattern(path: &str) -> String {
     let path = match path.split_once(":\\") {
         Some((drive, rest)) if cfg!(windows) => {
             format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))

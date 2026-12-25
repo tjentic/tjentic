@@ -100,17 +100,27 @@ impl Hook {
 /// The words of a command.
 #[ext(SliceExt)]
 impl [String] {
-    /// It as one line for the shell Codex runs a hook's command in, `cmd` on Windows.
+    /// It as one line for the shell Codex runs a hook's command in: the
+    /// [environment's own](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/session/mod.rs#L6357),
+    /// which on Windows is
+    /// [PowerShell](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/shell-command/src/shell_detect.rs#L363).
     fn join_for_shell(&self) -> String {
         if cfg!(windows) {
+            // PowerShell ends a quoted word at a curly quote too, and takes two of any as one.
             let quote = |word: &String| {
-                if word.contains(char::is_whitespace) {
-                    format!("\"{word}\"")
-                } else {
-                    word.clone()
-                }
+                let doubled = word.chars().flat_map(|char| {
+                    let times = if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(char) {
+                        2
+                    } else {
+                        1
+                    };
+                    std::iter::repeat_n(char, times)
+                });
+                format!("'{}'", doubled.collect::<String>())
             };
-            self.iter().map(quote).collect::<Vec<_>>().join(" ")
+            // `&` runs the first word, which quotes alone would make a value.
+            let words: Vec<String> = self.iter().map(quote).collect();
+            format!("& {}", words.join(" "))
         } else {
             shlex::try_join(self.iter().map(String::as_str)).expect("a path has no NUL byte")
         }

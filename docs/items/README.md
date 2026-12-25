@@ -122,9 +122,9 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 | `running` | Its `tj` runs, or it is the session that asks |
 | `outside TJ` | Claude or Codex has it open without `tj` |
 | `closed` | Nothing has it open |
-| `unknown` | TJ can't read its process, or can't tell whether a Codex shows it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID |
+| `unknown` | TJ can't read its process, or it is a Codex session that no `tj` has opened, and a Codex runs that may show it: one that has run since TJ recorded the session, or one opened with `codex resume` and no session ID |
 
-Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`.
+Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`. So does one that `tj` opened before, when you reopen it with a plain `codex resume` and no ID.
 
 Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
 

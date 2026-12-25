@@ -210,7 +210,7 @@ Restart each when it suits you. Until then:
 - Its `tj watch` ends. Started again, it listens to the new store.
 - `tj sessions outdated` lists it, whichever project it is in.
 
-A review event or message that was on its way to a session as the store was updated gets 5 seconds to be recorded. After that `tj item status` shows it as `uncertain`, and TJ never sends it again on its own.
+A review event or message that was on its way to a session as the store was updated gets 5 seconds to be recorded. After that TJ records it as `uncertain` and never sends it again on its own. `tj item status` shows it for an item with a handoff or a registered wait.
 
 If the state folder held another store that wasn't sealed, such as one an older install made for itself, `tj` names it. Its records are still in that file, but not in the store `tj` now uses.
 

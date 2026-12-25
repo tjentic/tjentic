@@ -128,16 +128,20 @@ impl<'a> Tab<'a> {
         self.rests();
     }
 
-    /// Run the client's own `command`, such as `/new`, in the folder it is in.
+    /// Run Codex's own `command` that opens a conversation, such as `/new`, in the folder it is in.
     pub(super) fn runs(&self, command: &str) {
+        let asks = || self.screen().contains("Use current Git worktree");
         self.types(command);
         self.rests();
-        self.terminal.press("\r");
-        self.rests();
-        if self.screen().contains("Use current Git worktree") {
+        self.repeats("Codex never asked where to run it", || {
             self.terminal.press("\r");
-            self.rests();
-        }
+            within(TAKES, asks)
+        });
+        self.repeats("Codex never took where to run it", || {
+            self.terminal.press("\r");
+            within(TAKES, || !asks())
+        });
+        self.rests();
     }
 
     /// Send `prompt`, and wait for the turn it starts to begin.

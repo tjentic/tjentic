@@ -11,7 +11,11 @@ use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::Deserialize;
 use serde_json::json;
 use tj::{
-    agents::{open::Session, prepare, usage::Accounts},
+    agents::{
+        open::{FindError, Last, Session},
+        prepare,
+        usage::Accounts,
+    },
     config,
     domain::{
         item::handoff::{Decision, TabTitle},
@@ -160,6 +164,97 @@ pub(super) impl Session {
         })
     }
 
+    /// Take its agent's `answer` to `judgement`, given with `call`, and do what it says, once: what
+    /// the agent reads. A tab gets `given`, or else the work that was judged.
+    fn act(
+        &self,
+        invocation: &Invocation,
+        store: &mut Store,
+        judgement: TypedUuid<Judgement>,
+        call: Call,
+        answer: Answer,
+        given: Option<Assignment>,
+    ) -> Result<String> {
+        let folders = &invocation.folders;
+        let conversation = self.conversation();
+        let (lane, reason) = (answer.lane, answer.reason.clone());
+        let decided = |setting| Decision {
+            lane,
+            setting,
+            reason: reason.as_str().to_owned(),
+        };
+        // What can't open a tab here is found before the answer is taken.
+        let opener = matches!(answer.place, Place::Tab { .. })
+            .then(|| Opener::find(invocation, store, Some(conversation)))
+            .transpose()?;
+        let Taken {
+            judged,
+            outcome,
+            notice,
+        } = self.answer(invocation, store, judgement, call, answer)?;
+        let copied = |context| match context {
+            Context::Conversation => {
+                let permissions = Last::of(conversation, folders)?.permissions;
+                Ok::<_, FindError>(format!(
+                    " It may do without asking what this one may: {permissions}."
+                ))
+            }
+            Context::Task => Ok(String::new()),
+        };
+        let said = match outcome {
+            Outcome::Tab { title, context, .. } => {
+                let Work::Task(task) = judged.work();
+                let assignment = match given {
+                    Some(given) => given,
+                    None => Assignment {
+                        item: task.clone(),
+                        next: None,
+                        to: None,
+                        copy_of: (context == Context::Conversation).then_some(conversation),
+                        folder: None,
+                        title: Some(title),
+                        client: conversation.client(),
+                        sender: Some(conversation),
+                        tree: Worktree::discover(invocation.directory()?)?,
+                    },
+                };
+                let opener = opener.expect("only an answer of a tab has a tab's outcome");
+                let terms = Terms {
+                    lane,
+                    reason,
+                    own_model: false,
+                };
+                let opened = opener.offer_judged(folders, store, assignment, judgement, &terms)?;
+                format!("{opened}{}", copied(context)?)
+            }
+            Outcome::Stay(setting) => format!(
+                "Go on: this conversation is already on {}",
+                decided(setting)
+            ),
+            Outcome::Move(setting) => self.move_onto(store, judgement, &decided(setting))?,
+            Outcome::Subagent { setting, context } => {
+                let tab = self.tab(store)?.wrapper();
+                let folder = invocation.directory()?.to_path_buf();
+                let subagent = Subagent::new(&judged, tab, folder);
+                let subagent = Subagents::add(store, &subagent, Utc::now())?;
+                let copy = match context {
+                    Context::Conversation => ", as a copy of this conversation",
+                    Context::Task => "",
+                };
+                format!(
+                    "Started {} on {setting}{copy}: subagent {}. Go on with your own work, or \
+                     call `wait` with it for what it says. `stop` ends it.",
+                    lane.subagent(),
+                    subagent.id()
+                )
+            }
+        };
+        Ok(match notice {
+            Some(notice) => format!("{said}\nTJ chose {notice}."),
+            None => said,
+        })
+    }
+
     /// Have it go on with the work of `judgement` on `decision`'s model, once its turn ends:
     /// what its agent is told.
     fn move_onto(
@@ -252,6 +347,10 @@ pub(crate) struct Arguments {
     /// What the work is, to name its tab.
     #[arg(long, value_name = "TITLE", requires = "judgement")]
     tab_title: Option<String>,
+    /// Start the subagent or the tab as a copy of this conversation, which knows what was said.
+    #[arg(long, requires = "judgement")]
+    #[serde(default)]
+    fork: bool,
 }
 
 impl Arguments {
@@ -277,8 +376,8 @@ impl Arguments {
             }
             return session.judge(folders, &mut store, Work::Task(work), Call::lane(), |_| {
                 "Nothing has started. Judge the work by `skill`, then call `lane` again with this \
-                 judgement, a place, a lane unless the place is a subagent, a reason, and for \
-                 `tab` a tab_title."
+                 judgement, a place, a lane unless the place is a subagent, a reason, for `tab` a \
+                 tab_title, and `fork` if it needs what was said here."
                     .to_owned()
             });
         };
@@ -287,69 +386,17 @@ impl Arguments {
             self.lane.as_deref(),
             self.reason.as_deref(),
             self.tab_title.as_deref(),
+            self.fork,
         )?;
-        let (lane, reason) = (answer.lane, answer.reason.clone());
         let judgement = TypedUuid::from_untyped_uuid(judgement);
-        let decided = |setting| Decision {
-            lane,
-            setting,
-            reason: reason.as_str().to_owned(),
-        };
-        // What can't open a tab here is found before the answer is taken.
-        let opener = matches!(answer.place, Place::Tab { .. })
-            .then(|| Opener::find(invocation, &mut store, Some(session.conversation())))
-            .transpose()?;
-        let Taken {
-            judged,
-            outcome,
-            notice,
-        } = session.answer(invocation, &mut store, judgement, Call::lane(), answer)?;
-        let said = match outcome {
-            Outcome::Tab { title, .. } => {
-                let Work::Task(task) = judged.work();
-                let assignment = Assignment {
-                    item: task.clone(),
-                    next: None,
-                    to: None,
-                    title: Some(title),
-                    client: session.conversation().client(),
-                    sender: Some(session.conversation()),
-                    tree: Worktree::discover(invocation.directory()?)?,
-                };
-                let opener = opener.expect("only an answer of a tab has a tab's outcome");
-                let terms = Terms {
-                    lane,
-                    reason,
-                    own_model: false,
-                };
-                let opened =
-                    opener.offer_judged(folders, &mut store, assignment, judgement, &terms)?;
-                opened.to_string()
-            }
-            Outcome::Stay(setting) => format!(
-                "Go on: this conversation is already on {}",
-                decided(setting)
-            ),
-            Outcome::Move(setting) => {
-                session.move_onto(&mut store, judgement, &decided(setting))?
-            }
-            Outcome::Subagent { setting, .. } => {
-                let tab = session.tab(&mut store)?.wrapper();
-                let folder = invocation.directory()?.to_path_buf();
-                let subagent = Subagent::new(&judged, tab, folder);
-                let subagent = Subagents::add(&mut store, &subagent, Utc::now())?;
-                format!(
-                    "Started {} on {setting}: subagent {}. Go on with your own work, or call \
-                     `wait` with it for what it says. `stop` ends it.",
-                    lane.subagent(),
-                    subagent.id()
-                )
-            }
-        };
-        Ok(match notice {
-            Some(notice) => format!("{said}\nTJ chose {notice}."),
-            None => said,
-        })
+        session.act(
+            invocation,
+            &mut store,
+            judgement,
+            Call::lane(),
+            answer,
+            None,
+        )
     }
 
     /// The answer these fields give.
@@ -358,28 +405,33 @@ impl Arguments {
         lane: Option<&str>,
         reason: Option<&str>,
         tab_title: Option<&str>,
+        fork: bool,
     ) -> Result<Answer> {
         let (Some(place), Some(reason)) = (place, reason) else {
             bail!("an answer needs a place and a reason");
         };
         let lane = lane.map(parse).transpose()?;
+        let context = if fork {
+            Context::Conversation
+        } else {
+            Context::Task
+        };
         if let Some(own) = Lane::of_subagent(place) {
             if lane.is_some_and(|lane| lane != own) {
                 bail!("`{place}` is on {own}: leave the lane out");
             }
             return Ok(Answer {
-                place: Place::Subagent {
-                    context: Context::Task,
-                },
+                place: Place::Subagent { context },
                 lane: own,
                 reason: Reason::new(reason)?,
             });
         }
         let who = match place {
+            "here" if fork => bail!("`here` is this conversation itself, so it takes no fork"),
             "here" => Place::Here,
             "tab" => Place::Tab {
                 title: TabTitle::new(tab_title.context("`tab` needs a tab_title")?)?,
-                context: Context::Task,
+                context,
             },
             other => bail!(
                 "unknown place {other:?}: expected here, {} to {}, or tab",

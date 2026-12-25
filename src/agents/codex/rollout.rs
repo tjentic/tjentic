@@ -44,7 +44,7 @@ pub(in crate::agents) struct Latest {
     /// Whether it is in Codex's Plan mode, or another that isn't the default.
     pub(super) planning: bool,
     /// What it may do without asking.
-    pub(super) permissions: Option<Permissions>,
+    pub(in crate::agents) permissions: Option<Permissions>,
 }
 
 #[derive(Deserialize)]

@@ -10,9 +10,6 @@ use crate::{
     escape::StrExt as _,
 };
 
-/// What names a launch in its thread's instructions, followed by the launch's ID.
-pub const LAUNCH_LABEL: &str = "TJ managed launch";
-
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
 /// then the launch's label, TJ's own `hints`, the memory `notes` with their index, which Codex
 /// doesn't load, then the selected always-on skills, each part apart by a blank line.
@@ -23,7 +20,7 @@ pub fn compose(
     notes: Option<&Briefing>,
     always_on: &Skills,
 ) -> String {
-    let label = format!("{LAUNCH_LABEL} {launch}");
+    let label = Launch::label(launch);
     let notes = notes.map_or_default(|notes| notes.with_index(str::visible));
     let always_on = always_on.to_string();
     [
@@ -172,9 +169,9 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\nHints.\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                "Mine.\n\n{}\n\nHints.\n\n{}\n\n<skill name=\"example:naming\">\nName \
                  things.\n</skill>",
-                launch(),
+                Launch::label(launch()),
                 notes.with_index(str::visible)
             )
         );
@@ -187,8 +184,8 @@ mod tests {
         assert_eq!(
             compose(Some(""), launch(), "Hints.", Some(&notes), &Skills::new([])),
             format!(
-                "{LAUNCH_LABEL} {}\n\nHints.\n\n{}",
-                launch(),
+                "{}\n\nHints.\n\n{}",
+                Launch::label(launch()),
                 notes.rule(str::visible)
             )
         );

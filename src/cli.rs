@@ -1,5 +1,6 @@
 mod arguments;
 mod codex;
+mod fork;
 mod handoff;
 mod items;
 mod lane;
@@ -35,6 +36,7 @@ use tj::{
         claude::watch::Monitor,
         codex::watch::{PrepareError, Queue},
         notices::Transport,
+        open::Session,
         prepare::{self, Opening, RecipientClaim},
     },
     domain::{
@@ -205,6 +207,14 @@ enum Action {
     /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
     /// it by, then with --judgement and the answer, which TJ acts on.
     Lane(lane::Arguments),
+    /// Copy a conversation, with all it knows, to do one task: in a tab of its own, or as a
+    /// subagent.
+    ///
+    /// The copy knows everything the conversation holds so far, may do without asking what that
+    /// session may, and does only TASK. The session it copies goes on as it was, and keeps its
+    /// items. An agent copies its own conversation, and judges the task's lane first. From any
+    /// shell, copy a session with --from.
+    Fork(fork::Arguments),
     /// Restart a session in its tab, with its project's skills and settings as they are now.
     ///
     /// It waits for the session's turn to end, closes the client and opens the same conversation
@@ -689,7 +699,8 @@ impl Service {
 
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `from_shell` says no session's client called, so the session can't see where the wait is.
+    /// `caller` is the session whose agent called, or `None` from a shell, whose session can't see
+    /// where the wait is.
     fn register(
         &self,
         db: &mut Store,
@@ -697,10 +708,13 @@ impl Service {
         item: &str,
         issue: &str,
         directory: &Path,
-        from_shell: bool,
+        caller: Option<&Session>,
     ) -> Result<String> {
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
+        if let Some(caller) = caller {
+            caller.may_have(db, &Reference::parse(issue.as_str(), None)?)?;
+        }
         let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
@@ -763,7 +777,7 @@ impl Service {
             ));
             // The watch finds its profile and store from the session's environment, which a
             // shell can't see, so a shell says which ones the wait is in.
-            if from_shell {
+            if caller.is_none() {
                 lines.push(format!(
                     "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
                     self.state.display(),
@@ -827,13 +841,18 @@ impl Service {
             }
             Workflow::Register { owner, item, issue } => {
                 let owner = owner.owner(invocation)?;
+                let caller = invocation
+                    .caller
+                    .conversation()
+                    .map(|named| Session::calling(named, &invocation.folders, &mut db))
+                    .transpose()?;
                 let report = self.register(
                     &mut db,
                     &owner,
                     &item,
                     &issue,
                     invocation.directory()?,
-                    invocation.caller.client().is_none(),
+                    caller.as_ref(),
                 )?;
                 println!("{report}");
                 Ok(())
@@ -888,6 +907,7 @@ impl Cli {
             }
             Action::Handoff(handoff) => handoff.run(invocation),
             Action::Lane(lane) => lane.run(invocation).map(done),
+            Action::Fork(fork) => fork.run(invocation),
             Action::Restart(restart) => restart.run(invocation),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
             Action::Selection(api) => selection::run(invocation, &api).map(done),

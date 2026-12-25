@@ -13,6 +13,8 @@ mod commands;
 mod conventions;
 #[cfg(test)]
 mod dispatch;
+#[cfg(all(test, unix))]
+mod forks;
 #[cfg(test)]
 mod github;
 #[cfg(all(test, unix))]

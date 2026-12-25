@@ -21,7 +21,10 @@ pub fn text() -> String {
          keeps what was said.\n\
          - `{}` to `{}`: a subagent on that lane, for a self-contained part that needs no \
          back-and-forth. It does the task and reports back to you.\n\
-         - `tab`: a new tab, for separate work that needs its own back-and-forth with the user.\n",
+         - `tab`: a new tab, for separate work that needs its own back-and-forth with the user.\n\n\
+         A subagent or a tab knows only the task you give it. With `fork` it starts as a copy of \
+         this conversation instead: for work that needs what was said here, and never for an \
+         independent review, since a copy shares your opinions.\n",
         Lane::purposes(),
         Lane::L1.subagent(),
         Lane::L6.subagent(),
@@ -152,6 +155,8 @@ pub enum Door {
     Lane,
     /// `tj handoff`.
     Handoff,
+    /// `tj fork`.
+    Fork,
 }
 
 /// A stored name that no door has.
@@ -174,6 +179,7 @@ impl Door {
         match self {
             Self::Lane => "`lane`",
             Self::Handoff => "`tj handoff`",
+            Self::Fork => "`tj fork`",
         }
     }
 }

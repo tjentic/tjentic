@@ -116,6 +116,7 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
+        copy_of -> Nullable<Text>,
     }
 }
 
@@ -214,6 +215,7 @@ diesel::table! {
         prompt -> Text,
         directory -> Text,
         history -> Text,
+        copy_of -> Nullable<Text>,
     }
 }
 

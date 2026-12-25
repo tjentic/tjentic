@@ -38,15 +38,16 @@
          wrapper_started_at -> Text,
          reference -> Nullable<BigInt>,
          parent -> Nullable<Text>,
-@@ -115,15 +115,15 @@
+@@ -115,7 +115,7 @@
          closing_requested_at -> Nullable<Text>,
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
 -        open -> Integer,
 +        open -> Bool,
+         copy_of -> Nullable<Text>,
      }
  }
- 
+@@ -123,8 +123,8 @@
  diesel::table! {
      loaded (copy, process, started) {
          copy -> BigInt,
@@ -57,7 +58,7 @@
          held_at -> Text,
      }
  }
-@@ -151,7 +151,7 @@
+@@ -152,7 +152,7 @@
  diesel::table! {
      offers (transfer) {
          transfer -> Text,
@@ -66,7 +67,7 @@
      }
  }
  
-@@ -165,7 +165,7 @@
+@@ -166,7 +166,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -75,7 +76,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -182,7 +182,7 @@
+@@ -183,7 +183,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -84,7 +85,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -191,11 +191,11 @@
+@@ -192,11 +192,11 @@
  
  diesel::table! {
      process_groups (leader, leader_started_at) {
@@ -99,7 +100,7 @@
      }
  }
  
-@@ -243,7 +243,7 @@
+@@ -245,7 +245,7 @@
          state -> Text,
          failure -> Nullable<Text>,
          ended_at -> Nullable<Text>,
@@ -108,7 +109,7 @@
      }
  }
  
-@@ -273,7 +273,7 @@
+@@ -275,7 +275,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -117,7 +118,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -288,7 +288,7 @@
+@@ -290,7 +290,7 @@
  diesel::table! {
      subagents (id) {
          id -> Text,
@@ -126,7 +127,7 @@
          tab_started_at -> Text,
          host -> Text,
          native_id -> Text,
-@@ -299,7 +299,7 @@
+@@ -301,7 +301,7 @@
          refused -> Nullable<Text>,
          failure -> Nullable<Text>,
          ended_at -> Nullable<Text>,
@@ -135,7 +136,7 @@
      }
  }
  
-@@ -331,7 +331,7 @@
+@@ -333,7 +333,7 @@
      trusted_folders (profile, path) {
          profile -> Text,
          path -> Text,

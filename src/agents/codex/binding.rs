@@ -1,7 +1,8 @@
 //! Which thread a new launch started. Codex gives a new thread its ID only once it runs, so TJ
 //! finds it by searching: the one thread the CLI started in the launch's folder since it began,
-//! not a fork or a subagent's, whose rollout holds the launch's exact instructions as a
-//! developer message. The instructions name the launch, so no other launch's thread holds them.
+//! not a subagent's, whose rollout holds the launch's exact instructions as a developer message.
+//! The instructions name the launch, so no other launch's thread holds them. A copy keeps its
+//! original's instructions, so its launch is named in the first message after them instead.
 //! [`search`] does it once the client exits, and binds none when several match; [`first`] does
 //! it while the client runs, for the earliest of them.
 
@@ -19,7 +20,6 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    instructions::LAUNCH_LABEL,
     server::{self, Server},
     wire::{Thread, ThreadList, ThreadPage},
 };
@@ -50,16 +50,24 @@ pub enum SearchError {
     Cursor(String),
 }
 
+/// What tells the thread a launch started from every other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// These instructions, which a new thread has as a developer message.
+    Instructions(String),
+    /// The label of the launch that asked for the copy, which is in the copy's first message.
+    Copy(TypedUuid<Launch>),
+}
+
 /// The thread the CLI started in `folder` at or after `since`, in seconds since the Unix epoch,
-/// whose rollout carries `instructions` as a developer message, among the current account's
-/// threads `server` lists.
+/// that has `mark`, among the current account's threads `server` lists.
 pub fn search(
     server: &mut Server,
     folder: &Path,
     since: i64,
-    instructions: &str,
+    mark: &Mark,
 ) -> Result<Found, SearchError> {
-    search_pages(|request| server.call(request), folder, since, instructions)
+    search_pages(|request| server.call(request), folder, since, mark)
 }
 
 /// [`search`], with each page from `list`.
@@ -67,11 +75,11 @@ fn search_pages(
     list: impl FnMut(&ThreadList) -> Result<ThreadPage, server::Error>,
     folder: &Path,
     since: i64,
-    instructions: &str,
+    mark: &Mark,
 ) -> Result<Found, SearchError> {
     let mut found = Found::Nothing;
     walk(list, folder, since, |thread| {
-        let Some(id) = launched(thread, folder, instructions) else {
+        let Some(id) = launched(thread, folder, mark) else {
             return ControlFlow::Continue(());
         };
         found = match found {
@@ -88,9 +96,8 @@ fn search_pages(
 }
 
 /// The first conversation of `launch`: the earliest thread the CLI started in `folder` at or
-/// after `since`, in seconds since the Unix epoch, that is no fork or subagent's and whose
-/// rollout holds the launch's label in a developer message. A thread of the same launch
-/// started later, as by `/new`, is not it.
+/// after `since`, in seconds since the Unix epoch, that is no subagent's and that the launch's
+/// label names as its own. A thread of the same launch started later, as by `/new`, is not it.
 pub fn first(
     server: &mut Server,
     folder: &Path,
@@ -101,7 +108,7 @@ pub fn first(
         |request| server.call(request),
         folder,
         since,
-        &format!("{LAUNCH_LABEL} {launch}"),
+        &Launch::label(launch),
     )
 }
 
@@ -130,7 +137,7 @@ pub fn newest(
     since: i64,
     launch: TypedUuid<Launch>,
 ) -> Result<Option<Uuid>, SearchError> {
-    let label = format!("{LAUNCH_LABEL} {launch}");
+    let label = Launch::label(launch);
     let mut newest = None;
     walk(
         |request| server.call(request),
@@ -182,21 +189,35 @@ fn walk(
     }
 }
 
-/// `thread`'s ID, when it is the main thread of a launch in `folder` whose rollout carries
-/// `instructions`. Forks and subagents can inherit their parent's developer messages.
-fn launched(thread: &Thread, folder: &Path, instructions: &str) -> Option<Uuid> {
-    started(thread, folder, |text| text == instructions)
+/// `thread`'s ID, when it is the thread in `folder` that `mark` tells.
+fn launched(thread: &Thread, folder: &Path, mark: &Mark) -> Option<Uuid> {
+    match mark {
+        Mark::Instructions(instructions) if thread.forked_from_id.is_none() => {
+            started(thread, folder, |text| text == instructions)
+        }
+        Mark::Copy(launch) if thread.forked_from_id.is_some() => {
+            let label = Launch::label(*launch);
+            started(thread, folder, |text| text.contains(&label))
+        }
+        Mark::Instructions(_) | Mark::Copy(_) => None,
+    }
 }
 
-/// `thread`'s ID, when it is a main thread in `folder`, no fork or subagent's, one of whose
-/// developer messages has a part `says` holds of.
+/// `thread`'s ID, when it is a main thread in `folder`, no subagent's, that `says` holds of one
+/// of its launch's own words: a developer message of a new thread, or what a copy was told before
+/// it first answered. A copy may hold its original's developer messages too.
 fn started(thread: &Thread, folder: &Path, says: impl Fn(&str) -> bool) -> Option<Uuid> {
-    if thread.forked_from_id.is_some() || thread.parent_thread_id.is_some() {
+    if thread.parent_thread_id.is_some() {
         return None;
     }
     let id = Uuid::parse_str(&thread.id).ok()?;
     let rollout = thread.path.as_deref().filter(|path| path.is_absolute())?;
-    (same(&thread.cwd, folder) && carries(rollout, says).unwrap_or(false)).then_some(id)
+    let role = if thread.forked_from_id.is_some() {
+        USER
+    } else {
+        DEVELOPER
+    };
+    (same(&thread.cwd, folder) && carries(rollout, role, says).unwrap_or(false)).then_some(id)
 }
 
 /// Whether two names reach the same folder.
@@ -238,21 +259,31 @@ enum Part {
     Other,
 }
 
-/// Whether the rollout at `path` holds a developer message with a part `says` holds of.
-fn carries(path: &Path, says: impl Fn(&str) -> bool) -> io::Result<bool> {
+/// Whose words a message of a rollout holds, as Codex names them.
+const DEVELOPER: &str = "developer";
+const USER: &str = "user";
+const ASSISTANT: &str = "assistant";
+
+/// Whether the rollout at `path` holds a message of `role` with a part `says` holds of; for a
+/// user's, before the thread first answers.
+fn carries(path: &Path, role: &str, says: impl Fn(&str) -> bool) -> io::Result<bool> {
+    let [wanted, answered] = [role, ASSISTANT].map(|role| format!("\"{role}\""));
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
         // Most lines aren't the message, and reading each one whole is slow.
-        if !line.contains("\"developer\"") {
+        if !line.contains(&wanted) && !line.contains(&answered) {
             continue;
         }
         let Ok(Line::ResponseItem {
-            payload: Item::Message { role, content },
+            payload: Item::Message { role: by, content },
         }) = serde_json::from_str(&line)
         else {
             continue;
         };
-        if role == "developer"
+        if role == USER && by == ASSISTANT {
+            return Ok(false);
+        }
+        if by == role
             && content
                 .iter()
                 .any(|part| matches!(part, Part::InputText { text } if says(text)))
@@ -285,11 +316,24 @@ mod tests {
 
     const INSTRUCTIONS: &str = "user\n\nTJ managed launch 1";
 
-    fn developer(text: &str) -> serde_json::Value {
+    fn by_instructions() -> Mark {
+        Mark::Instructions(INSTRUCTIONS.to_owned())
+    }
+
+    fn message(role: &str, text: &str) -> serde_json::Value {
+        let kind = if role == ASSISTANT {
+            "output_text"
+        } else {
+            "input_text"
+        };
         json!({"type": "response_item", "payload": {
-            "type": "message", "role": "developer",
-            "content": [{"type": "input_text", "text": text}],
+            "type": "message", "role": role,
+            "content": [{"type": kind, "text": text}],
         }})
+    }
+
+    fn developer(text: &str) -> serde_json::Value {
+        message(DEVELOPER, text)
     }
 
     fn thread(id: &str, folder: &Path, rollout: &Path) -> Thread {
@@ -315,7 +359,11 @@ mod tests {
         );
 
         assert_eq!(
-            launched(&thread(ID, root.path(), &path), root.path(), INSTRUCTIONS),
+            launched(
+                &thread(ID, root.path(), &path),
+                root.path(),
+                &by_instructions()
+            ),
             Some(Uuid::parse_str(ID).unwrap())
         );
     }
@@ -323,14 +371,18 @@ mod tests {
     #[test]
     fn a_user_message_quoting_the_instructions_is_no_launch() {
         let root = TempDir::new().unwrap();
-        let quoted = json!({"type": "response_item", "payload": {
-            "type": "message", "role": "user",
-            "content": [{"type": "input_text", "text": INSTRUCTIONS}],
-        }});
-        let path = rollout(root.path(), "a.jsonl", &[quoted, developer("other")]);
+        let path = rollout(
+            root.path(),
+            "a.jsonl",
+            &[message(USER, INSTRUCTIONS), developer("other")],
+        );
 
         assert_eq!(
-            launched(&thread(ID, root.path(), &path), root.path(), INSTRUCTIONS),
+            launched(
+                &thread(ID, root.path(), &path),
+                root.path(),
+                &by_instructions()
+            ),
             None
         );
     }
@@ -344,8 +396,50 @@ mod tests {
         let mut subagent = thread(ID, root.path(), &path);
         subagent.parent_thread_id = Some("parent".to_owned());
 
-        assert_eq!(launched(&fork, root.path(), INSTRUCTIONS), None);
-        assert_eq!(launched(&subagent, root.path(), INSTRUCTIONS), None);
+        assert_eq!(launched(&fork, root.path(), &by_instructions()), None);
+        assert_eq!(launched(&subagent, root.path(), &by_instructions()), None);
+    }
+
+    #[test]
+    fn a_copy_is_the_launch_s_that_its_first_message_names() {
+        let root = TempDir::new().unwrap();
+        let launch: TypedUuid<Launch> = LAUNCH.rsplit(' ').next().unwrap().parse().unwrap();
+        let asked = message(USER, &format!("You are a copy.\n{LAUNCH}\n\nRead it."));
+        for (lines, forked, found, why) in [
+            (
+                vec![
+                    developer("the original's"),
+                    message(USER, "<turn_aborted>"),
+                    asked.clone(),
+                    message(ASSISTANT, "done"),
+                ],
+                true,
+                true,
+                "the copy itself",
+            ),
+            (
+                vec![
+                    developer(LAUNCH),
+                    message(USER, "go on"),
+                    message(ASSISTANT, "done"),
+                    asked.clone(),
+                ],
+                true,
+                false,
+                "a copy the user made, told of the label later",
+            ),
+            (vec![asked], false, false, "no copy"),
+        ] {
+            let path = rollout(root.path(), "a.jsonl", &lines);
+            let mut thread = thread(ID, root.path(), &path);
+            thread.forked_from_id = forked.then(|| "original".to_owned());
+
+            let id = launched(&thread, root.path(), &Mark::Copy(launch));
+
+            assert_eq!(id.is_some(), found, "{why}");
+            let first = first_pages(pages(vec![thread]), root.path(), 100, LAUNCH).unwrap();
+            assert_eq!(first.is_some(), found, "{why}");
+        }
     }
 
     /// Pages of `threads`, two to a page, newest first.
@@ -377,7 +471,7 @@ mod tests {
             thread(ID, root.path(), &ours),
         ];
 
-        let found = search_pages(pages(threads), root.path(), 100, INSTRUCTIONS).unwrap();
+        let found = search_pages(pages(threads), root.path(), 100, &by_instructions()).unwrap();
 
         assert_eq!(found, Found::One(Uuid::parse_str(ID).unwrap()));
     }
@@ -391,7 +485,7 @@ mod tests {
             thread("019a0000-0000-7000-8000-000000000002", root.path(), &ours),
         ];
 
-        let found = search_pages(pages(threads), root.path(), 100, INSTRUCTIONS).unwrap();
+        let found = search_pages(pages(threads), root.path(), 100, &by_instructions()).unwrap();
 
         assert_eq!(found, Found::Several);
     }
@@ -403,7 +497,7 @@ mod tests {
         let mut older = thread(ID, root.path(), &ours);
         older.created_at = 99;
 
-        let found = search_pages(pages(vec![older]), root.path(), 100, INSTRUCTIONS).unwrap();
+        let found = search_pages(pages(vec![older]), root.path(), 100, &by_instructions()).unwrap();
 
         assert_eq!(found, Found::Nothing);
     }
@@ -481,7 +575,7 @@ mod tests {
             })
         };
 
-        let error = search_pages(list, Path::new("/work"), 100, INSTRUCTIONS).unwrap_err();
+        let error = search_pages(list, Path::new("/work"), 100, &by_instructions()).unwrap_err();
 
         assert!(matches!(error, SearchError::Cursor(cursor) if cursor == "same"));
     }
@@ -495,7 +589,7 @@ mod tests {
             launched(
                 &thread(ID, &root.path().join("elsewhere"), &path),
                 root.path(),
-                INSTRUCTIONS
+                &by_instructions()
             ),
             None
         );

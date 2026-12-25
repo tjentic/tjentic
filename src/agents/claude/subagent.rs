@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
-use super::{Driver, STRICTEST, Seen, StartError};
+use super::{Driver, Seen, StartError};
 use crate::domain::{
     session::{Handle, Screen, Start},
     subagent::{
@@ -69,9 +69,7 @@ impl Runner for Driver {
         start: &Start,
         parent: Handle,
     ) -> impl Future<Output = Result<Screen, StartError>> {
-        let last = self.history().last(parent.native_id()).ok().flatten();
-        let mode = last.and_then(|last| last.permission_mode);
-        let mode = mode.as_deref().unwrap_or(STRICTEST);
+        let mode = &self.mode(parent);
         std::future::ready(self.launch(start, Seen::Headless { mode }))
     }
 

@@ -66,7 +66,7 @@ const PASSED: [&str; 9] = [
 ];
 
 /// The full help of the option that takes a delegation's lane: what each lane is for.
-fn lane_help() -> String {
+pub(super) fn lane_help() -> String {
     format!(
         "The delegation's lane: the capability the work needs, {}. TJ sets the model and effort.",
         Lane::purposes()
@@ -74,7 +74,7 @@ fn lane_help() -> String {
 }
 
 /// The full help of the option that takes a tab's title: what it says and how long it may be.
-fn title_help() -> String {
+pub(super) fn title_help() -> String {
     format!(
         "What the work is, to name its tab and session, in at most {} words and {} characters.",
         handoff::TabTitle::WORDS,
@@ -287,7 +287,9 @@ impl Handoff {
                         Self::place_again(folders, &mut store, &waiting)?;
                         waiting.transfer.id()
                     }
-                    None => checked.record(folders, &mut store, TypedUuid::new_v4(), &terms)?,
+                    None => {
+                        checked.record(folders, &mut store, TypedUuid::new_v4(), Some(&terms))?
+                    }
                 };
                 let handoff = store
                     .handoff(id)?
@@ -320,6 +322,8 @@ impl Handoff {
             item: self.item.unwrap_or_default(),
             next: self.next,
             to: self.to,
+            copy_of: None,
+            folder: None,
             title: self
                 .title
                 .as_deref()
@@ -357,13 +361,17 @@ impl Handoff {
             reason: Reason::new(&decision.reason)?,
             own_model: true,
         };
-        let kept = kept.hash(transfer.next_action(), transfer.requested());
+        let kept = kept.hash(
+            transfer.next_action(),
+            transfer.requested(),
+            handoff.copy_of,
+        );
         let asked = Asked {
             // The item's client is the sender's until a recipient takes it.
             client: handoff.item.client(),
             lane: decision.lane,
             own_model: handoff.input_hash.as_ref() == Some(&kept),
-            own_client: transfer.requested().is_some(),
+            own_client: transfer.requested().is_some() || handoff.copy_of.is_some(),
         };
         let place = asked.place_now(folders, handoff.item.worktree())?;
         let prompt = Self::prompt(transfer, &handoff.item, &place);
@@ -389,16 +397,19 @@ pub(super) struct Terms {
 }
 
 impl Terms {
-    /// What an offer of `next` to `to` was asked with, so a rerun asking otherwise is told apart.
-    fn hash(&self, next: &str, to: Option<Handle>) -> String {
-        let (lane, to) = (
+    /// What an offer of `next` to `to`, or to a copy of `copy_of`, was asked with, so a rerun
+    /// asking otherwise is told apart.
+    fn hash(&self, next: &str, to: Option<Handle>, copy_of: Option<Handle>) -> String {
+        let (lane, to, copy_of) = (
             self.lane.to_string(),
             to.map_or_default(|to| to.native_id().to_string()),
+            copy_of.map(|original| format!("copy-of-{original}")),
         );
         let mut asked = vec![lane.as_str(), self.reason.as_str(), next, &to];
         if self.own_model {
             asked.push("own-model");
         }
+        asked.extend(copy_of.as_deref());
         let hash = Sha256::digest(asked.join("\0"));
         hash.iter().fold(String::new(), |mut text, byte| {
             // Writing to a `String` can't fail.
@@ -438,6 +449,10 @@ pub(super) struct Assignment {
     pub(super) next: Option<String>,
     /// The saved session to resume as the recipient.
     pub(super) to: Option<Uuid>,
+    /// The conversation the recipient opens a copy of.
+    pub(super) copy_of: Option<Handle>,
+    /// The folder it opens in, where that isn't the worktree's root.
+    pub(super) folder: Option<PathBuf>,
     /// What the work is.
     pub(super) title: Option<handoff::TabTitle>,
     /// The client the recipient runs.
@@ -449,14 +464,15 @@ pub(super) struct Assignment {
 }
 
 /// An offer nothing stands in the way of, not yet recorded.
-struct Checked {
+pub(super) struct Checked {
     item: Work,
     new_item: bool,
     client: Client,
     sender: Option<Handle>,
     next: String,
     to: Option<Handle>,
-    /// The folder the recipient resumes in.
+    copy_of: Option<Handle>,
+    /// The folder the recipient opens in, where that isn't the worktree's root.
     directory: Option<PathBuf>,
     title: Option<handoff::TabTitle>,
     /// The item's offer still waiting for a recipient.
@@ -466,9 +482,13 @@ struct Checked {
 
 impl Assignment {
     /// The call that gives this, for the judgement it asks for.
-    fn call(&self) -> Call {
+    pub(super) fn call(&self) -> Call {
         Call::new(
-            Door::Handoff,
+            if self.copy_of.is_some() {
+                Door::Fork
+            } else {
+                Door::Handoff
+            },
             [
                 &*self.tree.root().to_string_lossy(),
                 &self.item,
@@ -478,12 +498,21 @@ impl Assignment {
         )
     }
 
+    /// Refuse what no answer to a judgement could make an offer.
+    pub(super) fn refuse(self, folders: &Folders, store: &mut Store) -> Result<()> {
+        self.check(folders, store)?
+            .transfer(TypedUuid::new_v4())
+            .map(drop)
+    }
+
     /// Refuse what can't be offered.
-    fn check(self, folders: &Folders, store: &mut Store) -> Result<Checked> {
+    pub(super) fn check(self, folders: &Folders, store: &mut Store) -> Result<Checked> {
         let Self {
             item: name,
             next,
             to,
+            copy_of,
+            folder,
             title,
             client,
             sender,
@@ -511,7 +540,7 @@ impl Assignment {
                 }
                 (Some(handle), Some(folder))
             }
-            None => (None, None),
+            None => (None, folder),
         };
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
@@ -569,6 +598,7 @@ impl Assignment {
             sender,
             next,
             to,
+            copy_of,
             directory,
             title,
             tree,
@@ -589,7 +619,8 @@ impl Checked {
         let recorded = store
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
-        if recorded.input_hash.as_ref() != Some(&terms.hash(&self.next, self.to)) {
+        let asked = terms.hash(&self.next, self.to, self.copy_of);
+        if recorded.input_hash.as_ref() != Some(&asked) {
             bail!(
                 "transfer {id} offered this with another lane, reason or --own-model; retry it with tj handoff --retry {id}, or cancel it first"
             );
@@ -618,13 +649,14 @@ impl Checked {
         Ok(transfer)
     }
 
-    /// Record the offer as the transfer `id`, on `terms`, for the first model with room.
-    fn record(
+    /// Record the offer as the transfer `id`: on `terms`, for the first model with room, or
+    /// without any, for a copy that keeps its original's model.
+    pub(super) fn record(
         &self,
         folders: &Folders,
         store: &mut Store,
         id: TypedUuid<Transfer>,
-        terms: &Terms,
+        terms: Option<&Terms>,
     ) -> Result<TypedUuid<Transfer>> {
         let item = &self.item;
         let transfer = self.transfer(id)?;
@@ -640,18 +672,26 @@ impl Checked {
             (Some(_), _) => None,
             (None, given) => given.as_ref(),
         };
-        let asked = Asked {
-            client: self.client,
-            lane: terms.lane,
-            own_model: terms.own_model,
-            own_client: self.to.is_some(),
-        };
-        let place = asked.place_now(folders, item.worktree())?;
-        let prompt = Handoff::prompt(&transfer, item, &place);
-        let decision = Decision {
-            lane: terms.lane,
-            setting: place.setting,
-            reason: terms.reason.as_str().to_owned(),
+        let (prompt, decision) = match terms {
+            Some(terms) => {
+                let asked = Asked {
+                    client: self.client,
+                    lane: terms.lane,
+                    own_model: terms.own_model,
+                    own_client: self.to.is_some() || self.copy_of.is_some(),
+                };
+                let place = asked.place_now(folders, item.worktree())?;
+                let decision = Decision {
+                    lane: terms.lane,
+                    setting: place.setting.clone(),
+                    reason: terms.reason.as_str().to_owned(),
+                };
+                (
+                    Handoff::prompt(&transfer, item, &place),
+                    Some((decision, terms.hash(&self.next, self.to, self.copy_of))),
+                )
+            }
+            None => (transfer.assignment(item), None),
         };
         store.record_offer(&Offer {
             item,
@@ -659,11 +699,13 @@ impl Checked {
                 git_dir: self.tree.git_dir(),
             }),
             transfer: &transfer,
-            decision: &decision,
-            input_hash: &terms.hash(&self.next, self.to),
+            decision: decision
+                .as_ref()
+                .map(|(decision, hash)| (decision, hash.as_str())),
             title: title.map(handoff::TabTitle::as_str),
             prompt: &prompt,
             directory: self.directory.as_deref().unwrap_or(item.worktree()),
+            copy_of: self.copy_of,
         })?;
         Ok(id)
     }
@@ -765,7 +807,7 @@ impl Opener {
         if store.handoff(id)?.is_none() {
             let made = assignment
                 .check(folders, store)
-                .and_then(|checked| checked.record(folders, store, id, terms));
+                .and_then(|checked| checked.record(folders, store, id, Some(terms)));
             // The same answer given at the same moment may have made it first.
             if made.is_err() && store.handoff(id)?.is_none() {
                 made?;
@@ -800,7 +842,7 @@ impl Opener {
     }
 
     /// Open the tab of `handoff`'s recipient.
-    fn open(&self, folders: &Folders, handoff: handoffs::Handoff) -> Result<Opened> {
+    pub(super) fn open(&self, folders: &Folders, handoff: handoffs::Handoff) -> Result<Opened> {
         let id = handoff.transfer.id();
         let title = Self::title(&handoff);
         let command: Vec<OsString> = vec![
@@ -879,6 +921,9 @@ impl fmt::Display for Opened {
         write!(f, "{had} \"{}\"", self.title)?;
         if let Some(decision) = &self.handoff.decision {
             write!(f, " on {} · {}", decision.lane, decision.setting)?;
+        }
+        if self.handoff.copy_of.is_some() {
+            write!(f, ", as a copy of this conversation")?;
         }
         write!(f, ".")
     }

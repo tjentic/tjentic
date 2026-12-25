@@ -7,7 +7,14 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::codex::{self, Program, binding, rollout::Rollout, server::Server};
+use super::{
+    claude::STRICTEST,
+    codex::{
+        self, Program, binding,
+        rollout::{Latest, Rollout},
+        server::Server,
+    },
+};
 use crate::{
     domain::{
         client::Client,
@@ -19,6 +26,7 @@ use crate::{
                 ports::{Restarts as _, SaveError},
             },
         },
+        tracker::Reference,
     },
     folders::{Folders, UnknownError},
     history::claude::{Profile, ReadError as HistoryError},
@@ -31,6 +39,49 @@ use crate::{
 pub struct Session {
     conversation: Handle,
     launch: Option<Launch>,
+}
+
+/// What a conversation last ran with, as its client's history says. A switch made since its last
+/// message may not be there yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Last {
+    /// Its model and effort, where the history says.
+    pub setting: Option<Setting>,
+    /// What it may do without asking, in its client's words, which a copy of it may too: the
+    /// strictest there is where the history doesn't say.
+    pub permissions: String,
+}
+
+impl Last {
+    /// What `conversation` last ran with.
+    pub fn of(conversation: Handle, folders: &Folders) -> Result<Self, FindError> {
+        let id = conversation.native_id();
+        match conversation.client() {
+            Client::Claude => {
+                let last = Profile::new(folders.claude()?.to_path_buf()).last(id)?;
+                let (setting, mode) =
+                    last.map_or((None, None), |last| (last.setting, last.permission_mode));
+                Ok(Self {
+                    setting,
+                    permissions: mode.unwrap_or_else(|| STRICTEST.to_owned()),
+                })
+            }
+            Client::Codex => {
+                let program = Program::find()?;
+                let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))?;
+                let rollout = Rollout::of(&mut server, id)?;
+                server.close();
+                let latest = match rollout {
+                    Some(mut rollout) => rollout.latest().map_err(FindError::Rollout)?.clone(),
+                    None => Latest::default(),
+                };
+                Ok(Self {
+                    setting: latest.setting,
+                    permissions: latest.permissions.unwrap_or_default().to_string(),
+                })
+            }
+        }
+    }
 }
 
 /// Which open session it is couldn't be told.
@@ -77,6 +128,25 @@ pub enum TabError {
     /// The launches couldn't be read.
     #[error(transparent)]
     Launches(#[from] ReadError),
+}
+
+/// A session can't have an item.
+#[derive(Debug, Error)]
+pub enum ItemError {
+    /// It is a copy of the one that owns it.
+    #[error(
+        "session {owner} owns {item}, and this conversation is a copy of that one, made for \
+         another task: the item stays there"
+    )]
+    Originals {
+        /// The item.
+        item: Reference,
+        /// Its owner's conversation ID.
+        owner: Uuid,
+    },
+    /// What it is a copy of couldn't be told.
+    #[error(transparent)]
+    Find(#[from] FindError),
 }
 
 /// The session can't be restarted.
@@ -154,24 +224,53 @@ impl Session {
 
     /// The model and effort its conversation last ran with, where its client's history says.
     pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, FindError> {
-        let id = self.conversation.native_id();
-        match self.conversation.client() {
-            Client::Claude => {
-                let last = Profile::new(folders.claude()?.to_path_buf()).last(id)?;
-                Ok(last.and_then(|last| last.setting))
-            }
-            Client::Codex => {
-                let program = Program::find()?;
-                let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))?;
-                let rollout = Rollout::of(&mut server, id)?;
-                server.close();
-                let Some(mut rollout) = rollout else {
-                    return Ok(None);
-                };
-                let latest = rollout.latest().map_err(FindError::Rollout)?;
-                Ok(latest.setting.clone())
-            }
+        Ok(Last::of(self.conversation, folders)?.setting)
+    }
+
+    /// Refuse it `item` when that belongs to a conversation it is a copy of, or that one is, and
+    /// so on: its history says the item's work is its own.
+    pub fn may_have(&self, store: &mut Store, item: &Reference) -> Result<(), ItemError> {
+        let Some(owner) = store.item_owner(item).map_err(FindError::Launches)? else {
+            return Ok(());
+        };
+        if self.originals(store)?.contains(&owner) {
+            return Err(ItemError::Originals {
+                item: item.clone(),
+                owner: owner.native_id(),
+            });
         }
+        Ok(())
+    }
+
+    /// The conversations it descends from as a copy, the nearest first.
+    fn originals(&self, store: &mut Store) -> Result<Vec<Handle>, FindError> {
+        let known = store.originals(self.conversation)?;
+        // Which thread a Codex launch opened is recorded only once Codex exits.
+        let unbound = self.launch.as_ref().filter(|launch| {
+            known.is_empty()
+                && launch.session().is_none()
+                && self.conversation.client() == Client::Codex
+        });
+        let Some(launch) = unbound else {
+            return Ok(known);
+        };
+        let Some(original) = launch.placement().copy_of else {
+            return Ok(known);
+        };
+        let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
+        let copy = binding::first(
+            &mut server,
+            &launch.placement().cwd,
+            launch.created_at().timestamp(),
+            launch.id(),
+        )?;
+        server.close();
+        if copy != Some(self.conversation.native_id()) {
+            return Ok(known);
+        }
+        let mut originals = vec![original];
+        originals.extend(store.originals(original)?);
+        Ok(originals)
     }
 
     /// Have it restart between two turns, for `reason`, asked for at `now`: the restart it is

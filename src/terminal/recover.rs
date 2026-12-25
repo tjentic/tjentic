@@ -146,10 +146,9 @@ impl Candidate {
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names.
-/// Refused when the folder is gone, or while a Claude Code process or a plain Codex terminal has
-/// it open.
-pub fn saved(
+/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names,
+/// open or not. Refused when its folder is gone.
+pub fn found(
     id: Uuid,
     client: Option<Client>,
     folders: &Folders,
@@ -177,7 +176,6 @@ pub fn saved(
             None => SavedError::Unknown(id),
         });
     };
-    let handle = conversation.handle();
     let folder = conversation.directory();
     if !folder.is_dir() {
         return Err(SavedError::Gone {
@@ -185,6 +183,19 @@ pub fn saved(
             folder: folder.to_path_buf(),
         });
     }
+    Ok(conversation)
+}
+
+/// The saved conversation `id`, as [`found`] gives it, to open again. Refused while a Claude Code
+/// process or a plain Codex terminal has it open.
+pub fn saved(
+    id: Uuid,
+    client: Option<Client>,
+    folders: &Folders,
+) -> Result<Conversation, SavedError> {
+    let conversation = found(id, client, folders)?;
+    let handle = conversation.handle();
+    let claude = Profiles::new(folders).claude()?;
     if handle.client() == Client::Claude
         && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::from)?
     {

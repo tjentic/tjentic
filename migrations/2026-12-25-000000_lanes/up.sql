@@ -68,3 +68,7 @@ CREATE TABLE subagents(
     CHECK((state IN ('waiting','running')) = (ended_at IS NULL))
 ) STRICT;
 CREATE INDEX subagents_waiting ON subagents(tab, tab_started_at) WHERE state = 'waiting';
+
+-- The conversation, as `host:id`, that a launch opened a copy of, and that an offer's tab will.
+ALTER TABLE launches ADD COLUMN copy_of TEXT;
+ALTER TABLE recipient_launches ADD COLUMN copy_of TEXT;

@@ -385,6 +385,7 @@ pub(in crate::sqlite) struct Launch {
     terminal_id: Option<String>,
     title: Option<String>,
     parent: Option<String>,
+    copy_of: Option<String>,
     wrapper_pid: i64,
     wrapper_started_at: String,
     reference: Option<i64>,
@@ -438,6 +439,12 @@ impl TryFrom<Launch> for session::Launch {
             terminal: place.terminal()?,
             title: place.title()?,
             parent: place.parent()?,
+            copy_of: row
+                .copy_of
+                .as_deref()
+                .map(Handle::parse)
+                .transpose()
+                .map_err(|e| ReadError::invalid("copy_of", e))?,
             cwd: PathBuf::from(place.cwd),
             item,
         };
@@ -550,6 +557,7 @@ pub(in crate::sqlite) struct NewLaunch<'a> {
     wrapper_started_at: String,
     reference: Option<i64>,
     parent: Option<String>,
+    copy_of: Option<String>,
     created_at: String,
     closing_requested_at: Option<String>,
     ended_at: Option<String>,
@@ -577,6 +585,7 @@ impl<'a> NewLaunch<'a> {
             wrapper_started_at: launch.wrapper().started_at().stamp(),
             reference,
             parent: placement.parent.map(|p| p.to_string()),
+            copy_of: placement.copy_of.map(|original| original.to_string()),
             created_at: launch.created_at().stamp(),
             closing_requested_at: state.lifecycle.closing_requested_at.map(|t| t.stamp()),
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),

@@ -542,6 +542,11 @@ impl Rig {
 
     /// One `tj handoff` with `arguments`, from the session `markers` name.
     pub(super) fn hand_off(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        self.tj_in_kitty(markers, &[&["handoff"], arguments].concat())
+    }
+
+    /// `tj` with `arguments` in the project, in a Kitty window, from the session `markers` name.
+    pub(super) fn tj_in_kitty(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
         self.kitten();
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
@@ -551,7 +556,6 @@ impl Rig {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
         scratch(&mut command, self.root.path());
         command
-            .arg("handoff")
             .args(arguments)
             .current_dir(&self.project)
             .env("PATH", path)

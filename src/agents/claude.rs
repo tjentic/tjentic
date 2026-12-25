@@ -160,7 +160,7 @@ pub enum ActivityError {
 const PERMISSION_MODE: &str = "--permission-mode=";
 
 /// Claude's strictest permission mode, in which it changes nothing.
-const STRICTEST: &str = "plan";
+pub(super) const STRICTEST: &str = "plan";
 
 /// Starts Claude Code's own screen with TJ's plugins at their pins, instructions and tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,6 +391,13 @@ impl Driver {
         Profile::new(self.profile.clone())
     }
 
+    /// The permission mode `conversation` last recorded, or the strictest where that can't be read.
+    fn mode(&self, conversation: Handle) -> String {
+        let last = self.history().last(conversation.native_id()).ok().flatten();
+        last.and_then(|last| last.permission_mode)
+            .unwrap_or_else(|| STRICTEST.to_owned())
+    }
+
     /// What `client` does with `conversation`, as [`ports::Driver::activity`] gives it.
     fn does(
         &self,
@@ -416,22 +423,34 @@ impl Driver {
     /// Claude for `start`, `seen` as it says: its own screen, as [`ports::Driver::start`] gives it,
     /// or a subagent without one.
     fn launch(&self, start: &Start, seen: Seen<'_>) -> Result<Screen, StartError> {
-        let (flag, conversation) = match start.conversation {
-            Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
-            Conversation::Resume(handle) => ("--resume", handle),
+        let new = || Handle::new(Client::Claude, Uuid::new_v4());
+        let (original, flag, conversation) = match start.conversation {
+            Conversation::New => (None, "--session-id", new()),
+            Conversation::Resume(handle) => (None, "--resume", handle),
+            Conversation::Fork(original) => (Some(original), "--session-id", new()),
         };
         let (mut arguments, mode, hint) = match seen {
             Seen::Screen => (
                 Vec::new(),
-                self.permission_mode.as_deref(),
+                match original {
+                    Some(original) => Some(self.mode(original)),
+                    None => self.permission_mode.clone(),
+                },
                 format!("{}\n\n{}\n", handoff::hint(), restart::HINT),
             ),
             Seen::Headless { mode } => (
                 HEADLESS.iter().map(OsString::from).collect(),
-                Some(mode),
+                Some(mode.to_owned()),
                 format!("{}\n", subagents::HINT),
             ),
         };
+        if let Some(original) = original {
+            arguments.extend([
+                "--resume".into(),
+                original.native_id().to_string().into(),
+                "--fork-session".into(),
+            ]);
+        }
         arguments.extend([
             flag.into(),
             conversation.native_id().to_string().into(),

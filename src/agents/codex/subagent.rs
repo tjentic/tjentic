@@ -144,8 +144,8 @@ impl Runner for Driver {
 }
 
 impl Driver {
-    /// The permissions `parent` last recorded, or the strictest where they can't be read.
-    fn permissions(&self, parent: Handle) -> Permissions {
+    /// The permissions the thread `parent` last recorded, or the strictest where they can't be read.
+    pub(super) fn permissions(&self, parent: Handle) -> Permissions {
         let rollout = self.rollout_of(parent.native_id());
         let latest = rollout.ok().flatten().and_then(|mut rollout| {
             let latest = rollout.latest().ok()?;

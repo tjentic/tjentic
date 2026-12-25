@@ -81,6 +81,7 @@ fn launched(state: &Path, client: Client, session: Option<Handle>, folder: &Path
         title: Some(Title::parse(title).unwrap()),
         item: None,
         parent: None,
+        copy_of: None,
     };
     let wrapper = Wrapper::running(std::process::id(), &Table)
         .unwrap()

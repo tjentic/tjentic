@@ -163,7 +163,7 @@ impl Tab<'_> {
             restart: Some(restart.id()),
             ..Opening::new(&start.folder)
         };
-        let opening = opening.resolve(&self.runtime, &self.worker, D::CLIENT)?;
+        let opening = opening.resolve(&self.runtime, &self.worker, self.folders, D::CLIENT)?;
         let worktree = Worktree::discover_if_in_git(&opening.folder).map_err(|source| {
             OpenError::Worktree {
                 folder: opening.folder.clone(),

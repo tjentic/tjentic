@@ -26,7 +26,7 @@ use rmcp::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use tj::{
-    agents::codex::driver::Driver,
+    agents::{codex::driver::Driver, open::Session},
     domain::{
         client::Client,
         item::{FieldName, Kind, Request, handoff::TabTitle},
@@ -270,6 +270,12 @@ impl Name {
                                 TabTitle::WORDS,
                                 TabTitle::CHARACTERS
                             ),
+                        },
+                        "fork": {
+                            "type": "boolean",
+                            "description": "For a subagent or `tab`: start it as a copy of this \
+                                            conversation, when the work needs what was said here. \
+                                            Without it, it knows only `work`",
                         },
                     },
                     "additionalProperties": false,
@@ -616,14 +622,17 @@ impl Tools {
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
+                let folders = &self.invocation.folders;
+                let mut store = Runtime::of(folders.state()?).store()?;
+                let named = Handle::new(owner.client(), owner.thread());
+                let caller = Session::calling(named, folders, &mut store)?;
                 self.service.register(
                     &mut store,
                     &owner,
                     item,
                     &issue,
                     self.invocation.directory()?,
-                    false,
+                    Some(&caller),
                 )
             }
             Name::Create => {

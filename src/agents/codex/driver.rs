@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{
     Program,
-    binding::{self, Found, SearchError},
+    binding::{self, Found, Mark, SearchError},
     instructions::{self, TooLongError},
     permissions::Permissions,
     rollout::Rollout,
@@ -190,7 +190,7 @@ pub(super) enum Seen {
 #[derive(Debug)]
 struct Launched {
     folder: PathBuf,
-    instructions: String,
+    mark: Mark,
     since: i64,
 }
 
@@ -382,7 +382,7 @@ impl Port for Driver {
                 at: Utc::now(),
                 session: match start.conversation {
                     Conversation::Resume(handle) => Some(handle),
-                    Conversation::New => None,
+                    Conversation::New | Conversation::Fork(_) => None,
                 },
                 tj_version: env!("CARGO_PKG_VERSION").to_owned(),
                 client_version: None,
@@ -517,7 +517,7 @@ impl Driver {
         arguments.extend(settings::arguments(&loading.settings()?));
         arguments.extend(settings::arguments(&screen.settings()?));
         if let Seen::Headless(permissions) = seen {
-            arguments.extend(settings::arguments(&permissions.settings()));
+            arguments.extend(settings::arguments(&permissions.unasked()));
             // Codex refuses to run without a screen in a folder outside Git otherwise.
             if Worktree::discover(&start.folder).is_err() {
                 arguments.push("--skip-git-repo-check".into());
@@ -528,7 +528,26 @@ impl Driver {
                 arguments.extend(["--cd".into(), start.folder.clone().into_os_string()]);
                 self.launched = Some(Launched {
                     folder: start.folder.clone(),
-                    instructions,
+                    mark: Mark::Instructions(instructions),
+                    since,
+                });
+                None
+            }
+            Conversation::Fork(original) => {
+                // Codex opens a copy with the user's own permissions, not the original's.
+                if matches!(seen, Seen::Screen) {
+                    let permissions = self.permissions(original);
+                    arguments.extend(settings::arguments(&permissions.asking()));
+                }
+                arguments.extend([
+                    "--cd".into(),
+                    start.folder.clone().into_os_string(),
+                    "fork".into(),
+                    original.native_id().to_string().into(),
+                ]);
+                self.launched = Some(Launched {
+                    folder: start.folder.clone(),
+                    mark: Mark::Copy(start.launch),
                     since,
                 });
                 None
@@ -616,7 +635,7 @@ impl Driver {
             &mut server,
             &launched.folder,
             launched.since,
-            &launched.instructions,
+            &launched.mark,
         )?;
         server.close();
         match found {

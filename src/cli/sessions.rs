@@ -8,7 +8,10 @@ use clap::{Args, Subcommand};
 use comfy_table::Table;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
-    agents::prepare::{Presence, Snapshot},
+    agents::{
+        open,
+        prepare::{Presence, Snapshot},
+    },
     domain::{
         client::Client,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
@@ -126,6 +129,15 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             }
             let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
+            // A person may move an item to a copy. An agent that is one may not.
+            if role == Role::owner()
+                && let Some(named) = invocation.caller.conversation()
+            {
+                let calling = open::Session::calling(named, &invocation.folders, &mut store)?;
+                if calling.conversation() == handle {
+                    calling.may_have(&mut store, &item)?;
+                }
+            }
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
         }

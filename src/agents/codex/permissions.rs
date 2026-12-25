@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::Deserialize;
 use serde_with::{DefaultOnError, serde_as};
 use toml::{Table, Value};
@@ -15,10 +17,12 @@ const ON_REQUEST: &str = "on-request";
 
 /// What a thread may do without asking, as its rollout last recorded it.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Permissions {
+pub(in crate::agents) struct Permissions {
     sandbox: Sandbox,
-    /// The approval policy, where Codex's own reviewer answers rather than the user.
-    reviewed: Option<String>,
+    /// When the model asks for a yes.
+    policy: String,
+    /// Whether Codex's own reviewer answers it, rather than the user.
+    reviewed: bool,
 }
 
 /// What its commands can reach.
@@ -36,7 +40,8 @@ impl Default for Permissions {
     fn default() -> Self {
         Self {
             sandbox: Sandbox::Profile(READ_ONLY.to_owned()),
-            reviewed: None,
+            policy: ON_REQUEST.to_owned(),
+            reviewed: false,
         }
     }
 }
@@ -98,19 +103,43 @@ impl Recorded {
             }
             (None, _) => return Permissions::default(),
         };
-        let reviewed = (self.approvals_reviewer.as_deref() == Some(AUTO_REVIEW)).then(|| {
-            self.approval_policy
-                .unwrap_or_else(|| ON_REQUEST.to_owned())
-        });
-        Permissions { sandbox, reviewed }
+        Permissions {
+            sandbox,
+            policy: self
+                .approval_policy
+                .unwrap_or_else(|| ON_REQUEST.to_owned()),
+            reviewed: self.approvals_reviewer.as_deref() == Some(AUTO_REVIEW),
+        }
     }
 }
 
 impl Permissions {
     /// The `-c` settings that give a run of `codex exec` these, over the user's own. A run never
     /// asks, so what needs a yes is refused unless Codex's own reviewer answers.
-    pub(super) fn settings(&self) -> Vec<(String, Value)> {
-        let mut settings = match &self.sandbox {
+    pub(super) fn unasked(&self) -> Vec<(String, Value)> {
+        let mut settings = self.reach();
+        if self.reviewed {
+            settings.push(("approval_policy".to_owned(), self.policy.as_str().into()));
+        }
+        settings.push(self.reviewer());
+        settings
+    }
+
+    /// The `-c` settings that give a thread on Codex's own screen these, over the user's own.
+    pub(super) fn asking(&self) -> Vec<(String, Value)> {
+        let mut settings = self.reach();
+        settings.push(("approval_policy".to_owned(), self.policy.as_str().into()));
+        settings.push(self.reviewer());
+        settings
+    }
+
+    fn reviewer(&self) -> (String, Value) {
+        let reviewer = if self.reviewed { AUTO_REVIEW } else { "user" };
+        ("approvals_reviewer".to_owned(), reviewer.into())
+    }
+
+    fn reach(&self) -> Vec<(String, Value)> {
+        match &self.sandbox {
             Sandbox::Profile(id) => vec![("default_permissions".to_owned(), id.as_str().into())],
             Sandbox::Mode(mode, rest) => vec![
                 ("sandbox_mode".to_owned(), mode.as_str().into()),
@@ -119,16 +148,15 @@ impl Permissions {
                     Value::Table(rest.clone()),
                 ),
             ],
-        };
-        let reviewer = match &self.reviewed {
-            Some(policy) => {
-                settings.push(("approval_policy".to_owned(), policy.as_str().into()));
-                AUTO_REVIEW
-            }
-            None => "user",
-        };
-        settings.push(("approvals_reviewer".to_owned(), reviewer.into()));
-        settings
+        }
+    }
+}
+
+impl fmt::Display for Permissions {
+    /// As a person reads them: what its commands can reach, and when it asks.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Sandbox::Profile(name) | Sandbox::Mode(name, _)) = &self.sandbox;
+        write!(formatter, "{name}, {}", self.policy)
     }
 }
 
@@ -185,12 +213,37 @@ mod tests {
             let read: Recorded = serde_json::from_value(recorded.clone()).unwrap();
             let settings: Vec<_> = read
                 .permissions()
-                .settings()
+                .unasked()
                 .into_iter()
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect();
 
             assert_eq!(settings.join(" "), given, "{recorded}");
+        }
+    }
+
+    #[test]
+    fn a_thread_on_a_screen_asks_when_and_whom_the_one_it_copies_did() {
+        for (recorded, given) in [
+            (
+                json!({"approval_policy": "never", "approvals_reviewer": "user",
+                    "active_permission_profile": {"id": ":workspace"}}),
+                r#"default_permissions=":workspace" approval_policy="never" approvals_reviewer="user""#,
+            ),
+            (
+                json!({}),
+                r#"default_permissions=":read-only" approval_policy="on-request" approvals_reviewer="user""#,
+            ),
+        ] {
+            let read: Recorded = serde_json::from_value(recorded).unwrap();
+            let settings: Vec<_> = read
+                .permissions()
+                .asking()
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+
+            assert_eq!(settings.join(" "), given);
         }
     }
 }

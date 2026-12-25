@@ -15,9 +15,10 @@ use super::{
 };
 use crate::domain::{
     lane::{
-        judgement::{Judgement, Outcome, State as Judged, Work},
+        judgement::{Context, Judgement, Outcome, State as Judged, Work},
         ports::Judgements,
     },
+    session::fork::{Destination, Fork},
     subagent::{
         Finished, State, Subagent,
         ports::{Output, Runner, Subagents},
@@ -76,7 +77,7 @@ impl Tab<'_> {
         else {
             return Err(UnknownError(id).into());
         };
-        let Outcome::Subagent { setting, .. } = outcome else {
+        let Outcome::Subagent { setting, context } = outcome else {
             return Err(UnknownError(id).into());
         };
         if !settled(
@@ -92,6 +93,10 @@ impl Tab<'_> {
             title: Title::parse(&answer.lane.subagent()).ok(),
             setting: Some(setting.clone()),
             prompt: Some(task.clone()),
+            fork: (*context == Context::Conversation).then(|| Fork {
+                from: subagent.asker(),
+                into: Destination::Subagent,
+            }),
             ..Opening::new(folder)
         };
         let worktree = Worktree::discover_if_in_git(folder)?;

@@ -37,7 +37,10 @@ use url::Url;
 use uuid::Uuid;
 
 use self::subagents::Started;
-use super::codex::{self, Program, binding, server::Server};
+use super::{
+    codex::{self, Program, binding, server::Server},
+    open::{self, Last},
+};
 use crate::{
     awake::{self, Awake, Sleeps, turns::Turns},
     domain::{
@@ -55,6 +58,7 @@ use crate::{
         session::{
             Caller, Conversation, EndReason, Group, Handle, Launch, Placement, Screen, Session,
             Start, State as Recorded, Title, Wrapper,
+            fork::{Destination, Fork},
             ports::{Driver, ProcessTableError, Processes, Running},
             restart::{self as restarts, Restart},
         },
@@ -213,6 +217,9 @@ pub enum ResolveError {
     /// The transfer or the saved session couldn't be read.
     #[error(transparent)]
     Read(#[from] sqlite::ReadError),
+    /// What the conversation to copy runs with couldn't be told.
+    #[error("cannot tell what the conversation to copy runs with")]
+    Last(#[from] open::FindError),
     /// The store has no such transfer.
     #[error("no transfer {0}")]
     Unknown(TypedUuid<Transfer>),
@@ -348,6 +355,8 @@ pub struct Opening {
     tab_named: bool,
     /// The restart this launch carries out.
     restart: Option<TypedUuid<Restart>>,
+    /// The conversation it opens a copy of, and where that works.
+    fork: Option<Fork>,
 }
 
 impl Opening {
@@ -366,6 +375,7 @@ impl Opening {
             transfer: None,
             tab_named: false,
             restart: None,
+            fork: None,
         }
     }
 
@@ -434,6 +444,7 @@ impl Opening {
         self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
+        folders: &Folders,
         client: Client,
     ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
@@ -482,11 +493,20 @@ impl Opening {
             handed,
             had,
             saved: None,
-            setting: handoff.decision.map(|decision| decision.setting),
+            setting: match (handoff.decision, handoff.copy_of) {
+                (Some(decision), _) => Some(decision.setting),
+                // Given no lane, a copy runs on what its original does.
+                (None, Some(original)) => Last::of(original, folders)?.setting,
+                (None, None) => None,
+            },
             prompt: handoff.prompt,
             transfer: Some(id),
             tab_named: true,
             restart: None,
+            fork: handoff.copy_of.map(|from| Fork {
+                from,
+                into: Destination::Tab,
+            }),
         })
     }
 
@@ -896,7 +916,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .transfer
         .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
         .transpose()?;
-    let opening = opening.resolve(&tab.runtime, &tab.worker, D::CLIENT)?;
+    let opening = opening.resolve(&tab.runtime, &tab.worker, folders, D::CLIENT)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
             client: D::CLIENT,
@@ -1144,6 +1164,10 @@ impl<'a> Tab<'a> {
             prompt: opening.prompt,
             scratch: opened.scratch.clone(),
         };
+        let start = match opening.fork {
+            Some(fork) => fork.start(start),
+            None => start,
+        };
         Ok(Some(Ready {
             opened,
             start,
@@ -1390,6 +1414,10 @@ impl Opened {
             title: self.naming.words.clone(),
             item: None,
             parent,
+            copy_of: match ready.start.conversation {
+                Conversation::Fork(original) => Some(original),
+                Conversation::New | Conversation::Resume(_) => None,
+            },
         };
         let record = Launch::start(self.launch, placement, tab.wrapper, Utc::now());
         let mut conversation = screen.conversation;
@@ -1868,8 +1896,8 @@ impl Holder {
         })
     }
 
-    /// Whether `thread` is the first conversation the launch started: no subagent, fork or
-    /// later `/new` thread of it is.
+    /// Whether `thread` is the first conversation the launch started: no subagent, later copy or
+    /// `/new` thread of it is.
     pub fn started(&self, thread: Uuid) -> Result<bool, FirstThreadError> {
         let program = Program::find()?;
         let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))
@@ -2343,6 +2371,7 @@ mod tests {
             title: None,
             item: None,
             parent: None,
+            copy_of: None,
         };
         let launch = Launch::start(TypedUuid::new_v4(), placement, wrapper, Utc::now());
         let mut store = Store::open(folder).unwrap();

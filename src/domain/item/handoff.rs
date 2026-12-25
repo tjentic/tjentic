@@ -16,7 +16,7 @@ use crate::domain::{
 };
 
 /// What TJ tells an agent about handing work to a new tab, whichever client it runs on: the
-/// command's two forms, that it asks first, and what each lane is for.
+/// command's two forms, that it asks first, that the tab can be a copy, and what each lane is for.
 pub fn hint() -> String {
     format!(
         "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME', or for \
@@ -24,7 +24,8 @@ pub fn hint() -> String {
          several as '#1 #2'. TAB NAME says what the work is in at most {} words and {} characters; \
          TJ puts the items before it. That call offers nothing: it returns a judgement and what to \
          judge the work by. Run the same command again with --judgement ID --lane LANE --reason \
-         'WHY' to open the tab. LANE is the capability the work needs, from L1, the most capable, \
+         'WHY' to open the tab. tj fork does the same with a copy of this conversation, for work \
+         that needs what was said here. LANE is the capability the work needs, from L1, the most capable, \
          to L6; TJ sets the model and effort. The lanes: {}.",
         TabTitle::WORDS,
         TabTitle::CHARACTERS,

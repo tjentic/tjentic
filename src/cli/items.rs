@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    convert::Infallible,
     str::FromStr,
 };
 
@@ -54,6 +53,50 @@ pub(crate) struct Items {
     command: Command,
 }
 
+/// A work item's fields, as `item create` and `item edit` take them. Each is checked where it
+/// is read; the parts are checked against the repository's, on its main branch.
+#[derive(Args)]
+pub(crate) struct FieldArgs {
+    /// What the work item is called.
+    #[arg(long)]
+    title: Option<String>,
+    /// What kind of work it is: Bug, Task or Feature.
+    #[arg(long = "type", value_name = "TYPE", value_parser = Kind::parse)]
+    kind: Option<Kind>,
+    /// How soon its work comes: P1, P2 or P3.
+    #[arg(long, value_parser = Priority::parse)]
+    priority: Option<Priority>,
+    /// A part of this repository it breaks or changes, one of those `.tjentic/config.toml`
+    /// lists in `parts`. Repeat for each.
+    #[arg(long = "affects", value_name = "PART")]
+    affects: Vec<String>,
+    /// Whether the parts it affects are broken now. `--broken=false` removes the mark.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    broken: Option<bool>,
+    /// A part its work depends on. Repeat for each, or give `none`.
+    #[arg(long = "needs", value_name = "PART")]
+    needs: Vec<String>,
+    /// What is wrong.
+    #[arg(long)]
+    problem: Option<String>,
+    /// A result that finishes it, on one line. Repeat for each.
+    #[arg(long = "done-when", value_name = "LINE")]
+    done_when: Vec<String>,
+    /// The path of its accepted design on the main branch, such as designs/NAME/design.md, or
+    /// `none` to remove it.
+    #[arg(long, value_name = "PATH")]
+    design: Option<DesignArg>,
+    /// Anything else.
+    #[arg(long)]
+    details: Option<String>,
+    /// Retired: a work item's description is its problem, when it is done and its details.
+    #[arg(long, hide = true)]
+    description: Option<String>,
+    /// Retired, as `--description`.
+    #[arg(long, hide = true)]
+    description_file: Option<String>,
+}
+
 /// A `--design` argument: a design's path, or `none`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DesignArg(Option<Design>);
@@ -91,59 +134,46 @@ pub(crate) enum Spelling {
 #[error("a work item needs every field: give {}", .0.join(", "))]
 pub(crate) struct MissingError(Vec<&'static str>);
 
-/// A work item's fields as `item create`, `item edit` and the `create_item` tool give them: the
-/// kind, priority and design already checked, the parts and text checked once the repository's
-/// parts are known.
-#[derive(Debug, Clone, Default, Args)]
+/// A work item's fields as a command or tool gives them: the kind, priority and design already
+/// checked, the parts and text checked once the repository's parts are known.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Given {
-    /// What the work item is called.
-    #[arg(long)]
     pub(crate) title: Option<String>,
-    /// What kind of work it is: Bug, Task or Feature.
-    #[arg(long = "type", value_name = "TYPE", value_parser = Kind::parse)]
     pub(crate) kind: Option<Kind>,
-    /// How soon its work comes: P1, P2 or P3.
-    #[arg(long, value_parser = Priority::parse)]
     pub(crate) priority: Option<Priority>,
-    /// A part of this repository it breaks or changes, one of those `.tjentic/config.toml`
-    /// lists in `parts`. Repeat for each.
-    #[arg(long = "affects", value_name = "PART")]
     pub(crate) affects: Vec<String>,
-    /// Whether the parts it affects are broken now. `--broken=false` removes the mark.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub(crate) broken: Option<bool>,
-    /// A part its work depends on. Repeat for each, or give `none`.
-    #[arg(long = "needs", value_name = "PART")]
     pub(crate) needs: Vec<String>,
-    /// What is wrong.
-    #[arg(long)]
     pub(crate) problem: Option<String>,
-    /// A result that finishes it, on one line. Repeat for each.
-    #[arg(long = "done-when", value_name = "LINE")]
     pub(crate) done_when: Vec<String>,
-    /// The path of its accepted design on the main branch, such as designs/NAME/design.md, or
-    /// `none` to remove it.
-    #[arg(long, value_name = "PATH")]
+    /// A design to record, or `none` to remove it.
     pub(crate) design: Option<DesignArg>,
-    /// Anything else.
-    #[arg(long)]
     pub(crate) details: Option<String>,
-    /// Retired: a work item's description is its problem, when it is done and its details.
-    #[arg(long, alias = "description-file", hide = true, value_parser = retired)]
-    pub(crate) description: Option<Infallible>,
 }
 
-/// `--description` was given.
-#[derive(Debug, Error)]
-#[error(
-    "--description was replaced by the work item's fields: give --problem, --done-when for each \
-     result that finishes it, and --details for anything else"
-)]
-pub(crate) struct RetiredError;
+impl TryFrom<FieldArgs> for Given {
+    type Error = anyhow::Error;
 
-/// Refuse the retired `--description`, whatever it gives.
-fn retired(_: &str) -> Result<Infallible, RetiredError> {
-    Err(RetiredError)
+    fn try_from(args: FieldArgs) -> Result<Self> {
+        if args.description.is_some() || args.description_file.is_some() {
+            bail!(
+                "--description was replaced by the work item's fields: give --problem, \
+                 --done-when for each result that finishes it, and --details for anything else"
+            );
+        }
+        Ok(Self {
+            title: args.title,
+            kind: args.kind,
+            priority: args.priority,
+            affects: args.affects,
+            broken: args.broken,
+            needs: args.needs,
+            problem: args.problem,
+            done_when: args.done_when,
+            design: args.design,
+            details: args.details,
+        })
+    }
 }
 
 impl Given {
@@ -251,7 +281,6 @@ impl Given {
                     .details()
                     .map(|details| details.as_str().to_owned())
             }),
-            description: self.description,
         }
     }
 
@@ -316,7 +345,7 @@ pub(crate) enum Command {
         #[arg(long, value_parser = Request::parse_id)]
         request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
-        fields: Given,
+        fields: FieldArgs,
         /// A field the destination declares, as NAME=VALUE.
         #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_declared)]
         declared: Vec<(FieldName, String)>,
@@ -348,7 +377,7 @@ pub(crate) enum Command {
         #[arg(long)]
         tracker: Option<String>,
         #[command(flatten)]
-        fields: Given,
+        fields: FieldArgs,
     },
     /// Show a work item's fields, or what it lacks.
     Show {
@@ -1036,7 +1065,7 @@ impl Items {
             } => Creation {
                 tracker,
                 request_id,
-                given: fields,
+                given: Given::try_from(fields)?,
                 spelling: Spelling::Command,
                 declared: declared.into_iter().collect(),
                 parent,
@@ -1058,8 +1087,9 @@ impl Items {
             Command::Edit {
                 item,
                 tracker,
-                fields: given,
+                fields,
             } => {
+                let given = Given::try_from(fields)?;
                 // Only a design the edit gives is checked, so an item whose design has since
                 // left the main branch can still have its other fields changed.
                 let designed = given.design.is_some();

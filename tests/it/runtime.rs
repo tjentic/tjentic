@@ -381,6 +381,17 @@ mod unix {
 
         let rig = Rig::new();
         let link = tokio().block_on(rig.connector().connect(None)).unwrap();
+        // The poller opens the store after the runtime answers, and says this once it has. Opened
+        // any later, it would be the new store, which nothing replaces.
+        let polling = || {
+            fs::read_to_string(rig.state().join("store-runtime.log"))
+                .is_ok_and(|log| log.contains("Codex review notices stay pending"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !polling() {
+            assert!(Instant::now() < deadline, "the poller never opened the store");
+            thread::sleep(Duration::from_millis(20));
+        }
         crate::stores::outdate(&rig.state());
         Store::open(&rig.state()).unwrap();
 

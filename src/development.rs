@@ -2,7 +2,14 @@
 //! settings and cache in folders of its own, and starts the clients on profiles of its own unless
 //! their variables name others, so trying a build never reaches what the installed `tj` uses.
 
-use std::{env, path::Path, process::Command};
+use std::{
+    env,
+    ffi::OsStr,
+    iter,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
 
 use easy_ext::ext;
 
@@ -20,21 +27,34 @@ const BUILD_LOCK: &str = ".cargo-lock";
 /// The folder Cargo makes in each folder it builds programs into, for a package's examples.
 const EXAMPLES: &str = "examples";
 
+/// The folder Cargo built this process's program in, once it is known, since a build folder may be
+/// cleaned while a program from it runs.
+static BUILT_IN: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 /// Whether this process runs from the folder Cargo built it in.
 pub fn is_running() -> Result<bool, UnknownError> {
-    Ok(program::installed()?.is_where_built())
+    Ok(built_in()?.is_some())
+}
+
+/// The folder Cargo built this process's program in, when it runs from there.
+fn built_in() -> Result<Option<&'static Path>, UnknownError> {
+    if let Some(folder) = BUILT_IN.get() {
+        return Ok(folder.as_deref());
+    }
+    let program = program::installed()?;
+    Ok(BUILT_IN.get_or_init(|| program.built_in()).as_deref())
 }
 
 /// A program's path.
 #[ext(PathExt)]
 impl Path {
-    /// Whether the program is where Cargo built it, once any link to it is followed.
-    fn is_where_built(&self) -> bool {
-        let program = self.canonicalize().unwrap_or_else(|_| self.to_path_buf());
-        program.parent().is_some_and(|folder| {
-            !folder.ends_with(INSTALLED)
-                && (folder.join(BUILD_LOCK).is_file() || folder.join(EXAMPLES).is_dir())
-        })
+    /// The folder the program is in, once any link to it is followed, when Cargo built it there.
+    fn built_in(&self) -> Option<PathBuf> {
+        let program = dunce::canonicalize(self).unwrap_or_else(|_| self.to_path_buf());
+        let folder = program.parent()?;
+        let built = !folder.ends_with(INSTALLED)
+            && (folder.join(BUILD_LOCK).is_file() || folder.join(EXAMPLES).is_dir());
+        built.then(|| folder.to_path_buf())
     }
 }
 
@@ -42,10 +62,11 @@ impl Path {
 #[ext(CommandExt)]
 pub(crate) impl Command {
     /// In a development build, run the client on the profiles that stand in for the user's own,
-    /// with this build as the `tj` its session finds. An installed `tj` changes nothing.
+    /// with this build as the `tj` its session finds, before whatever `PATH` the command has. An
+    /// installed `tj` changes nothing.
     fn on_own_profiles(&mut self) -> &mut Self {
         // `main` refuses to start where this can't be told.
-        let Ok(folders) = Folders::from_environment() else {
+        let (Ok(Some(own)), Ok(folders)) = (built_in(), Folders::from_environment()) else {
             return self;
         };
         for (variable, folder) in folders.development_profiles() {
@@ -53,15 +74,15 @@ pub(crate) impl Command {
             let _ = folder.create_private();
             self.env(variable, folder);
         }
-        if is_running().unwrap_or(false)
-            && let Ok(program) = program::installed()
-            && let Some(own) = program.parent()
-        {
-            let path = env::var_os("PATH").unwrap_or_default();
-            let others = env::split_paths(&path).filter(|folder| folder != own);
-            if let Ok(path) = env::join_paths([own.to_path_buf()].into_iter().chain(others)) {
-                self.env("PATH", path);
-            }
+        let path = self
+            .get_envs()
+            .find(|(name, _)| *name == "PATH")
+            .and_then(|(_, path)| path.map(OsStr::to_os_string))
+            .or_else(|| env::var_os("PATH"))
+            .unwrap_or_default();
+        let others = env::split_paths(&path).filter(|folder| folder != own);
+        if let Ok(path) = env::join_paths(iter::once(own.to_path_buf()).chain(others)) {
+            self.env("PATH", path);
         }
         self
     }
@@ -83,24 +104,24 @@ mod tests {
         fs::write(installed.join("tj"), "").unwrap();
 
         // Cargo makes no lock in a build folder on a network drive.
-        assert!(!built.join("tj").is_where_built());
+        assert_eq!(built.join("tj").built_in(), None);
         fs::create_dir(built.join(EXAMPLES)).unwrap();
-        assert!(built.join("tj").is_where_built());
+        assert_eq!(built.join("tj").built_in(), Some(built.clone()));
         fs::remove_dir(built.join(EXAMPLES)).unwrap();
         fs::write(built.join(BUILD_LOCK), "").unwrap();
-        assert!(built.join("tj").is_where_built());
+        assert_eq!(built.join("tj").built_in(), Some(built.clone()));
 
         // Whatever else is put in an install's folder, its programs are installed.
         fs::write(installed.join(BUILD_LOCK), "").unwrap();
         fs::create_dir(installed.join(EXAMPLES)).unwrap();
-        assert!(!installed.join("tj").is_where_built());
+        assert_eq!(installed.join("tj").built_in(), None);
 
         #[cfg(unix)]
         {
             fs::write(built.join("tj"), "").unwrap();
             let link = installed.join("linked");
             std::os::unix::fs::symlink(built.join("tj"), &link).unwrap();
-            assert!(link.is_where_built());
+            assert_eq!(link.built_in(), Some(fs::canonicalize(&built).unwrap()));
         }
     }
 }

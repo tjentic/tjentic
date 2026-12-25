@@ -124,7 +124,8 @@ impl Folders {
     }
 
     /// The profiles that stand in for the user's own in a development build, each by the variable
-    /// that names it, or its database: those the environment names no profile for. Always empty in an installed `tj`.
+    /// that names it, or its database: those the environment names no other
+    /// profile for. Always empty in an installed `tj`.
     pub fn development_profiles(&self) -> &[(&'static str, PathBuf)] {
         &self.development_profiles
     }
@@ -195,7 +196,11 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
                 ("CODEX_HOME", ".codex", "CODEX_SQLITE_HOME"),
             ]
             .into_iter()
-            .filter(|(profile, ..)| self.development && self.named(profile).is_none())
+            .filter(|(profile, default, _)| {
+                // A session this build started names the stand-in, and its shell may name the
+                // user's own database.
+                self.development && self.profile(profile, default) == self.stand_in(default)
+            })
             .filter_map(|(_, default, variable)| Some((variable, self.stand_in(default)?)))
             .collect(),
         }
@@ -539,15 +544,23 @@ mod tests {
             );
             // The notes Claude kept for the user are still found, in the session it starts too.
             assert_eq!(development.usual_claude(), installed.claude());
-            let stand_in = profiles.join(".claude");
+            let (stand_in, codex) = (profiles.join(".claude"), profiles.join(".codex"));
             let started = [
                 variables,
-                &[("CLAUDE_CONFIG_DIR", stand_in.to_str().unwrap())],
+                &[
+                    ("CLAUDE_CONFIG_DIR", stand_in.to_str().unwrap()),
+                    ("CODEX_HOME", codex.to_str().unwrap()),
+                ],
             ]
             .concat();
             let mut environment = self::environment(cfg!(windows), &started, home);
             environment.development = true;
-            assert_eq!(environment.folders().usual_claude(), installed.claude());
+            let session = environment.folders();
+            assert_eq!(session.usual_claude(), installed.claude());
+            assert_eq!(
+                session.development_profiles(),
+                development.development_profiles()
+            );
         }
 
         let variables = [("CLAUDE_CONFIG_DIR", claude)];

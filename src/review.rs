@@ -244,7 +244,7 @@ impl Pass {
     /// so a `tj` the reviewer runs finds an empty state folder, never the developer's.
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command.on_own_profiles().current_dir(&self.checkout);
+        command.current_dir(&self.checkout);
         // A relative entry would find the program, and anything it starts, among the pull
         // request's files, since the pass runs in its checkout.
         let path = env::var_os("PATH").unwrap_or_default();
@@ -254,6 +254,7 @@ impl Pass {
         if let Ok(path) = env::join_paths(absolute) {
             command.env("PATH", path);
         }
+        command.on_own_profiles();
         for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
             command.env_remove(variable);
         }

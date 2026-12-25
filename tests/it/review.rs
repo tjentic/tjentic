@@ -7,6 +7,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::LazyLock,
 };
 
 use serde_json::{Value, json};
@@ -67,23 +68,56 @@ fn commit_files(directory: &Path, files: &[(&str, &str)], message: &str) -> Stri
     git(directory, &["rev-parse", "HEAD"])
 }
 
-/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
-/// and its publishers on a local GitHub API.
-pub(super) struct Forge {
-    root: TempDir,
+/// The repositories every [`Forge`] starts from: the bare one that stands in for GitHub, the
+/// author's, and the reviewer's clone with a second worktree. They are made once for the whole run
+/// and kept in memory, since making them runs Git some 25 times.
+struct Repositories {
+    /// Each folder, and each file with its bytes, a folder before what it holds.
+    entries: Vec<(PathBuf, Option<Vec<u8>>)>,
     base: String,
     head: String,
-    github: GitHub,
-    /// Each plugin the marketplace pins, with its pin.
-    pins: RefCell<BTreeMap<String, String>>,
-    /// How many marketplace commits there have been.
-    marketplace: Cell<u32>,
-    /// The plugins of other marketplaces the base branch's Claude settings enable.
-    others: Vec<String>,
 }
 
-impl Forge {
-    pub(super) fn new() -> Self {
+impl Repositories {
+    /// Copy them into `path`, where nothing in them refers to any other copy.
+    fn copied_into(path: &Path) -> &'static Self {
+        static MADE: LazyLock<Repositories> = LazyLock::new(Repositories::make);
+        for (name, bytes) in &MADE.entries {
+            let entry = path.join(name);
+            match bytes {
+                Some(bytes) => fs::write(entry, bytes).unwrap(),
+                None => fs::create_dir(entry).unwrap(),
+            }
+        }
+        let clone = path.join("clone");
+        let other = path.join("other");
+        let bare = path.join("github.git");
+        git(
+            &clone,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        // What links a worktree and its repository, as gitrepository-layout describes. `git
+        // worktree repair` mends both ends of a copy only from Git 2.48.
+        let record = clone.join(".git/worktrees/other");
+        let slashed = |path: &Path| path.to_str().unwrap().replace('\\', "/");
+        fs::write(
+            other.join(".git"),
+            format!("gitdir: {}\n", slashed(&record)),
+        )
+        .unwrap();
+        fs::write(
+            record.join("gitdir"),
+            format!("{}\n", slashed(&other.join(".git"))),
+        )
+        .unwrap();
+        // The copied files have new times, which the indexes would otherwise take for changes.
+        for tree in [&clone, &other] {
+            git(tree, &["update-index", "--refresh"]);
+        }
+        &MADE
+    }
+
+    fn make() -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let bare = path.join("github.git");
@@ -126,6 +160,48 @@ impl Forge {
             ],
         );
         commit(&other, &[("unrelated.txt", "z = 3\n")], "Unrelated work");
+        let mut entries = Vec::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(path.join(&folder)).unwrap() {
+                let entry = entry.unwrap();
+                let name = folder.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    entries.push((name.clone(), None));
+                    folders.push(name);
+                } else {
+                    entries.push((name, Some(fs::read(entry.path()).unwrap())));
+                }
+            }
+        }
+        Self {
+            entries,
+            base,
+            head,
+        }
+    }
+}
+
+/// A pull request on a local GitHub, the clone that reviews it, and the tommystandards marketplace
+/// and its publishers on a local GitHub API.
+pub(super) struct Forge {
+    root: TempDir,
+    base: String,
+    head: String,
+    github: GitHub,
+    /// Each plugin the marketplace pins, with its pin.
+    pins: RefCell<BTreeMap<String, String>>,
+    /// How many marketplace commits there have been.
+    marketplace: Cell<u32>,
+    /// The plugins of other marketplaces the base branch's Claude settings enable.
+    others: Vec<String>,
+}
+
+impl Forge {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let started = Repositories::copied_into(path);
         let bin = path.join("bin");
         fs::create_dir(&bin).unwrap();
         super::stand_in("review_gh", &bin.join(executable("gh")));
@@ -136,8 +212,8 @@ impl Forge {
         }
         let forge = Self {
             root,
-            base,
-            head,
+            base: started.base.clone(),
+            head: started.head.clone(),
             github: GitHub::start(),
             pins: RefCell::new(BTreeMap::new()),
             marketplace: Cell::new(0),

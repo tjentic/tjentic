@@ -146,7 +146,7 @@ fn waits_for_the_calling_conversation(client: Client) {
         .unwrap_or_else(|| panic!("{client:?} returned no result for watch_pull_request"));
 
     assert!(output.contains("Registered widget"), "{output}");
-    let store = super::super::store_file(&profile.folder("state").join("tjentic"));
+    let store = super::super::store_file(&profile.folder("state").join(super::super::OWN));
     let waits: Vec<(String, String)> =
         dsl::sql::<(Text, Text)>("SELECT host, thread FROM pr_waits")
             .load(&mut super::super::read_only(&store))
@@ -183,7 +183,7 @@ fn each_client_answers_what_its_account_has_left() {
         let root = profile.folder("");
         let _reaper = super::super::Reaper(&root);
         let terminal = "[terminal]\ncommand = [\"echo\", \"{command}\"]\n";
-        let settings = profile.folder("config").join("tjentic");
+        let settings = profile.folder("config").join(super::super::OWN);
         fs::create_dir_all(&settings).unwrap();
         fs::write(settings.join("config.toml"), terminal).unwrap();
         let project = profile.project("project", &[]);

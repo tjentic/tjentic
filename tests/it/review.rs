@@ -180,11 +180,7 @@ impl Forge {
     /// Where the reviews' folders are: in TJ's cache folder, which the test's environment
     /// names.
     fn reviews(&self) -> PathBuf {
-        if cfg!(windows) {
-            self.path().join("state/tjentic/cache/reviews")
-        } else {
-            self.path().join("cache/tjentic/reviews")
-        }
+        super::cache(self.path()).join("reviews")
     }
 
     fn author(&self) -> PathBuf {
@@ -622,7 +618,7 @@ fn windows_lists_the_review_s_hold_while_it_runs_and_not_after() {
     forge.answer("native", "hang");
     let name = "tj-held-probe.exe";
     let program = forge.path().join(name);
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    super::copy_of_tj(&program);
     let plain = forge.command(&["7", "--host", "claude", "--pass-seconds", "20"]);
     let mut command = Command::new(&program);
     super::scratch(&mut command, forge.path())
@@ -2882,7 +2878,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     ] {
         let mut forge = Forge::new();
         forge.configure(settings);
-        let own = forge.path().join("config/tjentic");
+        let own = super::settings(forge.path());
         fs::create_dir_all(&own).unwrap();
         fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
@@ -3087,7 +3083,7 @@ fn codex_is_refused_before_anything_is_fetched_or_set() {
 fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
     for effort in ["minimal", "ultra"] {
         let forge = Forge::new();
-        let settings = forge.path().join("config/tjentic");
+        let settings = super::settings(forge.path());
         fs::create_dir_all(&settings).unwrap();
         fs::write(
             settings.join("config.toml"),

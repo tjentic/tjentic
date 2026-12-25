@@ -32,6 +32,7 @@ use uuid::Uuid;
 use super::codex::{self, Program, binding, server::Server};
 use crate::{
     awake::{self, Sleeps, turns::Turns},
+    development::CommandExt as _,
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
@@ -1437,6 +1438,7 @@ impl Opened {
         conversation: Option<Handle>,
     ) -> Result<ExitCode, RunError> {
         let mut command = Command::new(&screen.program);
+        command.on_own_profiles();
         command.args(&screen.arguments).current_dir(folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git

@@ -27,7 +27,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{domain::session::Caller, worktree::CommandExt as _};
+use crate::{development::CommandExt as _, domain::session::Caller, worktree::CommandExt as _};
 
 /// Codex couldn't be found.
 #[derive(Debug, Error)]
@@ -155,6 +155,7 @@ impl Program {
     /// the app-server must read the same history and trust the same certificates.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.0);
+        command.on_own_profiles();
         for marker in Caller::MARKERS {
             command.env_remove(marker);
         }

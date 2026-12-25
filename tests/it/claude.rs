@@ -774,7 +774,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
         thread = Uuid::new_v4()
     );
     rig.path_with(&["claude"], &client);
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -842,7 +842,7 @@ fn a_handoff_uses_the_command_the_config_gives_before_any_terminal() {
         &["my-terminal"],
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/../given\"\n",
     );
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
@@ -1151,7 +1151,7 @@ fn a_clone_s_settings_cannot_set_the_permission_mode_or_the_terminal() {
 fn claude_opens_in_the_permission_mode_the_config_sets() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
-    let config = rig.path("config/tjentic");
+    let config = super::settings(rig.root.path());
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),

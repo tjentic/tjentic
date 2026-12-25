@@ -118,7 +118,7 @@ None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, check
 
 Plugins from other marketplaces, enabled by you or by a repository, load as each client decides today, and TJ doesn't turn them off on a Codex thread ([R16](#3-decisions)). One that a repository enables is left out of TJ's selection and named, as a replaced one is, so the repository still launches, and `tj review` names it as not reviewed against, as today.
 
-Whether a TJ session should turn them off is the vision's open question, which is yours, and the switch doesn't change it.
+Whether a TJ session should turn them off is for [#442](https://github.com/tjentic/tjentic/issues/442), and the switch doesn't change it.
 
 **How stage 5a built it** ([#356](https://github.com/tjentic/tjentic/issues/356)):
 

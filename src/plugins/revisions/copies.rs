@@ -927,7 +927,8 @@ mod tests {
             "top/plugins/example/../../../out.md",
             "top/plugins/example/../other/out.md",
             "top/../out.md",
-            "top/plugins/example/a\\b.md",
+            // On Windows a path that climbs out, and elsewhere a name no copy may hold.
+            "top/plugins/example/..\\..\\out.md",
         ] {
             // Its own setter refuses a path with `..`.
             let mut header = tar::Header::new_gnu();

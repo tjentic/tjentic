@@ -464,11 +464,14 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
     assert!(!offered.status.success());
     let said = String::from_utf8_lossy(&offered.stderr);
     assert!(said.contains("KEY-3"), "{said}");
-    let two = hand_off(
-        &rig,
-        &format!("{address} https://tracker.example/browse/KEY-4"),
-    );
-    let said = String::from_utf8_lossy(&two.stderr);
+    for between in [" ", ",", ", "] {
+        let two = format!("{address}{between}https://tracker.example/browse/KEY-4");
+        let two = hand_off(&rig, &two);
+        let said = String::from_utf8_lossy(&two.stderr);
+        assert!(said.contains("give it alone"), "{said}");
+    }
+    let after_a_word = hand_off(&rig, &format!("KEY-4,{address}"));
+    let said = String::from_utf8_lossy(&after_a_word.stderr);
     assert!(said.contains("give it alone"), "{said}");
 
     // The recipient owns one that no session has, and its tab says so.
@@ -484,6 +487,24 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
             .unwrap(),
         Some(Handle::new(Client::Claude, session.parse().unwrap()))
     );
+}
+
+#[test]
+fn a_path_in_code_or_a_time_is_no_item_but_one_with_its_provider_and_scope_is() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let item = Reference::parse("jira:paper:KEY-3", None).unwrap();
+    neighbour(&rig, &item);
+
+    let owned = hand_off(&rig, "jira:paper:KEY-3");
+    let said = String::from_utf8_lossy(&owned.stderr);
+    assert!(!owned.status.success());
+    assert!(said.contains("KEY-3"), "{said}");
+
+    transfer(&hand_off(&rig, "Review std::fs::read callers at 10:30:45"));
+    let path = transfer(&hand_off(&rig, "std::fs::read"));
+    recipient(&rig, &path).output().unwrap();
+    assert_eq!(named(&rig).as_deref(), Some("Comment split"));
 }
 
 #[test]
@@ -526,6 +547,47 @@ fn a_recovered_session_says_what_its_work_is_once_the_session_that_named_the_tab
     eventually("the tab never said what the work is", || called("A task"));
     close(&rig, running);
     assert!(called(""), "{:?}", fs::read_to_string(rig.path("tab")));
+}
+
+#[test]
+fn a_finished_item_stays_out_of_the_name_of_a_recovered_session_whose_title_starts_with_it() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    rig.claude(&rig.project, None);
+    let session = after(&rig.arguments(), "--session-id").to_owned();
+    let history = rig.path(&format!("claude/projects/stand-in/{session}.jsonl"));
+    let title = serde_json::json!(
+        {"type": "ai-title", "aiTitle": "#620 fix the parser", "sessionId": session}
+    );
+    let kept = fs::read_to_string(&history).unwrap();
+    fs::write(&history, format!("{kept}{title}\n")).unwrap();
+    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let mut store = Store::open(&state(rig.root.path())).unwrap();
+    let link = |store: &mut Store, role| {
+        store.link(handle, issue(620), role, Utc::now()).unwrap();
+    };
+    link(&mut store, Role::owner());
+    kitty(&rig, "");
+    fs::remove_file(rig.path("pid")).ok();
+    let called = |name: &str| fs::read_to_string(rig.path("tab")).is_ok_and(|now| now == name);
+
+    let running = in_kitty(&mut recovering(&rig, &session)).spawn().unwrap();
+    eventually("the client never started", || rig.path("pid").exists());
+    eventually("the tab never said what the work is", || {
+        called("#620 fix the parser")
+    });
+    link(&mut store, Role::former_owner());
+    eventually("the item never left the tab's name", || {
+        called("fix the parser")
+    });
+    another_look();
+
+    assert!(
+        called("fix the parser"),
+        "{:?}",
+        fs::read_to_string(rig.path("tab"))
+    );
+    close(&rig, running);
 }
 
 #[test]

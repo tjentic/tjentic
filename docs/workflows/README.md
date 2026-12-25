@@ -99,7 +99,7 @@ For several items, quote them together, such as `tj handoff "#620 #622"`:
 
 - **Between them**, commas and `and` are fine. With `--next`, TJ refuses other words.
 - **An item TJ can't tell** is refused, such as `press#14`, which doesn't say whose repository it is. Use its URL.
-- **Only GitHub and Azure Boards items** can be handed over together. An item of another tracker is given alone, by its URL.
+- **Only GitHub and Azure Boards items** can be handed over together. An item of another tracker is given alone, by its URL or as `provider:scope:id`.
 - **In a project with no [tracker](../items/README.md)**, `#620` is a name like any other, and TJ doesn't check who owns it.
 - **Each is finished by its own pull request**, so the recipient registers each issue's wait on its own.
 

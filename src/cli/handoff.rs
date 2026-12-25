@@ -584,16 +584,12 @@ impl Handoff {
         let tracked = match sessions::items_named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error),
             Ok(items) if items.is_empty() && named_item => {
-                let at = |text| sessions::item_at(text, tree.root());
-                let mut words = name.split(|c: char| c.is_whitespace() || c == ',');
-                if at(&name).is_none() && existing.is_none() && words.any(|word| at(word).is_some())
-                {
-                    bail!(
-                        "{name:?} names an item of another tracker beside other words: only GitHub \
-                         and Azure Boards items can be handed over together, so give it alone"
-                    );
+                let other = sessions::item_at(&name, tree.root());
+                if existing.is_none() {
+                    other?.into_iter().collect()
+                } else {
+                    other.ok().flatten().into_iter().collect()
                 }
-                at(&name).into_iter().collect()
             }
             tracked => tracked.unwrap_or_default(),
         };

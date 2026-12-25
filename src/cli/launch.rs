@@ -488,14 +488,14 @@ impl Naming {
         // `known` is the items this session may have put in the name: one it lost is taken out
         // once, since the session that has it now may be in the same tab.
         let (mut items, mut known) = (self.items.clone(), self.had.clone());
+        // What the work is may name an item too, which goes for good once the session loses it.
+        let mut ever = known.clone();
         let mut renamed: Option<Renamed> = None;
         if !recipient
             && let Some(name) = self.name()
             && let Some(called) = terminal::called(terminal, stopped)
+            && let Some(others) = self.others(runtime, worker, conversation, &called)
         {
-            // A store that can't be read now names no other session.
-            let others = self.others(runtime, worker, conversation, &called);
-            let others = others.unwrap_or_default();
             let had = Items::new(&known, self.tracker.as_ref());
             if others.leading(&called.name, &had).is_empty() {
                 renamed = Some(Renamed::giving(name.as_str(), &called, &had, &others, None));
@@ -512,11 +512,29 @@ impl Naming {
                 items = session.owned().cloned().collect();
             }
             known.extend(items.iter().cloned());
+            for item in &items {
+                if !ever.contains(item) {
+                    ever.push(item.clone());
+                }
+            }
             if !known.is_empty() || (self.words.is_some() && !recipient) {
                 let has = Items::new(&items, self.tracker.as_ref());
                 let known_now = Items::new(&known, self.tracker.as_ref());
                 let others = |called: &Called| self.others(runtime, worker, conversation, called);
-                if self.look(terminal, &has, &known_now, others, &mut renamed, stopped) {
+                let words = self.words.as_ref().map(|words| {
+                    let ever = Items::new(&ever, self.tracker.as_ref());
+                    Items::default().name(words.as_str(), &ever, &Items::default())
+                });
+                let words = words.as_deref().filter(|words| !words.is_empty());
+                if Self::look(
+                    terminal,
+                    words,
+                    &has,
+                    &known_now,
+                    others,
+                    &mut renamed,
+                    stopped,
+                ) {
                     known.clone_from(&items);
                 }
             }
@@ -531,12 +549,12 @@ impl Naming {
     }
 
     /// Put `items` at the start of the tab's name if they aren't there, in place of any of
-    /// `known`, and return whether the name is now right. `others` gives the items of the other
+    /// `known`, before `words`, what the work is, when nobody named the tab, and return whether the name is now right. `others` gives the items of the other
     /// sessions in the tab. While it has any, no session changes the words, so what each sees
     /// change is what someone gave the tab.
     fn look(
-        &self,
         terminal: &dyn Renames,
+        words: Option<&str>,
         items: &Items,
         known: &Items,
         others: impl Fn(&Called) -> Option<Items>,
@@ -556,7 +574,7 @@ impl Naming {
             .as_ref()
             .map_or(called.given, |renamed| renamed.before.is_some());
         // A tab that has its name from the client still says what the client does.
-        let unnamed = self.words.is_none() && !given;
+        let unnamed = words.is_none() && !given;
         if unnamed && items.is_empty() {
             let released = renamed.is_none() || terminal::rename(terminal, None, stopped);
             if released {
@@ -565,8 +583,8 @@ impl Naming {
             return released;
         }
         let alone = others.leading(&called.name, known).is_empty();
-        let from = match (&self.words, &called.window) {
-            (Some(words), _) if !given && alone => words.as_str(),
+        let from = match (words, &called.window) {
+            (Some(words), _) if !given && alone => words,
             (None, Some(window)) if !given && alone => tab::unsigned(window),
             _ => &called.name,
         };

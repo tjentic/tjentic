@@ -211,7 +211,7 @@ Held plugin copies need no lock: their rows move with the rest, so the new runti
 | A leftover old `tj` opens the sealed store | It refuses it as newer. Without the version row it would reset it |
 | An old session ends after the update | It can't record that, and prints two store errors. It then shows as `[interrupted]` in `tj recover`, which reopens it as usual |
 | An old Codex session was opened by a handoff | It can't take the item when it exits, so the handoff stays on offer and `tj item status` shows it. `tj` never offers it again by itself |
-| A session has no `tj watch` running | Your terminal and `tj sessions` name it, and its next `tj` tool call says so |
+| A session has no `tj watch` running | Your terminal and `tj sessions outdated` name it, and its next `tj` tool call says so |
 | Another install's old runtime still runs | It isn't replaced, since its own program wasn't. Its writes are refused, and it goes when its sessions do or it is ended |
 | The runtime fails to start | The terminal shows that runtime's own line. One that loses its turn to another exits cleanly and isn't a failure |
 | A development build opens your real store | It updates and seals it, so scratch folders stay the rule |

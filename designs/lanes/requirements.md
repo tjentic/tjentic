@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026 |
-| Level | Full, proposed ([blast radius](#7-blast-radius-and-level)) |
+| Status | Accepted by Tommy, 25 Dec 2026 |
+| Level | Full, accepted with this page ([blast radius](#7-blast-radius-and-level)) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703). It also answers [#604](https://github.com/tjentic/tjentic/issues/604) and [#346](https://github.com/tjentic/tjentic/issues/346). |
-| Design | [Lanes that TJ's code runs: design](./design.md), Proposed |
+| Design | [Lanes that TJ's code runs: design](./design.md), accepted 25 Dec 2026 |
 | Serves | [Vision §3, principles](../../VISION.md#3-principles): lanes, one tab for each item, and skills for judgement with TJ for the deterministic. [Vision §6](../../VISION.md#6-what-tj-never-does): no agent picks a model. |
 | Builds on | Tommy's decisions of 30 Nov 2026, [D2 and D6](../core.md#decisions-before-building), and the core design's [lanes and delegation](../core.md#35-lanes-and-delegation) |
 
@@ -115,7 +115,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 ## 4. Non-goals
 
 - **TJ's code, or a separate model run, judging the lane.** Considered and dropped: Tommy decided the agent judges.
-- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([open question 2](#8-open-questions)).
+- **Stopping work an agent quietly does itself,** such as long reading. TJ can count what each turn spent, but can't refuse a call before it runs without code inside the client ([decided](#8-open-questions)).
 - **Deciding when a design is accepted.** That moment belongs to `tj design` ([#497](https://github.com/tjentic/tjentic/issues/497)). This gives it the judgement to run there.
 - **Closing every way round.** An agent can still start a client from its shell through a script, and can describe work so as to get the lane it wants. Each such way is recorded, not hidden ([done when 10](#6-done-when)).
 - **Which model a lane uses.** That table stays yours.
@@ -153,16 +153,17 @@ Check 6 is certain once `tj design` supplies the moment a design is accepted. Un
 
 ## 7. Blast radius and level
 
-Full, proposed. It adds a command, a tool every session uses and a setting (B2). It reaches every TJ session (B4). It changes what agents may start, by switching off the clients' own subagent tools (B5). It keeps each judgement in TJ's store, so `git revert` alone doesn't undo it (B1).
+Full. It adds a command, a tool every session uses and a setting (B2). It reaches every TJ session (B4). It changes what agents may start, by switching off the clients' own subagent tools (B5). It keeps each judgement in TJ's store, so `git revert` alone doesn't undo it (B1).
 
 ---
 
 ## 8. Open questions
 
-- [ ] **1. The vision's sentence** (owner: Tommy). Today it says deciding when to delegate "is a goal, not yet designed". Proposed: "TJ's code decides when work is judged: when a session takes an item, at an item's next stage, at a subagent and at a new tab. The agent judges where the work runs and its lane, from the skill the repository names, and TJ acts on the answer." D2 stands.
-- [ ] **2. Work an agent does itself** (owner: Tommy). *Recommendation:* TJ counts what each turn spent and shows it, and adds no code inside a client to stop it.
-- [ ] **3. Builds on Opus** (owner: Tommy). Your table gives building an agreed design, L4, to Sonnet, and you said builds should probably be on Opus. *Recommendation:* change L4 in your own settings, not TJ's default.
-- [ ] **4. The name** (owner: Tommy). *Recommendation:* `tj lane`.
-- [ ] **5. Before `tj design`?** (owner: Tommy, who said "Probably" on 24 Dec 2026). *Recommendation:* yes. `tj design` then supplies the moment a design becomes a build.
+None. Tommy decided these on 25 Dec 2026, each as recommended:
+
+- [x] **The vision's sentence** on when work is judged, now in the [vision's principles](../../VISION.md#3-principles). D2 stands.
+- [x] **Work an agent does itself** is counted and shown. No code goes inside a client to stop it.
+- [x] **Builds on Opus.** L4 is Opus in his own settings, not in TJ's default.
+- [x] **The name** is `tj lane`, and it is built before `tj design`.
 
 Sources, read 24 Dec 2026: the [vision](../../VISION.md), the [core design](../core.md), the [migration plan](../../plans/migration/PLAN.md), work items #703, #604, #346 and #497, Tommy's words of 24 Dec 2026 recorded on [#703](https://github.com/tjentic/tjentic/issues/703), and tests of Claude Code 2.1.332 and Codex 0.172.0 against a fake model.

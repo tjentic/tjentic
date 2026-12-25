@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026 |
+| Status | Accepted by Tommy, 25 Dec 2026 |
 | Requirements | [Lanes that TJ's code runs](./requirements.md) |
 | Work item | [#703](https://github.com/tjentic/tjentic/issues/703) |
 | Builds on | The core design's [lanes and delegation](../core.md#35-lanes-and-delegation), decisions [D2 and D6](../core.md#decisions-before-building) |
@@ -321,6 +321,7 @@ codex resume --no-daemon <id> -m <model> -c model_reasoning_effort=<effort> '<pr
 | `here` on another lane restarts the conversation between turns | The only outside way to change model and effort in both clients | About 1.5 s. The history is read once more. A half-typed message is lost in Claude |
 | The repository names the skill, read from the default branch | Same shape as `[review]`, and a session can't swap its own judge | None named: TJ's own text |
 | One `judgements` table replaces `lane_decisions` | One thing, one type | The development baseline is rewritten |
+| The agent chooses between `here` and a subagent for a build. The lanes skill should say: `here` for an item's main build, a subagent for a self-contained part | A main build needs what you said while designing, and your feedback in the same tab. `here` also takes the design's model out of it | The new model carries the design conversation through the build |
 | Work an agent does itself is counted and shown, not stopped | Stopping it needs code inside the client | It can still happen |
 
 ---
@@ -397,7 +398,7 @@ One pull request, in this order. Each step leaves the checks passing.
 3. Subagents on Codex, and its launch settings.
 4. Moving a conversation: `idle()` and the launcher's loop, for both clients.
 5. `create_item` asks first. `tj status` shows judgements and what each session's turns spent.
-6. `docs/lanes/README.md`, the plan's lines, and a work item for each way round left open.
+6. `docs/lanes/README.md`, the plan's lines, a work item for each way round left open, and one in the lanes skill's publisher for its text on the three places.
 
 ---
 
@@ -429,7 +430,6 @@ The key code answers modules, names, state, behaviour, ports and error enums.
 
 ## 7. Open questions
 
-- [ ] The vision's sentence, builds on Opus, and counting work an agent does itself (owner: Tommy), as the [requirements](./requirements.md#8-open-questions) ask.
 - [ ] How `tj status` lays out a session's judgements (owner: the build).
 
 Not verified: subscription accounts, Linux and Windows, a permission prompt in a subagent, a `wait` longer than 620 s on Codex, Claude's `status` while it waits on a permission prompt, and a resume of a conversation that began on Claude's screen (the one tested began headless). Code read at `411a3766`, 24 Dec 2026.

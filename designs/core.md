@@ -150,7 +150,7 @@ Tommy decided all seven on 30 Nov 2026, each as recommended. Open a decision's d
 | D3 | Where a repository names its plugins | **Decided:** the clients' own settings, with personal additions in `.git/tjentic/config.toml` | Done |
 | D4 | Whether the `tj watch` monitor is an allowed exception | **Decided:** allowed, for notices only, until TJ's driver delivers them | Done |
 | D5 | Whether TJ's own view for Claude (option C) is a numbered step | **Decided:** yes, step 9, inside the core | Done |
-| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5 | Done |
+| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5. The [lanes design](lanes/design.md), accepted 25 Dec 2026, is that design | Done |
 | D7 | What moves the marketplace's pins until TJ opens pin pull requests itself | **Decided:** Renovate, installed 30 Nov 2026 | Done |
 
 <details>
@@ -1073,7 +1073,7 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 
 A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
 
-**Not yet designed: when to delegate.** Everything above governs a delegation that has been made. Whether to delegate at all is still the agent's choice. TJ deciding when work is delegated is a goal, and its design comes before step 5 starts ([decision D6](#decisions-before-building)).
+**When to delegate.** The [lanes design](lanes/design.md) decides it, and is the current plan for this section: TJ's `lane` tool takes the place of `delegate`, `wait` and `stop` those of `wait_agent` and `close_agent`, and the other companion tools wait for a need.
 
 The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
@@ -1576,7 +1576,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
-**Gate: design first** ([decision D6](#decisions-before-building)). Step 5 doesn't start until a design for how TJ decides when work is delegated is written and Tommy has approved it. The design weighs the control points TJ has: the driver sees every tool call and how full the context is, and TJ chooses which tools the main thread gets. Its acceptance case is the failure of 29 Nov 2026, a main conversation reading files across several repositories itself and filling its context. Until then, whether to delegate stays the agent's choice.
+**Gate met:** the [lanes design](lanes/design.md), accepted by Tommy on 25 Dec 2026, says when work is judged ([decision D6](#decisions-before-building)) and what this step and step 7 build first. The failure of 29 Nov 2026, a main conversation reading files across several repositories itself, is counted and shown, not stopped.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

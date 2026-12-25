@@ -281,14 +281,16 @@ impl Connector {
     }
 
     /// The process of the runtime at the other end of `link`, unless its `store` is this build's,
-    /// or this build has none yet. One that doesn't name its store is of a build whose store had
+    /// or this build has none yet or a later build has replaced it. One that doesn't name its store is of a build whose store had
     /// one name for every schema, so it isn't this build's.
     fn outdated(&self, link: &Link, store: Option<&str>) -> Result<Option<Wrapper>, ConnectError> {
         // One that can't be told stops no command that has this build's store open.
         let Ok(own) = Store::file_in(&self.folder) else {
             return Ok(None);
         };
-        if own.file_name().and_then(OsStr::to_str) == store || !own.exists() {
+        if own.file_name().and_then(OsStr::to_str) == store
+            || !Store::is_in_use(&self.folder).unwrap_or(false)
+        {
             return Ok(None);
         }
         let failed = |source: ProcessTableError| ConnectError::Outdated {

@@ -666,6 +666,12 @@ impl Store {
         Stores::new(state).own()
     }
 
+    /// Whether this build's store in the state folder `state` is there and no later build has
+    /// replaced it.
+    pub fn is_in_use(state: &Path) -> Result<bool, StorageError> {
+        Stores::new(state).is_in_use()
+    }
+
     /// When the update that made this build's store in the state folder `state` sealed the one
     /// it was made from, or `None` when it was made empty or isn't there.
     pub fn updated_at(state: &Path) -> Result<Option<DateTime<Utc>>, StorageError> {

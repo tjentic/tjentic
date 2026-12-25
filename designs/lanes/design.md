@@ -155,9 +155,10 @@ tj restart 5a9002d4-…   # another session of yours, from any shell
 **Forking a conversation**
 
 ```sh
-tj fork 'TASK' --title 'TAB NAME'             # a copy of this conversation, in a new tab
-tj fork 'TASK' --subagent                     # a copy that does the task and reports back
-tj fork 'TASK' --title 'TAB NAME' 5a9002d4-…  # a copy of another session of yours, from any shell
+tj fork 'TASK' --title 'TAB NAME'                 # a copy of this conversation, in a new tab
+tj fork '#703' --next 'design it' --title 'NAME'  # the same, and the new tab owns the item
+tj fork 'TASK' --subagent                         # a copy that does the task and reports back
+tj fork 'TASK' --title 'NAME' --from 5a9002d4-…   # you, from any shell: a copy of that session
 ```
 
 ```rust
@@ -166,13 +167,24 @@ tj fork 'TASK' --title 'TAB NAME' 5a9002d4-…  # a copy of another session of y
 /// A copy of a conversation, made for one task. The original never sees what it does.
 pub struct Fork {
     from: Handle,
-    task: Prompt,
+    into: Destination,
+}
+
+pub enum Destination {
+    Tab,
+    Subagent,
 }
 
 impl Fork {
-    /// What the copy starts with: `fresh`, holding everything `from` has said so far.
+    /// `fresh` is prepared as for any new tab or subagent, so it holds the task, the lane's
+    /// model and effort, and the launch's label. The copy gets the original's history as well.
     pub fn start(&self, fresh: Start) -> Start {
-        let prompt = Some(format!("{COPY}\n\n{}", self.task));
+        let place = match self.into {
+            Destination::Tab => TAB,
+            Destination::Subagent => SUBAGENT,
+        };
+        let task = fresh.prompt.as_deref().unwrap_or_default();
+        let prompt = Some(format!("{COPY} {place}\n{}\n\n{task}", fresh.label));
         Start { conversation: Conversation::Fork(self.from), prompt, ..fresh }
     }
 }
@@ -181,12 +193,15 @@ impl Fork {
 const COPY: &str = "You are a copy of another conversation, made for the one task below. The \
     original carries on with everything before this message, and keeps its work item. Do only \
     this task.";
+const TAB: &str = "Change files only in a worktree of your own: the original still uses this one.";
+const SUBAGENT: &str = "Work in this folder, and report back when the task is done.";
 ```
 
 - An agent's `tj fork` asks first, like every door. It is the `lane` tool's `fork: true`, as a command.
-- A forked tab opens as a handoff's does, and can take a work item of its own. It never owns the original's.
-- A forked tab is also told to change files only in a worktree of its own, because the original is still using this one. A forked subagent works in the original's folder, as any subagent does.
-- An agent may fork in the middle of its turn. The copy is told that the call in progress was cut off.
+- **A forked tab is a handoff that also carries the history.** It opens the same way, can own an item in the same way, and is refused in the same case: when the task names an item the original owns.
+- An agent copies only its own conversation. `--from` is for you, and the copy keeps that session's client, folder and permissions. `--subagent` needs a session to report back to, so a plain shell is refused.
+- A copy stays in its original's client, because neither client can read the other's history.
+- An agent may fork in the middle of its turn. Each client tells the copy that the call in progress was cut off.
 
 **File layout**
 
@@ -208,12 +223,15 @@ src/
 │   ├── mcp.rs                 # changed: the lane, wait and stop tools; create_item asks first
 │   └── items.rs, sessions.rs, handoff.rs   # changed: ask first when an agent calls them
 ├── agents/
-│   ├── prepare.rs             # changed: restarts the client when one is due, the only code that does
+│   ├── prepare.rs             # changed: restarts the client when one is due, the only code that does,
+│   │                          # and opens a tab as a copy when its handoff says so
 │   ├── claude.rs, codex/      # changed: the launch arguments, and what the client does now
+│   ├── codex/binding.rs       # changed: finds a copy's own thread
 │   └── claude/subagent.rs, codex/subagent.rs   # new: runs a subagent on each client
 ├── project/lanes.rs           # new: reads `[lanes] skill` at the default branch's tip
 └── sqlite/judgements.rs, subagents.rs, restarts.rs   # new: a table each
-migrations/<date>_lanes/       # new: the three tables, added to the store you have
+    sqlite/handoffs.rs         # changed: a handoff can name the conversation its tab copies
+migrations/<date>_lanes/       # new: three tables and that column, added to the store you have
 docs/lanes/README.md           # new: how it works, written from the code as built
 ```
 
@@ -258,12 +276,13 @@ docs/lanes/README.md           # new: how it works, written from the code as bui
    ```text
    Started a_41 on L6 · Sonnet, low · inventory of three issues.
    ```
-4. **A side topic comes up: who decides an agent's lane?** It needs its own back-and-forth with Tommy, and what he has said here. The agent answers `tab` with `fork`, `L2`.
+4. **A side topic comes up: who decides an agent's lane?** It needs an item and a back-and-forth of its own, and what Tommy has said here. The agent asks through `create_item`, and answers `tab` with `fork`, `L2`.
 
    ```text
+   Created #703, for the new tab.
    Opened "Code decides lanes" on L2 · Opus, xhigh, as a copy of this conversation.
    ```
-   - The copy takes #703. This session keeps #731, and none of the side topic fills its context.
+   - The copy owns #703. This session keeps #731, and none of the side topic fills its context.
 5. **Tommy accepts the design.** `tj design` declares the build, and TJ asks again. The agent answers `here`, `L4`.
    - TJ restarts the same conversation on L4's model, in the same tab. Fable builds nothing.
 
@@ -276,10 +295,10 @@ docs/lanes/README.md           # new: how it works, written from the code as bui
 | Door | First call | Second call, with `judgement`, `place`, `lane` and `reason` |
 | --- | --- | --- |
 | The `lane` tool, `tj lane` | Asks | Does it |
-| `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`, with a `tab_title`: creates it with no owner, then offers it to a new tab. `subagent` is refused, because a subagent does only part of an item |
+| `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`, with a `tab_title`: creates it with no owner, then offers it to a new tab, a copy with `fork`. `subagent` is refused, because a subagent does only part of an item |
 | An item another session gives this one, with `owner` | TJ's message to this session is the first call's result | The `lane` tool |
 | An agent's `tj handoff`, with every option it has today | Asks. Offers nothing | `tab`: makes the offer on that lane |
-| An agent's `tj fork` | Asks. Copies nothing | `tab` or `subagent`: starts the copy on that lane |
+| An agent's `tj fork`, for a task or an item nobody owns | Asks. Copies nothing | `tab`: makes the offer, as a handoff. `subagent`: starts it. Each on that lane, as a copy |
 | `tj design`, when a design is accepted | Asks, with `Work::Stage` | As the `lane` tool |
 
 - A person's `tj handoff`, `--retry` and `--cancel` ask nothing. A person's `tj fork` runs on the conversation's own model, or on the `--lane` they give.
@@ -438,7 +457,7 @@ client.end().await?;
 | Client | The conversation it has open | Working |
 | --- | --- | --- |
 | Claude | `sessionId` in `<profile>/sessions/<pid>.json` | Unless `status` is `idle`, or `shell`, which a session resting beside `tj watch` reads |
-| Codex | The one the launcher resumed. In a new session, and after `/new`, the newest thread that carries this launch's label, found while it runs, as a handoff's recipient is today. A copy carries the label in its first new message, because Codex keeps the original's standards text in it | Unless its latest turn has a `task_complete` or `turn_aborted` event |
+| Codex | The one the launcher resumed. In a new session, and after `/new`, the newest thread that carries this launch's label, found while it runs, as a handoff's recipient is today. A copy's history holds its original's label too, so a thread that Codex says was forked counts only for the launch that asked for that copy, and only with that launch's own label in the first message after the fork | Unless its latest turn has a `task_complete` or `turn_aborted` event |
 
 - TJ never ends a client mid-turn. While a restart is due, every door is refused, and TJ's other tools still work.
 
@@ -489,6 +508,7 @@ SESSION                WORK                        WHERE     LANE  RAN ON       
 703 code decides lanes its own turns                               Fable, xhigh   42 calls, 310k tokens
 ```
 
+- A copy's own turns start after the fork. Claude writes the original's turns, with their token counts, into the copy's file too, so TJ leaves out each one whose message ID the original has. Codex writes only the copy's own.
 - With no `skill`, no `.tjentic/` folder, or a folder you don't trust, whose plugins TJ doesn't load, TJ uses its own text: each lane's purpose and one line for each place.
 - A named skill that the plugins a session did load don't hold stops the session from starting, naming it.
 
@@ -514,6 +534,7 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | An agent starts a client from its shell | Claude refuses the forms above, which leave `claude plugin install` and paths such as `src/claude/` alone. Codex's default sandbox has no network, so a client in it can't reach a model. The program's full path, a script, and Codex with full access are not closed: a work item each |
 | A skill forks its own subagent on its own model | Not closed in Claude: a work item |
 | A copy carries on with the original's work, which fills its history | Its first message says it is a copy, and what its one task is. A test holds that the message is there, not that every model obeys it |
+| An agent forks to get away from a full context | It gains nothing: the copy is just as full. TJ doesn't stop it, and the reason is saved and shown |
 | An agent describes work to get the lane it wants | The reason is saved and shown beside the lane |
 | A restart can't be prepared, such as when a plugin can't be fetched | The client stays open and the restart is dropped. The next door says why, and the agent can ask again |
 | The session closes with a restart still due | The restart is dropped, so nothing surprises you when you reopen it |
@@ -538,15 +559,17 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | A tab's lane | As a subagent's, with the same variables set in the sender's shell | Native, both clients | 1 |
 | Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history. Also in a new `tj codex`, beside `tj watch`, and after `/clear` | Native, `tmux`, both clients | 5, 6, 7 |
 | Restart | `tj restart` from an agent waits for its turn to end, then the conversation carries on in the same tab with a skill merged since it started, always-on ones included in Claude. From a person it opens at rest. After a lane move it keeps that lane, and it works twice in a row. When preparing fails, the client stays open and the doors work. A message sent while it prepares is answered first. A closed session, or one TJ didn't start, is refused | Native, `tmux`, both clients | 11 |
-| Fork | Forked in the middle of the original's turn, the copy's first request carries the history, the lane's model and effort, and the message that it is a copy. The original finishes its turn without the copy's messages and keeps its item. In a tab, as a subagent, and from another worktree | Native, `tmux`, both clients | 12, 13 |
-| Shown | `tj lane` lists each judgement, and what each session's own turns spent | Integration | 9 |
+| Fork | Forked in the middle of the original's turn, the copy's first request carries the history, the lane's model and effort, and TJ's whole first message. The original finishes its turn without the copy's messages and keeps its item. In a tab, as a subagent, and from another worktree | Native, `tmux`, both clients | 12, 13 |
+| A forked tab | It owns the item it was given. In both tabs, `here` and `tj restart` then act on that tab's own conversation | Native, `tmux`, both clients | 11, 12 |
+| Refused forks | A tab for an item the original owns, an agent's `--from`, and `--subagent` from a plain shell | Integration | 12, 13 |
+| Shown | `tj lane` lists each judgement, and what each session's own turns spent. A copy's start at nothing | Integration | 9 |
 
 ---
 
 ## 6. Running it
 
 - **Needs:** [#722](https://github.com/tjentic/tjentic/pull/722), whose folders it uses, then [#732](https://github.com/tjentic/tjentic/pull/732), which makes an update keep the store's records.
-- **Update:** `tj` updates itself as usual. The three new tables are one migration, added after the last on `main`, so the store keeps its records and no session has to close. `lane_decisions` stays, and handoffs keep using it.
+- **Update:** `tj` updates itself as usual. The three new tables and the handoffs' new column are one migration, added after the last on `main`, so the store keeps its records and no session has to close. `lane_decisions` stays, and handoffs keep using it.
 - **Sessions already open** carry on, but TJ's own tools in them stop, as #732 says, and they keep their client's own subagent tool. `tj recover` reopens each one with this design in force.
 - **Rollback:** revert the pull request, close `tj`, and put back the copy the update made, as #732 describes. What was recorded since the update is lost.
 

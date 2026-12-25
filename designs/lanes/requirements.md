@@ -162,7 +162,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 | 9 | `tj lane` lists each judgement with its work, place, lane, model, effort and reason, and what each session's own turns spent | 7 |
 | 10 | Each way round that a client leaves open is a work item naming the client, its version and the case that would close it | 6 |
 | 11 | `tj restart` restarts a session between turns, in the same tab with its history, and loads a skill merged since it started. A change of lane goes through the same code | 9 |
-| 12 | `tj fork`, run by an agent in the middle of its turn, opens a tab that knows what the conversation knew, on the judged lane's model. The original finishes its turn, never sees the copy's work and still owns its item | 10 |
+| 12 | `tj fork`, run by an agent in the middle of its turn, opens a tab that knows what the conversation knew, on the judged lane's model. The original finishes its turn, never sees the copy's work and still owns its item. The copy can own an item of its own, never the original's | 10 |
 | 13 | The same as a subagent: the copy does the one task it was given and reports back | 10 |
 
 Check 6 is certain once `tj design` supplies the moment a design is accepted. Until then it holds when the agent or a person runs the command at that point.

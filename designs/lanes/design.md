@@ -165,6 +165,7 @@ src/
 │   └── claude/subagent.rs, codex/subagent.rs   # new: runs a subagent on each client
 ├── project/lanes.rs           # new: reads `[lanes] skill` at the default branch's tip
 └── sqlite/judgements.rs, subagents.rs, restarts.rs   # new: a table each
+migrations/<date>_lanes/       # new: the three tables, added to the store you have
 docs/lanes/README.md           # new: how it works, written from the code as built
 ```
 
@@ -479,16 +480,16 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 
 ## 6. Running it
 
-- **Needs:** [#722](https://github.com/tjentic/tjentic/pull/722), whose folders it uses.
-- **Update:** `tj` updates itself as usual. The three new tables change the store's development baseline, so the first run copies the store beside itself and starts a new one, as every baseline change does today. `lane_decisions` stays, and handoffs keep using it.
-- **Sessions already open** keep their client's own subagent tool until they restart. `tj recover` is the way for these, because they have no launcher that knows `tj restart`.
-- **Rollback:** revert the pull request with a new baseline version of its own, so `tj` starts a new store again instead of refusing the newer one. To get the earlier store back, follow [sessions](../../docs/sessions/README.md), which says how to restore the copy.
+- **Needs:** [#722](https://github.com/tjentic/tjentic/pull/722), whose folders it uses, then [#732](https://github.com/tjentic/tjentic/pull/732), which makes an update keep the store's records.
+- **Update:** `tj` updates itself as usual. The three new tables are one migration, added after the last on `main`, so the store keeps its records and no session has to close. `lane_decisions` stays, and handoffs keep using it.
+- **Sessions already open** carry on, but TJ's own tools in them stop, as #732 says, and they keep their client's own subagent tool. `tj recover` reopens each one with this design in force.
+- **Rollback:** revert the pull request, close `tj`, and put back the copy the update made, as #732 describes. What was recorded since the update is lost.
 
 ---
 
 ## 7. Delivery
 
-One pull request, based on [#722](https://github.com/tjentic/tjentic/pull/722), in this order. Each step leaves the checks passing.
+One pull request, based on [#732](https://github.com/tjentic/tjentic/pull/732), which is itself based on #722, in this order. Each step leaves the checks passing.
 
 1. The judgement, its service and table, `[lanes] skill`, `tj lane` and the `lane` tool for `tab`, and the handoff asking first.
 2. Restarting: the module, `activity()`, the launcher and `tj restart`, for both clients. Then `here`.

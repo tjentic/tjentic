@@ -57,23 +57,6 @@ notice. The title names the recipient's tab and
 TJ refuses a handoff without `--lane` and `--reason`, and it sets the model and
 effort from the lane.
 
-### When a model is at its limit
-
-Before it opens the tab, TJ asks the client which models are at a usage or spend limit. That takes a few seconds and uses no model. While the lane's model is at one, the tab opens on the first of these with room:
-
-1. The same lane on the other client, such as Codex's L1 for Claude's.
-2. The next lane down on your own client, then on the other, and so on to L6.
-3. The lanes above yours, the nearest first.
-
-- **You and the recipient both read which model runs, and why:** `tj: opening on codex astra (L1), because claude fable is at its limit until 30 Dec, 02:00`.
-- **The recipient gets the same task on either client.** A session named with `--to` stays on its own client, which holds its conversation.
-- **`--own-model` keeps the work on its lane's own model.** While that model is at its limit, TJ opens no tab and says when it resets. A retry keeps this choice.
-- **When every model is at its limit,** TJ opens no tab, and names each with the time it resets.
-- **When your own client can't say what it has left,** the tab opens on the lane's own model. When the other client can't, TJ passes it over. Usage you pay for beyond a plan counts as room.
-- **Your `[lanes]` settings stay as they are,** and the next handoff asks again.
-
-A session that is already running stays on its model when that reaches a limit.
-
 A handoff opens separate work in a tab of its own. Each item has one owning
 session, and its work stays in that tab: TJ never moves an item to another tab.
 When the session's context fills, the client compacts it in the same tab. TJ
@@ -131,6 +114,25 @@ reuses the recorded lane, and asks again which model has room. Repeating the ori
 reason or `--own-model` is refused.
 
 A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
+
+### When a model is at its limit
+
+Before it opens the tab, TJ asks the client which models are at a usage or spend limit. That takes a few seconds and uses no model. While the lane's model is at one, the tab opens on the first of these with room:
+
+1. The same lane on the other client, such as Codex's L1 for Claude's.
+2. The next lane down on your own client, then on the other, and so on to L6.
+3. The lanes above yours, the nearest first.
+
+- **You and the recipient both read which model runs, and why:** `tj: opening on codex astra (L1), because claude fable is at its limit until 30 Dec, 02:00`.
+- **The recipient gets the same task on either client.** A session named with `--to` stays on its own client, which holds its conversation.
+- **`--own-model` keeps the work on its lane's own model.** While that model is at its limit, TJ opens no tab and says when it resets. A retry keeps this choice.
+- **When every model is at its limit,** TJ opens no tab, and names each with the time it resets.
+- **When your own client can't say what it has left,** the tab opens on the lane's own model. TJ passes the other client over when it can't say, or doesn't offer the lane's model.
+- **TJ passes the other client over in a folder it would ask you to trust,** since nobody may be there to answer. Open that client there once with `tj claude` or `tj codex`, and TJ uses it from then on.
+- **A plan counts as having room** while you pay for use beyond it.
+- **Your `[lanes]` settings stay as they are,** and the next handoff asks again.
+
+A session that is already running stays on its model when that reaches a limit.
 
 ### Where the recipient opens
 

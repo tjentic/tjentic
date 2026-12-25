@@ -505,6 +505,13 @@ impl Driver {
 /// The newest model of `family` Codex offers, as `-m` takes it: `gpt-<release>-<family>`, the
 /// highest release by its numbers.
 fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
+    models(server)?
+        .newest(family)
+        .ok_or(ModelError::NoModel(family))
+}
+
+/// Every model Codex offers the account.
+pub(super) fn models(server: &mut Server) -> Result<Vec<Model>, ModelError> {
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
@@ -515,12 +522,11 @@ fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
         })?;
         models.extend(page.data);
         match page.next_cursor {
-            None => break,
+            None => return Ok(models),
             Some(next) if !seen.insert(next.clone()) => return Err(ModelError::RepeatedPage(next)),
             Some(next) => cursor = Some(next),
         }
     }
-    models.newest(family).ok_or(ModelError::NoModel(family))
 }
 
 /// The models Codex lists.

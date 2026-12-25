@@ -4,6 +4,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     FindError, Program,
+    driver::{self, ModelError},
     server::{self, Server},
     wire::{Model, RateLimits, RateLimitsRead, Snapshot, Window},
 };
@@ -24,9 +25,12 @@ pub enum Error {
     /// Its app-server didn't answer, as when it isn't signed in.
     #[error(transparent)]
     Server(#[from] server::Error),
+    /// Its models couldn't be listed.
+    #[error(transparent)]
+    Models(#[from] ModelError),
 }
 
-/// The limits Codex's account is at now.
+/// The limits Codex's account is at now, and the model families it isn't offered.
 ///
 /// # Errors
 ///
@@ -34,8 +38,13 @@ pub enum Error {
 pub fn limits() -> Result<Limits, Error> {
     let mut server = Server::start(Program::find()?.command(), env!("CARGO_PKG_VERSION"))?;
     let read = server.call(&RateLimitsRead {})?;
+    let offered = driver::models(&mut server)?;
     server.close();
-    Ok(read.into())
+    let missing = Client::Codex
+        .families()
+        .filter(|family| !offered.iter().any(|model| model.release(*family).is_some()))
+        .collect();
+    Ok(Limits::from(read).without(missing))
 }
 
 impl From<RateLimits> for Limits {
@@ -45,10 +54,15 @@ impl From<RateLimits> for Limits {
             _ => vec![read.rate_limits],
         };
         let refused = read.ordinary_usage_allowed == Some(false);
+        // Credits are the account's, though one limit alone may carry them.
+        let credits = snapshots
+            .iter()
+            .filter_map(|snapshot| snapshot.credits.as_ref())
+            .any(|credits| credits.has_credits || credits.unlimited);
         Self::new(
             snapshots
                 .into_iter()
-                .filter_map(|snapshot| snapshot.limit(refused))
+                .filter_map(|snapshot| snapshot.limit(refused, credits))
                 .collect(),
         )
     }
@@ -56,8 +70,9 @@ impl From<RateLimits> for Limits {
 
 impl Snapshot {
     /// The limit this is once reached, or `None` while it has room or stops no model TJ uses.
-    /// `refused` says that Codex allows no more use within the plan.
-    fn limit(self, refused: bool) -> Option<Limit> {
+    /// `refused` says that Codex allows no more use within the plan, and `credits` that the
+    /// account can pay for use past it, until its own spend limit.
+    fn limit(self, refused: bool, credits: bool) -> Option<Limit> {
         let every = self.limit_id.as_deref().is_none_or(|id| id == EVERY_MODEL);
         let family = if every {
             None
@@ -73,21 +88,23 @@ impl Snapshot {
         };
         let windows = [self.primary, self.secondary];
         let full = || windows.iter().flatten().filter(|window| window.is_full());
-        let used =
-            self.rate_limit_reached_type.is_some() || full().next().is_some() || (every && refused);
-        // Past the plan's limits, work goes on while the account has credits.
-        let pays = self
-            .credits
-            .is_some_and(|credits| credits.has_credits || credits.unlimited);
         let spent = self.spend_control_reached == Some(true);
-        if !spent && (!used || pays) {
+        // Without a plan's windows, the spend limit is the only one.
+        let planless = windows.iter().all(Option::is_none);
+        let used = self.rate_limit_reached_type.is_some()
+            || full().next().is_some()
+            || (every && refused)
+            || (planless && spent);
+        if !used || (credits && !spent) {
             return None;
         }
-        let resets = if spent {
-            self.individual_limit.map(|limit| limit.resets_at)
-        } else {
-            full().filter_map(|window| window.resets_at).max()
-        };
+        let window = full().filter_map(|window| window.resets_at).max();
+        let spend = self
+            .individual_limit
+            .filter(|_| spent)
+            .map(|limit| limit.resets_at);
+        // Either one resetting gives room again.
+        let resets = window.into_iter().chain(spend).min();
         Some(Limit {
             family,
             until: resets
@@ -155,11 +172,16 @@ mod tests {
         spent["spendControlReached"] = json!(true);
         spent["individualLimit"] =
             json!({"limit": "10", "used": "10", "remainingPercent": 0, "resetsAt": RESETS});
-        let cases: [(Vec<Value>, &[Option<Family>]); 6] = [
+        let mut spent_with_room = spent.clone();
+        spent_with_room["secondary"]["usedPercent"] = json!(5);
+        let paying = snapshot("codex", None, 40, true);
+        let cases: [(Vec<Value>, &[Option<Family>]); 8] = [
             (vec![room.clone()], &[]),
             (vec![snapshot("codex", None, 100, false)], &[None]),
             (vec![snapshot("codex", None, 100, true)], &[]),
             (vec![spent], &[None]),
+            (vec![spent_with_room], &[]),
+            (vec![paying, snapshot("astra", astra, 100, false)], &[]),
             (
                 vec![room.clone(), snapshot("astra", astra, 100, false)],
                 &[Some(Family::Astra)],

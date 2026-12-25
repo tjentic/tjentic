@@ -6,12 +6,16 @@ use std::{fs, os::unix::fs::PermissionsExt as _, process::Output};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Reaper, claude::Rig};
+use super::{
+    Reaper,
+    claude::{EXIT, Rig},
+    launch::trust_codex,
+};
 
 const TASK: &str = "Design the parser";
 
 /// Have Claude's account be at the limit of each model `stopped` names, until 30 December.
-fn claude_at_limit(rig: &Rig, stopped: &[&str]) {
+pub(super) fn claude_at_limit(rig: &Rig, stopped: &[&str]) {
     let limits: Vec<Value> = stopped
         .iter()
         .map(|model| {
@@ -42,6 +46,11 @@ fn broken_codex(rig: &Rig) {
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Have Codex know no folder, so that it would ask about the project's first.
+fn untrusted_codex(rig: &Rig) {
+    fs::remove_file(rig.path("codex/config.toml")).unwrap();
+}
+
 /// Hand off [`TASK`] on L1 from a new Claude session, with `more` arguments.
 fn hand_off(rig: &Rig, more: &[&str]) -> Output {
     let task = [TASK, "--title", "Parser design", "--lane", "L1"];
@@ -70,6 +79,7 @@ fn a_tab_opens_on_the_other_client_while_the_lane_s_model_is_at_its_limit() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
+    trust_codex(&rig);
     claude_at_limit(&rig, &["Fable"]);
 
     let output = hand_off(&rig, &[]);
@@ -105,10 +115,12 @@ fn a_tab_opens_on_the_next_lane_down_when_the_other_client_has_no_room() {
     for (codex, why) in [
         (codex_at_limit as fn(&Rig), "codex astra is at its limit"),
         (broken_codex, "codex can't be used now"),
+        (untrusted_codex, "codex can't be used now"),
     ] {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
         rig.with_codex();
+        trust_codex(&rig);
         claude_at_limit(&rig, &["Fable"]);
         codex(&rig);
 
@@ -130,10 +142,48 @@ fn a_tab_opens_on_the_next_lane_down_when_the_other_client_has_no_room() {
 }
 
 #[test]
+fn a_codex_session_s_tab_opens_on_claude_while_its_model_is_at_its_limit() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    codex_at_limit(&rig);
+    let hand_off = |task: &str| {
+        let sender = Uuid::new_v4().to_string();
+        let asked = [task, "--title=Parser", "--lane=L1", "--reason=Critical"];
+        rig.handoff_as(&[("CODEX_THREAD_ID", &sender)], &asked)
+    };
+
+    // Claude would ask about the folder first, and every Codex model is at the limit.
+    let refused = hand_off(TASK);
+    assert!(!refused.status.success());
+    let why = "claude would first ask whether you trust";
+    assert!(said(&refused).contains(why), "{}", said(&refused));
+
+    let trusted = fs::canonicalize(&rig.project).unwrap();
+    let record = json!({"projects": {trusted.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+    fs::create_dir_all(rig.path("claude")).unwrap();
+    fs::write(rig.path("claude/.claude.json"), record.to_string()).unwrap();
+    let (receipt, script) = opened(&rig, &hand_off(TASK));
+
+    assert!(script.contains(" claude --handoff "), "{script}");
+    assert_eq!(receipt["lane"]["model"], "fable");
+    let recipient = rig
+        .command(&rig.project, None)
+        .args(["--handoff", receipt["transfer"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(recipient.status.code(), Some(EXIT), "{}", said(&recipient));
+    let status = rig.status(TASK);
+    assert_eq!(status["transfers"][0]["state"], "accepted");
+    assert_eq!(status["client"], "claude");
+}
+
+#[test]
 fn a_retry_opens_the_lane_s_own_model_once_its_limit_resets() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
+    trust_codex(&rig);
     let sender = Uuid::new_v4().to_string();
     let task = [TASK, "--title", "Parser design", "--lane", "L1"];
     let asked = [&task[..], &["--reason", "Critical design"]].concat();
@@ -156,6 +206,7 @@ fn work_that_keeps_its_own_model_waits_for_it_also_on_a_retry() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
     rig.with_codex();
+    trust_codex(&rig);
     let refused = |output: &Output| {
         assert!(!output.status.success());
         let said = said(output);

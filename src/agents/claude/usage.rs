@@ -3,6 +3,7 @@
 
 use std::{
     io::{self, Write as _},
+    path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
     time::Duration,
@@ -13,17 +14,21 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use strum::VariantArray as _;
 
-use super::MissingError;
+use super::{MissingError, SettingsFile};
 use crate::{
     command,
     domain::{
         client::{Client, Family},
+        session::Caller,
         usage::{Limit, Limits},
     },
+    worktree::CommandExt as _,
 };
 
 /// How long Claude has to start, answer and exit.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Claude's record of the folders it opened, and which of them the user trusts.
+const RECORD: &str = ".claude.json";
 /// Claude reading requests, with none of the user's settings, servers or tools, and keeping no
 /// conversation.
 const ARGUMENTS: [&str; 9] = [
@@ -44,6 +49,9 @@ pub enum Error {
     /// Claude Code isn't installed.
     #[error(transparent)]
     Missing(#[from] MissingError),
+    /// Its settings couldn't be read.
+    #[error("cannot read Claude Code's settings in its profile")]
+    Settings(#[source] io::Error),
     /// It couldn't be asked.
     #[error("cannot ask Claude Code for its limits")]
     Ask(#[source] io::Error),
@@ -64,14 +72,34 @@ pub enum Error {
     Unreadable(#[source] serde_json::Error),
 }
 
-/// The limits Claude's account is at now.
+/// The limits the account of Claude's profile `profile` is at now.
+///
+/// Claude runs without the user's plugins and hooks, which take seconds to load, but in the
+/// environment their settings give it, which may choose the account or the way to it.
 ///
 /// # Errors
 ///
 /// [`Error`] when Claude is missing, not signed in with a plan or doesn't answer.
-pub fn limits() -> Result<Limits, Error> {
+pub fn limits(profile: &Path) -> Result<Limits, Error> {
     let program = which::which("claude").map_err(MissingError)?;
+    let settings = SettingsFile(profile.join("settings.json"))
+        .value()
+        .map_err(Error::Settings)?;
+    // An API key's use has no plan's limits.
+    if settings.get("apiKeyHelper").is_some() {
+        return Err(Error::NoPlan);
+    }
     let mut claude = Command::new(program);
+    claude.without_repository();
+    for marker in Caller::MARKERS {
+        claude.env_remove(marker);
+    }
+    let own = settings.get("env").and_then(Value::as_object);
+    claude.envs(
+        own.into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name, value.as_str()?))),
+    );
     claude
         .args(ARGUMENTS)
         .stdin(Stdio::piped())
@@ -92,6 +120,29 @@ pub fn limits() -> Result<Limits, Error> {
         .map_err(Error::Ask)?
         .ok_or(Error::Timeout)?;
     Answer::read(&String::from_utf8_lossy(&output.stdout))?.limits()
+}
+
+/// Whether Claude, with its profile at `profile`, opens `folder` without asking whether the user
+/// trusts it: they trusted it or a folder above it before.
+///
+/// # Errors
+///
+/// [`io::Error`] when Claude's record of that can't be read.
+pub fn trusts(profile: &Path, folder: &Path) -> io::Result<bool> {
+    // In the profile `CLAUDE_CONFIG_DIR` names, or beside the default one, `~/.claude`.
+    let mut record = SettingsFile(profile.join(RECORD)).value()?;
+    if record.is_null()
+        && let Some(home) = profile.parent()
+    {
+        record = SettingsFile(home.join(RECORD)).value()?;
+    }
+    let Some(projects) = record.get("projects").and_then(Value::as_object) else {
+        return Ok(false);
+    };
+    Ok(projects
+        .iter()
+        .filter(|(_, project)| project["hasTrustDialogAccepted"] == true)
+        .any(|(trusted, _)| folder.starts_with(trusted)))
 }
 
 /// The answer to `get_usage`, as far as TJ reads it.
@@ -269,6 +320,28 @@ mod tests {
                 .to_string();
 
             assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_trusted_with_one_above_it_in_either_place_claude_keeps_its_record() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".claude");
+        std::fs::create_dir(&profile).unwrap();
+        let (trusted, asked) = (home.path().join("work"), home.path().join("other"));
+        let record = json!({"projects": {
+            trusted.to_str().unwrap(): {"hasTrustDialogAccepted": true},
+            asked.to_str().unwrap(): {"hasTrustDialogAccepted": false},
+        }});
+        assert!(!trusts(&profile, &trusted).unwrap());
+
+        for folder in [home.path(), &profile] {
+            let file = folder.join(RECORD);
+            std::fs::write(&file, record.to_string()).unwrap();
+
+            assert!(trusts(&profile, &trusted.join("widget")).unwrap());
+            assert!(!trusts(&profile, &asked).unwrap());
+            std::fs::remove_file(file).unwrap();
         }
     }
 }

@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -430,7 +431,7 @@ impl Handoff {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item };
+        let item = if linked { item.released() } else { item }.offered_from(client);
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -460,7 +461,7 @@ impl Handoff {
             Self::place_again(invocation, store, &recorded)?;
             return Ok(waiting.id());
         }
-        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
+        let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
             (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(
@@ -485,7 +486,7 @@ impl Handoff {
             own_model: self.own_model,
             resumes: to.is_some(),
         };
-        let place = Self::place(invocation, asked)?;
+        let place = Self::place(invocation, asked, item.worktree())?;
         let prompt = Self::prompt(&transfer, &item, &place);
         let decision = Decision {
             lane,
@@ -533,15 +534,19 @@ impl Handoff {
     }
 
     /// Where the work opens now, telling the sender when that isn't its lane's own model or a
-    /// client couldn't say what it has left.
-    fn place(invocation: &Invocation, asked: Asked) -> Result<Place> {
+    /// client can't be chosen.
+    fn place(invocation: &Invocation, asked: Asked, folder: &Path) -> Result<Place> {
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let place = asked.place(&ladder, &Accounts)?;
-        if let Some(unread) = &place.unread {
-            let causes: Vec<String> = anyhow::Chain::new(unread)
-                .map(ToString::to_string)
-                .collect();
-            eprintln!("tj: {}", causes.join(": "));
+        let folders = &invocation.folders;
+        let accounts = Accounts {
+            claude: folders.claude()?.to_path_buf(),
+            codex: folders.codex()?.to_path_buf(),
+            state: folders.state()?.to_path_buf(),
+            folder: folder.to_path_buf(),
+        };
+        let place = asked.place(&ladder, &accounts)?;
+        if let Some(unusable) = &place.unusable {
+            eprintln!("tj: {}", unusable.display_full());
         }
         if let Some(notice) = place.notice() {
             eprintln!("tj: opening on {notice}");
@@ -584,7 +589,7 @@ impl Handoff {
             own_model: handoff.input_hash.as_ref() == Some(&kept),
             resumes: transfer.requested().is_some(),
         };
-        let place = Self::place(invocation, asked)?;
+        let place = Self::place(invocation, asked, handoff.item.worktree())?;
         let prompt = Self::prompt(transfer, &handoff.item, &place);
         if place.setting == decision.setting && handoff.prompt.as_ref() == Some(&prompt) {
             return Ok(());

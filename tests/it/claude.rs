@@ -766,6 +766,7 @@ fn a_terminal_gets_the_variables_the_sender_s_tj_started_with() {
     // thread TJ hasn't recorded yet, as a new Codex one is, and from a shell that ends first.
     let client = format!(
         "#!/bin/sh\nout=\"$(dirname \"$0\")/..\"\n\
+         case \" $* \" in *\" --input-format=stream-json \"*) exit 1 ;; esac\n\
          while [ \"$1\" != --session-id ]; do shift; done\n\
          export ONLY_THE_CLIENT_S=1\n\
          CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=\"$2\" '{tj}' handoff Task --title 'A task' \

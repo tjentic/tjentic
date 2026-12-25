@@ -10,7 +10,7 @@ use super::{
     client::{Client, Family},
     lane::{Ladder, Lane, Setting},
 };
-use ports::{Meter, Unread};
+use ports::{Meter, Unusable};
 
 pub mod ports;
 
@@ -23,47 +23,74 @@ pub struct Limit {
     pub until: Option<DateTime<FixedOffset>>,
 }
 
-/// The limits an account is at now.
+/// The limits an account is at now, and the models it can't use at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Limits(Vec<Limit>);
+pub struct Limits {
+    reached: Vec<Limit>,
+    missing: Vec<Family>,
+}
 
 impl Limits {
     /// The limits reached; none for an account with room everywhere.
     pub fn new(reached: Vec<Limit>) -> Self {
-        Self(reached)
+        Self {
+            reached,
+            missing: Vec::new(),
+        }
+    }
+
+    /// These limits, for an account that isn't offered the families `missing`.
+    #[must_use]
+    pub fn without(self, missing: Vec<Family>) -> Self {
+        Self { missing, ..self }
     }
 
     /// `family` as these limits stop it, by the one that lasts longest, or `None` when it has room.
     fn stopping(&self, family: Family) -> Option<Stopped> {
-        self.0
+        if self.missing.contains(&family) {
+            return Some(Stopped {
+                family,
+                why: Why::Missing,
+            });
+        }
+        self.reached
             .iter()
             .filter(|limit| limit.family.is_none_or(|stopped| stopped == family))
             .max_by_key(|limit| (limit.until.is_none(), limit.until))
             .map(|limit| Stopped {
                 family,
-                until: limit.until,
+                why: Why::Limit(limit.until),
             })
     }
 }
 
-/// A model at its limit.
+/// A model the work can't run on now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stopped {
     family: Family,
-    until: Option<DateTime<FixedOffset>>,
+    why: Why,
+}
+
+/// Why a model can't be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// It is at a limit, which resets then where the client says.
+    Limit(Option<DateTime<FixedOffset>>),
+    /// The account isn't offered it.
+    Missing,
 }
 
 impl fmt::Display for Stopped {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} {} is at its limit",
-            self.family.client(),
-            self.family
-        )?;
-        match self.until {
-            Some(until) => write!(formatter, " until {}", until.format("%-d %b, %H:%M")),
-            None => Ok(()),
+        let (client, family) = (self.family.client(), self.family);
+        match self.why {
+            Why::Limit(Some(until)) => write!(
+                formatter,
+                "{client} {family} is at its limit until {}",
+                until.format("%-d %b, %H:%M")
+            ),
+            Why::Limit(None) => write!(formatter, "{client} {family} is at its limit"),
+            Why::Missing => write!(formatter, "{client} offers no {family}"),
         }
     }
 }
@@ -90,8 +117,8 @@ pub struct Place {
     pub setting: Setting,
     /// The models passed over, in the order they were tried.
     pub stopped: Vec<Stopped>,
-    /// The client that couldn't say what it has left, if any.
-    pub unread: Option<Unread>,
+    /// The client TJ couldn't choose, if any.
+    pub unusable: Option<Unusable>,
 }
 
 impl Place {
@@ -102,8 +129,8 @@ impl Place {
             return None;
         }
         let mut causes: Vec<String> = self.stopped.iter().map(ToString::to_string).collect();
-        if let Some(unread) = &self.unread {
-            causes.push(format!("{} can't be used now", unread.client));
+        if let Some(unusable) = &self.unusable {
+            causes.push(format!("{} can't be used now", unusable.client()));
         }
         Some(format!(
             "{} {} ({}), because {}",
@@ -121,9 +148,9 @@ pub enum NoRoom {
     /// The work must keep its lane's own model.
     #[error("no tab was opened: {0}, and --own-model keeps this work on that model")]
     OwnModel(Stopped),
-    /// Every model it may run on is at its limit.
+    /// No model it may run on can be used.
     #[error("no tab was opened: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
-    Everywhere(Vec<Stopped>, #[source] Option<Unread>),
+    Everywhere(Vec<Stopped>, #[source] Option<Unusable>),
 }
 
 impl Asked {
@@ -132,21 +159,21 @@ impl Asked {
     ///
     /// A client that can't say what it has left is used as usual when the work is asked from it,
     /// since a failed check mustn't stop work, and passed over when it is the other one, since it
-    /// may not run at all.
+    /// may not run at all. So is another client that would ask the user something first.
     ///
     /// # Errors
     ///
-    /// [`NoRoom`] when each model the work may run on is at its limit.
+    /// [`NoRoom`] when no model the work may run on can be used now.
     pub fn place(self, ladder: &Ladder, meter: &impl Meter) -> Result<Place, NoRoom> {
         let own = ladder.setting(self.lane, self.client);
         let limits = match meter.limits(self.client) {
             Ok(limits) => limits,
-            Err(unread) => {
+            Err(unusable) => {
                 return Ok(Place {
                     lane: self.lane,
                     setting: own.clone(),
                     stopped: Vec::new(),
-                    unread: Some(unread),
+                    unusable: Some(unusable),
                 });
             }
         };
@@ -155,19 +182,22 @@ impl Asked {
                 lane: self.lane,
                 setting: own.clone(),
                 stopped: Vec::new(),
-                unread: None,
+                unusable: None,
             });
         };
         if self.own_model {
             return Err(NoRoom::OwnModel(first));
         }
         let mut open = vec![(self.client, limits)];
-        let mut unread = None;
+        let mut unusable = None;
         for &client in Client::VARIANTS {
             if client != self.client && !self.resumes {
-                match meter.limits(client) {
+                match meter
+                    .check_opens(client)
+                    .and_then(|()| meter.limits(client))
+                {
                     Ok(limits) => open.push((client, limits)),
-                    Err(error) => unread = Some(error),
+                    Err(error) => unusable = Some(error),
                 }
             }
         }
@@ -181,7 +211,7 @@ impl Asked {
                             lane,
                             setting: setting.clone(),
                             stopped,
-                            unread,
+                            unusable,
                         });
                     }
                     Some(at) if !stopped.contains(&at) => stopped.push(at),
@@ -189,7 +219,7 @@ impl Asked {
                 }
             }
         }
-        Err(NoRoom::Everywhere(stopped, unread))
+        Err(NoRoom::Everywhere(stopped, unusable))
     }
 }
 
@@ -203,11 +233,15 @@ mod tests {
     struct Accounts(EnumMap<Client, Option<Limits>>);
 
     impl Meter for Accounts {
-        fn limits(&self, client: Client) -> Result<Limits, Unread> {
-            self.0[client].clone().ok_or_else(|| Unread {
+        fn limits(&self, client: Client) -> Result<Limits, Unusable> {
+            self.0[client].clone().ok_or_else(|| Unusable::Unread {
                 client,
                 source: "not signed in".into(),
             })
+        }
+
+        fn check_opens(&self, _: Client) -> Result<(), Unusable> {
+            Ok(())
         }
     }
 
@@ -325,6 +359,22 @@ mod tests {
 
             assert_eq!((place.lane, place.setting.family()), expected, "{case}");
         }
+    }
+
+    #[test]
+    fn a_model_the_account_isn_t_offered_is_passed_over() {
+        let accounts = Accounts(enum_map! {
+            Client::Claude => Some(at_limit(&[Family::Fable])),
+            Client::Codex => Some(at_limit(&[]).without(vec![Family::Astra])),
+        });
+
+        let place = asked(Client::Claude, Lane::L1)
+            .place(&Ladder::default(), &accounts)
+            .unwrap();
+
+        assert_eq!(place.setting.family(), Family::Opus);
+        let notice = place.notice().unwrap();
+        assert!(notice.contains("codex offers no astra"), "{notice}");
     }
 
     #[test]

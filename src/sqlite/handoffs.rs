@@ -391,6 +391,17 @@ impl Store {
                     ))
                     .execute(tx)?;
             }
+            // An item nobody owns that the other client had last is this sender's client's now.
+            diesel::update(
+                items::table
+                    .find(item.key())
+                    .filter(items::host.ne(item.client().as_str())),
+            )
+            .set((
+                items::host.eq(item.client().as_str()),
+                items::thread.eq(thread_text(item.owner())),
+            ))
+            .execute(tx)?;
             if let Some(title) = offer.title {
                 // The first title an offer records stays.
                 diesel::update(items::table.find(item.key()).filter(items::title.is_null()))

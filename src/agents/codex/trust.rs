@@ -1,6 +1,6 @@
 //! Which folders Codex's own settings trust. TJ only reads them: it never writes Codex's
 //! `config.toml`, and keeps the answers it asked for in its own store
-//! ([R14](../../designs/rust-only/design.md#3-decisions)).
+//! ([R14](../../../designs/rust-only/design.md#3-decisions)).
 
 use std::{
     collections::BTreeMap,

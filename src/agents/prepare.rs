@@ -98,7 +98,7 @@ type Cause = Box<dyn StdError + Send + Sync>;
 pub enum OpenError {
     /// One of TJ's folders or the client's profile isn't known.
     #[error(transparent)]
-    Folders(#[from] UnknownError),
+    Folders(UnknownError),
     /// The folder it would start in is no folder.
     #[error("cannot start {} in {}, which is not a folder", .client.product(), .folder.display())]
     NotFolder {
@@ -115,13 +115,13 @@ pub enum OpenError {
     Tokio(#[from] TokioError),
     /// What reaches the background runtime couldn't be made.
     #[error(transparent)]
-    Connector(#[from] ConnectorError),
+    Connector(ConnectorError),
     /// The background runtime didn't answer.
     #[error("cannot reach TJ's background runtime")]
     Runtime(#[source] ConnectError),
     /// The store couldn't be opened, or another process was still building or resetting it.
     #[error(transparent)]
-    Store(#[from] sqlite::OpenError),
+    Store(sqlite::OpenError),
     /// The store's thread couldn't be started.
     #[error(transparent)]
     Worker(#[from] SpawnError),
@@ -130,7 +130,7 @@ pub enum OpenError {
     Stopped(#[from] Stopped),
     /// The transfer couldn't be held while its recipient opens.
     #[error(transparent)]
-    Claim(#[from] ClaimError),
+    Claim(ClaimError),
     /// Another recipient holds the transfer.
     #[error("transfer {0} already has a recipient opening it")]
     Claimed(TypedUuid<Transfer>),
@@ -193,10 +193,10 @@ pub enum OpenError {
 pub enum ResolveError {
     /// The store's thread ended.
     #[error(transparent)]
-    Stopped(#[from] Stopped),
+    Stopped(Stopped),
     /// The transfer or the saved session couldn't be read.
     #[error(transparent)]
-    Read(#[from] sqlite::ReadError),
+    Read(sqlite::ReadError),
     /// The store has no such transfer.
     #[error("no transfer {0}")]
     Unknown(TypedUuid<Transfer>),
@@ -378,7 +378,7 @@ impl Opening {
         };
         let owner = Owner::new(
             Client::Codex,
-            folders.codex()?.to_path_buf(),
+            folders.codex().map_err(OpenError::Folders)?.to_path_buf(),
             handle.native_id(),
         )?;
         let Claimed { notices, messages } =
@@ -414,7 +414,9 @@ impl Opening {
             return self.recorded(runtime, worker);
         };
         let handoff = runtime
-            .block_on(worker.run(move |store| store.handoff(id)))??
+            .block_on(worker.run(move |store| store.handoff(id)))
+            .map_err(ResolveError::Stopped)?
+            .map_err(ResolveError::Read)?
             .ok_or(ResolveError::Unknown(id))?;
         if handoff.transfer.state() != State::Offered {
             return Err(ResolveError::NotOffered {
@@ -431,7 +433,7 @@ impl Opening {
         // A named recipient keeps the items it owns, and comes to own these too.
         let requested = handoff.transfer.requested();
         let session = match requested {
-            Some(handle) => runtime.block_on(worker.run(move |store| store.session(handle)))??,
+            Some(handle) => Self::session(runtime, worker, handle)?,
             None => None,
         };
         let session = session.as_ref();
@@ -462,6 +464,18 @@ impl Opening {
         })
     }
 
+    /// The session TJ recorded for the conversation `handle`, if it recorded one.
+    fn session(
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        handle: Handle,
+    ) -> Result<Option<Session>, ResolveError> {
+        runtime
+            .block_on(worker.run(move |store| store.session(handle)))
+            .map_err(ResolveError::Stopped)?
+            .map_err(ResolveError::Read)
+    }
+
     /// This opening of a saved conversation with the items its session owns, and named when TJ
     /// named it before or it has any: by the name it was given, or else the title TJ recorded, or
     /// else the start of what its client calls it.
@@ -473,8 +487,7 @@ impl Opening {
         let Conversation::Resume(handle) = self.conversation else {
             return Ok(self);
         };
-        let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
-        let Some(session) = session else {
+        let Some(session) = Self::session(runtime, worker, handle)? else {
             return Ok(self);
         };
         self.items = session.owned().cloned().collect();
@@ -840,7 +853,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     folders: &Folders,
     api: Option<&Url>,
 ) -> Result<ExitCode, OpenError> {
-    let state = folders.state()?;
+    let state = folders.state().map_err(OpenError::Folders)?;
     if let ControlFlow::Break(code) =
         gate::require_current(caller, folders, command, ExitCode::FAILURE)
     {
@@ -860,13 +873,24 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     // when this process is killed. It is reached first, so an older build's runtime has retired
     // before the store is opened.
     let link: Link = runtime
-        .block_on(background.connector()?.connect(None))
+        .block_on(
+            background
+                .connector()
+                .map_err(OpenError::Connector)?
+                .connect(None),
+        )
         .map_err(OpenError::Runtime)?;
-    let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    let worker = Arc::new(Worker::spawn(
+        Store::open(state).map_err(OpenError::Store)?,
+    )?);
     // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
     let claim = opening
         .transfer
-        .map(|id| RecipientClaim::take(state, id)?.ok_or(OpenError::Claimed(id)))
+        .map(|id| {
+            RecipientClaim::take(state, id)
+                .map_err(OpenError::Claim)?
+                .ok_or(OpenError::Claimed(id))
+        })
         .transpose()?;
     let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
@@ -879,11 +903,8 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     // Which launch and folder hold the claim, so only the client's first conversation takes the
     // item before the launch binds it.
     if let Some(claim) = &claim {
-        claim.record(&Holder::new(
-            launch,
-            Utc::now().timestamp(),
-            opening.folder.clone(),
-        ))?;
+        let holder = Holder::new(launch, Utc::now().timestamp(), opening.folder.clone());
+        claim.record(&holder).map_err(OpenError::Claim)?;
     }
     // Outside Git is no failure, but a folder Git can't tell about, as with corrupt worktree
     // metadata, may hold a repository's rules the session would skip.
@@ -913,7 +934,11 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .map(|(identity, _)| identity.clone())
         .collect();
     let upstream = Upstream::new(api, &selection, &endings.shared_flag())?;
-    let copies = Copies::new(background.connector()?, upstream.archives())?;
+    let copies = Copies::new(
+        background.connector().map_err(OpenError::Connector)?,
+        upstream.archives(),
+    )
+    .map_err(OpenError::Store)?;
     let pins = Followed::new(upstream.remote(), &worker);
     // Raced against the ending, so a slow download, which may take minutes, stops at once when
     // this process is asked to end, which is no failure.
@@ -1001,7 +1026,8 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
                     .claude()
                     .map(|profile| ClaudeProfile::new(profile.to_path_buf()))
             })
-            .transpose()?,
+            .transpose()
+            .map_err(OpenError::Folders)?,
     };
     let ran = opened.run(
         &runtime,

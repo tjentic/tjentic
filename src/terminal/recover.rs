@@ -155,10 +155,10 @@ pub fn saved(
 ) -> Result<Conversation, SavedError> {
     let profiles = Profiles::new(folders);
     let claude = profiles.claude()?;
-    let in_claude = || claude.find(id).map_err(ProfileError::from);
+    let in_claude = || claude.find(id).map_err(ProfileError::Claude);
     let in_codex = || -> Result<_, ProfileError> {
         Ok(match profiles.codex()? {
-            Some(mut server) => server.find(id)?,
+            Some(mut server) => server.find(id).map_err(ProfileError::Server)?,
             None => None,
         })
     };
@@ -185,7 +185,7 @@ pub fn saved(
         });
     }
     if handle.client() == Client::Claude
-        && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::from)?
+        && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::Claude)?
     {
         return Err(SavedError::InClaude { id, pid });
     }
@@ -220,13 +220,16 @@ pub fn list(
     let mut conversations: Vec<Conversation> = profiles
         .claude()?
         .conversations(query.as_ref())
-        .map_err(ProfileError::from)?
+        .map_err(ProfileError::Claude)?
         .into_iter()
         .filter(|c| within(c))
         .collect();
     // Claude's results still help when Codex cannot answer.
     let codex = profiles.codex().and_then(|server| match server {
-        Some(mut server) => Ok(Some(server.conversations(query.as_ref(), limit, within)?)),
+        Some(mut server) => server
+            .conversations(query.as_ref(), limit, within)
+            .map(Some)
+            .map_err(ProfileError::Server),
         None => Ok(None),
     });
     match codex {

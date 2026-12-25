@@ -1,5 +1,5 @@
 //! The app-server calls `tj codex` makes, as JSON-RPC over the server's standard input and
-//! output, written by hand ([R12](../../designs/rust-only/design.md#3-decisions)). Each request
+//! output, written by hand ([R12](../../../designs/rust-only/design.md#3-decisions)). Each request
 //! type names its method and the answer it gets. An answer holds only the fields TJ reads, so a
 //! field Codex adds changes nothing, and one TJ reads that Codex leaves out or mistypes fails the
 //! call.

@@ -73,16 +73,16 @@ impl Conversation {
 pub enum ProfileError {
     /// The client's profile isn't known.
     #[error(transparent)]
-    Folder(#[from] UnknownError),
+    Folder(UnknownError),
     /// Codex's program couldn't be found.
     #[error(transparent)]
     Program(FindError),
     /// Codex's app server failed.
     #[error(transparent)]
-    Server(#[from] codex::ServerError),
+    Server(codex::ServerError),
     /// Claude's history couldn't be read.
     #[error(transparent)]
-    Claude(#[from] claude::ReadError),
+    Claude(claude::ReadError),
     /// No Codex is on PATH to ask for this session.
     #[error("Codex is required to find Codex session {0}")]
     NoCodex(Uuid),
@@ -102,13 +102,14 @@ impl<'a> Profiles<'a> {
 
     /// Claude's profile.
     pub fn claude(&self) -> Result<claude::Profile, ProfileError> {
-        Ok(claude::Profile::new(self.folders.claude()?.to_path_buf()))
+        let profile = self.folders.claude().map_err(ProfileError::Folder)?;
+        Ok(claude::Profile::new(profile.to_path_buf()))
     }
 
     /// Codex's app server on the Codex profile `main` resolved, or `None` when no `codex` is on
     /// PATH.
     pub fn codex(&self) -> Result<Option<codex::AppServer>, ProfileError> {
-        let profile = self.folders.codex()?;
+        let profile = self.folders.codex().map_err(ProfileError::Folder)?;
         // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
         let program = match Program::find() {
             Ok(program) => program,
@@ -127,19 +128,20 @@ impl<'a> Profiles<'a> {
             {
                 Ok(None)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(ProfileError::Server(error)),
         }
     }
 
     /// The saved conversation for an exact handle.
     pub fn find(&self, handle: Handle) -> Result<Option<Conversation>, ProfileError> {
-        Ok(match handle.client() {
-            Client::Claude => self.claude()?.find(handle.native_id())?,
+        let id = handle.native_id();
+        match handle.client() {
+            Client::Claude => self.claude()?.find(id).map_err(ProfileError::Claude),
             Client::Codex => match self.codex()? {
-                Some(mut server) => server.find(handle.native_id())?,
-                None => return Err(ProfileError::NoCodex(handle.native_id())),
+                Some(mut server) => server.find(id).map_err(ProfileError::Server),
+                None => Err(ProfileError::NoCodex(id)),
             },
-        })
+        }
     }
 }
 

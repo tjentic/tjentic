@@ -63,7 +63,7 @@ pub enum ReadyError {
     Prepare(#[from] PrepareError),
     /// What was copied couldn't be said.
     #[error(transparent)]
-    Print(#[from] io::Error),
+    Print(io::Error),
 }
 
 /// A repository has no notes to save into.
@@ -82,7 +82,7 @@ pub enum FolderError {
 pub enum BriefError {
     /// What is wrong with them couldn't be said.
     #[error(transparent)]
-    Print(#[from] io::Error),
+    Print(io::Error),
     /// Checking them ended without an answer.
     #[error(transparent)]
     Check(#[from] JoinError),
@@ -130,9 +130,10 @@ fn ready(
             "copied {} files of Claude's memory notes from {}, which are unchanged",
             copied.files,
             own.display()
-        ))?;
+        ))
+        .map_err(ReadyError::Print)?;
         for path in copied.left_out {
-            say(&format!("did not copy {}", path.display()))?;
+            say(&format!("did not copy {}", path.display())).map_err(ReadyError::Print)?;
         }
     }
     if unknown {
@@ -142,14 +143,16 @@ fn ready(
              yourself",
             profile.join("projects").display(),
             notes.notes().display()
-        ))?;
+        ))
+        .map_err(ReadyError::Print)?;
     }
     if let Some(named) = named {
         say(&format!(
             "copied nothing from {named}, which your Claude settings name for its memory notes: \
              move the notes you want from there into {} yourself",
             notes.notes().display()
-        ))?;
+        ))
+        .map_err(ReadyError::Print)?;
     }
     Ok(())
 }
@@ -184,7 +187,8 @@ pub fn brief(
             say(&format!(
                 "this session starts without memory notes: {}",
                 error.display_full()
-            ))?;
+            ))
+            .map_err(BriefError::Print)?;
             return Ok(None);
         }
     };
@@ -196,7 +200,8 @@ pub fn brief(
             "could not make this repository's memory notes ready, so this session starts without \
              them: {}",
             error.display_full()
-        ))?;
+        ))
+        .map_err(BriefError::Print)?;
         return Ok(Some(notes.briefing(Checked::default())));
     }
     let mut briefing = notes.briefing(check(&notes, runtime, endings)?);
@@ -205,10 +210,11 @@ pub fn brief(
         Err(error) => say(&format!(
             "this session starts without the memory notes' index: {}",
             error.display_full()
-        ))?,
+        ))
+        .map_err(BriefError::Print)?,
     }
     for part in briefing.checked.found() {
-        say(&part)?;
+        say(&part).map_err(BriefError::Print)?;
     }
     Ok(Some(briefing))
 }
@@ -241,7 +247,8 @@ fn check(
             say(&format!(
                 "could not check the memory notes: {}",
                 error.display_full()
-            ))?;
+            ))
+            .map_err(BriefError::Print)?;
             Ok(Checked::default())
         }
     }

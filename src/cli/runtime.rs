@@ -1,5 +1,5 @@
 //! The hidden `runtime` command: the one background process every session of a state folder
-//! connects to, and the `ensure` that connects to it, starting it when none answers.
+//! connects to.
 
 use std::{
     cell::Cell,

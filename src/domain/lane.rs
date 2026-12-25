@@ -73,6 +73,14 @@ impl Lane {
         }
     }
 
+    /// This lane, then each less capable one, then each more capable one, the nearest first: the
+    /// order work tries them in when a model is at its limit.
+    pub fn nearest(self) -> impl Iterator<Item = Self> {
+        let lanes = Self::VARIANTS.iter().copied();
+        let above = lanes.clone().rev().filter(move |lane| *lane < self);
+        lanes.filter(move |lane| *lane >= self).chain(above)
+    }
+
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.

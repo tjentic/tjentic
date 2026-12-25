@@ -2,6 +2,8 @@
 
 /// The monitor plugin, which shows a session's pull-request notices in Claude's screen.
 mod monitor;
+/// What Claude's account has left.
+pub mod usage;
 /// A session's notices and messages as events of its monitor.
 pub mod watch;
 

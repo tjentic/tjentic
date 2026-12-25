@@ -14,10 +14,14 @@ use tj::{
         item::handoff::{Decision, TabTitle},
         lane::{
             self,
-            judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, Work},
+            judgement::{Answer, Call, Context, Judgement, Outcome, Place, Reason, State, Work},
+            ports::Judgements as _,
             service::{self, Asked, Given},
         },
-        session::Handle,
+        session::{
+            Handle,
+            restart::{self, Restart, ports::Restarts as _},
+        },
     },
     folders::Folders,
     ipc::runtime::Runtime,
@@ -45,17 +49,37 @@ pub(super) impl Session {
         call: Call,
         next: impl FnOnce(TypedUuid<Judgement>) -> String,
     ) -> Result<String> {
+        self.refuse_while_due(store)?;
         let state = folders.state()?;
         let launch = self.launch_id();
         let guide = Guide::new(launch.map(|launch| prepare::folder(state, launch)));
         let Asked { judgement, skill } =
             service::ask(store, &guide, self.conversation(), work, call, Utc::now())?;
-        Ok(json!({
+        let mut asked = json!({
             "judgement": judgement.to_string(),
             "skill": skill,
             "next": next(judgement),
-        })
-        .to_string())
+        });
+        if let Some(launch) = launch
+            && let Some(why) = store.take_failure(launch)?
+        {
+            asked["restart"] = format!("This session didn't restart, as it was to: {why}").into();
+        }
+        Ok(asked.to_string())
+    }
+
+    /// Refuse new work while a restart waits for the turn to end: it belongs after it.
+    fn refuse_while_due(&self, store: &mut Store) -> Result<()> {
+        let Some(launch) = self.launch_id() else {
+            return Ok(());
+        };
+        if store.due(launch)?.is_some() {
+            bail!(
+                "this session restarts once your turn ends, so nothing new starts before it: end \
+                 your turn, and go on after the restart"
+            );
+        }
+        Ok(())
     }
 
     /// Take its agent's `answer` to `judgement`, given with `call`: the judged work, and what to
@@ -69,9 +93,23 @@ pub(super) impl Session {
         answer: Answer,
     ) -> Result<(Judgement, Outcome)> {
         let ladder = config::File::new(folders.config()?).ladder()?;
+        // The same answer given again starts nothing new.
+        let found = store.find(judgement)?;
+        if found.is_some_and(|found| matches!(found.state(), State::Asked { .. })) {
+            self.refuse_while_due(store)?;
+        }
+        let running = match answer.place {
+            Place::Here => self.running(folders)?,
+            Place::Tab { .. } | Place::Subagent { .. } => None,
+        };
+        let lane = ladder.setting(answer.lane, self.conversation().client());
+        if answer.place == Place::Here && running.as_ref() != Some(lane) {
+            // Refused before the answer is saved, so it can still be another.
+            self.restartable(store)?;
+        }
         let given = Given {
             by: self.conversation(),
-            running: None,
+            running: running.as_ref(),
             call,
             answer,
         };
@@ -82,6 +120,31 @@ pub(super) impl Session {
             &given,
             Utc::now(),
         )?)
+    }
+
+    /// Have it go on with the work of `judgement` on `decision`'s model, once its turn ends:
+    /// what its agent is told.
+    fn move_onto(
+        &self,
+        store: &mut Store,
+        judgement: TypedUuid<Judgement>,
+        decision: &Decision,
+    ) -> Result<String> {
+        let launch = self.restartable(store)?;
+        let setting = decision.setting.clone();
+        let restart = Restart::judged(judgement, launch, self.conversation(), setting);
+        let restart = store.ask(&restart, Utc::now())?;
+        Ok(match store.state(restart.id())? {
+            Some(restart::State::Failed(why)) => {
+                format!("This conversation didn't restart on {decision}: {why}")
+            }
+            Some(restart::State::Done | restart::State::Replaced) => {
+                format!("This conversation restarted on {decision}")
+            }
+            Some(restart::State::Due) | None => {
+                format!("End your turn: this conversation restarts on {decision}")
+            }
+        })
     }
 }
 
@@ -104,7 +167,7 @@ pub(crate) struct Arguments {
     /// The judgement this answers, which the first call printed.
     #[arg(long, value_name = "ID", conflicts_with = "work")]
     judgement: Option<Uuid>,
-    /// Who does the work: `tab`, a new tab.
+    /// Who does the work: `here`, this conversation, or `tab`, a new tab.
     #[arg(long, requires = "judgement")]
     place: Option<String>,
     /// The capability the work needs, from L1, the most capable, to L6.
@@ -153,7 +216,15 @@ impl Arguments {
         )?;
         let (lane, reason) = (answer.lane, answer.reason.clone());
         let judgement = TypedUuid::from_untyped_uuid(judgement);
-        let opener = Opener::find(invocation, &mut store, Some(session.conversation()))?;
+        let decided = |setting| Decision {
+            lane,
+            setting,
+            reason: reason.as_str().to_owned(),
+        };
+        // What can't open a tab here is found before the answer is taken.
+        let opener = matches!(answer.place, Place::Tab { .. })
+            .then(|| Opener::find(invocation, &mut store, Some(session.conversation())))
+            .transpose()?;
         let (judged, outcome) =
             session.answer(folders, &mut store, judgement, Call::lane(), answer)?;
         match outcome {
@@ -168,18 +239,18 @@ impl Arguments {
                     sender: Some(session.conversation()),
                     tree: Worktree::discover(invocation.directory()?)?,
                 };
-                let decision = Decision {
-                    lane,
-                    setting,
-                    reason: reason.as_str().to_owned(),
-                };
+                let opener = opener.expect("only an answer of a tab has a tab's outcome");
+                let decision = decided(setting);
                 let opened =
                     opener.offer_judged(folders, &mut store, assignment, judgement, &decision)?;
                 Ok(opened.to_string())
             }
-            Outcome::Stay(_) | Outcome::Move(_) | Outcome::Subagent { .. } => {
-                bail!("`tab` is the only place yet")
-            }
+            Outcome::Stay(setting) => Ok(format!(
+                "Go on: this conversation is already on {}",
+                decided(setting)
+            )),
+            Outcome::Move(setting) => session.move_onto(&mut store, judgement, &decided(setting)),
+            Outcome::Subagent { .. } => bail!("a subagent isn't a place yet"),
         }
     }
 
@@ -194,11 +265,12 @@ impl Arguments {
             bail!("an answer needs place, lane and reason");
         };
         let place = match place {
+            "here" => Place::Here,
             "tab" => Place::Tab {
                 title: TabTitle::new(tab_title.context("`tab` needs a tab_title")?)?,
                 context: Context::Task,
             },
-            other => bail!("unknown place {other:?}: expected tab"),
+            other => bail!("unknown place {other:?}: expected here or tab"),
         };
         Ok(Answer {
             place,

@@ -11,10 +11,9 @@ use super::{
     RunError, Running, Screen, Start, Tab, Utc, WaitError, Waited, Worktree, exit_code, notes,
     report, settled,
 };
-pub(super) use crate::domain::session::restart::State;
 use crate::domain::{
     lane::Setting,
-    session::restart::{Activity, Restart, ports::Restarts as _},
+    session::restart::{Activity, Restart, State, ports::Restarts as _},
 };
 
 /// How often a running client is looked at for a restart it is due.

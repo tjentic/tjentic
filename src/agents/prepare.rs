@@ -51,7 +51,7 @@ use crate::{
             Caller, Conversation, EndReason, Handle, Launch, Placement, Screen, Session, Start,
             State as Recorded, Title, Wrapper,
             ports::{Driver, ProcessTableError, Processes, Running},
-            restart::Restart,
+            restart::{self as restarts, Restart},
         },
         standards::Skills,
         tab::{self, Items},
@@ -1600,7 +1600,7 @@ impl Opened {
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
         if let Some(restart) = self.restart {
-            tab.end_restart(restart, restart::State::Done);
+            tab.end_restart(restart, restarts::State::Done);
         }
         if let (Some((id, handle)), None) = (recipient, &taking) {
             self.take(runtime, id, handle);

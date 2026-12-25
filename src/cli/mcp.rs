@@ -121,9 +121,10 @@ const NOTE: &str = "Save or update a memory note for later sessions in this repo
 /// `lane`'s description.
 const LANE: &str = "Call this before starting separate work, to judge who does it and the lane it \
                     needs. The first call, with only `work`, starts nothing and returns what to \
-                    judge it by. The second, with that judgement and your answer, does it: `tab` \
-                    opens a new tab whose session does the work, on the model and effort TJ sets \
-                    from the lane.";
+                    judge it by. The second, with that judgement and your answer, does it, on \
+                    the model and effort TJ sets from the lane: `here` keeps the work in this \
+                    conversation, which restarts on them once your turn ends, and `tab` opens a \
+                    new tab whose session does it.";
 
 /// One of TJ's tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,8 +197,10 @@ impl Name {
                         },
                         "place": {
                             "type": "string",
-                            "enum": ["tab"],
-                            "description": "Who does the work",
+                            "enum": ["here", "tab"],
+                            "description": "Who does the work: `here`, this conversation, which \
+                                            restarts on the lane's model once your turn ends, or \
+                                            `tab`, a new session in a tab of its own",
                         },
                         "lane": {
                             "type": "string",

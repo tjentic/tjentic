@@ -21,9 +21,7 @@ use super::{
     server::{self, Server},
     settings::{self, Loading, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{
-        ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadNamed, ThreadResume,
-    },
+    wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
 };
 use crate::{
     domain::{
@@ -537,19 +535,10 @@ impl Driver {
             Some((of, rollout)) if *of == thread => rollout,
             other => {
                 let mut server = Server::start(self.program.command(), env!("CARGO_PKG_VERSION"))?;
-                let found = server.call(&ThreadNamed {
-                    current_account_only: true,
-                    model_providers: Vec::new(),
-                    included_thread_ids: vec![thread.to_string()],
-                })?;
+                let found = Rollout::of(&mut server, thread)?;
                 server.close();
-                let path = found
-                    .data
-                    .into_iter()
-                    .find(|found| Uuid::parse_str(&found.id).ok() == Some(thread))
-                    .and_then(|found| found.path)
-                    .ok_or(ActivityError::NoThread(thread))?;
-                &mut other.insert((thread, Rollout::new(path))).1
+                let rollout = found.ok_or(ActivityError::NoThread(thread))?;
+                &mut other.insert((thread, rollout)).1
             }
         };
         let latest = rollout

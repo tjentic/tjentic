@@ -6,7 +6,12 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use crate::{
-    domain::{item::handoff, note::Briefing, session::Launch, standards::Skills},
+    domain::{
+        item::handoff,
+        note::Briefing,
+        session::{Launch, restart},
+        standards::Skills,
+    },
     escape::StrExt as _,
 };
 
@@ -14,7 +19,7 @@ use crate::{
 pub const LAUNCH_LABEL: &str = "TJ managed launch";
 
 /// The instructions for a thread of `launch`: the user's own, which Codex's `-c` would replace,
-/// then the launch's label, TJ's hint about handing work off, the memory `notes` with their
+/// then the launch's label, TJ's hints about handing work off and restarting, the memory `notes` with their
 /// index, which Codex doesn't load, then the selected always-on skills, each part apart by a
 /// blank line.
 pub fn compose(
@@ -31,6 +36,7 @@ pub fn compose(
         own.unwrap_or_default(),
         &label,
         &hint,
+        restart::HINT,
         &notes,
         always_on.trim_end(),
     ]
@@ -167,10 +173,11 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n<skill name=\"example:naming\">\nName \
+                "Mine.\n\n{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n{}\n\n<skill name=\"example:naming\">\nName \
                  things.\n</skill>",
                 launch(),
                 handoff::hint(),
+                restart::HINT,
                 notes.with_index(str::visible)
             )
         );
@@ -183,9 +190,10 @@ mod tests {
         assert_eq!(
             compose(Some(""), launch(), Some(&notes), &Skills::new([])),
             format!(
-                "{LAUNCH_LABEL} {}\n\n{}\n\n{}",
+                "{LAUNCH_LABEL} {}\n\n{}\n\n{}\n\n{}",
                 launch(),
                 handoff::hint(),
+                restart::HINT,
                 notes.rule(str::visible)
             )
         );

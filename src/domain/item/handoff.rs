@@ -1,7 +1,10 @@
 //! Handing an item's work to another session: who owns an item, each offer of it, and the
 //! rules that keep an item's work in its owner's tab.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
@@ -170,6 +173,13 @@ pub struct Decision {
     pub setting: Setting,
     /// Why the work has that lane.
     pub reason: String,
+}
+
+impl fmt::Display for Decision {
+    /// As a person reads it: `L1 · Fable, xhigh · consequential design`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} · {} · {}", self.lane, self.setting, self.reason)
+    }
 }
 
 /// One offer of an item to a recipient.

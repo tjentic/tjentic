@@ -1,14 +1,24 @@
 //! Which open session a command is about: the one that runs it, or one a person names.
 
+use std::io;
+
+use chrono::{DateTime, Utc};
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::codex::{self, Program, binding, server::Server};
+use super::codex::{self, Program, binding, rollout::Rollout, server::Server};
 use crate::{
     domain::{
         client::Client,
-        session::{Handle, Launch},
+        lane::Setting,
+        session::{
+            Handle, Launch,
+            restart::{
+                Reason, Restart,
+                ports::{Restarts as _, SaveError},
+            },
+        },
     },
     folders::{Folders, UnknownError},
     history::claude::{Profile, ReadError as HistoryError},
@@ -44,6 +54,32 @@ pub enum FindError {
     /// Codex's threads couldn't be read.
     #[error("cannot read which Codex threads are open")]
     Threads(#[from] binding::SearchError),
+    /// What Codex saved of the thread couldn't be read.
+    #[error("cannot read what Codex saved of the conversation")]
+    Rollout(#[source] io::Error),
+}
+
+/// The session can't be restarted.
+#[derive(Debug, Error)]
+pub enum RestartError {
+    /// TJ didn't start its client.
+    #[error(
+        "TJ didn't open this session's tab, so it can't restart it: close it, then run tj recover \
+         {0}"
+    )]
+    Unlaunched(Uuid),
+    /// Its `tj` is from before restarts, or can't use the store any more.
+    #[error(
+        "this session's tab runs the tj from before the last update, which can't restart it: \
+         close it, then run tj recover {0}"
+    )]
+    Outdated(Uuid),
+    /// The launches couldn't be read.
+    #[error(transparent)]
+    Launches(#[from] ReadError),
+    /// The restart couldn't be saved.
+    #[error(transparent)]
+    Save(#[from] SaveError),
 }
 
 impl Session {
@@ -60,7 +96,7 @@ impl Session {
             }
             Client::Codex => named,
         };
-        let launch = Self::running(store)?.under(&above);
+        let launch = Self::launches(store)?.under(&above);
         Ok(Self {
             conversation,
             launch,
@@ -74,7 +110,7 @@ impl Session {
         folders: &Folders,
         store: &mut Store,
     ) -> Result<Option<Self>, FindError> {
-        let launches = Self::running(store)?;
+        let launches = Self::launches(store)?;
         let claude = Profile::new(folders.claude()?.to_path_buf());
         if let Some(process) = claude.running(id, &Table)? {
             return Ok(Some(Self {
@@ -89,7 +125,7 @@ impl Session {
         }))
     }
 
-    fn running(store: &mut Store) -> Result<Launches, ReadError> {
+    fn launches(store: &mut Store) -> Result<Launches, ReadError> {
         let mut launches = store.open_launches()?;
         launches.retain(|launch| launch.wrapper().is_running(&Table).unwrap_or(false));
         Ok(Launches(launches))
@@ -103,6 +139,51 @@ impl Session {
     /// The launch it runs under, unless it was opened without TJ.
     pub fn launch(&self) -> Option<&Launch> {
         self.launch.as_ref()
+    }
+
+    /// The model and effort its conversation last ran with, where its client's history says.
+    pub fn running(&self, folders: &Folders) -> Result<Option<Setting>, FindError> {
+        let id = self.conversation.native_id();
+        match self.conversation.client() {
+            Client::Claude => {
+                let last = Profile::new(folders.claude()?.to_path_buf()).last(id)?;
+                Ok(last.and_then(|last| last.setting))
+            }
+            Client::Codex => {
+                let program = Program::find()?;
+                let mut server = Server::start(program.command(), env!("CARGO_PKG_VERSION"))?;
+                let rollout = Rollout::of(&mut server, id)?;
+                server.close();
+                let Some(mut rollout) = rollout else {
+                    return Ok(None);
+                };
+                let latest = rollout.latest().map_err(FindError::Rollout)?;
+                Ok(latest.setting.clone())
+            }
+        }
+    }
+
+    /// Have it restart between two turns, for `reason`, asked for at `now`: the restart it is
+    /// due, which may be one asked for before.
+    pub fn restart(
+        &self,
+        store: &mut Store,
+        reason: Reason,
+        now: DateTime<Utc>,
+    ) -> Result<Restart, RestartError> {
+        let restart = Restart::new(self.restartable(store)?, self.conversation, reason);
+        Ok(store.ask(&restart, now)?)
+    }
+
+    /// Its launch, whose `tj` can restart it.
+    pub fn restartable(&self, store: &mut Store) -> Result<TypedUuid<Launch>, RestartError> {
+        let id = self.conversation.native_id();
+        let launch = self.launch_id().ok_or(RestartError::Unlaunched(id))?;
+        let mut outdated = store.launches_before_update()?.into_iter();
+        if outdated.any(|before| before.id() == launch) {
+            return Err(RestartError::Outdated(id));
+        }
+        Ok(launch)
     }
 
     /// The ID of its launch.

@@ -9,7 +9,12 @@ use std::{
 
 use serde::Deserialize;
 use serde_with::{DefaultOnError, serde_as};
+use uuid::Uuid;
 
+use super::{
+    server::{self, Server},
+    wire::ThreadNamed,
+};
 use crate::domain::{
     client::{Client, Effort, Family},
     lane::Setting,
@@ -20,7 +25,7 @@ const DEFAULT_MODE: &str = "default";
 
 /// A thread's rollout, read from where the last read of it stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Rollout {
+pub(in crate::agents) struct Rollout {
     path: PathBuf,
     /// Up to where it has been read, the end of a whole line.
     read: u64,
@@ -29,12 +34,12 @@ pub(super) struct Rollout {
 
 /// What a rollout last said.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct Latest {
+pub(in crate::agents) struct Latest {
     /// Whether a turn has begun and not ended.
     pub(super) in_turn: bool,
     /// The model and effort the thread runs with, a switch at rest included. `None` when it
     /// leaves the effort to the model, or the model is of no family TJ knows.
-    pub(super) setting: Option<Setting>,
+    pub(in crate::agents) setting: Option<Setting>,
     /// Whether it is in Codex's Plan mode, or another that isn't the default.
     pub(super) planning: bool,
 }
@@ -121,8 +126,26 @@ impl Latest {
 }
 
 impl Rollout {
-    /// The rollout at `path`, none of it read yet.
-    pub(super) fn new(path: PathBuf) -> Self {
+    /// The rollout `server` keeps `thread` in, none of it read yet, or `None` where it has no
+    /// such thread.
+    pub(in crate::agents) fn of(
+        server: &mut Server,
+        thread: Uuid,
+    ) -> Result<Option<Self>, server::Error> {
+        let found = server.call(&ThreadNamed {
+            current_account_only: true,
+            model_providers: Vec::new(),
+            included_thread_ids: vec![thread.to_string()],
+        })?;
+        Ok(found
+            .data
+            .into_iter()
+            .find(|found| Uuid::parse_str(&found.id).ok() == Some(thread))
+            .and_then(|found| found.path)
+            .map(Self::new))
+    }
+
+    fn new(path: PathBuf) -> Self {
         Self {
             path,
             read: 0,
@@ -131,7 +154,7 @@ impl Rollout {
     }
 
     /// What it says now, read on from the last whole line.
-    pub(super) fn latest(&mut self) -> io::Result<&Latest> {
+    pub(in crate::agents) fn latest(&mut self) -> io::Result<&Latest> {
         let mut file = BufReader::new(File::open(&self.path)?);
         file.seek(SeekFrom::Start(self.read))?;
         let mut line = Vec::new();

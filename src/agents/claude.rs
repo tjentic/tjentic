@@ -24,7 +24,7 @@ use crate::{
         plugin::{Identity, Marketplace, replica::Place},
         session::{
             Conversation, Handle, Screen, Start, ports,
-            restart::{Activity, ELSEWHERE},
+            restart::{self, Activity, ELSEWHERE},
         },
         standards::{SkillNameError, TagName, TwiceError},
     },
@@ -419,7 +419,7 @@ impl Driver {
             Ok::<_, StartError>(file.into_os_string())
         };
         let (always_on, listing) = self.skills(start)?;
-        let mut hint = format!("{}\n", handoff::hint());
+        let mut hint = format!("{}\n\n{}\n", handoff::hint(), restart::HINT);
         if let Some(notes) = &start.notes {
             hint = format!("{hint}\n{}\n", notes.rule(str::visible));
         }

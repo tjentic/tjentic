@@ -10,6 +10,12 @@ use newtype_uuid::{GenericUuid as _, TypedUuid, TypedUuidKind, TypedUuidTag};
 use super::{Handle, Launch};
 use crate::domain::lane::{Setting, judgement::Judgement};
 
+/// What TJ tells every agent about restarting, whichever client it runs on.
+pub const HINT: &str = "tj restart opens this conversation again in the same tab once your turn \
+                        ends, with the project's skills and settings as they are now. Run it when \
+                        you need them, and never end your own client yourself. What you left \
+                        running in the background ends with it.";
+
 /// What the agent of a session that carries on by itself is told.
 const CONTINUE: &str = "TJ restarted this session: it is the same conversation, with its \
                         project's skills and settings as they are now. Go on with the work from \

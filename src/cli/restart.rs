@@ -6,14 +6,11 @@ use std::{process::ExitCode, thread, time::Duration};
 use anyhow::{Result, bail};
 use chrono::Utc;
 use clap::Args;
-use newtype_uuid::TypedUuid;
 use tj::{
     agents::open::Session,
-    domain::session::{
-        Handle, Launch,
-        restart::{Reason, Restart, State, ports::Restarts as _},
-    },
+    domain::session::restart::{Reason, Restart, State, ports::Restarts as _},
     ipc::runtime::Runtime,
+    processes::Table,
     sqlite::Store,
 };
 use uuid::Uuid;
@@ -42,7 +39,7 @@ impl Arguments {
             if self.session.is_some_and(|id| id != own) {
                 bail!("a session restarts only itself: run tj restart with no session ID");
             }
-            session.ask(&mut store, Reason::Agent)?;
+            session.restart(&mut store, Reason::Agent, Utc::now())?;
             println!(
                 "This session restarts once your turn ends, so finish what you are saying and end \
                  it. What you left running in the background ends with it. You go on from there \
@@ -56,45 +53,9 @@ impl Arguments {
         let Some(session) = Session::named(id, folders, &mut store)? else {
             bail!("no tab TJ opened shows session {id}. If it is closed, tj recover {id} opens it");
         };
-        let restart = session.ask(&mut store, Reason::Person)?;
+        let restart = session.restart(&mut store, Reason::Person, Utc::now())?;
         eprintln!("tj: it restarts once its turn ends. Ctrl+C stops this wait, not the restart.");
         restart.wait(&mut store)
-    }
-}
-
-/// Restarting an open session.
-#[easy_ext::ext(SessionExt)]
-pub(super) impl Session {
-    /// Have it restart between two turns, for `reason`: the restart it is due, which may be one
-    /// asked for before.
-    fn ask(&self, store: &mut Store, reason: Reason) -> Result<Restart> {
-        let conversation = self.conversation();
-        let launch = self.restartable(store)?;
-        Ok(store.ask(&Restart::new(launch, conversation, reason), Utc::now())?)
-    }
-
-    /// Its launch, whose `tj` restarts it. One opened without TJ, or by the `tj` before the last
-    /// update of the store, has none that would.
-    fn restartable(&self, store: &mut Store) -> Result<TypedUuid<Launch>> {
-        let recover = |id: Handle| {
-            let id = id.native_id();
-            format!("close it, then run tj recover {id}")
-        };
-        let Some(launch) = self.launch_id() else {
-            bail!(
-                "TJ didn't open this session's tab, so it can't restart it: {}",
-                recover(self.conversation())
-            );
-        };
-        let mut outdated = store.launches_before_update()?.into_iter();
-        if outdated.any(|before| before.id() == launch) {
-            bail!(
-                "this session's tab runs the tj from before the last update, which can't restart \
-                 it: {}",
-                recover(self.conversation())
-            );
-        }
-        Ok(launch)
     }
 }
 
@@ -103,15 +64,17 @@ pub(super) impl Session {
 impl Restart {
     /// Wait until it is done, or a restart for a lane that took its place is, and say what came
     /// of it.
-    fn wait(self, store: &mut Store) -> Result<ExitCode> {
-        let mut restart = self;
+    fn wait(&self, store: &mut Store) -> Result<ExitCode> {
+        let mut restart = self.clone();
         loop {
             match store.state(restart.id())? {
                 Some(State::Due) => {
+                    // The same `tj` closes the client and opens it again, so only its end tells
+                    // that nothing will.
                     let launch = store.launch(restart.launch())?;
-                    if launch.is_none_or(|launch| launch.state().has_ended())
-                        && store.state(restart.id())? == Some(State::Due)
-                    {
+                    let runs = launch
+                        .is_some_and(|launch| launch.wrapper().is_running(&Table).unwrap_or(true));
+                    if !runs && store.state(restart.id())? == Some(State::Due) {
                         bail!("the session closed before it restarted");
                     }
                     thread::sleep(POLL);

@@ -285,3 +285,115 @@ fn closing_a_session_that_is_due_a_restart_ends_the_wait_for_it() {
         stderr(&unknown)
     );
 }
+
+/// Asks to go on in this conversation on L6, once, whose judgement it answers twice.
+const HERE: &str = r#"
+    [ -e "$out/asked" ] && exit
+    : > "$out/asked"
+    asked="$("$TJ" lane 'Read the parser')"
+    judgement="$(printf '%s' "$asked" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+    other="$("$TJ" lane 'Read the lexer' | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+    here() { "$TJ" lane --judgement "$1" --place here --lane "$2" --reason 'an inventory'; }
+    here "$judgement" L6
+    here "$judgement" L6
+    "$TJ" lane 'Read it all'
+    here "$other" L5
+"#;
+
+#[test]
+fn work_judged_here_on_another_lane_goes_on_in_the_conversation_on_that_lane_s_model() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+
+    let session = Open::with_agent(&rig, HERE);
+
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+    let ends = "End your turn: this conversation restarts on L6 · Sonnet, low · an inventory";
+    assert_eq!(told.matches(ends).count(), 2, "{told}");
+    let refused = "nothing new starts before it";
+    assert_eq!(told.matches(refused).count(), 2, "{told}");
+    // A plain restart asked for meanwhile doesn't lose the lane.
+    session.is("busy");
+    session.ran("claude-opus-5-6", "high", "default");
+    let asked = session.tj(&["restart", &session.id]).spawn().unwrap();
+    session.is("idle");
+    let restarted = asked.wait_with_output().unwrap();
+    assert!(restarted.status.success(), "{}", stderr(&restarted));
+    eventually("the session never restarted", || session.restarted());
+    let arguments = rig.arguments();
+    assert_eq!(after(&arguments, "--resume"), session.id);
+    assert_eq!(after(&arguments, "--model"), "sonnet");
+    assert_eq!(after(&arguments, "--effort"), "low");
+    session.end();
+}
+
+#[test]
+fn work_judged_here_on_the_lane_a_conversation_is_on_restarts_nothing() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let session = Open::with_agent(
+        &rig,
+        r#"
+        file="$(ls "$CLAUDE_CONFIG_DIR"/projects/*/"$CLAUDE_CODE_SESSION_ID.jsonl")"
+        entry='{"type":"assistant","sessionId":"%s","effort":"low","message":{"model":"claude-sonnet-5-6"}}'
+        printf "$entry\n" "$CLAUDE_CODE_SESSION_ID" >> "$file"
+        judgement="$("$TJ" lane 'Read the parser' | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+        "$TJ" lane --judgement "$judgement" --place here --lane L6 --reason 'an inventory'
+        "#,
+    );
+
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+    assert_eq!(
+        told,
+        "Go on: this conversation is already on L6 · Sonnet, low · an inventory\n"
+    );
+    session.is("idle");
+    thread::sleep(Duration::from_secs(3));
+    assert!(!session.restarted());
+    session.end();
+}
+
+#[test]
+fn a_session_tj_did_not_open_is_sent_to_tj_recover_and_can_still_answer_otherwise() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let id = "019a0000-0000-7000-8000-000000000001";
+    let tj = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        scratch(&mut command, rig.root.path());
+        command
+            .args(arguments)
+            .current_dir(&rig.project)
+            .env("HOME", rig.path("home"))
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", id)
+            .output()
+            .unwrap()
+    };
+    let recover = format!("tj recover {id}");
+    assert!(stderr(&tj(&["restart"])).contains(&recover));
+    let asked: serde_json::Value =
+        serde_json::from_slice(&tj(&["lane", "Read the parser"]).stdout).unwrap();
+    let judgement = asked["judgement"].as_str().unwrap();
+    let answer = |lane| {
+        [
+            "lane",
+            "--judgement",
+            judgement,
+            "--place",
+            "here",
+            "--lane",
+            lane,
+            "--reason",
+            "r",
+        ]
+        .map(str::to_owned)
+    };
+
+    for lane in ["L6", "L1"] {
+        let answer = answer(lane);
+        let refused = tj(&answer.each_ref().map(String::as_str));
+
+        assert!(stderr(&refused).contains(&recover), "{}", stderr(&refused));
+    }
+}

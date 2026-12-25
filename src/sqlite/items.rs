@@ -15,7 +15,7 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt,
+    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store, StrExt,
     rows::ReferenceColumns,
     schema::{item_requests, tracker_references},
 };
@@ -30,6 +30,10 @@ use crate::domain::{
     priority::Priority,
     tracker::{Reference, Selection},
 };
+
+/// The file whose lock a `tj` holds while it works on any item request, as builds before the store
+/// had a name for each schema do too.
+pub(super) const REQUESTS_LOCK: &str = "store.sqlite3.items.lock";
 
 diesel::alias! {
     const PARENT_REFERENCES: Alias<ParentReferences> = tracker_references as parent_references;
@@ -290,7 +294,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.file.beside(".items.lock"))
+            .open(self.state.join(REQUESTS_LOCK))
             .map_err(StoreError::new)
     }
 }
@@ -335,12 +339,13 @@ impl Requests for Store {
             .select(item_requests::id.assume_not_null())
             .first(&mut self.connection)
             .optional()
-            .map_err(StoreError::new)?;
+            .map_err(|e| StoreError::new(StorageError::from(e)))?;
         id.map(|id| id.parse().map_err(StoreError::new)).transpose()
     }
 
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {
-        self.connection.write(StoreError::new, |tx| {
+        let failed = |e| StoreError::new(StorageError::from(e));
+        self.connection.write(failed, |tx| {
             let parent = request
                 .placement()
                 .parent()
@@ -412,7 +417,7 @@ impl Requests for Store {
                     item_requests::url.eq(excluded(item_requests::url)),
                 ))
                 .execute(tx)
-                .map_err(StoreError::new)?;
+                .map_err(failed)?;
             Ok(())
         })
     }

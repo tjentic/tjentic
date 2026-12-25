@@ -36,7 +36,7 @@ flowchart TB
 | 1 | You start each session from your project's directory |
 | 2 | The client runs unchanged, with TJ's tools and instructions added through its own options |
 | 3 | The agent creates tracker items and waits on pull requests through TJ's tools |
-| 4 | `store.sqlite3`, one SQLite database in your state folder |
+| 4 | TJ's store, one SQLite database in your state folder |
 | 5 | Through your own `gh` sign-in, and Azure Boards' REST API |
 | 6 | A notice reaches the session when a watched pull request needs attention |
 | 7 | As each session starts, TJ loads a copy of each plugin the repository or your clone's personal layer selects, at the marketplace's pin; with none selected, it reads no pins |

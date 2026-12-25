@@ -3,15 +3,16 @@
 //! beside them, on the scratch user and local GitHub of the Claude rig.
 
 use std::{
-    fs::{self, File, TryLockError},
-    io::ErrorKind,
+    fs::{self, File},
+    io::{BufRead as _, BufReader, ErrorKind},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::Duration,
 };
 
-use diesel::{RunQueryDsl, sql_query, sql_types::Text};
+use diesel::connection::SimpleConnection as _;
 use serde_json::{Value, json};
 use tj::{
     domain::{client::Client, session::Handle},
@@ -23,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    limits, scratch, sql, state,
+    limits, scratch, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -440,84 +441,14 @@ fn a_task_or_next_action_that_is_blank_is_refused_before_anything_is_offered() {
     }
 }
 
-/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
-/// file that a process still has open for writing ("text file busy"), and another test thread
-/// that forks while the copy is being written holds that descriptor until it runs its own
-/// program, so the run is tried again for a moment.
-fn output_of_a_copy(command: &mut Command) -> Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            output => return output.unwrap(),
-        }
-    }
-    command.output().unwrap()
-}
-
-/// A runtime of an older build, which holds the store, and a store of a baseline this build
-/// replaces: the runtime was started from a copy of `tj` that an update has since replaced.
-fn an_older_build_holds_the_store(rig: &Rig) {
-    let installed = rig.path("installed");
-    fs::create_dir(&installed).unwrap();
-    let program = installed.join("tj");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
-    let mut ensure = Command::new(&program);
-    scratch(&mut ensure, rig.root.path());
-    ensure.arg("ensure").env("HOME", rig.path("home"));
-    let started = output_of_a_copy(&mut ensure);
-    assert!(started.status.success(), "{}", stderr(&started));
-    // The runtime listens before it opens the store, which it then holds shared for as long as
-    // it runs.
-    let lock = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(state(rig.root.path()).join("store.sqlite3.lock"))
-        .unwrap();
-    eventually("the runtime never opened the store", || {
-        match lock.try_lock() {
-            Err(TryLockError::WouldBlock) => true,
-            held => {
-                if held.is_ok() {
-                    lock.unlock().unwrap();
-                }
-                false
-            }
-        }
-    });
-    // The baseline another build recorded, while the runtime has the store open.
-    sql_query("UPDATE __diesel_schema_migrations SET version=?")
-        .bind::<Text, _>("20200101000000")
-        .execute(&mut sql(&state(rig.root.path())))
-        .unwrap();
-    // The update puts a new file in the program's place.
-    let update = installed.join("tj.new");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &update).unwrap();
-    fs::rename(update, &program).unwrap();
-}
-
-/// The copies a reset left beside the store.
-fn copies(rig: &Rig) -> usize {
-    fs::read_dir(state(rig.root.path()))
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".bak")
-        })
-        .count()
-}
-
 #[test]
-fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds() {
+fn every_command_runs_while_an_older_build_holds_its_store() {
     type Run = fn(&Rig) -> Output;
-    let commands: [(&str, Run); 5] = [
+    let commands: [(&str, Run); 8] = [
+        ("claude", |rig| rig.claude(&rig.project, None)),
         ("ensure", |rig| tj(rig, &["ensure"])),
+        ("sessions", |rig| tj(rig, &["sessions", "items"])),
+        ("report", |rig| tj(rig, &["report"])),
         ("selection", |rig| {
             tj(
                 rig,
@@ -542,7 +473,7 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
             forge(rig, "https://github.com/paper/widget/pull/17");
             register(rig, &Uuid::new_v4().to_string(), "Task")
         }),
-        // It waits for a notice, so it is ended once the store has been reset.
+        // It waits for a notice, so it is ended once it has updated the store.
         ("watch", |rig| {
             let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
             scratch(&mut watch, rig.root.path());
@@ -556,7 +487,9 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            eventually("the watch never reset the store", || copies(rig) == 1);
+            eventually("the watch never updated the store", || {
+                stores::is_sealed(&state(rig.root.path()))
+            });
             watch.kill().unwrap();
             watch.wait_with_output().unwrap()
         }),
@@ -564,17 +497,333 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
     for (name, run) in commands {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
-        an_older_build_holds_the_store(&rig);
+        let state = state(rig.root.path());
+        let _open = stores::Older::december_5(&state);
 
         let output = run(&rig);
 
         assert!(
-            !stderr(&output).contains("another TJ process"),
+            matches!(name, "watch")
+                || output.status.code() == Some(if name == "claude" { EXIT } else { 0 }),
             "{name}: {}",
             stderr(&output)
         );
-        assert_eq!(copies(&rig), 1, "{name}: the store wasn't reset");
+        assert!(stores::is_sealed(&state), "{name}: {}", stderr(&output));
     }
+}
+
+/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_still_polled() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    fs::create_dir(rig.path("installed")).unwrap();
+    let program = rig.path("installed/tj");
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let thread = Uuid::new_v4().to_string();
+    let registered = output_of_a_copy(&mut registration(&rig, &program, &thread, "Task", 7));
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let started = || -> Vec<u32> {
+        fs::read_to_string(state.join("store-runtime.log"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("runtime ")?.split_once(" started on "))
+            .map(|(process, _)| process.parse().unwrap())
+            .collect()
+    };
+    let [old] = started().try_into().unwrap();
+
+    // `tj` updates itself, to a build whose store has another name.
+    stores::outdate(&state);
+    let next = rig.path("installed/tj.next");
+    fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+    fs::rename(next, &program).unwrap();
+    merge(&rig);
+    let mut items = items_with_the_forge(&rig, &program);
+    let updated = output_of_a_copy(&mut items);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert!(stores::is_sealed(&state));
+    eventually("the old runtime stayed", || !runs(old));
+    assert_eq!(started().len(), 2, "one runtime took over");
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+}
+
+/// `tj sessions items`, as the program `tj`, with the `gh` stand-in on the `PATH` it gives a runtime
+/// it starts.
+fn items_with_the_forge(rig: &Rig, tj: &Path) -> Command {
+    let mut command = Command::new(tj);
+    scratch(&mut command, rig.root.path());
+    let path = std::env::join_paths(
+        std::iter::once(rig.path("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    command
+        .args(["sessions", "items"])
+        .env("PATH", path)
+        .env("HOME", rig.path("home"));
+    command
+}
+
+/// The runtimes that logged a start in the state folder `state`.
+fn started(state: &Path) -> usize {
+    fs::read_to_string(state.join("store-runtime.log"))
+        .unwrap_or_default()
+        .matches(" started on ")
+        .count()
+}
+
+/// Another install's `tj`, as `tests/it/fixtures/older_runtime.rs` plays it in `role`, once it is
+/// ready.
+fn older_install(rig: &Rig, role: &str, socket: &str) -> Child {
+    let mut child = Command::new(compiled("older_runtime"))
+        .arg(role)
+        .arg(socket)
+        .current_dir(state(rig.root.path()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert!(
+        !ready.is_empty(),
+        "the other install's {role} never started"
+    );
+    child
+}
+
+#[test]
+fn another_install_s_runtime_on_the_replaced_store_is_ended_and_its_session_is_not() {
+    ends_another_install_s_runtime(|state| {
+        stores::outdate(state);
+        // The `tj` that updated the store stopped before it reached the runtime.
+        drop(Store::open(state).unwrap());
+    });
+}
+
+#[test]
+fn another_install_s_runtime_is_ended_though_no_store_was_replaced() {
+    ends_another_install_s_runtime(|_| {});
+}
+
+/// Another install's runtime answers once `store` has made this build's store what it is to be:
+/// `tj claude` ends it and starts one that polls the waits, and that install's session stays.
+fn ends_another_install_s_runtime(store: impl FnOnce(&Path)) {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    drop(Reaper(rig.root.path()));
+    store(&state);
+    let mut runtime = older_install(&rig, "runtime", socket);
+    let mut session = older_install(&rig, "session", socket);
+    merge(&rig);
+
+    let launched = rig.claude(&rig.project, None);
+
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    assert_eq!(
+        launched.status.code(),
+        Some(EXIT),
+        "{}\n{log}",
+        stderr(&launched)
+    );
+    assert!(runtime.try_wait().unwrap().is_some());
+    assert!(session.try_wait().unwrap().is_none());
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+    session.kill().unwrap();
+    session.wait().unwrap();
+}
+
+#[test]
+fn an_update_with_no_runtime_running_starts_one() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+
+    let updated = tj(&rig, &["sessions", "items"]);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_starts_the_runtime_that_an_update_cut_short_left_waits_without() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let log = fs::read_to_string(state.join("store-runtime.log")).unwrap();
+    let (_, socket) = log
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" started on ")
+        .unwrap();
+    // The old runtime left as it read the seal, and the `tj` that wrote it was stopped.
+    drop(Reaper(rig.root.path()));
+    fs::remove_file(socket).unwrap();
+    merge(&rig);
+
+    let listed = items_with_the_forge(&rig, Path::new(env!("CARGO_BIN_EXE_tj")))
+        .output()
+        .unwrap();
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    eventually("the merge was never seen", || {
+        Store::open(&state).unwrap().waits().unwrap().is_empty()
+    });
+}
+
+#[test]
+fn a_runtime_on_this_build_s_store_stays_though_the_clock_was_set_back() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let _open = stores::Older::december_5(&state);
+    let updated = tj(&rig, &["sessions", "items"]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    super::open(&state.join(stores::FIRST))
+        .batch_execute(
+            "UPDATE __diesel_schema_migrations SET run_on = '2099-01-01 00:00:00.000' \
+             WHERE version LIKE 'moved to %'",
+        )
+        .unwrap();
+
+    let listed = tj(&rig, &["sessions", "items"]);
+
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(started(&state), 1);
+}
+
+#[test]
+fn a_command_that_needs_nothing_of_the_runtime_has_it_read_no_wait() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    fs::rename(rig.path("bin/gh"), rig.path("bin/gh-answers")).unwrap();
+    fs::write(
+        rig.path("bin/gh"),
+        "#!/bin/sh\necho >> \"${0%/*}/reads\"\nexec \"${0%/*}/gh-answers\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(rig.path("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let reads = || fs::read(rig.path("bin/reads")).map_or(0, |lines| lines.len());
+    let registered = register(&rig, &Uuid::new_v4().to_string(), "Task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    // `register`'s own, then the runtime's first round.
+    eventually("the runtime never polled", || reads() >= 2);
+    thread::sleep(Duration::from_secs(1));
+    let before = reads();
+
+    for _ in 0..4 {
+        let listed = tj(&rig, &["sessions", "items"]);
+        assert!(listed.status.success(), "{}", stderr(&listed));
+        // Long enough for a round the command asked for.
+        thread::sleep(Duration::from_millis(700));
+    }
+
+    // One round of the runtime's own, 15 seconds after its first, may fall in between.
+    let more = reads() - before;
+    assert!(more <= 1, "{more} reads for 4 commands");
+}
+
+/// Whether `process` runs, rather than having ended.
+fn runs(process: u32) -> bool {
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", &process.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&state.stdout);
+    !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+}
+
+/// Have the `gh` stand-in answer that the pull request [`forge`] made is merged.
+fn merge(rig: &Rig) {
+    let file = rig.path("bin/forge.json");
+    let mut answer: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let pull = answer
+        .pointer_mut("/data/repository/issue/closedByPullRequestsReferences/nodes/0")
+        .unwrap();
+    pull["state"] = json!("MERGED");
+    pull["mergeCommit"] = json!({"oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
+    fs::write(file, answer.to_string()).unwrap();
+}
+
+#[test]
+fn a_watch_of_this_build_prints_why_it_ends_once_its_store_is_replaced() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let state = state(rig.root.path());
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_tj"));
+    scratch(&mut watch, rig.root.path());
+    let watch = watch
+        .args(["watch", "--host", "claude", "--thread"])
+        .arg(Uuid::new_v4().to_string())
+        .current_dir(&rig.project)
+        .env("HOME", rig.path("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually("the watch never listened", || {
+        fs::read_dir(&state).is_ok_and(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("watch-"))
+        })
+    });
+
+    stores::outdate(&state);
+    let updated = tj(&rig, &["sessions", "items"]);
+
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    let ended = watch.wait_with_output().unwrap();
+    let message =
+        "tj was updated: restart this session with tj recover, or update this tj if it is older";
+    assert_eq!(
+        String::from_utf8(ended.stdout.clone()).unwrap().trim(),
+        message
+    );
+    assert!(!ended.status.success());
+    assert!(stderr(&ended).contains(message), "{}", stderr(&ended));
 }
 
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
@@ -605,7 +854,20 @@ fn register(rig: &Rig, thread: &str, item: &str) -> Output {
 
 /// As [`register`], for the issue `number`.
 fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+    registration(
+        rig,
+        Path::new(env!("CARGO_BIN_EXE_tj")),
+        thread,
+        item,
+        number,
+    )
+    .output()
+    .unwrap()
+}
+
+/// `tj register`, as the program `tj`, for the issue `number`.
+fn registration(rig: &Rig, tj: &Path, thread: &str, item: &str, number: u32) -> Command {
+    let mut command = Command::new(tj);
     scratch(&mut command, rig.root.path());
     let path = std::env::join_paths(
         std::iter::once(rig.path("bin"))
@@ -620,9 +882,8 @@ fn register_issue(rig: &Rig, thread: &str, item: &str, number: u32) -> Output {
         .arg(format!("https://github.com/paper/widget/issues/{number}"))
         .current_dir(&rig.project)
         .env("PATH", path)
-        .env("HOME", rig.path("home"))
-        .output()
-        .unwrap()
+        .env("HOME", rig.path("home"));
+    command
 }
 
 /// The launch that opens the handoff's recipient in the tests below.

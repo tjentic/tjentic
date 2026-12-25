@@ -30,6 +30,9 @@ pub(super) enum Up {
         protocol: u32,
         build: String,
         session: Option<String>,
+        /// Whether it has nothing new for the runtime to poll.
+        #[serde(default)]
+        quiet: bool,
     },
     /// The session's driver has the message, so the runtime records its receipt.
     Received { id: String },
@@ -97,6 +100,9 @@ pub(super) enum Down {
         protocol: u32,
         build: String,
         process: u32,
+        /// The file name of the store it has open, which the builds before the ones that name the
+        /// store for its schema don't say.
+        store: Option<String>,
     },
     /// The runtime is exiting for a newer build; the session connects again.
     Retiring,

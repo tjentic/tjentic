@@ -139,7 +139,7 @@ impl Project {
     fn requests(&self) -> i64 {
         use diesel::{RunQueryDsl, dsl, sql_types::BigInt};
         let state = super::state(self.root.path());
-        if !state.join("store.sqlite3").exists() {
+        if !super::store_file(&state).exists() {
             return 0;
         }
         dsl::sql::<BigInt>("SELECT count(*) FROM item_requests")

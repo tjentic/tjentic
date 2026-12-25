@@ -326,18 +326,17 @@ mod unix {
     #[test]
     fn without_a_runtime_folder_the_runtime_listens_in_a_private_temporary_one() {
         let root = TempDir::new().unwrap();
+        let temp = crate::shallow_temp();
         let _reaper = Reaper(root.path());
-        let temp = root.path().join("tmp");
-        fs::create_dir(&temp).unwrap();
         let state = super::super::state(root.path());
         let user = fs::metadata(root.path()).unwrap().uid();
 
-        let ensured = tj(&state, &["ensure"], &[("TMPDIR", &temp)])
+        let ensured = tj(&state, &["ensure"], &[("TMPDIR", temp.path())])
             .env_remove("XDG_RUNTIME_DIR")
             .output()
             .unwrap();
 
-        let folder = temp.join(format!("tjentic-{user}"));
+        let folder = temp.path().join(format!("tjentic-{user}"));
         assert!(succeeded(&ensured));
         assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
         let sockets = fs::read_dir(&folder)
@@ -353,17 +352,17 @@ mod unix {
     #[test]
     fn a_temporary_runtime_folder_others_can_open_is_refused_naming_it() {
         let root = TempDir::new().unwrap();
+        let temp = crate::shallow_temp();
         let _reaper = Reaper(root.path());
-        let temp = root.path().join("tmp");
         let user = fs::metadata(root.path()).unwrap().uid();
-        let folder = temp.join(format!("tjentic-{user}"));
+        let folder = temp.path().join(format!("tjentic-{user}"));
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
         let refused = tj(
             &super::super::state(root.path()),
             &["ensure"],
-            &[("TMPDIR", &temp)],
+            &[("TMPDIR", temp.path())],
         )
         .env_remove("XDG_RUNTIME_DIR")
         .output()

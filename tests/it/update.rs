@@ -244,6 +244,8 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     let output = install.run(&REVIEW, &[]);
 
     let build = install.path("cache/tjentic/build");
+    // A shell gives its folder without links, and macOS's temporary folder is behind one.
+    let real = |folder: &std::path::Path| fs::canonicalize(folder).unwrap();
     let (first, head) = (BUILT, install.head());
     let cargo = format!(
         "install --locked --root {} --git {} --branch main tj",
@@ -257,7 +259,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
             format!("rustup run {TOOLCHAIN} cargo {cargo}"),
             format!(
                 "{cargo}|{}|{}|{}|{head}",
-                build.display(),
+                real(&build).display(),
                 build.join("tmp").display(),
                 build.join("target").display(),
             ),
@@ -267,7 +269,7 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     );
     // rustup was asked only in TJ's cache folder, never the caller's, which may pin a toolchain
     // rustup would install, and with installs off.
-    let cache = format!("{}|0", install.path("cache/tjentic").display());
+    let cache = format!("{}|0", real(&install.path("cache/tjentic")).display());
     let probes = install.rustup_probes();
     assert_eq!(probes, vec![cache; probes.len().max(1)]);
     // The new build ran the command, in this process's place, with its arguments.

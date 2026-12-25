@@ -2,17 +2,17 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 24 Dec 2026. Tommy accepts the high-level design: "In 30 seconds" and [the decisions](#2-does-the-session-get-the-work-item). [What it builds on](#1-what-it-builds-on) lists the decisions of his it stands on |
+| Status | Proposed, 24 Dec 2026. Tommy accepts the high-level design: "In 30 seconds" and [the decisions](#2-the-decisions). [What it builds on](#1-what-it-builds-on) checks his decisions it stands on |
 | Level | Full ([blast radius and level](requirements.md#6-blast-radius-and-level)) |
 | Requirements | [What comes first](requirements.md), accepted by Tommy on 19 and 20 Dec 2026. This page links them and doesn't repeat them |
 | Work item | [#602](https://github.com/tjentic/tjentic/issues/602) |
 | Scope | Step 2, the check: [done when](requirements.md#5-done-when) 2, 3, 4, 5 and 8, and [goals](requirements.md#2-goals) 2 to 5 |
-| Code read | `main` at `14429e40`, 24 Dec 2026 |
+| Code read | `main` at `14429e40`, 24 Dec 2026. The names it uses checked again at `33a7f20e`, 25 Dec 2026 |
 
 ### In 30 seconds
 
 - **The principle.** A check belongs to the work item. TJ runs it when a session takes the item, however the session started: `tj claude`, `tj codex`, a handoff, or a session you opened yourself.
-- **Taking.** A session takes a work item when it starts, `tj claude '#546'`, or later, with TJ's tool `take_item`. TJ runs the item's checks, then records the session as its owner. A handoff that names a work item starts a session that takes it the same way.
+- **Taking.** A session takes a work item as it starts, `tj claude '#546'` or a handoff of #546, or later with TJ's tool `take_item`. TJ runs the item's checks, then records the session as its owner.
 - **The check.** A take is refused while a more important open work item says a part this one needs is broken. Work that needs none of its parts is never held back.
 - **A person allows one take** with a go-ahead: a mark on the work item, in its tracker. The take it lets through takes it off.
 - **Where it falls short.** What an agent may not do, it must not be able to do. This design doesn't get there: a session that takes no work item isn't checked, nor is a subagent, and an agent can change work items with your sign-in.
@@ -21,7 +21,7 @@
 
 ## 1. What it builds on
 
-Each concept and decision this design stands on, checked again on 24 Dec 2026. The concepts are recorded, with where each came from, in [`tjentic:concepts`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/concepts/SKILL.md) ([tjentic/standards#5](https://github.com/tjentic/standards/pull/5)).
+Each concept and decision this design stands on, checked again on 24 and 25 Dec 2026. The concepts are recorded, with where each came from, in [`tjentic:concepts`](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/concepts/SKILL.md) ([tjentic/standards#5](https://github.com/tjentic/standards/pull/5)).
 
 ### 1.1 Concepts and decisions it keeps
 
@@ -35,26 +35,112 @@ Each concept and decision this design stands on, checked again on 24 Dec 2026. T
 | TJ works anywhere a command runs, such as T3 Code. Nothing assumes a terminal | Tommy, 24 Dec 2026 | Yes | Taking, the check and the go-ahead need no tab, and nobody types an answer at a terminal |
 | A subagent that no check sees is a gap to record, not an outcome to accept | Tommy, 24 Dec 2026 | Yes | [Where it falls short](#6-where-it-falls-short) and the plan record it |
 | What an agent may not do, it must not be able to do | Tommy, 23 Dec 2026, on [#612](https://github.com/tjentic/tjentic/issues/612) | Yes, and not met | [Where it falls short](#6-where-it-falls-short) says where, and what would close each gap |
-| One session owns a work item | Tommy, 2 and 3 Dec 2026 ([vision §3](../../VISION.md#3-principles)) | Yes | TJ records one owner for an item, on this machine only ([owners](../../docs/items/README.md#list-open-items-and-their-owners)) |
+| A tab owns one item, and the item's work stays in that tab. Separate work goes to a tab of its own | Tommy, 2 and 3 Dec 2026 ([vision §3](../../VISION.md#3-principles)) | Yes, half built | TJ records one owner for an item, on this machine only ([owners](../../docs/items/README.md#list-open-items-and-their-owners)). It doesn't stop a session owning several: an item filed for it adds one. [Decision 3](#2-the-decisions) refuses a second item through the new ways, and [#265](https://github.com/tjentic/tjentic/issues/265) brings the rest |
 | Priorities P1 to P3. A work item affects and needs parts, and a repository's `needs` count for all its work | Tommy, 19 and 20 Dec 2026 ([requirements](requirements.md#7-open-questions)) | Yes | Built in [#611](https://github.com/tjentic/tjentic/pull/611). Nine open work items here carried `broken` on 24 Dec |
 | A direct sub-issue of a broken work item counts as work on it | Tommy, 20 Dec 2026 | Yes | GitHub's reply for #624 names its parent, #602 (read 24 Dec) |
 | When a tracker can't be reached, work starts and TJ says so (D11) | Tommy, 19 Dec 2026 | Yes | An outage mustn't stop work. An agent can cause one for its own take, which [where it falls short](#6-where-it-falls-short) lists |
-| Agents mark work items, and a person can overrule them | Tommy, 19 Dec 2026 | Yes | [Decision 5](#2-does-the-session-get-the-work-item) |
+| Agents mark work items, and a person can overrule them | Tommy, 19 Dec 2026 | Yes | [Decision 6](#2-the-decisions) |
 | One `broken` mark for the whole work item (D4) | An agent's proposal, which Tommy accepted on 20 Dec 2026 | Yes | Built in #611 as the label or tag `broken` |
-| A go-ahead is recorded in TJ's database (D9) | An agent's proposal, which Tommy accepted on 20 Dec 2026 | No | A new table starts every machine's store again, which waits until each open session closes ([#641](https://github.com/tjentic/tjentic/issues/641)), and only one machine sees it. [Decision 4](#2-does-the-session-get-the-work-item) asks Tommy to replace it. It stands until he does |
+| A go-ahead is recorded in TJ's database (D9) | An agent's proposal, which Tommy accepted on 20 Dec 2026 | No | A new table starts every machine's store again, which waits until each open session closes ([#641](https://github.com/tjentic/tjentic/issues/641)), and only one machine sees it. [Decision 5](#2-the-decisions) asks Tommy to replace it. It stands until he does |
 
-### 1.2 Earlier decisions that newer ones replace
+### 1.2 What Tommy's newer words replace
 
 | Earlier decision | Tommy's newer words | What this design does |
 | --- | --- | --- |
-| D7: the check runs in `tj handoff`, before the handoff is recorded. An agent's proposal, accepted 20 Dec 2026 | A handoff is just a new tab with a prompt, and checks belong to the work item (24 Dec 2026) | The check runs wherever a take is asked for ([decision 1](#2-does-the-session-get-the-work-item)) |
+| D7: the check runs in `tj handoff`, before the handoff is recorded. An agent's proposal, accepted 20 Dec 2026 | A handoff is just a new tab with a prompt, and checks belong to the work item (24 Dec 2026) | The check runs wherever a take is asked for ([decision 1](#2-the-decisions)) |
+| A session starts on a work item only through a handoff, whose recipient becomes the owner. Never decided: TJ was built so, from [#168](https://github.com/tjentic/tjentic/pull/168) on 2 Dec 2026 | Any session can have a work item, however it was started (24 Dec 2026) | `tj claude ITEM` and `take_item` take one, and a handoff's launch takes its item as `tj claude ITEM` does ([decision 2](#2-the-decisions)) |
 | A session opened with `tj claude` or `tj codex` isn't refused: it names no work, and TJ can't see work typed into it. Tommy, 20 Dec 2026 | Any session can have a work item (24 Dec 2026) | A session that takes a work item is checked, and can be refused. One that takes none still isn't refused |
 | "Stops mistakes, not forgery" is enough for "only a person allows", until TJ's own view or its GitHub App. Tommy, 20 Dec 2026 | What an agent may not do, it must not be able to do (23 Dec 2026) | Each way round is a gap with what closes it, in [where it falls short](#6-where-it-falls-short) and the plan. None is an accepted outcome |
-| D8: a person is told from an agent by the clients' variables, the parent processes and a question at a terminal. An agent's proposal, accepted 20 Dec 2026 | Nothing assumes a terminal (24 Dec 2026) | The question goes. The variables and the parent processes stay ([decision 4](#2-does-the-session-get-the-work-item)) |
+| D8: a person is told from an agent by the clients' variables, the parent processes and a question at a terminal. An agent's proposal, accepted 20 Dec 2026 | Nothing assumes a terminal (24 Dec 2026) | The question goes. The variables and the parent processes stay ([decision 5](#2-the-decisions)) |
+| D15: a new session gets its work item's design in TJ's instructions. An agent's proposal, accepted 20 Dec 2026 | Any session can have a work item (24 Dec 2026) | Nothing in step 2. A session that takes its item with `take_item` already has its instructions, so step 5's design brings the design with every take |
 
 ---
 
-## 2. Does the session get the work item?
+## 2. The decisions
+
+Each row is for Tommy to decide, and holds what I recommend. [Options considered](#7-options-considered) has every option behind it.
+
+| # | Decision, as recommended | The simpler option it rejects, and why | What it affects |
+| --- | --- | --- | --- |
+| 1 | **The check runs where a take is asked for,** before anything starts or is recorded: in `tj claude ITEM`, in a handoff of ITEM before its tab opens, and in `take_item`. It replaces D7 | The new session checks itself as it starts. A handoff's refusal would then show in a tab the agent that asked can't see | Control: what a session may take |
+| 2 | **A session takes a work item as it starts, `tj claude ITEM` or `tj codex ITEM`, or later with TJ's tool `take_item`.** Every way a session becomes an owner today runs the same check. The owner stays where TJ records it today, on this machine | One way. At the start only, a session opened without an item could never take one. The tool only, every session would start unchecked | What you see: one argument and one tool. No new table |
+| 3 | **One work item, one session.** Both new ways refuse a work item another session owns, and `take_item` refuses a session that already has one: separate work goes to a tab of its own ([vision §3](../../VISION.md#3-principles)) | Taking any item, as filing one for a session does today. One item's work would then be in two tabs, or two items' work in one | Control: who owns what |
+| 4 | **"More important" is a higher priority:** P1, then P2, then P3, then none. A direct sub-issue of a broken work item counts at that item's priority | Any broken work item holds back whatever needs its part. Two faults that need each other's parts would then hold each other back for good | Control |
+| 5 | **A go-ahead is a mark on the work item, in its tracker:** the label or tag `go-ahead`. A person adds it there, or with `tj priority allow ITEM` outside a session. The take it lets through takes it off. It replaces D9, and D8's question at a terminal | No go-ahead, which [done when 4](requirements.md#5-done-when) rules out. D9 isn't simpler: a new table starts every machine's store again ([#641](https://github.com/tjentic/tjentic/issues/641)), and one machine sees it. **It gives up:** an agent can add the mark with one `gh` command, as it can already remove `broken` | Control. Shared data: one mark in the tracker. No store starts again |
+| 6 | **In or under a session, TJ's own commands don't lift a hold:** `tj priority allow`, and a `tj item edit` that removes a broken mark, lowers a broken work item's priority or drops a part it affects | `tj item edit` stays open to agents. A refused agent would then lift every hold with TJ's own command and no person | Control. What you see: an agent's such edit is refused |
+
+On the day this ships here, #641 (P1) says `review` is broken, and every change here needs `review`. Only P1 work and #641's direct sub-issues can then be taken, until #641 closes, its mark comes off or you give a go-ahead ([running it](#10-running-it)).
+
+---
+
+## 3. A worked example
+
+In a repository whose settings say `needs = ["review", "ci"]`, so every change there needs its review and its CI:
+
+1. **An agent files a fault.** `tj item create --title "Re-reviews never settle" --type Bug --priority P1 --affects review --broken --needs ci --owner none …` creates #374.
+2. **Tommy starts a session on a rename.** `tj claude '#546'`. #546 is P2.
+   - Every change here needs `review`, and #374 is more important and says it is broken, so TJ refuses. No client starts and no owner is recorded.
+
+   ```text
+   tj: #546 isn't taken. #546 (P2) needs review, as every change here does, and #374 (P1)
+   says review is broken: Re-reviews never settle. #374 comes first.
+   A person can allow this one take: `tj priority allow '#546'`, run outside any session.
+   Tell them; don't work around it.
+   ```
+
+3. **A running session that owns no work item asks for it.** Its agent calls `take_item` with `#546`, and the tool's result is the same refusal.
+4. **Another agent hands it off.** `tj handoff '#546' --next "Rename the parser module" --title "Parser rename" --lane L4 --reason "Specified rename"` prints the same refusal. No tab opens.
+5. **The fix starts.** `tj claude '#374'` starts, and so does a session on #700, a P3 sub-issue of #374.
+   - #560, a P1 work item, is taken too: #374 isn't more important than it.
+6. **Separate work starts.** #391 (P2) says `docs` is broken. #610 (P3), which needs `docs`, is refused because of it.
+   - #391 never holds back a work item that doesn't need `docs`, whatever its priority.
+7. **Tommy allows the rename once.** He adds the label `go-ahead` to #546 in GitHub, or runs:
+
+   ```text
+   $ tj priority allow '#546'
+   #546 (P2) "Rename the parser module" is held back by:
+     #374 (P1), which says review is broken: Re-reviews never settle
+   #546 now carries a go-ahead. Its next take goes through and takes the go-ahead off.
+   ```
+
+   - The agent calls `take_item` again. TJ takes the label off #546, and the session owns it.
+   - Another session's take of #551 is still refused: the go-ahead was #546's.
+8. **GitHub can't be reached.** A take goes through, and prints:
+
+   ```text
+   tj: couldn't check what is broken in tjentic/tjentic: GitHub couldn't be reached. #546 is taken.
+   ```
+
+9. **#374's fix merges and #374 closes.** Nothing is refused.
+
+---
+
+## 4. What is inside and outside
+
+| Inside step 2 | Outside it |
+| --- | --- |
+| Taking a work item at the start of a session, and with `take_item` | A session that takes no work item: not checked. Step 3 shows it what is broken |
+| The check, in every way a session becomes an owner | A client's own subagents: TJ doesn't start them ([where it falls short](#6-where-it-falls-short)) |
+| One work item, one session, in the two new ways | The same in the older ways, which let a session own several today ([#265](https://github.com/tjentic/tjentic/issues/265)). Who may take an item from its owner ([#677](https://github.com/tjentic/tjentic/issues/677)), and owners seen from another machine ([#642](https://github.com/tjentic/tjentic/issues/642)) |
+| The go-ahead, and `tj priority allow` | Listing what is broken, and what waits on it: step 3, with what a session shows ([goal 6](requirements.md#2-goals)) |
+| The refusals in `tj item edit` from a session | Other repositories' broken parts: step 4. The design that comes with a work item: step 5 |
+| | How a handoff opens its tab and passes its prompt |
+| | Other checks on a take, such as a session's own unmerged pull requests ([#345](https://github.com/tjentic/tjentic/issues/345)): each joins the take as one more check |
+
+What it talks to:
+
+| It talks to | How | For |
+| --- | --- | --- |
+| The main branch | Git, on this machine | The repository's `parts` and `needs` in `.tjentic/config.toml`, and its trackers in `.tjentic/tracker.toml` |
+| A tracker: GitHub Issues or Azure Boards | The tracker interface step 1 built, with your own sign-in | Reads the work item taken and the open work items marked broken. Writes one mark: the go-ahead |
+| TJ's database | SQLite, as today | The owner, in the record that holds owners today. No new table |
+| The client | As `tj claude` and `tj codex` start it today | The session that owns the work item |
+
+---
+
+## 5. The plan
+
+How the check decides a take, once the work item is [free to take](#51-taking-a-work-item):
 
 ```mermaid
 ---
@@ -105,86 +191,6 @@ outcomes.refuse = { text = "TJ refuses, naming the broken work item and how a pe
 
 </details>
 
-Each row is for Tommy to decide, and holds what I recommend. [Options considered](#7-options-considered) has every option behind it.
-
-| # | Decision, as recommended | The simpler option, and why not | What it affects |
-| --- | --- | --- | --- |
-| 1 | **The check runs where a take is asked for,** before anything starts or is recorded: `tj claude ITEM` before the client starts, a handoff of ITEM before its tab opens, `take_item` before the owner is recorded. It replaces D7 | Only the new session checks itself. Its refusal would show in a tab the agent that asked can't see | Control: what a session may take |
-| 2 | **Two new ways to take a work item:** at the start, `tj claude ITEM` or `tj codex ITEM`, and later, TJ's tool `take_item`. Both refuse a work item another session owns. Every way a session becomes an owner today runs the same check. The owner stays where TJ records it today, in its database on this machine | One new way. At the start only, a session you opened without an item could never take one. The tool only, every session would start unchecked | What you see: one argument and one tool. No new table |
-| 3 | **"More important" is a higher priority:** P1 over P2 over P3. The same priority never holds back, a work item with no priority counts below P3, and a direct sub-issue of a broken work item counts at that item's priority | Any broken work item holds back whatever needs its part. Two faults that need each other's parts would then hold each other back for good | Control |
-| 4 | **A go-ahead is a mark on the work item, in its tracker:** the label or tag `go-ahead`. A person adds it there, or with `tj priority allow ITEM` outside a session. The take it lets through takes it off. `tj priority` lists what is broken. It replaces D9, and D8's question at a terminal | No go-ahead: [done when 4](requirements.md#5-done-when) asks for one. D8 and D9 as accepted aren't simpler: a new table starts every machine's store again, the answer needs a terminal, and one machine sees it. **It gives up:** an agent adds the mark with one `gh` command, where D8 made it fake a terminal. Removing `broken` takes one `gh` command either way | Control. Shared data: TJ writes one mark in the tracker. No store starts again |
-| 5 | **From a session, TJ's own commands don't lift what holds work back:** adding a go-ahead, removing a broken mark, lowering a broken work item's priority, or dropping a part it affects | `tj item edit` stays open to agents. TJ's own command would then lift every refusal with no person | Control. What you see: an agent's such edit is refused |
-
-On the day this ships here, #641 (P1) says `review` is broken, and every change here needs `review`. Only P1 work and #641's direct sub-issues can then be taken, until #641 closes, its mark comes off or you give a go-ahead ([running it](#10-running-it)).
-
----
-
-## 3. A worked example
-
-In a repository whose settings say `needs = ["review", "ci"]`, so every change there needs its review and its CI:
-
-1. **An agent files a fault.** `tj item create --title "Re-reviews never settle" --type Bug --priority P1 --affects review --broken --needs ci --owner none …` creates #374.
-2. **Tommy starts a session on a rename.** `tj claude '#546'`. #546 is P2.
-   - Every change here needs `review`, and #374 is more important and says it is broken, so TJ refuses. No client starts and no owner is recorded.
-
-   ```text
-   tj: #546 isn't taken. #546 (P2) needs review, as every change here does, and #374 (P1)
-   says review is broken: Re-reviews never settle. #374 comes first.
-   A person can allow this one take: `tj priority allow '#546'`, run outside any session.
-   Tell them; don't work around it.
-   ```
-
-3. **A running session asks for it.** Its agent calls `take_item` with `#546`, and the tool's result is the same refusal.
-4. **Another agent hands it off.** `tj handoff '#546' --next "Rename the parser module" --title "Parser rename" --lane L4 --reason "Specified rename"` prints the same refusal. No tab opens.
-5. **The fix starts.** `tj claude '#374'` starts, and so does a session on #700, a P3 sub-issue of #374.
-   - #560, a P1 work item, is taken too: #374 isn't more important than it.
-6. **Separate work starts.** #391 (P2) says `docs` is broken. #610 (P3), which needs `docs`, is refused because of it.
-   - #391 never holds back a work item that doesn't need `docs`, whatever its priority.
-7. **Tommy allows the rename once.** He adds the label `go-ahead` to #546 in GitHub, or runs:
-
-   ```text
-   $ tj priority allow '#546'
-   #546 (P2) "Rename the parser module" is held back by:
-     #374 (P1), which says review is broken: Re-reviews never settle
-   #546 now carries a go-ahead. Its next take goes through and takes the go-ahead off.
-   ```
-
-   - The agent calls `take_item` again. TJ takes the label off #546, and the session owns it.
-   - A take of #551 next is refused.
-8. **GitHub can't be reached.** A take goes through, and prints:
-
-   ```text
-   tj: couldn't check what is broken in tjentic/tjentic: GitHub couldn't be reached. #546 is taken.
-   ```
-
-9. **#374's fix merges and #374 closes.** Nothing is refused.
-
----
-
-## 4. What is inside and outside
-
-| Inside step 2 | Outside it |
-| --- | --- |
-| Taking a work item at the start of a session, and with `take_item` | A session that takes no work item: not checked. Step 3 shows it what is broken |
-| The check, in every way a session becomes an owner | A client's own subagents: TJ doesn't start them ([where it falls short](#6-where-it-falls-short)) |
-| The go-ahead, `tj priority` and `tj priority allow` | Other repositories' broken parts: step 4. The design that comes with a work item: step 5 |
-| The refusals in `tj item edit` from a session | Who may take an item from its owner ([#677](https://github.com/tjentic/tjentic/issues/677)), and owners seen from another machine ([#642](https://github.com/tjentic/tjentic/issues/642)) |
-| | How a handoff opens its tab and passes its prompt, and whether a session may hold several work items |
-| | Other checks on a take, such as a session's own unmerged pull requests ([#345](https://github.com/tjentic/tjentic/issues/345)): each joins the take as one more check |
-
-What it talks to:
-
-| It talks to | How | For |
-| --- | --- | --- |
-| The main branch | Git, on this machine | The repository's `parts` and `needs` in `.tjentic/config.toml`, and its trackers in `.tjentic/tracker.toml` |
-| A tracker: GitHub Issues or Azure Boards | The tracker interface step 1 built, with your own sign-in | Reads the work item taken and the open work items marked broken. Writes one mark: the go-ahead |
-| TJ's database | SQLite, as today | The owner, in the record that holds owners today. No new table |
-| The client | As `tj claude` and `tj codex` start it today | The session that owns the work item |
-
----
-
-## 5. The plan
-
 ### 5.1 Taking a work item
 
 A session **takes** a work item when it becomes its owner. TJ runs the item's checks first, and records the owner only when none refuses. Step 2 brings one check: what is broken.
@@ -194,7 +200,7 @@ A session **takes** a work item when it becomes its owner. TJ runs the item's ch
 | `tj claude ITEM` or `tj codex ITEM`, new | You, wherever a command runs | The command's output. No client starts | When the client records the session: Claude as it starts, and Codex as below |
 | `take_item`, new | The agent of a running session | The tool's result | At once |
 | A handoff that names work items: `tj handoff ITEM --next …`, also with `--to` | An agent or you | `tj handoff`'s output. No tab opens and nothing is recorded | When the recipient's client records its session, as today |
-| An item filed for a session, with `--owner self` or a session's name | Whoever files it | The result of filing. The item is filed with no owner | At once |
+| An item filed for a session, with `--owner self` or a session's ID | Whoever files it | The result of filing. The item is filed with no owner | At once |
 | `watch_pull_request` | The agent | The tool's result. No wait is registered | At once |
 | `tj sessions link`, as owner | You | The command's output | At once |
 
@@ -202,17 +208,20 @@ A session **takes** a work item when it becomes its owner. TJ runs the item's ch
 - **An owner takes nothing.** A session that already owns the item isn't checked: `tj recover`, and a second `take_item` or `watch_pull_request` on the same item.
 - **No item, no check.** `tj claude` with no ITEM starts as today, and so does a handoff whose words name no work item to take.
 - **ITEM** is one work item, written as `tj item show` reads one: `#546`, `546`, its URL, or `provider:scope:id`. A handoff may name several, as today: each is checked, and one refusal refuses the handoff.
-- **An item another session owns.** The two new ways refuse it, naming the owner and the `tj recover` that reopens it. The other ways keep today's rule ([owners](../../docs/items/README.md#list-open-items-and-their-owners)).
+- **One work item, one session.** The two new ways refuse a work item another session owns, naming the owner and the `tj recover` that reopens it.
+  - `take_item` refuses a session that owns a work item, or was started with one, naming it: separate work goes to a tab of its own ([vision §3](../../VISION.md#3-principles)).
+  - Once TJ records that the session no longer owns it, as when the pull request it waits for merges, the session can take another.
+  - The older ways keep today's rule ([owners](../../docs/items/README.md#list-open-items-and-their-owners)), until [#265](https://github.com/tjentic/tjentic/issues/265).
 - **A new Codex session.** TJ finds a new Codex thread only after Codex exits, so until then its launch holds the take, and the tab shows the item from the start.
   - The owner is recorded when Codex exits, or at the first `take_item` or `watch_pull_request` on that item from the launch's first conversation, with no second check.
   - A handoff's Codex recipient takes its item this way today ([hand off a task](../../docs/workflows/README.md#hand-off-a-task)).
-- **The agent is told.** TJ's own instructions to a session, which both clients get as it starts, name the work item it took, with its title and address.
+- **The agent is told.** TJ's own instructions to a session, which both clients get as it starts, name the work item it took, with its title and address. `take_item`'s result does the same.
 - **The tab's name** starts with the item once the session owns it, as [session names](../../docs/sessions/README.md#session-names) says.
 - **A repository that lists no parts** has no check: the take only records the owner, and no tracker is asked what is broken.
 
 ### 5.2 The rule
 
-Below, a **broken work item** is an open one that has every field and is marked broken. One missing a field holds nothing back, as step 1 decided: `tj priority` lists it so a person can complete it.
+Below, a **broken work item** is an open one that has every field and is marked broken. One missing a field holds nothing back, as step 1 decided.
 
 What a work item being taken is compared by:
 
@@ -266,7 +275,8 @@ Both settings are read from the main branch, not the checkout, so a branch can't
 | --- | --- |
 | A tracker's list of broken work items: no network, a server error, no sign-in, a request limit, no answer in a minute | The take goes ahead, with one line for that tracker. Broken work items read from another tracker still count |
 | The read of the work item taken, for any of those reasons | The take goes ahead, with one line. TJ can't compare a priority it didn't read |
-| The tracker says the work item doesn't exist | Refused, naming it: a mistyped reference isn't an outage |
+| The tracker says the work item doesn't exist, or it is a pull request's number | Refused, naming it: a mistyped reference isn't an outage |
+| The work item is closed | Taken like any other: TJ checks what is broken, not whether the work is finished |
 | This repository's `.tjentic/config.toml` or `tracker.toml` doesn't read | Refused, with the error, as `tj item create` does: it is a local mistake |
 
 - **TJ refuses only on what it read.**
@@ -278,34 +288,15 @@ A **go-ahead** is a person's permission for one take of one work item. It is a m
 
 - **A person gives it** in the tracker's own pages, on any device, or with `tj priority allow ITEM`.
 - **`tj priority allow ITEM`** reads what holds the work item back now, prints it and adds the mark, creating the label where the repository lacks it. When nothing holds the work item back, it adds nothing and says so.
-- **In or under a session it refuses,** adding nothing ([who is asking](#57-lifting-what-holds-work-back)). A refused take names only this command, never the mark.
+- **In or under a session it refuses,** adding nothing ([who is asking](#56-lifting-what-holds-work-back)). A refused take names only this command, never the mark.
 - **A take uses it.** When a broken work item would hold the take back and the work item carries a go-ahead, TJ takes the mark off, and then the take goes through.
 - **One go-ahead, one take.** TJ lets the take through only once the mark is off. When it can't take it off, or finds it already gone, the take is refused.
 - **Several items.** A handoff that names several takes go-aheads off only once no item of it is refused.
 - **An edit keeps it.** The mark isn't one of the work item's fields, so `tj item edit` leaves it where it is.
 - **Who allowed it** is in the tracker's own history of the work item: who added the mark, and when. That names an account, which an agent's shell shares ([where it falls short](#6-where-it-falls-short)).
-- **A take that nothing holds back** leaves a go-ahead where it is. `tj priority` lists each one, so a person can take off one nobody used.
+- **A take that nothing holds back** leaves a go-ahead where it is. The tracker's own list of the mark finds each one, so a person can take off one nobody used.
 
-### 5.6 What `tj priority` shows
-
-Run in a repository, it reads [what TJ reads](#53-what-tj-reads) at a take, and nothing else:
-
-```text
-Broken
-  #374  P1  affects review   Re-reviews never settle
-        Every change here needs review: only P1 work and #374's direct sub-issues are taken.
-  #391  P2  affects docs     The docs build fails
-Marked broken, but missing fields, so they hold nothing back
-  #380  missing: priority, done when
-Go-aheads
-  #546  P2  Rename the parser module
-Couldn't check
-  boards: Azure Boards couldn't be reached
-```
-
-Which open work items wait on each part is step 3's, with what a session shows.
-
-### 5.7 Lifting what holds work back
+### 5.6 Lifting what holds work back
 
 Agents mark work items, and a person can overrule them (Tommy, 19 Dec 2026). So these are a person's, and TJ's own commands refuse them in or under a session:
 
@@ -334,6 +325,7 @@ Tommy, 23 Dec 2026, on [#612](https://github.com/tjentic/tjentic/issues/612): "a
 | Give work to a client's own subagent | Not checked: the client starts it, so TJ sees no take | TJ starting subagents itself, and a delegation naming its work item ([core steps 5](../core.md#65-step-5-delegation-on-codex-and-tj-open) and [7](../core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view)) |
 | Take one work item and do another's work: a P1 item, or the broken one | Works: TJ can't tell what work a session does | The same check at `tj review` and the merge, and a review that reads the change against its work item's design, which step 5 of the requirements brings |
 | Run `tj priority allow`, or a `tj item edit` that lifts a hold, from its session | Refused | Nothing more |
+| Own a second work item: file one for its session, or wait on another item's pull request | Works, as today. `take_item` refuses it | [#265](https://github.com/tjentic/tjentic/issues/265), which refuses it in every way |
 | Add a go-ahead with `gh`, `az` or `curl`, or run `tj priority allow` from a process it starts outside its session's process tree | Works | A go-ahead counted only when given through TJ's own view, which takes your keys ([core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)), or TJ's GitHub App, whose key agents never hold ([#192](https://github.com/tjentic/tjentic/issues/192)) |
 | Remove a broken mark, or lower a broken work item's priority, with `gh`, `az` or `curl` | Works | TJ counting only changes made through its App |
 | Restate its own work through TJ: a higher priority, fewer needs, or a new sub-issue of the broken work item | Works | Not designed. Agents state these fields at creation ([goal 1](requirements.md#2-goals)), so TJ can't refuse every change of them. The plan's gap ends only when such a change lifts no refusal without a person |
@@ -341,7 +333,7 @@ Tommy, 23 Dec 2026, on [#612](https://github.com/tjentic/tjentic/issues/612): "a
 | Make a tracker unreadable for its own take, such as with a wrong token in its shell | Works: the take goes ahead with the warning | Telling an outage from a sign-in the command itself changed |
 | Replace `tj` with a build that doesn't check, or write TJ's database | Works | The check kept where your account's shell can't write, which the App gives and a local file can't |
 
-- **None of these is an accepted outcome.** The [plan](../../plans/migration/PLAN.md#core-rebuild) holds each as a gap with its acceptance case, in four entries: only a person allows a refused start, a session that takes no work item, a client's own subagent, and what an agent's shell can change.
+- **None of these is an accepted outcome.** The [plan](../../plans/migration/PLAN.md#core-rebuild) holds each as a gap with its acceptance case, in four entries: only a person allows a refused start, a session that takes no work item, a client's own subagent, and what an agent's shell can change. [#265](https://github.com/tjentic/tjentic/issues/265) holds a second work item.
 - **What step 2 gives:** a session that takes a work item is refused while a more important fault needs fixing first, and the agent that then runs the command the refusal names is refused again.
 - **What shows a forged go-ahead afterwards:** the tracker's history of the work item, which an agent can't rewrite.
 - **Closing the broken work item isn't in the table.** It lifts the refusal whoever closes it ([done when 5](requirements.md#5-done-when)), so an agent that merges the fix unblocks the work.
@@ -379,7 +371,19 @@ Tommy, 23 Dec 2026, on [#612](https://github.com/tjentic/tjentic/issues/612): "a
 </details>
 
 <details>
-<summary>What does "more important" mean, and what of equal priority and sub-issues? (decision 3)</summary>
+<summary>May a session take a work item another session owns, or a second one? (decision 3)</summary>
+
+| Option | What happens | Decision |
+| --- | --- | --- |
+| The two new ways refuse an item another session owns, and `take_item` refuses a session that has one | One item's work stays in one tab, and separate work goes to a tab of its own | Chosen: [vision §3](../../VISION.md#3-principles) |
+| Either way takes any item, as filing one for a session does today | Nothing new to refuse, but one item's work can be in two tabs, or two items' work in one | Rejected: the vision rules out both, and asks TJ to refuse, not to instruct |
+| The new ways take the item from its owner, as `watch_pull_request` and `tj sessions link` do | A session can take over work another is doing | Rejected: who may take an item from its owner is [#677](https://github.com/tjentic/tjentic/issues/677)'s |
+| Every way refuses a second item, the older ones too | Filing an item for a session that has one, and waiting on another item's pull request, are refused as well | Not in this step: [#265](https://github.com/tjentic/tjentic/issues/265) |
+
+</details>
+
+<details>
+<summary>What does "more important" mean, and what of equal priority and sub-issues? (decision 4)</summary>
 
 Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should work on that over say a p3 ... but the p2 affects something else that needs to be done first".
 
@@ -396,7 +400,7 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 </details>
 
 <details>
-<summary>Where does a go-ahead live, and how is a person told from an agent? (decision 4)</summary>
+<summary>Where does a go-ahead live, and how is a person told from an agent? (decision 5)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -407,11 +411,12 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 | No go-ahead: a person changes a priority or takes off a broken mark | Nothing to build, but the change stays after the one take | Rejected: [done when 4](requirements.md#5-done-when) |
 | A period, such as an hour | It covers more than one take | Rejected: [done when 4](requirements.md#5-done-when) |
 | The system's own sign-in question, such as polkit or UAC | The agent can't answer it, but it needs a privileged helper on each system and shows nothing over SSH | Rejected: `tj`, which reads the answer, is a program the agent can replace |
+| A command that also lists what is broken and every go-ahead, `tj priority`, in this step | One more command, which [goal 6](requirements.md#2-goals) asks for | Not in this step: listing is step 3's. The tracker's own lists of each mark show both meanwhile |
 
 </details>
 
 <details>
-<summary>Can TJ's own commands lift what holds work back, from a session? (decision 5)</summary>
+<summary>Can TJ's own commands lift what holds work back, from a session? (decision 6)</summary>
 
 | Option | What happens | Decision |
 | --- | --- | --- |
@@ -455,16 +460,18 @@ Tommy, 23 Dec: "if its a p2, and it still affects lots of other code, we should 
 | Risk | What is done about it |
 | --- | --- |
 | An agent gets round the check on purpose | Not prevented. [Where it falls short](#6-where-it-falls-short) lists each way and what would close it, and the plan keeps the gaps |
-| Agents mark work items broken too freely | Nine open work items here carried `broken` on 24 Dec, four of them P3. Only a higher priority holds back, so a P3 mark holds back only work with no priority. `tj priority` lists them, and a person takes a mark off |
+| Agents mark work items broken too freely | Nine open work items here carried `broken` on 24 Dec, four of them P3. Only a higher priority holds back, so a P3 mark holds back only work with no priority. The tracker's list of the mark shows them, and a person takes a mark off |
 | One P1 fault in a part every change needs holds back nearly all work | As the requirements intend: P1 comes before everything else. A person gives a go-ahead, lowers the priority or takes the mark off |
 | Every take waits on a tracker | One request for the work item, and one or two for each tracker's list. None where the repository lists no parts, or the session already owns the item. A tracker that fails once, or limits requests, isn't asked again in that take, which goes ahead with the warning |
-| A check that couldn't read goes unnoticed | The take prints a line for each tracker, and `tj priority` shows the same when it runs. Nothing collects them: TJ has no alerting |
+| A check that couldn't read goes unnoticed | The take prints a line for each tracker. Nothing collects them: TJ has no alerting |
 | A go-ahead is used, and the session then fails to start, or a handoff's later go-ahead can't be taken off | The go-ahead is gone, so the next take is refused and a person gives another. One go-ahead never covers two takes |
-| A go-ahead nobody used stays on the work item | The tracker shows it there and `tj priority` lists it. It lets through that item's next held-back take, whatever is broken then, until a person takes it off |
+| A go-ahead nobody used stays on the work item | The tracker shows it there, and its list of the mark finds every one. It lets through that item's next held-back take, whatever is broken then, until a person takes it off |
 | Two takes of one work item at once | The first to take the go-ahead off goes through, and the other is refused: GitHub says the label is gone, and Azure Boards refuses a write to an older revision |
+| A write loses good data | TJ's only writes are adding and taking off the go-ahead, and the tracker's history keeps both. Azure Boards holds all tags in one field, so TJ writes it with the work item's revision: a tag someone adds meanwhile fails the write, and isn't lost |
 | A work item breaks a part after a session took work that needs it | That session goes on: the check runs at the take, as [done when 2](requirements.md#5-done-when) asks. Step 3 shows each session what is broken |
 | A session that worked without taking its work item calls `watch_pull_request` | It is the first time TJ sees the item, so the take is checked there, and a refusal registers no wait. The pull request itself isn't stopped: the first gap in [where it falls short](#6-where-it-falls-short) |
 | An item is filed for a session and its take is refused | The item is filed with no owner, and the result says why. `tj item list --unowned` shows it |
+| A session's work item is never closed out, so `take_item` refuses it every other item | Separate work starts in a session of its own, as the vision asks. `tj sessions link` moves the old item to another owner |
 | A session started outside its repository calls `take_item` | Refused, saying the folder selects no tracker, as `create_item` is today: both read the folder the session started in. [#633](https://github.com/tjentic/tjentic/issues/633) changes both |
 | A person runs `tj priority allow` inside a session, such as from Claude Code's `!` line | Refused like an agent's. They run it in another shell, or add the mark in the tracker |
 | A client's subagent calls `take_item` | It is checked like any take. Claude's subagents call as their session. A Codex subagent is a thread of its own, so the item is then its own, not its session's: part of the subagent gap in [where it falls short](#6-where-it-falls-short) |
@@ -484,6 +491,7 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 | --- | --- | --- |
 | 2. A broken part refuses | With #374 open, P1, broken and affecting `review`, and `needs = ["review"]`: `tj claude '#546'`, P2, exits non-zero naming #374 and `tj priority allow`, starts no client and records no owner. `tj codex '#546'` and `take_item` are refused the same way. So is `tj handoff '#546' --next …`, which opens no tab and records nothing, and `--to`. A broken P2 refuses P3 work, and #400's own fix is refused because of #374 | `launch.rs`, `mcp.rs`, `claude.rs`; unit tests for the rule |
 | 2. Every way to own is checked | With the same fault, `create_item` with `owner` set to `self` files the item with no owner and says why. `watch_pull_request` registers no wait, and `tj sessions link` as owner links nothing | `owners.rs`, `waits.rs`, `sessions.rs` |
+| 2. One work item, one session | With #546 owned by another session, `tj claude '#546'` and `take_item` are refused naming that session, and nothing is recorded. A session that owns #546, or was started with it, calls `take_item` for #551: refused naming #546. Once the pull request it waits for merges, its `take_item` for #551 goes through | `launch.rs`, `mcp.rs`, `owners.rs` |
 | 3. Others are taken | With `docs` broken, a work item that needs only `ci` is taken. `tj claude '#374'` starts and its session owns #374. #700, a P3 sub-issue of #374, is taken though P2 #400 breaks `ci`; #700's own sub-issue is refused. P1 work is taken. A broken work item missing a field holds nothing back | `launch.rs`, `names.rs`; unit tests |
 | 3. Nothing read | A session that owns #546 calls `take_item` for it, or is reopened with `tj recover`: no request is sent. `tj claude` with no ITEM, and a handoff that names no work item, send none. In a repository with no parts, `tj claude '#546'` starts and owns #546 without asking what is broken | `launch.rs`, `mcp.rs`, `claude.rs` |
 | 4. A person allows one | With `go-ahead` on #546, the take goes through and the fake tracker no longer holds the mark. A take of #551 next is refused. When the mark can't be taken off, the take is refused. `tj priority allow '#546'` from a shell prints #374 and adds the mark, and adds nothing when nothing holds #546 back | A new `priority.rs`, `github.rs`, `azure.rs` |
@@ -492,7 +500,6 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 | 8. Unreachable | With the fake `gh` failing the list, the take goes through, exits 0 and prints the "couldn't check" line. The same when it fails the read of the work item taken. With two trackers and one failing, the other's broken work item still refuses | `launch.rs`, `mcp.rs` |
 | Both trackers | GitHub is asked for open issues labelled `broken`, a pull request so labelled is left out, a sub-issue's reply gives its parent, and `go-ahead` is added and removed. Azure Boards is asked for open work items tagged `broken`, `System.Parent` gives the parent, and the tag is added and removed | `github.rs`, `azure.rs` |
 
-- **`tj priority`** prints each part of [what `tj priority` shows](#56-what-tj-priority-shows) from the fake trackers (`priority.rs`).
 - **Unit tests beside the code:** each row of [the rule](#52-the-rule)'s tables, and which edits lift what holds work back.
 - **Natively,** a new session of each client lists `take_item` among TJ's tools, at the versions `clients.toml` pins.
 
@@ -517,14 +524,14 @@ Integration tests in `tests/it` run the installed entry point against the fake `
 
 This design is one pull request, for Tommy's acceptance. The code is one more, from `main`, built in this order once the design is accepted:
 
-| Step | Ships | Acceptance cases | State |
-| --- | --- | --- | --- |
-| 1 | Both trackers list the open work items marked broken, read a work item's parent, and add and remove the go-ahead | "Both trackers" | Not started |
-| 2 | The rule | Unit tests for [the rule](#52-the-rule) | Not started |
-| 3 | `tj claude ITEM`, `tj codex ITEM` and `take_item`, and the check in every way a session becomes an owner | Done when 2, 3 and 8 | Not started |
-| 4 | `tj priority` and `tj priority allow` | Done when 4, and `tj priority`'s output | Not started |
-| 5 | The refusals in `tj item edit` from a session | Done when 5 | Not started |
-| 6 | The docs: [`docs/sessions`](../../docs/sessions/README.md), [`docs/items`](../../docs/items/README.md), [`docs/workflows`](../../docs/workflows/README.md) and [`docs/architecture`](../../docs/architecture/README.md); the plan's gaps, as built | The docs check | Not started |
+| Step | Ships | Acceptance cases | Needs | State |
+| --- | --- | --- | --- | --- |
+| 1 | Both trackers list the open work items marked broken, read a work item's parent, and add and remove the go-ahead | "Both trackers" | Nothing | Not started |
+| 2 | The rule | Unit tests for [the rule](#52-the-rule) | Nothing | Not started |
+| 3 | `tj claude ITEM`, `tj codex ITEM` and `take_item`, and the check in every way a session becomes an owner | Done when 2, 3 and 8 | Steps 1 and 2 | Not started |
+| 4 | `tj priority allow` | Done when 4 | Steps 1 and 2 | Not started |
+| 5 | The refusals in `tj item edit` from a session | Done when 5 | Step 4, for how TJ tells who is asking | Not started |
+| 6 | The docs: [`docs/sessions`](../../docs/sessions/README.md), [`docs/items`](../../docs/items/README.md), [`docs/workflows`](../../docs/workflows/README.md) and [`docs/architecture`](../../docs/architecture/README.md); the plan's gaps, as built | The docs check | Steps 3 to 5 | Not started |
 
 That pull request marks this page Built. Steps 3 to 5 of the [requirements](requirements.md) get designs of their own.
 
@@ -535,20 +542,20 @@ That pull request marks this page Built. Steps 3 to 5 of the [requirements](requ
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing package `tj` |
-| Modules | New `domain::item::take` holds the model of a take and its check: `Take`, `Hold`, `Cleared` and `Unchecked`. `domain::item::service` gains the use case, `Take::check`. New `cli::priority` runs `tj priority` and `tj priority allow` |
+| Modules | New `domain::item::take` holds the model of a take and its check: `Take`, `Hold`, `Cleared` and `Unchecked`. `domain::item::service` gains the use case, `Take::decide`. New `cli::priority` runs `tj priority allow` |
 | Visibility | As the crate does: what the binary uses from the library is `pub`, and the rest is `pub(crate)` or private |
-| Wiring | `cli::launch` reads ITEM as a `Reference`. It, `cli::handoff`, `cli::mcp`, `cli::items`, `cli::sessions` and the pull-request wait each read the main branch's parts, `needs` and trackers, build each adapter as `cli::items` does, and call `Take::check` before they start a client, record an offer or make a session an owner. A launch carries its item in `Placement::item`, which exists. `cli::priority` and `cli::items` call `Invocation::in_session` before they lift a hold |
+| Wiring | `cli::launch` reads ITEM as a `Reference`. It, `cli::handoff`, `cli::mcp`, `cli::items`, `cli::sessions` and the pull-request wait each read the main branch's parts, `needs` and trackers, build each adapter as `cli::items` does, and call `Take::decide` before they start a client, record an offer or make a session an owner. A launch carries its item in `Placement::item`, which exists. `cli::priority` and `cli::items` call `Invocation::in_session` before they lift a hold |
 | Names | `Take` is one request for a session to take a work item. `Hold` is a broken work item that holds a take back. `Cleared` is a take the check let through. `Unchecked` is a tracker it couldn't read. None has a category word |
-| Values | `Take` holds the work item's `Reference`, the repository's `Parts` and the `Needs` every change there has. `Hold` holds a broken work item's `Created`, `Priority` and title, and the parts it shares with the take, at least one. `Cleared` holds the `Unchecked` trackers and whether a go-ahead was used. `Unchecked` holds a tracker's name and why it couldn't be read. `Saved` gains the work item's parent, an `Option<Reference>`, and `Saved::has_go_ahead` reads the mark from the labels it already holds. `Mark::claims` leaves the go-ahead out, so an edit keeps it |
+| Values | `Take` holds the work item's `Reference`, the repository's `Parts` and the `Needs` every change there has. `Hold` holds a broken work item's `Created`, `Priority` and title, and the parts it shares with the take, at least one. `Cleared` holds the `Unchecked` trackers and whether a go-ahead was used. `Unchecked` holds a tracker's name and why it couldn't be read. `Saved` gains the work item's parent, an `Option<Reference>`, and `Saved::has_go_ahead` reads the mark from the labels it already holds. `Mark::claims` leaves the go-ahead out, so an edit keeps it. No new value has a fallible constructor: `Hold`'s fields are private, and only `Take::holds` builds one |
 | Entities | None new: a take is not kept |
 | Aggregates | None new. A session owns its links, as today |
 | State | None new. An owner is the `Role` a session's link already has |
-| Behaviour | `Take::holds(&Found, &[Item])` is the rule: it returns each `Hold`, and finds a direct sub-issue's parent among the broken work items. `Take::check`, in `item::service` as `Item::submit` is, reads through the ports, applies the rule and takes a go-ahead off. `Item::lifted_by(&Item)` says whether an edit lifts what a broken work item holds back. `Invocation::in_session` is a method of the invocation, which holds the caller: it compares `processes::Ancestor::all()` with the launches the store records as running. No free function |
+| Behaviour | `Take::holds(&Found, &[Item])` is the rule: it returns each `Hold`, and finds a direct sub-issue's parent among the broken work items. `Take::decide`, in `item::service` as `Item::submit` is, reads through the ports, applies the rule and takes a go-ahead off when one lets the take through. Before it, `cli::launch` and `cli::mcp` read the owners the store records, as `tj item list` does, and refuse an item another session owns, or a second one, as `cli::handoff` refuses an owned item today. `Item::lifted_by(&Item)` says whether an edit lifts what a broken work item holds back. `Invocation::in_session` is a method of the invocation, which holds the caller: it compares `processes::Ancestor::all()` with the launches the store records as running. No free function |
 | Events | None: nothing reacts to a take but the command that asked for it |
 | Ports | `Tracker` gains `open_broken`, the open work items marked broken, each a `Saved`; `add_go_ahead`; and `remove_go_ahead`, which says whether the mark was there. Both adapters implement them, so none exists only to be mocked. No clock is read |
 | Wire and row types | `github::issues` reads `parent_issue_url` and writes one label. `azure` reads `System.Parent`, gains the query for open work items tagged `broken`, and writes one tag. `project` gains reading every tracker the main branch lists. `cli::mcp` owns `take_item`'s arguments. No domain type derives serde |
 | Storage | Diesel on SQLite, unchanged: no table, column or migration. The owner is the `session_links` row TJ writes today, through the operations that own those transactions today. A launch's item is `launches.reference`, and its `tj` process is `launches.wrapper_pid` with its start time |
-| Error enums | `ports::BrokenError` for `open_broken`, and `ports::GoAheadError` for `add_go_ahead` and `remove_go_ahead`, each naming the tracker and what failed, as `ports::ListError` does. `service::TakeError`: the work item doesn't exist, broken work items hold it back, with each `Hold`, or its go-ahead couldn't be taken off. `cli::priority` and `cli::items` share one refusal for a hold lifted in or under a session. A tracker TJ couldn't read is an `Unchecked` value, not an error |
+| Error enums | `ports::BrokenError` for `open_broken`, and `ports::GoAheadError` for `add_go_ahead` and `remove_go_ahead`, which fail alike: each names the tracker and what failed, as `ports::ListError` does. `service::TakeError` for `Take::decide`: the work item doesn't exist, with the `ReadError::NotFound` as its source; broken work items hold it back, with each `Hold`; or its go-ahead couldn't be taken off, with the `GoAheadError`. A tracker TJ couldn't read, such as `ReadError::Denied` or `Unreachable`, is an `Unchecked` value, not an error. The commands report through `anyhow`, as they do today |
 | Panics | None new |
 | Crates compared | No general-purpose need is new, so no crate is added. Parent processes are read with `sysinfo`, as `processes::Ancestor` does today |
 | Tests | [The tests](#9-the-tests). Unit tests sit in the file they test. Integration tests are modules of `tests/it`, against real SQLite in a temporary folder and the suite's fake `gh` and Azure server. No port is mocked |
@@ -558,7 +565,10 @@ That pull request marks this page Built. Steps 3 to 5 of the [requirements](requ
 
 ## 13. Open questions
 
-None beyond the decisions in [does the session get the work item?](#2-does-the-session-get-the-work-item), which wait for Tommy.
+The six [decisions](#2-the-decisions) wait for Tommy. Two questions of his are open, and this design waits for neither:
+
+- [ ] Where is an owner recorded, so that another machine sees it? This design keeps today's record, on this machine ([#642](https://github.com/tjentic/tjentic/issues/642)) (owner: Tommy)
+- [ ] Does each work item get a new session, or may a session take the next once its first is done? [Decision 3](#2-the-decisions) allows the next, one at a time, as [vision §3](../../VISION.md#3-principles) asks (owner: Tommy)
 
 ---
 
@@ -575,7 +585,7 @@ Affects, needs, priority, tracker and work item mean what the [requirements](req
 | Main branch | The repository's default branch, as this clone last fetched it |
 | Owner | The one session a work item belongs to |
 | Part | A named piece of a repository, listed in its `parts` |
-| Session | One Claude or Codex conversation that TJ started |
+| Session | One Claude or Codex conversation, opened with `tj claude` or `tj codex` |
 | Take | A session takes a work item when it becomes its owner |
 
 Not verified:

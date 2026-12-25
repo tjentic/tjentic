@@ -206,12 +206,17 @@ impl Reader<'_> {
 
     fn chain(&mut self, chain: &AndOrList) {
         self.pipeline(&chain.first);
+        let arguments = self.scope.arguments.clone();
         for next in &chain.additional {
             match next {
                 // What follows `cd folder &&` runs in it.
                 AndOr::And(pipeline) => self.pipeline(pipeline),
                 AndOr::Or(pipeline) => self.perhaps(|reader| reader.pipeline(pipeline)),
             }
+        }
+        // `[ "$1" = -v ] && shift` may have left them.
+        if self.scope.arguments != arguments {
+            self.scope.arguments.clear();
         }
     }
 
@@ -640,16 +645,16 @@ fn takes_code(word: &str) -> bool {
 
 /// Whether `word` is `program`'s option before inline code, as `-c`, `-e` and `-ne` are.
 fn precedes_code(program: &str, word: &str) -> bool {
-    let code: &[char] = match program {
-        "perl" => &['e', 'E'],
-        "node" | "ruby" => &['e'],
-        _ => &['c'],
+    // The letters it follows, and those that hold their value, which may end in the same letter.
+    let (code, valued): (&[char], &[char]) = match program {
+        "perl" => (&['e', 'E'], &['I', 'M', 'm']),
+        "ruby" => (&['e'], &['I', 'W', 'r']),
+        "node" => (&['e'], &[]),
+        _ => (&['c'], &['W', 'X', 'm']),
     };
     word == "--eval"
-        || letters(word).is_some_and(|letters| {
-            // Those that hold their value, which may end in the same letter.
-            letters.ends_with(code) && !letters.starts_with(['I', 'M', 'W', 'X', 'm', 'r'])
-        })
+        || letters(word)
+            .is_some_and(|letters| letters.ends_with(code) && !letters.starts_with(valued))
 }
 
 /// The files an `apply_patch` patch adds, updates, deletes or moves to.
@@ -765,9 +770,10 @@ impl Reader<'_> {
                     .iter()
                     .position(|word| word.as_deref() == Some("--"))
                 {
-                    // zsh's `${=words}`, which Bash lacks, comes as text.
+                    // An unknown word may be several. zsh's `${=words}` comes as text.
                     let known = |word: &Word| word.clone().filter(|word| !word.starts_with('$'));
-                    self.scope.arguments = arguments[at + 1..].iter().map(known).collect();
+                    let words = arguments[at + 1..].iter().map_while(known);
+                    self.scope.arguments = words.map(Some).collect();
                 }
             }
             "shift" => {
@@ -1086,6 +1092,8 @@ mod tests {
                 &["x.pl"],
             ),
             ("ruby -rdate -e 'File.write(\"x.rb\", \"\")'", &["x.rb"]),
+            ("python3 -Ic \"open('x.rs', 'w')\"", &["x.rs"]),
+            ("perl -We 'open(F, \">\", \"x.pl\")'", &["x.pl"]),
             ("node -e \"fs.appendFileSync('x.js', '')\"", &["x.js"]),
             (
                 "python3 -c \"shutil.copy('a.rs', 'b.rs')\"",
@@ -1171,7 +1179,9 @@ mod tests {
             ("f() { shift; echo > $1; }; f a.rs b.rs", &["b.rs"]),
             ("f() { shift 2; echo > $1; }; f a.rs b.rs c.rs", &["c.rs"]),
             ("f() { if x; then shift; fi; echo > $1; }; f a b", &[]),
+            ("f() { [ x ] && shift; echo > $1; }; f a b", &[]),
             ("set -- a.rs b.rs; echo > $2", &["b.rs"]),
+            ("set -- a.rs $X b.rs; echo > $1 > $3", &["a.rs"]),
             (
                 "F=a.rs; f() { local F=b.rs; echo > $F; }; f; echo > $F",
                 &["b.rs", "a.rs"],

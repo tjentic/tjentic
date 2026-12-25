@@ -462,6 +462,51 @@ mod tests {
         );
     }
 
+    /// Git finds a repository's main folder without the files its settings include, so TJ, which
+    /// doesn't read those either, counts no folder that Git wouldn't. This fails if Git changes.
+    #[test]
+    fn a_file_the_settings_include_changes_no_main_folder_for_git_either() {
+        let (_root, root) = scratch();
+        let other = folder(&root, "other");
+        let named = other.display().to_string().replace('\\', "/");
+        for (name, included) in [
+            ("bare", "[core]\n\tbare = true\n".to_owned()),
+            ("elsewhere", format!("[core]\n\tworktree = {named}\n")),
+            (
+                "moved",
+                "[extensions]\n\tworktreeConfig = true\n".to_owned(),
+            ),
+        ] {
+            let project = repository(&root, name);
+            let git_folder = project.join(".git");
+            fs::write(git_folder.join("included"), included).unwrap();
+            fs::write(
+                git_folder.join("config.worktree"),
+                format!("[core]\n\tworktree = {named}\n"),
+            )
+            .unwrap();
+            git(&project, &["config", "include.path", "included"]);
+
+            let output = Command::new("git")
+                .args(["rev-parse", "--show-toplevel"])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+
+            let top = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                dunce::canonicalize(top.trim_end()).unwrap(),
+                project,
+                "{name}"
+            );
+            assert_eq!(
+                Checkout::read(&project),
+                Some(Checkout::Repository(git_folder)),
+                "{name}"
+            );
+        }
+    }
+
     fn entries(text: &str) -> Option<Vec<(String, Option<String>)>> {
         let entries = Reader::of(text).entries()?;
         Some(

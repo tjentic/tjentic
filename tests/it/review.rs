@@ -2802,9 +2802,11 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
 fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     let design = "[review]\ndesign-paths = [\"app.txt\"]\n";
     let critical = "[review]\ncritical-paths = [\"app.txt\"]\n";
-    for (settings, limited, ran, exit, by) in [
+    let haiku = "[lanes.claude.L4]\nmodel = \"haiku\"\n";
+    for (settings, lanes, limited, ran, exit, by, why) in [
         (
             design,
+            "",
             "limit fable opus",
             &[
                 "native fable xhigh",
@@ -2814,9 +2816,11 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             ][..],
             0,
             "By sonnet, as fable and opus hit a limit: No blocking findings in ",
+            "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
         ),
         (
             critical,
+            "",
             "limit opus",
             &[
                 "native opus xhigh",
@@ -2825,16 +2829,34 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             ],
             0,
             "By sonnet, as opus hit a limit: No blocking findings in ",
+            "`sonnet` did this review because `opus`, the lane's model, reached a usage",
         ),
         (
+            "",
+            haiku,
+            "limit haiku sonnet",
+            &[
+                "native haiku high",
+                "native sonnet high",
+                "native opus high",
+                "judge opus high",
+            ],
+            0,
+            "By opus, as haiku and sonnet hit a limit: No blocking findings in ",
+            "`opus` did this review because `haiku`, the lane's model, and `sonnet` reached a usage",
+        ),
+        (
+            "",
             "",
             "limit sonnet",
             &["native sonnet high", "native opus high", "judge opus high"],
             0,
             "By opus, as sonnet hit a limit: No blocking findings in ",
+            "`opus` did this review because `sonnet`, the lane's model, reached a usage",
         ),
         (
             design,
+            "",
             "limit fable opus sonnet",
             &[
                 "native fable xhigh",
@@ -2843,10 +2865,14 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
             ],
             2,
             "By sonnet, as fable and opus hit a limit: Review did not finish: claude failed (exit ",
+            "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
         ),
     ] {
         let mut forge = Forge::new();
         forge.configure(settings);
+        let own = forge.path().join("config/tjentic");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
 
         let output = forge.review(&[]);
@@ -2854,6 +2880,8 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
         assert_eq!(code(&output), exit, "{limited}: {}", stderr(&output));
         assert_eq!(forge.ran(), ran, "{limited}");
         assert!(forge.said().starts_with(by), "{}", forge.said());
+        let [comment] = forge.comments().try_into().unwrap();
+        assert!(comment.contains(why), "{comment}");
     }
 }
 

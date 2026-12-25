@@ -142,9 +142,9 @@ impl Family {
             })
     }
 
-    /// The families that do this one's work while it is at a usage or spend limit, the first to
-    /// try first: the next less capable, but never Haiku, and Opus for the rest. Fable, kept for
-    /// the most critical work, stands in for none.
+    /// The families that do this one's work while it is at a usage or spend limit, in the order
+    /// to try them. Only Opus and Sonnet stand in: Haiku would weaken the work most, and Fable is
+    /// kept for the most critical work.
     pub(crate) fn stand_ins(self) -> &'static [Self] {
         match self {
             Self::Fable => &[Self::Opus, Self::Sonnet],

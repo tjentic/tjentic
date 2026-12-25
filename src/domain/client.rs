@@ -142,6 +142,20 @@ impl Family {
             })
     }
 
+    /// The family that does this one's work while its usage or spend limit is reached, if any.
+    pub(crate) fn stand_in(self) -> Option<Self> {
+        match self {
+            Self::Fable => Some(Self::Opus),
+            Self::Opus
+            | Self::Sonnet
+            | Self::Haiku
+            | Self::Astra
+            | Self::Sol
+            | Self::Terra
+            | Self::Luna => None,
+        }
+    }
+
     fn client(self) -> Client {
         match self {
             Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Client::Claude,

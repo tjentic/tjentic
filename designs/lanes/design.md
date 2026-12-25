@@ -121,8 +121,8 @@ pub struct Restart {
 }
 
 pub enum Reason {
-    /// Its work was judged `here`, on another lane.
-    Lane(Setting),
+    /// Its work was judged `here`, on another lane. The store takes one for each judgement.
+    Lane { judgement: TypedUuid<Judgement>, setting: Setting },
     /// Its own agent ran `tj restart`, and carries on after it.
     Agent,
     /// A person ran `tj restart`, and types next.
@@ -134,7 +134,7 @@ impl Restart {
     /// now, on the model and effort the conversation runs on, unless the reason changes them.
     pub fn start(&self, fresh: Start) -> Start {
         let (setting, prompt) = match &self.reason {
-            Reason::Lane(setting) => (Some(setting.clone()), Some(CONTINUE.to_owned())),
+            Reason::Lane { setting, .. } => (Some(setting.clone()), Some(CONTINUE.to_owned())),
             Reason::Agent => (fresh.setting.clone(), Some(CONTINUE.to_owned())),
             Reason::Person => (fresh.setting.clone(), None),
         };
@@ -384,6 +384,8 @@ pub trait Skill {
 ```
 
 - **A repeat is safe.** Each thing a judgement starts, whether an item, a tab, a subagent or a restart, is saved under the judgement's ID, which the store takes once. So the same answer sent again returns what exists and starts only what is missing.
+  - An item keeps the request ID TJ already saves for it, which the same call always gives, so it needs no new column.
+  - A restart keeps its judgement after it is done or has failed. A repeat then says which, and never queues another.
 - The `lane` tool's second call names only the judgement, so there only the door is compared.
 
 ### 3.3 A subagent
@@ -405,6 +407,7 @@ pub struct Finished {
 
 - **The launcher starts it, not the client.** The door saves the subagent, and within a second the launcher starts `tj subagent <id>`, a small TJ process that runs the client and saves the result. So it outlives the tool call, its parent's restart, which ends everything under the client, and an update of TJ's background runtime.
 - **It belongs to the tab that started it,** also after `/clear`. `wait` reads the saved result and `stop` ends it, and both are refused to any other tab, a copy's included.
+  - TJ knows a tab by its launch, which a restart keeps. After a crash, `tj recover` opens a new one, which takes over the old one's subagents and results through the link TJ already saves between the two.
 - If its process ends with no result, as when its client fails to start, the launcher saves that as the result, with the reason.
 - When it finishes or fails, the tab gets a notice through `tj watch`, which [D4](../core.md#decisions-before-building) allows for this. That is Claude's tab: Codex can't be woken, so its agent calls `wait`.
 - It holds off sleep while it runs, as a turn does.
@@ -581,12 +584,12 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
 | The rule | `here` stays on the lane's own model and moves from any other, also after `tj recover` or `/model` | Unit, `judgement.rs` | 5 |
-| One answer | A second answer, another session's, one at another door and a late one are refused. The same answer again, two at once, one after TJ stopped between two steps, and one sent while a restart is due leave one item, one tab, one subagent and one restart | Integration, on the real store | 3 |
+| One answer | A second answer, another session's, one at another door and a late one are refused. The same answer again, two at once, one after TJ stopped between two steps, and one sent while a restart is due, done or failed leave one item, one tab, one subagent and one restart | Integration, on the real store | 3 |
 | Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once. After `/clear`, the item belongs to the new conversation | Integration, `tests/it/lanes.rs` | 3, 8 |
 | Named skill | The text is the named skill's at its pin, and TJ's own with none named, no `.tjentic/` or an untrusted folder | Integration | 4 |
 | A subagent's lane | Its requests carry the lane's model and effort when its task asks for another, and with each `OVERRIDES` variable set, in the shell and in each settings file. Also outside Git | Native, both clients | 1 |
 | A subagent's standards | Its first request lists the project's skills and carries the always-on text | Native, both clients | 1 |
-| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason. A refused call is named in its result. Another tab's `wait` and `stop`, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
+| A subagent's life | It finishes through its parent's restart and a runtime update, and holds off sleep. It ends when the tab closes. A Claude tab gets a notice that it finished or failed, also after `/clear`, and `wait` then returns the result or the reason, also in the tab `tj recover` opens after a crash. A refused call is named in its result. Another tab's `wait` and `stop`, and its own `tj lane` and `tj restart`, are refused | Integration, a dummy client; native for the refused call and the notice | 1, 6 |
 | No native subagents | The model is sent no subagent tool, and a forced call fails | Native, both clients, on a model that has `multi_agent_v2` | 2 |
 | A tab's lane | As a subagent's, with the same variables set in the sender's shell | Native, both clients | 1 |
 | Move | After `here` on another lane, the next turn's request carries that lane's model and effort, and the history. Also in a new `tj codex`, beside `tj watch`, and after `/clear` | Native, `tmux`, both clients | 5, 6, 7 |

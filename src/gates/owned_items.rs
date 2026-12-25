@@ -118,18 +118,25 @@ impl Change {
             broken: None,
         };
         // Its owner may give it away, and a person decides for themselves.
-        let Some(owner) = owner.filter(|owner| {
+        let Some((owner, caller)) = owner.zip(caller).filter(|(owner, caller)| {
             let leaves = (*owner == session) != (change.role == Role::owner());
-            leaves && caller.is_some_and(|caller| caller != *owner)
+            leaves && caller != owner
         }) else {
             return Ok(change);
         };
         let Some(owner) = store.session(owner).map_err(CheckError::Read)? else {
             return Ok(change);
         };
-        let open = Snapshot::read(folders, caller);
-        let presence = open.of(&owner);
-        if presence == Presence::Closed || open.is_here(folders, &owner) {
+        let presence = Snapshot::read(folders, Some(caller)).of(&owner);
+        if presence == Presence::Closed {
+            return Ok(change);
+        }
+        let asks = store.session(caller).map_err(CheckError::Read)?;
+        // A screen's next conversation goes on with its items, and the screen's servers go on
+        // asking as the first.
+        if Snapshot::followed(folders, &owner, caller)
+            || asks.is_some_and(|asks| Snapshot::followed(folders, &asks, owner.id()))
+        {
             return Ok(change);
         }
         let owned = Box::new(Owned {

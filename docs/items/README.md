@@ -117,7 +117,7 @@ The list is read from the tracker, so it includes items filed outside TJ, such a
 
 Codex doesn't say which session it shows when you pick one inside it, so a closed session you reopen that way still shows as `closed`.
 
-Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. A handed-off item, and one `tj review` files, shows no owner until one of those happens.
+Owners are recorded on this machine only. An item has at most one owner. A session becomes it when the item is filed for it, when it takes a handoff of the item, when it waits for the item's pull request with `watch_pull_request`, or through `tj sessions link`. The last two take the item from the session that had it, which stays linked as `former-owner`. When the pull request it waits for merges, TJ records that the item has no owner any more. An item `tj review` files shows no owner until one of those happens.
 
 ## Where the fields are kept
 

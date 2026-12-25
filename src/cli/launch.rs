@@ -1,16 +1,19 @@
 //! Opening a client's own screen, the session service every launcher runs: `tj claude`,
 //! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port.
 
+#[cfg(unix)]
+use std::io::IsTerminal as _;
 use std::{
-    cell::RefCell,
     fs,
     io::{self, Write as _},
+    mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
@@ -37,13 +40,15 @@ use tj::{
             Wrapper, ports::Driver,
         },
         standards::Skills,
+        tab::{self, Items},
+        tracker::{self, Reference},
     },
     github,
     history::{self, claude::Profile as ClaudeProfile},
     ipc::link::{Copies, Link},
     marketplace::remote::Followed,
     processes::{
-        Table,
+        Ancestor, Table,
         child::{Child, Seat},
         ending,
         signals::Endings,
@@ -55,6 +60,7 @@ use tj::{
         waits::{Claim, Claimed},
         worker::Worker,
     },
+    terminal::{self, Called, Renames},
     worktree::{LOCATION_VARIABLES, Worktree},
 };
 
@@ -62,7 +68,7 @@ use super::handoff::{Holder, RecipientClaim};
 use super::{
     Invocation, Service, notes,
     plugins::{AtomicBoolExt as _, GitHubApi},
-    selection, tokio, update,
+    selection, sessions, tokio, update,
 };
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
@@ -95,8 +101,16 @@ pub(super) struct Opening {
     pub(super) conversation: Conversation,
     /// The folder the client starts in.
     pub(super) folder: PathBuf,
-    /// The tab's title, if TJ named it.
+    /// What the tab says the work is, if TJ names it.
     pub(super) title: Option<Title>,
+    /// The tracker items the conversation works on, which start the tab's name.
+    pub(super) items: Vec<Reference>,
+    /// Those of them a handoff gives it, which it comes to own once it takes the handoff.
+    pub(super) handed: Vec<Reference>,
+    /// Every tracker item the conversation has had, which a name it has may start with.
+    pub(super) had: Vec<Reference>,
+    /// The saved conversation `tj recover` found.
+    pub(super) saved: Option<history::Conversation>,
     /// The model family and effort of the lane a handoff chose; `None` keeps the client's own.
     pub(super) setting: Option<lane::Setting>,
     /// The first prompt, as a handoff's assignment.
@@ -112,6 +126,10 @@ impl Opening {
             conversation: Conversation::New,
             folder: invocation.directory()?.to_path_buf(),
             title: None,
+            items: Vec::new(),
+            handed: Vec::new(),
+            had: Vec::new(),
+            saved: None,
             setting: None,
             prompt: None,
             transfer: None,
@@ -176,7 +194,7 @@ impl Opening {
         client: Client,
     ) -> Result<Self> {
         let Some(id) = self.transfer else {
-            return Ok(self);
+            return self.recorded(runtime, worker);
         };
         let handoff = runtime
             .block_on(worker.run(move |store| store.handoff(id)))??
@@ -193,19 +211,396 @@ impl Opening {
                 handoff.item.client().product()
             );
         }
+        // A named recipient keeps the items it owns, and comes to own these too.
+        let requested = handoff.transfer.requested();
+        let session = match requested {
+            Some(handle) => runtime.block_on(worker.run(move |store| store.session(handle)))??,
+            None => None,
+        };
+        let session = session.as_ref();
+        let mut items: Vec<_> = session.map_or_default(|s| s.owned().cloned().collect());
+        let mut had: Vec<_> = session.map_or_default(|s| s.ever_owned().cloned().collect());
+        // A task's text that mentions an item is no item's name.
+        let handed = sessions::offered(&handoff.transfer, &handoff.item);
+        for item in &handed {
+            for list in [&mut items, &mut had] {
+                if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+        }
         Ok(Self {
-            conversation: handoff
-                .transfer
-                .requested()
-                .map_or(Conversation::New, Conversation::Resume),
+            conversation: requested.map_or(Conversation::New, Conversation::Resume),
             folder: handoff
                 .directory
                 .unwrap_or_else(|| handoff.item.worktree().to_path_buf()),
             title: handoff.item.title().map(TabTitle::to_session_title),
+            items,
+            handed,
+            had,
+            saved: None,
             setting: handoff.decision.map(|decision| decision.setting),
             prompt: handoff.prompt,
             transfer: Some(id),
         })
+    }
+
+    /// This opening of a saved conversation with the items its session owns, and named when TJ
+    /// named it before or it has any: by the name it was given, or else the title TJ recorded, or
+    /// else the start of what its client calls it.
+    fn recorded(mut self, runtime: &tokio::runtime::Runtime, worker: &Worker) -> Result<Self> {
+        let Conversation::Resume(handle) = self.conversation else {
+            return Ok(self);
+        };
+        let session = runtime.block_on(worker.run(move |store| store.session(handle)))??;
+        let Some(session) = session else {
+            return Ok(self);
+        };
+        self.items = session.owned().cloned().collect();
+        self.had = session.ever_owned().cloned().collect();
+        if session.title().is_none() && self.items.is_empty() {
+            return Ok(self);
+        }
+        let had = Items::new(&self.had, sessions::tracker(&self.folder).as_ref());
+        let saved = self.saved.as_ref();
+        let words = saved
+            .and_then(history::Conversation::name)
+            .or(session.title().map(Title::as_str))
+            .map(|name| had.strip(name).to_owned())
+            .or_else(|| saved.map(|saved| tab::brief(saved.title())));
+        self.title = words.and_then(|words| Title::parse(&words).ok());
+        Ok(self)
+    }
+}
+
+/// How often TJ looks at what its tab is called.
+const NAME_POLL: Duration = Duration::from_secs(5);
+
+/// How a launch names its tab.
+struct Naming {
+    /// What the work is.
+    words: Option<Title>,
+    /// The items the launch opened for.
+    items: Vec<Reference>,
+    /// Those of them a handoff gives its conversation.
+    handed: Vec<Reference>,
+    /// Whether the launch has tried to take that handoff, however that went.
+    tried: AtomicBool,
+    /// Every item its conversation has had.
+    had: Vec<Reference>,
+    /// The project's tracker, whose items need no repository in the name.
+    tracker: Option<tracker::Selection>,
+}
+
+/// A name TJ gave a tab.
+struct Put {
+    /// The whole name.
+    name: String,
+    /// Those of this session's items that it starts with.
+    own: Items,
+    /// What it says after every session's items.
+    words: String,
+}
+
+impl Put {
+    /// The tab's name `name`, where `known` are the items this session may have put there and
+    /// `others` those of the other sessions in the tab.
+    fn new(name: &str, known: &Items, others: &Items) -> Self {
+        let none = Items::default();
+        Self {
+            name: name.to_owned(),
+            own: known.leading(name, others),
+            words: none.name(name, &known.and(others), &none),
+        }
+    }
+}
+
+/// What a tab that TJ named is called without TJ, and what TJ called it.
+struct Renamed {
+    /// The name someone gave it, without any session's items, or `None` when it has its name from
+    /// what runs in it.
+    before: Option<String>,
+    /// The names it may have from TJ: the last one, and until the terminal confirms that, the one
+    /// it had.
+    put: Vec<Put>,
+}
+
+impl Renamed {
+    /// The tab `called` this, which is about to get the name `name`, where `known` are the
+    /// items this session may have put there and `others` those of the other sessions in the tab.
+    /// `before` is what it is without TJ, when that is known.
+    fn giving(
+        name: &str,
+        called: &Called,
+        known: &Items,
+        others: &Items,
+        before: Option<Self>,
+    ) -> Self {
+        let had = Put::new(&called.name, known, others);
+        let before = match before {
+            Some(renamed) => renamed.before,
+            None => Some(had.words.clone()).filter(|words| called.given && !words.is_empty()),
+        };
+        Self {
+            before,
+            put: vec![Put::new(name, known, others), had],
+        }
+    }
+
+    /// The tab is `called` this now, where `known` are the items this session put there and
+    /// `others` those of the other sessions in it. A name that differs from TJ's only in their
+    /// items is another `tj`'s, which never changes the words or this session's items. Any other
+    /// is one that someone gave it.
+    fn see(&mut self, called: &Called, known: &Items, others: &Items) {
+        if self.put.iter().any(|put| put.name == called.name) {
+            return;
+        }
+        let now = Put::new(&called.name, known, others);
+        let theirs = |put: &Put| put.words == now.words && put.own == now.own;
+        if !called.given {
+            self.before = None;
+        } else if !self.put.iter().any(theirs) {
+            self.before = Some(now.words.clone()).filter(|words| !words.is_empty());
+        }
+        self.put = vec![now];
+    }
+
+    /// Call the tab in `terminal`, which is `called` this, what it is without this session, whose
+    /// items are `known`. The items in it of `others`, the other sessions in the tab, stay in a
+    /// name someone gave it. A name from what runs in the tab is released, which tells the
+    /// others whose it is, and they put their items back.
+    fn restore(mut self, terminal: &dyn Renames, called: &Called, known: &Items, others: &Items) {
+        self.see(called, known, others);
+        let name = self.before.map(|words| {
+            let others = others.leading(&called.name, known);
+            others.name(&words, &others, &Items::default())
+        });
+        let already = match &name {
+            Some(name) => *name == called.name,
+            None => !called.given,
+        };
+        if !already {
+            // The client has ended, so nothing stops this but its own time limit.
+            terminal::rename(terminal, name.as_deref(), &AtomicBool::new(false));
+        }
+    }
+}
+
+/// The items of the other sessions that run now and are named in the tab's name `called`, but
+/// for those of `conversation`, as `tracker`'s project writes them.
+fn others(
+    store: &mut Store,
+    conversation: Option<Handle>,
+    called: &str,
+    tracker: Option<&tracker::Selection>,
+) -> Result<Items> {
+    let mut found = Vec::new();
+    for linked in store.items()? {
+        let Some(owner) = linked.owner().filter(|owner| Some(*owner) != conversation) else {
+            continue;
+        };
+        let written = linked.item.short(tracker);
+        if !called.split_whitespace().any(|word| word == written) {
+            continue;
+        }
+        let wrapper = store.session(owner)?.and_then(|session| session.wrapper());
+        if wrapper.is_some_and(|wrapper| wrapper.is_running(&Table).unwrap_or(false)) {
+            found.push(linked.item);
+        }
+    }
+    Ok(Items::new(&found, tracker))
+}
+
+impl Naming {
+    /// The tab's name as the launch opens, when TJ gives it one.
+    fn name(&self) -> Option<Title> {
+        let words = self.words.as_ref().map_or("", Title::as_str);
+        let had = Items::new(&self.had, self.tracker.as_ref());
+        let items = Items::new(&self.items, self.tracker.as_ref());
+        Title::parse(&items.name(words, &had, &Items::default())).ok()
+    }
+
+    /// The items of the other sessions in the tab `called` this, or `None` when the store can't be
+    /// read.
+    fn others(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        conversation: Option<Handle>,
+        called: &Called,
+    ) -> Option<Items> {
+        let (name, tracker) = (called.name.clone(), self.tracker.clone());
+        runtime
+            .block_on(worker.run(move |store| others(store, conversation, &name, tracker.as_ref())))
+            .ok()?
+            .ok()
+    }
+
+    /// Take this session's items, `known`, out of the name of the tab in `terminal`, as
+    /// [`Renamed::restore`] does.
+    fn restore(
+        &self,
+        terminal: &dyn Renames,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        conversation: Option<Handle>,
+        (renamed, known): (Renamed, Items),
+    ) {
+        if let Some(called) = terminal::called(terminal, &AtomicBool::new(false)) {
+            // A store that can't be read names no other session, and this one's items still go.
+            let others = self.others(runtime, worker, conversation, &called);
+            renamed.restore(terminal, &called, &known, &others.unwrap_or_default());
+        }
+    }
+
+    /// Call the tab that this process runs in what [`Self::name`] says, as a program asks its
+    /// terminal to, which holds until the client says something else.
+    #[cfg(unix)]
+    fn announce(&self) {
+        let mut out = io::stdout().lock();
+        if let Some(name) = self.name()
+            && out.is_terminal()
+        {
+            // A control character would end the name and start a command to the terminal. The tab
+            // is only called something else when this fails.
+            let name: String = name.as_str().chars().filter(|c| !c.is_control()).collect();
+            let _ = write!(out, "\x1b]2;{name}\x07").and_then(|()| out.flush());
+        }
+    }
+
+    /// Keep the items that `conversation`'s session owns at the start of the tab's name in
+    /// `terminal`, whoever changes either, until `ended` closes; until a handoff's recipient,
+    /// which `recipient` says this is, has tried to take it, those the launch opened with. A tab
+    /// `tj handoff` didn't open is first given the launch's own name, unless another session named it, and
+    /// what it is without this session is returned with the items to take out of it, for
+    /// [`Self::restore`].
+    #[expect(clippy::too_many_arguments, reason = "what a launch's threads share")]
+    fn keep(
+        &self,
+        terminal: &dyn Renames,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        conversation: Option<Handle>,
+        recipient: bool,
+        ended: &Receiver<()>,
+        stopped: &AtomicBool,
+    ) -> Option<(Renamed, Items)> {
+        // `known` is the items this session may have put in the name: one it lost is taken out
+        // once, since the session that has it now may be in the same tab.
+        let (mut items, mut known) = (self.items.clone(), self.had.clone());
+        // What the work is may name an item too, which goes for good once the session loses it.
+        let mut ever = known.clone();
+        let mut renamed: Option<Renamed> = None;
+        if !recipient
+            && let Some(name) = self.name()
+            && let Some(called) = terminal::called(terminal, stopped)
+            && let Some(others) = self.others(runtime, worker, conversation, &called)
+        {
+            let had = Items::new(&known, self.tracker.as_ref());
+            if others.leading(&called.name, &had).is_empty() {
+                renamed = Some(Renamed::giving(name.as_str(), &called, &had, &others, None));
+                terminal::rename(terminal, Some(name.as_str()), stopped);
+            }
+        }
+        loop {
+            // A store that can't be read now leaves the items as they were.
+            if let Some(handle) = conversation
+                && (!recipient || self.tried.load(Ordering::Acquire))
+                && let Ok(Ok(Some(session))) =
+                    runtime.block_on(worker.run(move |store| store.session(handle)))
+            {
+                items = session.owned().cloned().collect();
+            }
+            known.extend(items.iter().cloned());
+            for item in &items {
+                if !ever.contains(item) {
+                    ever.push(item.clone());
+                }
+            }
+            if !known.is_empty() || (self.words.is_some() && !recipient) {
+                let has = Items::new(&items, self.tracker.as_ref());
+                let known_now = Items::new(&known, self.tracker.as_ref());
+                let others = |called: &Called| self.others(runtime, worker, conversation, called);
+                let words = self.words.as_ref().map(|words| {
+                    let ever = Items::new(&ever, self.tracker.as_ref());
+                    Items::default().name(words.as_str(), &ever, &Items::default())
+                });
+                let words = words.as_deref().filter(|words| !words.is_empty());
+                if Self::look(
+                    terminal,
+                    words,
+                    &has,
+                    &known_now,
+                    others,
+                    &mut renamed,
+                    stopped,
+                ) {
+                    known.clone_from(&items);
+                }
+            }
+            if ended.recv_timeout(NAME_POLL) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+        let known = Items::new(&known, self.tracker.as_ref());
+        renamed
+            .filter(|_| !recipient)
+            .map(|renamed| (renamed, known))
+    }
+
+    /// Put `items` at the start of the tab's name if they aren't there, in place of any of
+    /// `known`, before `words`, what the work is, when nobody named the tab, and return whether the name is now right. `others` gives the items of the other
+    /// sessions in the tab. While it has any, no session changes the words, so what each sees
+    /// change is what someone gave the tab.
+    fn look(
+        terminal: &dyn Renames,
+        words: Option<&str>,
+        items: &Items,
+        known: &Items,
+        others: impl Fn(&Called) -> Option<Items>,
+        renamed: &mut Option<Renamed>,
+        stopped: &AtomicBool,
+    ) -> bool {
+        let Some(called) = terminal::called(terminal, stopped) else {
+            return false;
+        };
+        let Some(others) = others(&called) else {
+            return false;
+        };
+        if let Some(renamed) = renamed {
+            renamed.see(&called, known, &others);
+        }
+        let given = renamed
+            .as_ref()
+            .map_or(called.given, |renamed| renamed.before.is_some());
+        // A tab that has its name from the client still says what the client does.
+        let unnamed = words.is_none() && !given;
+        if unnamed && items.is_empty() {
+            let released = renamed.is_none() || terminal::rename(terminal, None, stopped);
+            if released {
+                *renamed = None;
+            }
+            return released;
+        }
+        let alone = others.leading(&called.name, known).is_empty();
+        let from = match (words, &called.window) {
+            (Some(words), _) if !given && alone => words,
+            (None, Some(window)) if !given && alone => tab::unsigned(window),
+            _ => &called.name,
+        };
+        let name = items.name(from, known, &others);
+        if name == called.name {
+            return true;
+        }
+        let new = Some(name.as_str()).filter(|name| !name.is_empty());
+        // Recorded first, since a rename that is stopped may still have reached the terminal.
+        let giving = Renamed::giving(&name, &called, known, &others, renamed.take());
+        let giving = renamed.insert(giving);
+        let done = terminal::rename(terminal, new, stopped);
+        if done {
+            giving.put.truncate(1);
+        }
+        done
     }
 }
 
@@ -360,12 +755,24 @@ pub(super) fn open<D: Driver>(
     }
     let mut opening = opening;
     let held = opening.hold_notices(&runtime, &worker, invocation, D::CLIENT)?;
+    let naming = Naming {
+        tracker: sessions::tracker(&opening.folder),
+        words: opening.title,
+        items: opening.items,
+        handed: opening.handed,
+        tried: AtomicBool::new(false),
+        had: opening.had,
+    };
+    let title = naming.name();
+    // On Windows only `tj handoff`, whose script does it, names a tab.
+    let tab_named = title.is_some() && (cfg!(unix) || opening.transfer.is_some());
     let opened = Opened {
         launch,
+        naming,
         scratch,
         worker,
         transfer: opening.transfer,
-        held: RefCell::new(held),
+        held: Mutex::new(held),
         _claim: claim,
         recorded_in: (D::CLIENT == Client::Claude)
             .then(|| {
@@ -389,7 +796,8 @@ pub(super) fn open<D: Driver>(
             personal,
             notes,
             setting: opening.setting,
-            title: opening.title,
+            title,
+            tab_named,
             prompt: opening.prompt,
             scratch: opened.scratch.clone(),
         },
@@ -491,13 +899,14 @@ const UNREADABLE_POLLS: u32 = 20;
 /// A launch from the moment it has a scratch folder, which it removes however it ends.
 struct Opened {
     launch: TypedUuid<Launch>,
+    naming: Naming,
     scratch: PathBuf,
     worker: Arc<Worker>,
     /// The handoff whose item becomes the conversation's once the conversation is known.
     transfer: Option<TypedUuid<Transfer>>,
     /// The review notices and messages claimed for a resumed Codex session's first prompt, until
     /// what became of them is recorded.
-    held: RefCell<Held>,
+    held: Mutex<Held>,
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
     /// The Claude profile that says when a Claude session is working, and that a Claude
@@ -533,7 +942,7 @@ impl Opened {
             cwd: start.folder.clone(),
             worktree,
             terminal: None,
-            title: start.title.clone(),
+            title: self.naming.words.clone(),
             item: None,
             parent: None,
         };
@@ -616,7 +1025,7 @@ impl Opened {
     /// Record what became of the held review notices and messages: given to the session once the
     /// client has started with them, or pending again when it never started.
     fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
-        let held = self.held.take();
+        let held = mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner));
         if held.notices.is_empty() && held.messages.is_empty() {
             return;
         }
@@ -639,20 +1048,31 @@ impl Opened {
     /// the session goes on, since it is open either way.
     fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
         if let Some(id) = self.transfer {
-            Self::take(runtime, &self.worker, id, handle);
+            self.take(runtime, id, handle);
         }
     }
 
-    /// The recipient `handle` takes transfer `id`'s item, reported when it can't.
-    fn take(
-        runtime: &tokio::runtime::Runtime,
-        worker: &Worker,
-        id: TypedUuid<Transfer>,
-        handle: Handle,
-    ) {
-        let accepted = runtime.block_on(worker.run(move |store| store.accept_transfer(id, handle)));
-        if let Err(error) = settled(accepted) {
-            report(&error.context(format!("the recipient couldn't take transfer {id}")));
+    /// The recipient `handle` takes transfer `id`'s item, and owns the tracker items it names,
+    /// reported when it can't.
+    fn take(&self, runtime: &tokio::runtime::Runtime, id: TypedUuid<Transfer>, handle: Handle) {
+        let items = self.naming.handed.clone();
+        let accepted = runtime.block_on(
+            self.worker
+                .run(move |store| store.accept_transfer(id, handle, &items, Utc::now())),
+        );
+        self.naming.tried.store(true, Ordering::Release);
+        match settled(accepted) {
+            Ok(kept) => {
+                for item in kept {
+                    let item = item.short(self.naming.tracker.as_ref());
+                    report(&anyhow!(
+                        "another session came to own {item} while this offer waited, so this session doesn't own it"
+                    ));
+                }
+            }
+            Err(error) => {
+                report(&error.context(format!("the recipient couldn't take transfer {id}")));
+            }
         }
     }
 
@@ -680,8 +1100,8 @@ impl Opened {
     /// Claude runs on the recipient takes the item, rather than do work nobody sees it owns.
     /// `stopped` is set once Claude has exited.
     fn take_once_recorded(
+        &self,
         runtime: &tokio::runtime::Runtime,
-        worker: &Worker,
         id: TypedUuid<Transfer>,
         handle: Handle,
         profile: &ClaudeProfile,
@@ -694,7 +1114,7 @@ impl Opened {
             // taken.
             let last = stopped.load(Ordering::Acquire);
             match Self::recorded_since(profile, handle, before) {
-                Ok(true) => return Self::take(runtime, worker, id, handle),
+                Ok(true) => return self.take(runtime, id, handle),
                 Ok(false) => unreadable = 0,
                 Err(error) => {
                     unreadable += 1;
@@ -707,7 +1127,7 @@ impl Opened {
                         report(&error.context(
                             "cannot read Claude's history, so the recipient takes the item without it",
                         ));
-                        return Self::take(runtime, worker, id, handle);
+                        return self.take(runtime, id, handle);
                     }
                 }
             }
@@ -790,6 +1210,8 @@ impl Opened {
             command.env_remove(name);
         }
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
+        // Asked first, since a terminal can be slow to answer.
+        let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
         // The last moment an ending stops the client before it starts; held notices then stay
         // pending, which `run` records.
         if endings.asked() {
@@ -799,11 +1221,16 @@ impl Opened {
         let taking = recipient.zip(self.recorded_in.as_ref());
         let taking = taking
             .map(|((id, handle), profile)| (id, handle, profile, Before::read(profile, handle)));
+        // The tab `tj handoff` opened has its name already.
+        #[cfg(unix)]
+        if self.transfer.is_none() {
+            self.naming.announce();
+        }
         let since = Utc::now();
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
         if let (Some((id, handle)), None) = (recipient, &taking) {
-            Self::take(runtime, &self.worker, id, handle);
+            self.take(runtime, id, handle);
         }
         let group = child.group();
         let recorded = runtime.block_on(
@@ -814,13 +1241,29 @@ impl Opened {
             report(&error.context("recording the client's process group"));
         }
         let stopped = AtomicBool::new(false);
-        let waited = std::thread::scope(|scope| {
+        let (waited, renamed) = std::thread::scope(|scope| {
             if let Some((id, handle, profile, before)) = taking {
-                let (worker, stopped) = (&self.worker, &stopped);
+                let stopped = &stopped;
                 scope.spawn(move || {
-                    Self::take_once_recorded(runtime, worker, id, handle, profile, before, stopped);
+                    self.take_once_recorded(runtime, id, handle, profile, before, stopped);
                 });
             }
+            let (running, ended) = mpsc::channel();
+            let named = terminal.as_deref().map(|terminal| {
+                let (naming, worker, stop) = (&self.naming, &self.worker, &stopped);
+                let recipient = self.transfer.is_some();
+                scope.spawn(move || {
+                    naming.keep(
+                        terminal,
+                        runtime,
+                        worker,
+                        conversation,
+                        recipient,
+                        &ended,
+                        stop,
+                    )
+                })
+            });
             if let Some(profile) = &self.recorded_in {
                 let (worker, stopped) = (&self.worker, &stopped);
                 let pid = group.leader();
@@ -839,7 +1282,9 @@ impl Opened {
             }
             let waited = child.wait_unless(endings);
             stopped.store(true, Ordering::Release);
-            waited
+            drop(running);
+            let renamed = named.and_then(|named| named.join().ok().flatten());
+            (waited, renamed)
         });
         if let Err(error) = ending::end(vec![child]) {
             report(&anyhow::Error::new(error).context("ending what the client started"));
@@ -847,6 +1292,10 @@ impl Opened {
         let forgot = runtime.block_on(self.worker.run(move |store| store.forget_group(group)));
         if let Err(error) = settled(forgot) {
             report(&error.context("forgetting the client's process group"));
+        }
+        if let (Some(terminal), Some(renamed)) = (terminal, renamed) {
+            self.naming
+                .restore(&*terminal, runtime, &self.worker, conversation, renamed);
         }
         Ok(match waited? {
             Some(status) => exit_code(status),
@@ -914,6 +1363,64 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_rename_that_was_cut_short_is_still_known_for_tj_s_own() {
+        let item = Reference::parse("https://github.com/paper/widget/issues/620", None).unwrap();
+        let items = Items::new([&item], None);
+        let called = |name: &str, given| Called {
+            name: name.to_owned(),
+            given,
+            window: None,
+        };
+        let name = items.name("Fix it", &items, &Items::default());
+
+        // Whether or not the terminal took the name before the command was stopped.
+        for now in [called(&name, true), called("Fix it", false)] {
+            let mut renamed = Renamed::giving(
+                &name,
+                &called("Fix it", false),
+                &items,
+                &Items::default(),
+                None,
+            );
+            renamed.see(&now, &items, &Items::default());
+            assert_eq!(renamed.before, None);
+        }
+        let mut renamed = Renamed::giving(
+            &name,
+            &called("Fix it", false),
+            &items,
+            &Items::default(),
+            None,
+        );
+        renamed.see(&called("Release", true), &items, &Items::default());
+        assert_eq!(renamed.before.as_deref(), Some("Release"));
+    }
+
+    #[test]
+    fn a_name_that_only_lost_this_session_s_item_is_one_someone_gave() {
+        let [own, other] = [620, 7].map(|number| {
+            let item = format!("https://github.com/paper/widget/issues/{number}");
+            Items::new([&Reference::parse(&item, None).unwrap()], None)
+        });
+        let called = |name: String, given| Called {
+            name,
+            given,
+            window: None,
+        };
+        let name = own.name("Fix it", &own, &other);
+        for (now, before) in [
+            // Another session's `tj` adds its item, and leaves this one's.
+            (other.name(&name, &other, &own), None),
+            ("Fix it".to_owned(), Some("Fix it")),
+        ] {
+            let first = called("Parser".to_owned(), false);
+            let mut renamed = Renamed::giving(&name, &first, &own, &other, None);
+            renamed.see(&called(now, true), &own, &other);
+            assert_eq!(renamed.before.as_deref(), before);
+        }
+    }
 
     /// A message claimed for a session, in the store of `state`.
     fn claimed(state: &Path) -> (Store, Handle, Held) {

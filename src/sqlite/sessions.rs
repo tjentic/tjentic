@@ -479,15 +479,52 @@ impl Tables<'_> {
     }
 
     /// Leave `item` with no owner. A session that owned it stays linked as a former one.
-    pub(super) fn disown(&mut self, item: &Reference) -> Result<(), WriteError> {
-        let reference = self.0.reference_id(item).map_err(WriteError::Storage)?;
+    pub(super) fn disown(&mut self, item: &Reference) -> Result<(), StorageError> {
+        let reference = self.0.reference_id(item)?;
         diesel::update(session_links::table)
             .filter(session_links::reference.eq(reference))
             .filter(session_links::role.eq(Role::OWNER))
             .set(session_links::role.eq(Role::former_owner().as_str()))
-            .execute(self.0)
-            .map(|_| ())
-            .map_err(WriteError::storage)
+            .execute(self.0)?;
+        Ok(())
+    }
+
+    /// Leave `item`, whose work is done, with no owner, and withdraw what TJ was still to tell the
+    /// session that owned it.
+    pub(super) fn finish_item(&mut self, item: &Reference) -> Result<(), StorageError> {
+        // An owner that can't be read doesn't keep the item from finishing.
+        if let Ok(Some(owner)) = self.owner(item) {
+            self.withdraw_assignment(item, owner)?;
+        }
+        self.disown(item)
+    }
+
+    /// Link the session `handle` to each of `items` as its owner, and return those that another
+    /// session owns, which stay its own.
+    pub(super) fn own(
+        &mut self,
+        handle: Handle,
+        items: &[Reference],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Reference>, LinkError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut session = self
+            .session(handle)
+            .map_err(LinkError::Read)?
+            .ok_or(LinkError::NotRegistered(handle))?;
+        let mut kept = Vec::new();
+        for item in items {
+            let owner = self.owner(item).map_err(LinkError::Read)?;
+            if owner.is_none_or(|owner| owner == handle) {
+                session.link(item.clone(), Role::owner(), now);
+            } else {
+                kept.push(item.clone());
+            }
+        }
+        self.save_session(&session).map_err(LinkError::Write)?;
+        Ok(kept)
     }
 
     /// The session that owns `item`.
@@ -500,7 +537,11 @@ impl Tables<'_> {
     }
 
     /// Withdraw what TJ was still to tell `former` of `item`, which it no longer owns.
-    fn withdraw_assignment(&mut self, item: &Reference, former: Handle) -> Result<(), WriteError> {
+    fn withdraw_assignment(
+        &mut self,
+        item: &Reference,
+        former: Handle,
+    ) -> Result<(), StorageError> {
         let request: Option<String> = item_requests::table
             .inner_join(
                 tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
@@ -510,12 +551,10 @@ impl Tables<'_> {
             .filter(tracker_references::native_id.eq(item.native_id().as_str()))
             .select(item_requests::id.assume_not_null())
             .first(self.0)
-            .optional()
-            .map_err(WriteError::storage)?;
+            .optional()?;
         // TJ tells only of the items it filed itself, under the request's ID.
         if let Some(request) = request.and_then(|id| id.parse().ok()) {
-            self.withdraw(Assignment::message_id(request, former))
-                .map_err(WriteError::storage)?;
+            self.withdraw(Assignment::message_id(request, former))?;
         }
         Ok(())
     }
@@ -723,10 +762,12 @@ impl Store {
                 {
                     tables
                         .withdraw_assignment(&item, former)
-                        .map_err(LinkError::Write)?;
+                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 if role == Role::owner() {
-                    tables.disown(&item).map_err(LinkError::Write)?;
+                    tables
+                        .disown(&item)
+                        .map_err(|e| LinkError::Write(WriteError::Storage(e)))?;
                 }
                 let mut session = tables
                     .session(handle)
@@ -870,6 +911,12 @@ impl Store {
         self.connection.read(ReadError::from, |tx| {
             Tables(tx).sessions(sessions::table.into_boxed())
         })
+    }
+
+    /// The session that owns `item`.
+    pub fn item_owner(&mut self, item: &Reference) -> Result<Option<Handle>, ReadError> {
+        self.connection
+            .read(ReadError::from, |tx| Tables(tx).owner(item))
     }
 
     /// Sessions linked to a tracker item, oldest first.

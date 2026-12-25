@@ -340,6 +340,11 @@ impl Reference {
         if let Some((provider, rest)) = text.split_once(':')
             && let Some((scope, id)) = rest.rsplit_once(':')
         {
+            // A path in code, such as `std::fs::read`, and a time are written almost the same way.
+            let code = scope.starts_with(':') || scope.ends_with(':');
+            if code || !provider.contains(char::is_alphabetic) {
+                return Err(ParseError::Unrecognised(text.to_owned()));
+            }
             return Self::new(provider, scope, id).map_err(ParseError::Reference);
         }
         if text.contains(':') && !text.starts_with("url:") {
@@ -394,6 +399,26 @@ impl Reference {
     /// The tracker's id for the item.
     pub fn native_id(&self) -> &NativeId {
         &self.native_id
+    }
+
+    /// How people write the item where `selected` is the project's tracker: `#620` in it,
+    /// `widget#14` in another GitHub repository, and `AB#123` in another Azure organization.
+    pub fn short(&self, selected: Option<&Selection>) -> String {
+        let id = self.native_id.as_str();
+        // A scope or a page's address ends in its most telling part.
+        let last = |text: &str| {
+            text.rsplit('/')
+                .find(|part| !part.is_empty())
+                .map(str::to_owned)
+        };
+        if selected.is_some_and(|selected| selected.contains(self)) {
+            return format!("#{id}");
+        }
+        match self.provider.as_str() {
+            Provider::GITHUB => format!("{}#{id}", last(self.scope.as_str()).unwrap_or_default()),
+            Provider::AZURE_DEVOPS => format!("AB#{id}"),
+            _ => last(id).unwrap_or_else(|| id.to_owned()),
+        }
     }
 }
 
@@ -630,6 +655,13 @@ mod tests {
         assert_eq!(reference.native_id().as_str(), "APP-12");
         assert_eq!(reference.to_string(), "jira:https://tracker.example:APP-12");
         assert_eq!(parsed("custom:tenant:ticket-42"), "custom:tenant:ticket-42");
+    }
+
+    #[test]
+    fn a_path_in_code_and_a_time_are_no_items() {
+        for text in ["std::fs::read", "a::b", "a::b:c", "10:30:45"] {
+            assert!(Reference::parse(text, None).is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -48,7 +48,10 @@ use tj::{
     },
     folders::Folders,
     github,
-    sqlite::{StorageError, Store, waits::Binding},
+    sqlite::{
+        StorageError, Store,
+        waits::{BindError, Binding},
+    },
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -647,13 +650,18 @@ impl Service {
         if !holder.started(owner.thread())? {
             return Ok(());
         }
-        db.accept_transfer(offer.id(), recipient).with_context(|| {
-            format!(
-                "{} couldn't take the item {}",
-                owner.thread(),
-                name.as_str()
-            )
-        })
+        let items = sessions::offered(&offer, &item);
+        let now = chrono::Utc::now();
+        db.register_discovered(recipient, item.worktree(), now)?;
+        db.accept_transfer(offer.id(), recipient, &items, now)
+            .with_context(|| {
+                format!(
+                    "{} couldn't take the item {}",
+                    owner.thread(),
+                    name.as_str()
+                )
+            })?;
+        Ok(())
     }
 
     /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
@@ -684,6 +692,22 @@ impl Service {
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         self.take_the_offer_opening(db, owner, &name, &tree)?;
+        // A handoff of several items has one name, and each item's own pull request finishes it.
+        let several = sessions::items_named(item, tree.root()).unwrap_or_default();
+        let (item, name) = if several.len() > 1 {
+            if !several.contains(&Reference::parse(issue.as_str(), None)?) {
+                bail!("{issue} is not one of the items {item}");
+            }
+            // The wait goes under the issue's own name, so the name of them all is checked here.
+            let owner = Handle::new(owner.client(), owner.thread());
+            let handed = db.handoff_item(tree.root(), name.as_str())?;
+            if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
+                return Err(BindError::Owner.into());
+            }
+            (issue.as_str(), ItemName::parse(issue.as_str())?)
+        } else {
+            (item, name)
+        };
         let mut wait = db.bind(&Binding {
             item: &name,
             issue: &issue,
@@ -700,9 +724,10 @@ impl Service {
             ));
         }
         // The wait is saved whatever follows: the runtime is only what polls it, and the owner is
-        // what `tj item list` shows.
-        let unreached = self.ensure().err();
+        // what `tj item list` shows. The owner comes first, since a runtime that finds the pull
+        // request merged leaves the issue with none.
         let unowned = Self::own(db, owner, &issue, directory).err();
+        let unreached = self.ensure().err();
         let mut lines = Vec::new();
         if owner.client() == Client::Claude && !self.subscribed(owner)? {
             // The running program, which may not be the `tj` on PATH.

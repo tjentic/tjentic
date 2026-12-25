@@ -4,6 +4,7 @@ use diesel::{
     dsl, sql_query,
     sql_types::{BigInt, Nullable, Text},
 };
+use newtype_uuid::{GenericUuid as _, TypedUuid};
 use std::{path::Path, process::Command, sync::Barrier, thread};
 use tj::{
     domain::{
@@ -11,6 +12,8 @@ use tj::{
         delivery::Receipt,
         forge::{IssueRef, Links, Oid, Pull, PullRef, State},
         owner::Owner,
+        session::{Handle, Role},
+        tracker::Reference,
         wait::{Candidate, ItemName, Wait},
     },
     sqlite::{
@@ -23,7 +26,7 @@ use uuid::Uuid;
 
 use super::{ISSUE, MERGE, NEXT, PR, SHA, THREAD, sql};
 
-fn owner(host: Client, profile: &Path, thread: &str) -> Owner {
+pub(super) fn owner(host: Client, profile: &Path, thread: &str) -> Owner {
     Owner::new(
         host,
         profile.to_path_buf(),
@@ -54,7 +57,7 @@ fn bind_revision(store: &mut Store, root: &Path, owner: &Owner, revision: &str) 
     register(store, root, owner, ISSUE, PR, revision).unwrap()
 }
 
-fn register(
+pub(super) fn register(
     store: &mut Store,
     root: &Path,
     owner: &Owner,
@@ -75,7 +78,7 @@ fn register(
     })
 }
 
-fn links(state: State, revision: &str) -> Links {
+pub(super) fn links(state: State, revision: &str) -> Links {
     pull(PR, state, revision)
 }
 
@@ -87,7 +90,7 @@ fn pull(pr: &str, state: State, revision: &str) -> Links {
     ))
 }
 
-fn merged() -> State {
+pub(super) fn merged() -> State {
     State::Merged(Oid::parse(MERGE).unwrap())
 }
 
@@ -295,6 +298,78 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
         .get_result(&mut sql(root))
         .unwrap();
     assert_eq!(error, None);
+}
+
+#[test]
+fn a_finished_item_is_no_session_s_any_more() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
+    let session = Handle::new(Client::Codex, Uuid::parse_str(THREAD).unwrap());
+    let item = Reference::parse(ISSUE, None).unwrap();
+    let now = chrono::Utc::now();
+    store.register_discovered(session, root, now).unwrap();
+    store
+        .link(session, item.clone(), Role::owner(), now)
+        .unwrap();
+    assert_eq!(store.item_owner(&item).unwrap(), Some(session));
+
+    wait.observe(&links(merged(), SHA)).unwrap();
+    store.save(&mut wait).unwrap();
+
+    assert_eq!(store.item_owner(&item).unwrap(), None);
+    let session = store.session(session).unwrap().unwrap();
+    assert_eq!(*session.links()[0].role(), Role::former_owner());
+}
+
+#[test]
+fn a_recipient_owns_the_items_no_other_session_has_and_it_has_not_finished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    let now = chrono::Utc::now();
+    let [recipient, other] =
+        [THREAD, NEXT].map(|thread| Handle::new(Client::Codex, thread.parse().unwrap()));
+    for session in [recipient, other] {
+        store.register_discovered(session, root, now).unwrap();
+    }
+    let item = |number| {
+        let issue = format!("https://github.com/paper/widget/issues/{number}");
+        Reference::parse(&issue, None).unwrap()
+    };
+    let (finished, taken, free) = (Reference::parse(ISSUE, None).unwrap(), item(901), item(902));
+    // The recipient finishes one item while its offer still waits, under another name.
+    let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
+    wait.observe(&links(merged(), SHA)).unwrap();
+    store.save(&mut wait).unwrap();
+    store
+        .link(other, taken.clone(), Role::owner(), now)
+        .unwrap();
+    let id = Uuid::new_v4();
+    let mut db = sql(root);
+    sql_query(
+        "INSERT INTO items(id,name,host,thread,worktree,git_dir) \
+         SELECT 'task','task',host,?1,worktree,git_dir FROM items",
+    )
+    .bind::<Text, _>(NEXT)
+    .execute(&mut db)
+    .unwrap();
+    sql_query("INSERT INTO transfers(id,item,sender,next_action) VALUES(?1,'task',?2,'work')")
+        .bind::<Text, _>(id.to_string())
+        .bind::<Text, _>(NEXT)
+        .execute(&mut db)
+        .unwrap();
+
+    let items = [finished.clone(), taken.clone(), free.clone()];
+    let kept = store
+        .accept_transfer(TypedUuid::from_untyped_uuid(id), recipient, &items, now)
+        .unwrap();
+
+    assert_eq!(kept, std::slice::from_ref(&taken));
+    assert_eq!(store.item_owner(&finished).unwrap(), None);
+    assert_eq!(store.item_owner(&taken).unwrap(), Some(other));
+    assert_eq!(store.item_owner(&free).unwrap(), Some(recipient));
 }
 
 #[test]

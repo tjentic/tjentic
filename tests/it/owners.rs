@@ -30,6 +30,7 @@ use super::{
     Reaper,
     github::{Project, SELECTION, failure, json},
     sessions::{self, Bench},
+    waits,
 };
 
 const FILER: &str = "019a0000-0000-7000-8000-0000000000f1";
@@ -57,7 +58,13 @@ const FIELDS: [&str; 15] = [
 
 /// Record that `client`'s session `id` runs in `folder` in a tab named `title`. This process
 /// stands in for its `tj`.
-fn running(state: &Path, client: Client, id: &str, folder: &Path, title: &str) -> Handle {
+pub(super) fn running(
+    state: &Path,
+    client: Client,
+    id: &str,
+    folder: &Path,
+    title: &str,
+) -> Handle {
     let handle = Handle::new(client, id.parse().unwrap());
     launched(state, client, Some(handle), folder, title);
     handle
@@ -581,6 +588,31 @@ fn sessions_of_another_bare_repository_are_not_offered() {
     let error = failure(&refused);
     assert!(error.contains(sessions[0]), "{error}");
     assert!(!error.contains(sessions[1]), "{error}");
+}
+
+#[test]
+fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    assert_eq!(waiting(&project, owner), 1);
+    let root = project.root.path().join("finished");
+    fs::create_dir(&root).unwrap();
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let item = store.items().unwrap().remove(0).item;
+    let issue = format!(
+        "https://github.com/paper/widget/issues/{}",
+        item.native_id().as_str()
+    );
+    let waiter = waits::owner(Client::Claude, &root, OWNER);
+    let mut wait =
+        waits::register(&mut store, &root, &waiter, &issue, super::PR, super::SHA).unwrap();
+
+    wait.observe(&waits::links(waits::merged(), super::SHA))
+        .unwrap();
+    store.save(&mut wait).unwrap();
+
+    assert_eq!(store.item_owner(&item).unwrap(), None);
+    assert_eq!(waiting(&project, owner), 0);
 }
 
 #[test]

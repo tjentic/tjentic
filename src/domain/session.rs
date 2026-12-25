@@ -827,6 +827,22 @@ impl Session {
         Ok(())
     }
 
+    /// The tracker items the session owns, in the order it was linked to them.
+    pub fn owned(&self) -> impl Iterator<Item = &Reference> {
+        self.links
+            .iter()
+            .filter(|link| *link.role() == Role::owner())
+            .map(Link::item)
+    }
+
+    /// The tracker items the session owns or once owned, in the order it was linked to them.
+    pub fn ever_owned(&self) -> impl Iterator<Item = &Reference> {
+        self.links
+            .iter()
+            .filter(|link| [Role::owner(), Role::former_owner()].contains(link.role()))
+            .map(Link::item)
+    }
+
     /// Link a tracker item, or change the role of an existing link.
     pub fn link(&mut self, item: Reference, role: Role, now: DateTime<Utc>) {
         match self.links.iter_mut().find(|link| link.item == item) {
@@ -1076,8 +1092,10 @@ pub struct Start {
     /// The model family and effort a delegation's lane gives it; `None` keeps the client's
     /// default.
     pub setting: Option<lane::Setting>,
-    /// The title TJ gave the session's tab, if it gave one.
+    /// What TJ calls the session, if it names it.
     pub title: Option<Title>,
+    /// Whether TJ also gave the session's tab that title, which the client then leaves alone.
+    pub tab_named: bool,
     /// The first prompt, which the client submits as it opens, as a handoff's assignment.
     pub prompt: Option<String>,
     /// A folder of this launch's own, for files the screen reads, which TJ removes once the

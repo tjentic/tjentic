@@ -28,6 +28,7 @@ use crate::{
         message::{Message, ports::PendingError},
         owner::Owner,
         session::Handle,
+        tracker::Reference,
         wait::{
             self, Candidate, Condition, DecisionKind, Event, ItemName, ItemState, ReplaceError,
             Wait,
@@ -445,6 +446,10 @@ impl Store {
                         .filter(schema::items::id.eq(item))
                         .set(schema::items::state.eq(ItemState::Closed.as_str()))
                         .execute(tx)?;
+                    // Its work is done, so it is no session's any more.
+                    if let Ok(issue) = Reference::parse(wait.issue().as_str(), None) {
+                        Tables(tx).finish_item(&issue)?;
+                    }
                 }
             }
             Ok(SaveOutcome::Saved)

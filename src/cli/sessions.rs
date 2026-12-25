@@ -10,8 +10,9 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
     domain::{
         client::Client,
+        item::handoff::{Transfer, Work},
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
-        tracker::{ParseError, Provider, Reference},
+        tracker::{ParseError, Provider, Reference, Selection},
     },
     escape::StrExt,
     folders::Folders,
@@ -178,7 +179,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                     })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
             }
-            let item = reference(&text, invocation)?;
+            let item = reference(&text, invocation.directory().ok())?;
             let role = Role::parse(&role)?;
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
@@ -192,7 +193,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
         }
         Command::Items => items(&store.items()?),
         Command::Linked { item: text } => {
-            let reference = reference(&text, invocation)?;
+            let reference = reference(&text, invocation.directory().ok())?;
             linked(&reference, &store.linked(&reference)?)
         }
         Command::Claim(claim) => {
@@ -214,10 +215,104 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     Ok(())
 }
 
+/// The tracker items `text` is made of, such as `#620` or `#620 and #622`, in the project of
+/// `directory`; none when it is something else, such as a task, or a number where the project
+/// has no tracker. Text that names an item beside other words, or one that can't be told, is
+/// refused.
+pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>> {
+    let mut items = Vec::new();
+    let mut other = None;
+    let mut untold = None;
+    let mut mentions = false;
+    for word in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !["", "and", "&"].contains(word))
+    {
+        let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let short = word.rsplit_once('#').is_some_and(|(_, id)| number(id));
+        let written = short || word.contains("://");
+        match reference(word, Some(directory)) {
+            Ok(item)
+                if [Provider::GITHUB, Provider::AZURE_DEVOPS]
+                    .contains(&item.provider().as_str()) =>
+            {
+                mentions |= written;
+                if !items.contains(&item) {
+                    items.push(item);
+                }
+            }
+            Err(error)
+                if (written || number(word))
+                    && !matches!(error.downcast_ref(), Some(ParseError::NeedsTracker(_))) =>
+            {
+                mentions |= written;
+                untold = untold.or(Some(
+                    error.context(format!("cannot tell which item {word} is")),
+                ));
+            }
+            _ => other = Some(word),
+        }
+    }
+    match (other, untold) {
+        (Some(_), _) if !mentions => Ok(Vec::new()),
+        (_, Some(error)) => Err(error),
+        (Some(word), None) => bail!(
+            "{text:?} names tracker items beside {word:?}: give only the items, such as '#1 #2'"
+        ),
+        (None, None) => Ok(items),
+    }
+}
+
+/// The tracker items that `transfer` offers of `item`: those its name is made of, or the one item
+/// of another tracker that it is, when it was offered as an item. None when the name can't be told.
+pub(super) fn offered(transfer: &Transfer, item: &Work) -> Vec<Reference> {
+    let items = items_named(item.name(), item.worktree()).unwrap_or_default();
+    if items.is_empty() && transfer.is_of_an_item(item) {
+        let other = item_at(item.name(), item.worktree());
+        return other.ok().flatten().into_iter().collect();
+    }
+    items
+}
+
+/// The item of any tracker that `text` is, as an address or `provider:scope:id`, in the project of
+/// `directory`, or `None` when it names none. One beside anything else is refused. A page's
+/// address is written the same way, so this is only for text that is given as an item.
+pub(super) fn item_at(text: &str, directory: &Path) -> Result<Option<Reference>> {
+    let at = |word: &str| {
+        (word.contains("://") || word.matches(':').count() >= 2)
+            .then(|| reference(word, Some(directory)).ok())
+            .flatten()
+    };
+    let whole = text.trim_matches(|c: char| c.is_whitespace() || c == ',');
+    if !whole.contains(char::is_whitespace) {
+        // A comma can be part of an address or a scope, or join two items.
+        let mut parts = whole.split(',');
+        let address = parts.next().is_some_and(|first| first.contains("://"));
+        let another = parts.any(|part| (!address || part.contains("://")) && at(part).is_some());
+        if !another && let Some(item) = at(whole) {
+            return Ok(Some(item));
+        }
+    }
+    let mut words = whole.split(|c: char| c.is_whitespace() || c == ',');
+    if words.any(|word| at(word).is_some()) {
+        bail!(
+            "{text:?} names an item of another tracker beside other words: only GitHub and Azure \
+             Boards items can be handed over together, so give it alone"
+        );
+    }
+    Ok(None)
+}
+
+/// The tracker the project of `directory` uses unless told otherwise, if it has one.
+pub(super) fn tracker(directory: &Path) -> Option<Selection> {
+    let selected = Destination::select_for(directory, None, Purpose::Read).ok()?;
+    Some(selected.tracker.selection())
+}
+
 /// The item `text` names, as the tracker that has it spells it, so it is the same reference the
 /// tracker's own items have. A bare number is an item of the tracker the current folder's project
 /// uses unless told otherwise, and any address may be of any tracker the project lists.
-fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
+fn reference(text: &str, directory: Option<&Path>) -> Result<Reference> {
     let plain = Reference::parse(text, None);
     let address = match &plain {
         Ok(item) if item.provider().as_str() == Provider::URL => true,
@@ -225,7 +320,7 @@ fn reference(text: &str, invocation: &Invocation) -> Result<Reference> {
         // It names its tracker, or nothing any tracker could.
         _ => return Ok(plain?),
     };
-    let Ok(directory) = invocation.directory() else {
+    let Some(directory) = directory else {
         return Ok(plain?);
     };
     let listed = if address {
@@ -469,4 +564,35 @@ fn claims(claims: &[session::Claim]) -> String {
         ]);
     }
     table.aligned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comma_is_part_of_one_item_or_joins_two() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |text: &str| item_at(text, folder.path());
+        for one in [
+            "https://tracker.example/browse/KEY-3",
+            "https://tracker.example/app#/?_g=(filters:!(),time:(from:now-15m,to:now))",
+            "jira:team,ops:KEY-3",
+        ] {
+            let item = Reference::parse(one, None).unwrap();
+            assert_eq!(at(one).unwrap(), Some(item.clone()), "{one}");
+            assert_eq!(at(&format!(" {one}, ")).unwrap(), Some(item), "{one}");
+        }
+        for several in [
+            "jira:paper:KEY-3,jira:paper:KEY-4",
+            "https://tracker.example/browse/KEY-3,https://tracker.example/browse/KEY-4",
+            "KEY-4,https://tracker.example/browse/KEY-3",
+            "KEY-4,jira:paper:KEY-3",
+            "github:github.com/paper/widget:620,622",
+            "https://tracker.example/browse/KEY-3 beside it",
+        ] {
+            assert!(at(several).is_err(), "{several}");
+        }
+        assert_eq!(at("Review std::fs::read, at 10:30:45").unwrap(), None);
+    }
 }

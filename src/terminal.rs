@@ -116,6 +116,75 @@ pub trait Terminal {
     }
 }
 
+/// What a tab is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Called {
+    /// Its name.
+    pub name: String,
+    /// Whether that name was given to it, rather than taken from what runs in it.
+    pub given: bool,
+    /// What the client calls its window, which a tab with no name of its own shows.
+    pub window: Option<String>,
+}
+
+/// A terminal that says what the tab this process runs in is called, and takes a new name for it.
+/// Each command is a program and its arguments.
+pub trait Renames: Send + Sync {
+    /// The command that prints what the tab is called.
+    fn asks(&self) -> (OsString, Vec<OsString>);
+
+    /// What that command printed, `said`.
+    fn read(&self, said: &str) -> Option<Called>;
+
+    /// The command that gives the tab the name `name`.
+    fn renames(&self, name: &str) -> (OsString, Vec<OsString>);
+
+    /// The command that takes the tab's name from what runs in it again.
+    fn releases(&self) -> (OsString, Vec<OsString>);
+}
+
+/// What this process's tab is called, or `None` when `terminal` doesn't say before `stop` is set.
+pub fn called(terminal: &dyn Renames, stop: &AtomicBool) -> Option<Called> {
+    let output = ask(terminal.asks(), stop)?;
+    terminal.read(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Have `terminal` give this process's tab the name `name`, or with `None` take it from what runs
+/// in it again, unless `stop` is set first. Returns whether it did.
+pub fn rename(terminal: &dyn Renames, name: Option<&str>, stop: &AtomicBool) -> bool {
+    let command = name.map_or_else(|| terminal.releases(), |name| terminal.renames(name));
+    ask(command, stop).is_some()
+}
+
+/// What `command` printed, when it succeeded in time and before `stop` was set.
+fn ask(command: (OsString, Vec<OsString>), stop: &AtomicBool) -> Option<Output> {
+    let (program, arguments) = command;
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Group::new(command)
+        .spawn()
+        .ok()?
+        .output_until(TIMEOUT, stop)
+        .ok()?
+        .filter(|output| output.status.success())
+}
+
+/// The terminal this process's tab is in, when it can rename the tab: tmux or Kitty, found as
+/// [`detect`] finds them.
+pub fn renames(
+    variable: impl Fn(&str) -> Option<OsString>,
+    ancestors: &[Ancestor],
+) -> Option<Box<dyn Renames>> {
+    if let Some(tmux) = Tmux::detect(&variable, ancestors) {
+        return Some(Box::new(tmux));
+    }
+    Some(Box::new(Kitty::detect(&variable, ancestors)?))
+}
+
 /// Run `terminal`'s command for `tab` with the variables `environment`, unless `stop` is set
 /// first.
 ///

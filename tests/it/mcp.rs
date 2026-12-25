@@ -181,7 +181,7 @@ fn forge(root: &Path, head: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
 
     let fixtures = root.join("bin");
-    std::fs::create_dir(&fixtures).unwrap();
+    std::fs::create_dir_all(&fixtures).unwrap();
     let links = json!({"totalCount": 1, "nodes": [
         {"url": super::PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}
     ]});
@@ -675,7 +675,11 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
 #[cfg(unix)]
 #[test]
 fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
-    use tj::domain::{client::Client, session::Role, tracker::Reference};
+    use tj::domain::{
+        client::Client,
+        session::{Handle, Role},
+        tracker::Reference,
+    };
 
     let root = TempDir::new().unwrap();
     let _reaper = super::Reaper(root.path());
@@ -702,9 +706,7 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
     let owner = super::owners::running(&state, Client::Claude, super::NEXT, &project, "Keys");
     let item = Reference::parse(ISSUE, None).unwrap();
     let mut store = Store::open(&state).unwrap();
-    store
-        .link(owner, item.clone(), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, owner, item.clone(), Role::owner());
     let mut claude = Server::start(
         mcp(root.path(), &project, &[])
             .envs(CLAUDE.iter().copied())
@@ -717,4 +719,15 @@ fn a_session_can_not_wait_for_an_issue_another_open_session_owns() {
     assert!(text.contains(super::NEXT), "{text}");
     assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
     assert!(store.waits().unwrap().is_empty());
+
+    std::fs::write(&settings, "[gates]\nowned-items = \"warn\"\n").unwrap();
+    git(&["commit", "-q", "-a", "-m", "Only warn"]);
+    forge(root.path(), git(&["rev-parse", "HEAD"]).trim());
+    let (failed, text) = claude.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+
+    assert!(!failed, "{text}");
+    assert!(text.contains("has taken the issue"), "{text}");
+    assert!(text.contains(super::NEXT), "{text}");
+    let caller = Handle::new(Client::Claude, THREAD.parse().unwrap());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(caller));
 }

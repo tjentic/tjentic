@@ -13,12 +13,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{
-    client::Client,
-    session::{
-        Handle,
-        ports::{ProcessTableError, Processes},
+use crate::{
+    domain::{
+        client::Client,
+        session::{
+            Handle,
+            ports::{ProcessTableError, Processes},
+        },
     },
+    processes::Ancestor,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -412,6 +415,17 @@ impl Profile {
             }
         }
         Ok(open)
+    }
+
+    /// The conversation the nearest Claude process of `ancestors` has open now, by its own record.
+    pub fn nearest(&self, ancestors: &[Ancestor], processes: &impl Processes) -> Option<Uuid> {
+        let recorded = self.recorded().ok()?;
+        ancestors.iter().find_map(|ancestor| {
+            let live = recorded
+                .iter()
+                .find(|live| live.pid == ancestor.pid && live.runs(processes).unwrap_or(false))?;
+            Uuid::parse_str(&live.session_id).ok()
+        })
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

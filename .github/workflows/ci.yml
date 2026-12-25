@@ -164,8 +164,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cargo-cache
+        with:
+          build: tests
       - name: Test the Rust crate
         run: cargo test --locked --all-features
+      - name: Leave tj's own build out of the cache
+        run: cargo clean --locked -p tj
 
   workflows:
     name: Workflows

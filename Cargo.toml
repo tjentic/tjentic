@@ -89,4 +89,4 @@ mod_module_files = "warn"
 module_name_repetitions = "warn"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["process", "signal", "term"] }
+nix = { version = "0.32", default-features = false, features = ["process", "signal", "term", "user"] }

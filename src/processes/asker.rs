@@ -65,7 +65,13 @@ impl Refusal {
 /// Reading who asked from Linux's `/proc`, and the answer.
 #[cfg(target_os = "linux")]
 pub(super) mod linux {
-    use std::{ffi::OsStr, io::ErrorKind};
+    use std::{
+        ffi::OsStr,
+        io::ErrorKind,
+        ops::Range,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use nix::sys::signal::Signal;
     use sysinfo::Pid;
@@ -82,6 +88,9 @@ pub(super) mod linux {
     /// How often the programs above a process are read again when one ends meanwhile, which gives
     /// the ones below it another parent.
     const READS: usize = 5;
+
+    /// How long a program has to show all its variables, or to have ended.
+    const SETTLES_WITHIN: Duration = Duration::from_millis(500);
 
     /// Whose command a program is, by its variables.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,31 +136,111 @@ pub(super) mod linux {
         }
     }
 
-    impl Program {
-        /// The process `pid`, or `None` when Linux knows none.
-        fn read(pid: u32) -> Option<Self> {
-            let id = Pid::from_u32(pid);
+    /// What `/proc/<pid>/stat` says of a process.
+    struct Stat {
+        name: String,
+        parent: u32,
+        /// Whether it has exited, and waits only for its parent to collect it.
+        exited: bool,
+        /// Where its variables are in its memory, which another program has elsewhere.
+        variables: Range<usize>,
+    }
+
+    impl Stat {
+        /// That of the process `id`, or `None` when Linux knows none.
+        fn read(id: Pid) -> Option<Self> {
             let stat = proc_file(id, "stat").ok()??;
             let stat = String::from_utf8_lossy(&stat);
             // The name is in brackets, and may hold any character itself.
             let (start, rest) = stat.rsplit_once(')')?;
             let (_, name) = start.split_once('(')?;
+            // `proc_pid_stat(5)` numbers the fields: the state is 3, the parent 4, and the
+            // variables start at 50 and end at 51.
             let mut fields = rest.split_ascii_whitespace();
-            let collected = matches!(fields.next()?, "Z" | "X" | "x");
+            let exited = matches!(fields.next()?, "Z" | "X" | "x");
             let parent = fields.next()?.parse().ok()?;
-            // A program that ends loses its variables before Linux says it has exited, so one
-            // with none counts as exited, and one whose variables are another user's doesn't.
-            let (gone, marks) = match std::fs::read(format!("/proc/{id}/environ")) {
-                Ok(environment) => (environment.is_empty(), Marks::read(&environment)),
-                Err(error) => (error.kind() != ErrorKind::PermissionDenied, Marks::None),
-            };
+            let variables = fields.nth(45)?.parse().ok()?..fields.next()?.parse().ok()?;
             Some(Self {
-                pid,
                 name: name.to_owned(),
                 parent,
-                exited: collected || gone,
-                marks,
+                exited,
+                variables,
             })
+        }
+    }
+
+    /// Whether the process `id` runs as the user this one runs as.
+    fn is_own_user_s(id: Pid) -> bool {
+        let own = nix::unistd::Uid::effective().to_string();
+        // The real user's ID comes first, then the effective one's.
+        proc_file(id, "status")
+            .ok()
+            .flatten()
+            .is_some_and(|status| {
+                String::from_utf8_lossy(&status)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Uid:"))
+                    .is_some_and(|ids| ids.split_ascii_whitespace().nth(1) == Some(own.as_str()))
+            })
+    }
+
+    impl Program {
+        /// The process `pid`, or `None` when Linux knows none.
+        ///
+        /// While a program ends, and for a moment as it starts another in its place, as a shell
+        /// does with its last command, Linux shows none of its variables, only some, or refuses to
+        /// show them. So it is read again until all of them were there or it has ended. One that
+        /// still shows none counts as exited.
+        fn read(pid: u32) -> Option<Self> {
+            let deadline = Instant::now() + SETTLES_WITHIN;
+            loop {
+                let (program, settled) = Self::glimpse(pid)?;
+                if settled || Instant::now() >= deadline {
+                    return Some(program);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// The process `pid` as Linux shows it now, and whether that is more than a moment's.
+        fn glimpse(pid: u32) -> Option<(Self, bool)> {
+            let id = Pid::from_u32(pid);
+            let before = Stat::read(id)?;
+            let mut program = Self {
+                pid,
+                name: before.name.clone(),
+                parent: before.parent,
+                exited: before.exited,
+                marks: Marks::None,
+            };
+            if before.exited {
+                return Some((program, true));
+            }
+            let settled = match std::fs::read(format!("/proc/{id}/environ")) {
+                Ok(environment) => {
+                    program.exited = environment.is_empty();
+                    program.marks = Marks::read(&environment);
+                    // The same program before and after, and all of its variables. While bash
+                    // starts, it splits each into its name and value in its own memory in turn.
+                    let unsplit = environment
+                        .split(|byte| *byte == 0)
+                        .all(|variable| variable.is_empty() || variable.contains(&b'='));
+                    !program.exited
+                        && unsplit
+                        && before.variables.len() == environment.len()
+                        && Stat::read(id)?.variables == before.variables
+                }
+                // Another user's stay hidden, which says nothing of whether it runs, and so do
+                // those of the user's `systemd`.
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                    program.adopts() || !is_own_user_s(id)
+                }
+                Err(_) => {
+                    program.exited = true;
+                    false
+                }
+            };
+            Some((program, settled))
         }
 
         fn is_tj(&self) -> bool {
@@ -531,6 +620,37 @@ pub(super) mod linux {
             assert_eq!(line.0[0].parent, std::os::unix::process::parent_id());
             assert!(!line.0[0].exited);
             assert!(line.0.len() > 1);
+        }
+
+        #[test]
+        fn a_program_that_starts_another_in_its_place_is_still_its_agent_s() {
+            // A shell that puts another in its place, again and again.
+            let script = r#"[ "$1" = 0 ] || exec sh -c "$0" "$0" $(($1 - 1))"#;
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", script, script, "400"])
+                .env("CLAUDE_CODE_SESSION_ID", handle(A).native_id().to_string())
+                .env("CLAUDECODE", "1")
+                .env_remove("CODEX_THREAD_ID")
+                .spawn()
+                .unwrap();
+
+            // Until it runs its first program, it shows this one's variables.
+            let its_own = Marks::Agent(Some(handle(A)));
+            while Program::read(shell.id()).unwrap().marks != its_own {}
+            let mut seen = 0;
+            loop {
+                let program = Program::read(shell.id()).expect("nobody has collected it");
+                if program.exited {
+                    break;
+                }
+                assert_eq!(program.marks, its_own, "after {seen}");
+                seen += 1;
+            }
+
+            // It really had.
+            let ended = shell.try_wait().unwrap();
+            assert!(ended.is_some(), "after {seen}");
+            assert!(seen > 0);
         }
     }
 }

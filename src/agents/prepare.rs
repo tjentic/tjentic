@@ -83,13 +83,13 @@ use crate::{
         waits::{self, Claim, Claimed},
         worker::{SpawnError, Stopped, Worker},
     },
-    terminal::{
-        self, Called, Renames,
-        tmux::{ServerFolder, ServerFolderError},
-    },
+    terminal::{self, Called, Renames},
     update::gate,
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
+
+#[cfg(unix)]
+use crate::terminal::tmux::{ServerFolder, ServerFolderError};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.

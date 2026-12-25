@@ -338,27 +338,29 @@ impl Mark {
     /// label, such as `needs:triage` where no part is called `triage`, isn't TJ's, so an edit
     /// keeps it. Marks match in any case, as the trackers' own label names do.
     pub fn claims(label: &str, priority: bool, parts: &Parts) -> bool {
-        Self::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok())
+        Self::part(label, parts).is_some()
             || label.eq_ignore_ascii_case(Self::BROKEN)
             || (priority && Priority::parse(label).is_ok())
     }
 
-    /// The part a part's mark names, in lowercase as part names are, and whether it is
-    /// `affects:` rather than `needs:`. The mark matches in any case, as GitHub's labels and
-    /// Azure Boards' tags do, so `Affects:Review` is the mark TJ wrote as `affects:review`.
-    fn part(label: &str) -> Option<(bool, String)> {
+    /// The mark `label` is of one of `parts`, if it is one. It matches in any case, as GitHub's
+    /// labels and Azure Boards' tags do, so `Affects:Review` is the mark TJ wrote as
+    /// `affects:review`.
+    fn part(label: &str, parts: &Parts) -> Option<Self> {
         let after = |prefix: &str| {
             label
                 .get(..prefix.len())
                 .filter(|start| start.eq_ignore_ascii_case(prefix))
                 .map(|_| &label[prefix.len()..])
         };
-        let (affects, name) = match after(Self::AFFECTS) {
-            Some(name) => (true, name),
-            None => (false, after(Self::NEEDS)?),
+        let (mark, name): (fn(Part) -> Self, &str) = match after(Self::AFFECTS) {
+            Some(name) => (Self::Affects, name),
+            None => (Self::Needs, after(Self::NEEDS)?),
         };
         let name = name.to_ascii_lowercase();
-        part::Name::parse(&name).ok().map(|_| (affects, name))
+        // `Parts::part` trims its text, but TJ never writes `needs: ci`, so that isn't its mark.
+        part::Name::parse(&name).ok()?;
+        parts.part(&name).ok().map(mark)
     }
 
     /// The field it is part of.
@@ -508,8 +510,8 @@ impl Saved {
     pub fn differs(&self, item: &Item, parts: &Parts) -> bool {
         let marks: Vec<String> = item.marks().iter().map(ToString::to_string).collect();
         let foreign_mark = self.labels.iter().any(|label| {
-            let ours = label.eq_ignore_ascii_case(Mark::BROKEN)
-                || Mark::part(label).is_some_and(|(_, name)| parts.part(&name).is_ok());
+            let ours =
+                label.eq_ignore_ascii_case(Mark::BROKEN) || Mark::part(label, parts).is_some();
             ours && !marks.iter().any(|mark| mark.eq_ignore_ascii_case(label))
         });
         self.kind
@@ -542,21 +544,15 @@ impl Saved {
     pub fn lost(&self, item: &Item, parts: &Parts) -> Vec<Mark> {
         let sent = item.marks();
         let carried = self.part_marks(parts);
-        let replaced = |affects: bool| {
-            carried.iter().any(|mark| {
-                let same_field = match mark {
-                    Mark::Affects(_) => affects,
-                    Mark::Needs(_) => !affects,
-                    Mark::Broken | Mark::Priority(_) => false,
-                };
-                same_field && !sent.contains(mark)
-            })
-        };
         self.unmarked(item)
             .into_iter()
             .filter(|mark| match mark {
-                Mark::Affects(part) => !replaced(true) && parts.part(part.as_str()).is_ok(),
-                Mark::Needs(part) => !replaced(false) && parts.part(part.as_str()).is_ok(),
+                Mark::Affects(part) | Mark::Needs(part) => {
+                    let replaced = carried
+                        .iter()
+                        .any(|other| other.field() == mark.field() && !sent.contains(other));
+                    !replaced && parts.part(part.as_str()).is_ok()
+                }
                 Mark::Broken | Mark::Priority(_) => true,
             })
             .collect()
@@ -566,15 +562,7 @@ impl Saved {
     fn part_marks(&self, parts: &Parts) -> Vec<Mark> {
         self.labels
             .iter()
-            .filter_map(|label| {
-                let (affects, name) = Mark::part(label)?;
-                let part = parts.part(&name).ok()?;
-                Some(if affects {
-                    Mark::Affects(part)
-                } else {
-                    Mark::Needs(part)
-                })
-            })
+            .filter_map(|label| Mark::part(label, parts))
             .collect()
     }
 
@@ -623,16 +611,11 @@ impl Saved {
         let mut affected = Vec::new();
         let mut needed = Vec::new();
         // A part's mark for a part the repository doesn't list is someone else's label.
-        for label in &self.labels {
-            let Some((affects, Ok(part))) =
-                Mark::part(label).map(|(affects, name)| (affects, parts.part(&name)))
-            else {
-                continue;
-            };
-            if affects {
-                affected.push(part);
-            } else {
-                needed.push(part);
+        for mark in self.part_marks(parts) {
+            match mark {
+                Mark::Affects(part) => affected.push(part),
+                Mark::Needs(part) => needed.push(part),
+                Mark::Broken | Mark::Priority(_) => {}
             }
         }
         let broken = self
@@ -1450,6 +1433,7 @@ pub(crate) mod tests {
         assert!(Mark::claims("needs:items", false, &parts()));
         assert!(Mark::claims("Broken", false, &parts()));
         assert!(!Mark::claims("needs:triage", false, &parts()));
+        assert!(!Mark::claims("needs: ci", false, &parts()));
         assert!(Mark::claims("Affects:Review", false, &parts()));
         assert!(!Mark::claims("Needs:Triage", false, &parts()));
         assert!(Mark::claims("P1", true, &parts()));

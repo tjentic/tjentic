@@ -268,20 +268,36 @@ pub(super) fn items_named(text: &str, directory: &Path) -> Result<Vec<Reference>
 pub(super) fn offered(transfer: &Transfer, item: &Work) -> Vec<Reference> {
     let items = items_named(item.name(), item.worktree()).unwrap_or_default();
     if items.is_empty() && transfer.is_of_an_item(item) {
-        return item_at(item.name(), item.worktree()).into_iter().collect();
+        let other = item_at(item.name(), item.worktree());
+        return other.ok().flatten().into_iter().collect();
     }
     items
 }
 
-/// The item of any tracker that all of `text` is, as an address or `provider:scope:id`, in the
-/// project of `directory`. A page's address is written the same way, so this is only for text
-/// that is given as an item.
-pub(super) fn item_at(text: &str, directory: &Path) -> Option<Reference> {
-    let text = text.trim();
-    let whole = !text.contains(char::is_whitespace);
-    (whole && (text.contains("://") || text.matches(':').count() >= 2))
-        .then(|| reference(text, Some(directory)).ok())
-        .flatten()
+/// The item of any tracker that `text` is, as an address or `provider:scope:id`, in the project of
+/// `directory`, or `None` when it names none. One beside anything else is refused. A page's
+/// address is written the same way, so this is only for text that is given as an item.
+pub(super) fn item_at(text: &str, directory: &Path) -> Result<Option<Reference>> {
+    let at = |word: &str| {
+        (word.contains("://") || word.matches(':').count() >= 2)
+            .then(|| reference(word, Some(directory)).ok())
+            .flatten()
+    };
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let whole = text.trim();
+    match (words.iter().filter_map(|word| at(word)).count(), &*words) {
+        (0, _) => Ok(None),
+        (_, [word]) => Ok(at(word)),
+        // An address may have a comma in it.
+        (1, _) if !whole.contains(char::is_whitespace) => Ok(at(whole)),
+        _ => bail!(
+            "{text:?} names an item of another tracker beside other words: only GitHub and Azure \
+             Boards items can be handed over together, so give it alone"
+        ),
+    }
 }
 
 /// The tracker the project of `directory` uses unless told otherwise, if it has one.

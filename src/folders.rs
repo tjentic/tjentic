@@ -18,6 +18,7 @@ pub struct Folders {
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
     claude: Option<PathBuf>,
+    claude_answers: Option<PathBuf>,
     codex: Option<PathBuf>,
 }
 
@@ -95,6 +96,13 @@ impl Folders {
         Self::known(self.claude.as_deref(), Folder::Claude)
     }
 
+    /// The file where Claude Code records the user's answers, such as the folders they trust:
+    /// `.claude.json` in `$CLAUDE_CONFIG_DIR`, or in the home folder, beside `~/.claude`, when
+    /// that is unset.
+    pub fn claude_answers(&self) -> Result<&Path, UnknownError> {
+        Self::known(self.claude_answers.as_deref(), Folder::Claude)
+    }
+
     /// Codex's profile: `$CODEX_HOME`, or `~/.codex`.
     pub fn codex(&self) -> Result<&Path, UnknownError> {
         Self::known(self.codex.as_deref(), Folder::Codex)
@@ -148,6 +156,9 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
             config: self.config(),
             cache: self.cache(),
             claude: self.profile("CLAUDE_CONFIG_DIR", ".claude"),
+            claude_answers: self
+                .profile("CLAUDE_CONFIG_DIR", "")
+                .map(|folder| folder.join(".claude.json")),
             codex: self.profile("CODEX_HOME", ".codex"),
         }
     }

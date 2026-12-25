@@ -34,11 +34,12 @@ pub(super) const EXIT: i32 = 7;
 /// as Claude does, unless
 /// `STAND_IN_NO_RECORD` is set. Then it exits with [`EXIT`]. With `STAND_IN_WAIT` set it writes
 /// its process ID to `pid` instead and runs until it is ended. Asked for its limits, it only
-/// prints `usage.json` from the same folder, which says it is at none until a test writes another.
+/// prints `usage.json` from the same folder, which says it is at none until a test writes another,
+/// and writes its environment to `usage-env`.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/.."
 case " $* " in
-*" --input-format=stream-json "*) cat "$out/usage.json" 2> /dev/null; exit 0 ;;
+*" --input-format=stream-json "*) env > "$out/usage-env"; cat "$out/usage.json" 2> /dev/null; exit 0 ;;
 esac
 printf '%s\n' "$PWD" > "$out/cwd"
 printf '%s|%s|%s\n' "$CLAUDECODE" "$CLAUDE_CODE_SESSION_ID" "$CODEX_THREAD_ID" > "$out/markers"

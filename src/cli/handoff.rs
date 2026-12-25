@@ -148,7 +148,7 @@ impl Handoff {
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
-            if caller.is_some() && handoff.transfer.sender() != caller {
+            if caller.is_some() && !handoff.transfer.sent_by(caller) {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
             let Some(_claim) = RecipientClaim::take(state, id)? else {
@@ -201,7 +201,7 @@ impl Handoff {
                         handoff.transfer.state()
                     );
                 }
-                if caller.is_some() && handoff.transfer.sender() != caller {
+                if caller.is_some() && !handoff.transfer.sent_by(caller) {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
                 // Another session may have come to own an item while the offer waited.
@@ -212,7 +212,7 @@ impl Handoff {
                     item.worktree(),
                     caller,
                 )?;
-                Self::place_again(invocation, &mut store, &handoff)?;
+                Self::place_again(invocation, &mut store, &handoff, caller)?;
                 id
             }
             None => self.offer(invocation, &mut store, caller)?,
@@ -431,7 +431,7 @@ impl Handoff {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item }.offered_from(client);
+        let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -444,7 +444,7 @@ impl Handoff {
                 .into());
             }
         }
-        let waiting = store.waiting_offer(item.key(), item.client())?;
+        let waiting = store.waiting_offer(item.key())?;
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)
         {
@@ -458,7 +458,7 @@ impl Handoff {
                     waiting.id()
                 );
             }
-            Self::place_again(invocation, store, &recorded)?;
+            Self::place_again(invocation, store, &recorded, caller)?;
             return Ok(waiting.id());
         }
         let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
@@ -494,7 +494,8 @@ impl Handoff {
             reason: reason.to_owned(),
         };
         store.record_offer(&Offer {
-            item: &item,
+            // As the store holds it, so an item a session took meanwhile is told apart.
+            item: existing.as_ref().unwrap_or(&item),
             new_item: existing.is_none().then(|| NewItem {
                 git_dir: tree.git_dir(),
             }),
@@ -537,12 +538,9 @@ impl Handoff {
     /// client can't be chosen.
     fn place(invocation: &Invocation, asked: Asked, folder: &Path) -> Result<Place> {
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let folders = &invocation.folders;
         let accounts = Accounts {
-            claude: folders.claude()?.to_path_buf(),
-            codex: folders.codex()?.to_path_buf(),
-            state: folders.state()?.to_path_buf(),
-            folder: folder.to_path_buf(),
+            folders: &invocation.folders,
+            folder,
         };
         let place = asked.place(&ladder, &accounts)?;
         if let Some(unusable) = &place.unusable {
@@ -564,11 +562,12 @@ impl Handoff {
     }
 
     /// Choose again where the waiting offer `handoff` opens, since a limit may have been reached
-    /// or reset since it was made.
+    /// or reset since it was made. `caller` asks for it, or a shell.
     fn place_again(
         invocation: &Invocation,
         store: &mut Store,
         handoff: &handoffs::Handoff,
+        caller: Option<Handle>,
     ) -> Result<()> {
         let Some(decision) = &handoff.decision else {
             return Ok(());
@@ -583,8 +582,11 @@ impl Handoff {
             true,
         );
         let asked = Asked {
-            // The item's client is the sender's until a recipient takes it.
-            client: handoff.item.client(),
+            // Only the client a named recipient's conversation is on can open it.
+            client: match (transfer.requested(), caller) {
+                (Some(session), _) | (None, Some(session)) => session.client(),
+                (None, None) => handoff.item.client(),
+            },
             lane: decision.lane,
             own_model: handoff.input_hash.as_ref() == Some(&kept),
             resumes: transfer.requested().is_some(),
@@ -628,7 +630,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             json!({
                 "transfer": transfer.id().to_string(),
                 "state": transfer.state().to_string(),
-                "sender": transfer.sender().map(|h| h.native_id().to_string()),
+                "sender": transfer.sender().map(|sender| sender.to_string()),
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
                 "lane": decision.as_ref().map(|d| d.lane.to_string()),

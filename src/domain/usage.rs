@@ -168,12 +168,12 @@ impl Asked {
         let own = ladder.setting(self.lane, self.client);
         let limits = match meter.limits(self.client) {
             Ok(limits) => limits,
-            Err(unusable) => {
+            Err(unread) => {
                 return Ok(Place {
                     lane: self.lane,
                     setting: own.clone(),
                     stopped: Vec::new(),
-                    unusable: Some(unusable),
+                    unusable: Some(unread.into()),
                 });
             }
         };
@@ -192,10 +192,11 @@ impl Asked {
         let mut unusable = None;
         for &client in Client::VARIANTS {
             if client != self.client && !self.resumes {
-                match meter
+                let limits = meter
                     .check_opens(client)
-                    .and_then(|()| meter.limits(client))
-                {
+                    .map_err(Unusable::from)
+                    .and_then(|()| Ok(meter.limits(client)?));
+                match limits {
                     Ok(limits) => open.push((client, limits)),
                     Err(error) => unusable = Some(error),
                 }
@@ -227,20 +228,23 @@ impl Asked {
 mod tests {
     use enum_map::{EnumMap, enum_map};
 
-    use super::*;
+    use super::{
+        ports::{OpenError, UnreadError},
+        *,
+    };
 
     /// Each client's limits, or `None` for one that can't say.
     struct Accounts(EnumMap<Client, Option<Limits>>);
 
     impl Meter for Accounts {
-        fn limits(&self, client: Client) -> Result<Limits, Unusable> {
-            self.0[client].clone().ok_or_else(|| Unusable::Unread {
+        fn limits(&self, client: Client) -> Result<Limits, UnreadError> {
+            self.0[client].clone().ok_or_else(|| UnreadError {
                 client,
                 source: "not signed in".into(),
             })
         }
 
-        fn check_opens(&self, _: Client) -> Result<(), Unusable> {
+        fn check_opens(&self, _: Client) -> Result<(), OpenError> {
             Ok(())
         }
     }

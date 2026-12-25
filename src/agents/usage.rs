@@ -1,66 +1,83 @@
 //! Whether work can run on each client's account, asked of the client itself.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use super::{claude, codex};
 use crate::{
+    config,
     domain::{
         client::Client,
         usage::{
             Limits,
-            ports::{Meter, Unusable},
+            ports::{Meter, OpenError, UnreadError},
         },
     },
+    folders::Folders,
+    project::selection::Checkout,
     sqlite::Store,
+    worktree::Worktree,
 };
 
-/// The accounts Claude Code and Codex are signed in with, for work in one folder.
-#[derive(Debug, Clone)]
-pub struct Accounts {
-    /// Claude's profile.
-    pub claude: PathBuf,
-    /// Codex's profile.
-    pub codex: PathBuf,
-    /// TJ's state folder, whose store holds the folders the user trusted Codex with.
-    pub state: PathBuf,
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// The accounts Claude Code and Codex are signed in with, for work in one folder. Each client's
+/// folders are read only once it is asked about, so a fault in one doesn't stop the other.
+#[derive(Debug, Clone, Copy)]
+pub struct Accounts<'a> {
+    /// TJ's folders and the clients' profiles.
+    pub folders: &'a Folders,
     /// The folder the work opens in.
-    pub folder: PathBuf,
+    pub folder: &'a Path,
 }
 
-impl Accounts {
-    /// Whether the user already trusted Codex with the folder.
-    fn codex_trusts(&self) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let mut store = Store::open(&self.state)?;
-        Ok(codex::driver::Driver::trusts(
-            &self.codex,
-            &mut store,
-            &self.folder,
-        )?)
+impl Accounts<'_> {
+    /// What stops a Claude session from opening in the folder, if anything.
+    fn claude_stop(&self) -> Result<Option<OpenError>, Failure> {
+        let settings = config::File::new(self.folders.config()?).claude()?;
+        let selection = Worktree::discover_if_in_git(self.folder)?
+            .map(|worktree| Checkout::new(worktree).selection())
+            .transpose()?
+            .unwrap_or_default();
+        Ok(claude::questions::Session {
+            profile: self.folders.claude()?,
+            record: self.folders.claude_answers()?,
+            folder: self.folder,
+            permission_mode: settings.permission_mode.as_deref(),
+        }
+        .stop(selection.personal().map(|(plugin, _)| plugin))?)
+    }
+
+    /// What stops a Codex session from opening in the folder, if anything.
+    fn codex_stop(&self) -> Result<Option<OpenError>, Failure> {
+        let mut store = Store::open(self.folders.state()?)?;
+        let trusted =
+            codex::driver::Driver::trusts(self.folders.codex()?, &mut store, self.folder)?;
+        Ok((!trusted).then(|| OpenError::Untrusted {
+            client: Client::Codex,
+            folder: self.folder.to_path_buf(),
+        }))
+    }
+
+    fn claude_limits(&self) -> Result<Limits, Failure> {
+        Ok(claude::usage::limits(self.folders.claude()?)?)
     }
 }
 
-impl Meter for Accounts {
-    fn limits(&self, client: Client) -> Result<Limits, Unusable> {
+impl Meter for Accounts<'_> {
+    fn limits(&self, client: Client) -> Result<Limits, UnreadError> {
         match client {
-            Client::Claude => claude::usage::limits(&self.claude).map_err(Into::into),
+            Client::Claude => self.claude_limits(),
             Client::Codex => codex::usage::limits().map_err(Into::into),
         }
-        .map_err(|source| Unusable::Unread { client, source })
+        .map_err(|source| UnreadError { client, source })
     }
 
-    fn check_opens(&self, client: Client) -> Result<(), Unusable> {
-        let trusts = match client {
-            Client::Claude => claude::usage::trusts(&self.claude, &self.folder).map_err(Into::into),
-            Client::Codex => self.codex_trusts(),
+    fn check_opens(&self, client: Client) -> Result<(), OpenError> {
+        match client {
+            Client::Claude => self.claude_stop(),
+            Client::Codex => self.codex_stop(),
         }
-        .map_err(|source| Unusable::Trust { client, source })?;
-        if trusts {
-            Ok(())
-        } else {
-            Err(Unusable::Untrusted {
-                client,
-                folder: self.folder.clone(),
-            })
-        }
+        .map_err(|source| OpenError::Unknown { client, source })?
+        .map_or(Ok(()), Err)
     }
 }

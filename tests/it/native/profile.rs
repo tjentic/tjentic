@@ -115,9 +115,6 @@ impl Profile {
     pub(super) fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         command.without_terminal();
-        // There, the desktop starts what a case's `[terminal]` command names.
-        #[cfg(windows)]
-        command.env_remove("SSH_CONNECTION");
         for (name, _) in env::vars_os() {
             let text = name.to_string_lossy().to_ascii_uppercase();
             if INHERITED.iter().any(|prefix| text.starts_with(prefix)) {

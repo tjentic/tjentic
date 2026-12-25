@@ -138,14 +138,15 @@ impl<'a> Reader<'a> {
     }
 
     /// The branches a pull request releases rather than one that work is stacked on: the default
-    /// one and each protected one. Protection that covers `working`, a branch of ordinary work,
-    /// covers them all and says nothing.
-    pub(crate) fn lasting(&self, working: Option<&str>) -> Result<BTreeSet<String>, ListError> {
+    /// one and each protected one. Protection that covers the branch of every one of `pulls`
+    /// covers ordinary work too, and says nothing.
+    pub(crate) fn lasting(&self, pulls: &[Pull]) -> Result<BTreeSet<String>, ListError> {
         let hosted: Hosted = self.read(&["--method", "GET", "repos/{owner}/{repo}"])?;
         let branches: Vec<Branch> =
             self.listed("repos/{owner}/{repo}/branches", &["protected=true"])?;
         let mut lasting: BTreeSet<String> = branches.into_iter().map(|b| b.name).collect();
-        if working.is_some_and(|working| lasting.contains(working)) {
+        let mut own = pulls.iter().filter(|pull| !pull.forked);
+        if own.all(|pull| lasting.contains(&pull.branch)) {
             lasting.clear();
         }
         lasting.insert(hosted.default_branch);

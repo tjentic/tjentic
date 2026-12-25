@@ -250,12 +250,19 @@ fn a_clone_on_another_host_is_told_nothing_of_a_signed_out_github_cli() {
     hosted.serve("signed-out", &json!(true));
     assert!(hosted.take(3).contains("not signed in"));
 
-    let elsewhere = "https://gitlab.example/paper/widget";
-    git(
-        &hosted.checkout(),
-        &["remote", "set-url", "origin", elsewhere],
-    );
-    assert_eq!(hosted.take(3), "");
+    for (address, told) in [
+        ("git@github-work:paper/widget.git", true),
+        ("ssh://git@ssh.github.com:443/paper/widget", true),
+        ("https://gitlab.example/paper/widget", false),
+        ("https://gitlab.example/github/widget", false),
+        ("https://github.company.example/paper/widget", false),
+    ] {
+        git(
+            &hosted.checkout(),
+            &["remote", "set-url", "origin", address],
+        );
+        assert_eq!(!hosted.take(3).is_empty(), told, "{address}");
+    }
 }
 
 #[test]
@@ -376,6 +383,18 @@ fn a_pull_request_that_overlaps_an_earlier_one_says_whether_it_is_stacked_before
     assert!(waited.status.success());
     let said = String::from_utf8(waited.stdout).unwrap();
     assert!(!said.contains("TJ couldn't"), "{said}");
+
+    // A rule that protects every branch says nothing of which ones last.
+    let lanes = pull(5, "feature/lanes", "main", &["docs/README.md"]);
+    hosted.open(
+        &[lanes, pull(6, "feature/top", "feature/lanes", &[FILE])],
+        "main",
+        "",
+    );
+    let every = ["feature/lanes", "feature/top", "feature/own"];
+    let every: Vec<Value> = every.iter().map(|name| json!({"name": name})).collect();
+    hosted.serve("branches.json", &json!(every));
+    assert!(failure(&hosted.wait()).contains("Not stacked on #6: WHY"));
 
     // One that isn't in the clone's own repository can't be checked, which TJ says.
     hosted.serve("pulls.json", &json!([earlier]));

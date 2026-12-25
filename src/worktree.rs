@@ -335,9 +335,17 @@ impl Remotes {
         })
     }
 
-    /// Whether one says it is on GitHub.
+    /// Whether one's host is github.com, or an SSH alias that names GitHub.
     pub(crate) fn name_github(&self) -> bool {
-        self.0.iter().any(|address| address.contains("github.com"))
+        self.0.iter().any(|address| {
+            let address = address
+                .split_once("://")
+                .map_or(&**address, |(_, rest)| rest);
+            let host = address.split(['/', ':']).next().unwrap_or(address);
+            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+            let alias = host.contains("github") && !host.contains('.');
+            alias || host == "github.com" || host.ends_with(".github.com")
+        })
     }
 }
 

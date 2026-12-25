@@ -11,7 +11,7 @@
 ### In 30 seconds
 
 - An agent asks TJ's `lane` tool about a piece of work. TJ answers with the text of the skill the repository names.
-- The agent answers with a place (`here`, `subagent` or `tab`), a lane and a reason. TJ keeps the answer and acts on it.
+- The agent answers with a place (`here`, `subagent` or `tab`), a lane and a reason. TJ saves the answer and acts on it.
 - `subagent` starts a headless run of the same client on the lane's model. `tab` opens a tab on it. `here` on another lane restarts the conversation, between turns, on that lane's model.
 - The clients' own subagent tools are off, and an agent's `tj handoff` is refused, so `lane` is the only door.
 
@@ -22,26 +22,22 @@
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant T as TJ's tools (tj mcp)
-    participant S as TJ's store
-    participant L as Launcher (tj claude, tj codex)
-    participant B as TJ's background runtime
-    A->>T: lane(work)
-    T->>S: keep the question
-    T-->>A: the named skill's text, and a judgement id
-    A->>T: lane(judgement, place, lane, reason)
-    T->>S: keep the answer
-    alt here, on the conversation's own lane
-        T-->>A: carry on
-    else here, on another lane
-        T-->>A: end your turn
-        L->>L: client is idle: restart it with resume, on the lane's model and effort
-    else subagent
-        T->>B: start a headless run on the lane's model and effort
-        T-->>A: the subagent's id, for wait
-    else tab
-        T->>L: open a tab on the lane's model and effort
-        T-->>A: tab opened
+    participant T as TJ
+    participant W as New run
+    A->>T: I need three long issues read
+    T-->>A: Read this lanes skill, then tell me where it runs and on which lane
+    A->>T: A subagent, on L6, because it only lists what the issues say
+    Note over T: Saves place, lane and reason, for tj status to show
+    alt The agent said subagent
+        T->>W: Start a subagent on L6's model
+        W-->>A: What the issues say
+    else The agent said a new tab
+        T->>W: Open a tab on that lane's model
+    else The agent said here, on the lane it is already on
+        T-->>A: Carry on
+    else The agent said here, on another lane
+        T-->>A: End your turn
+        Note over A,T: TJ restarts this conversation on that lane's model, in the same tab
     end
 ```
 
@@ -52,7 +48,7 @@ src/
 ├── domain/
 │   ├── lane.rs              # changed: declares the three modules below
 │   ├── lane/judgement.rs    # new: a judgement, its answer, and the rule that turns it into an outcome
-│   ├── lane/ports.rs        # new: where judgements are kept, and the text to judge from
+│   ├── lane/ports.rs        # new: where judgements are saved, and the text to judge from
 │   ├── lane/service.rs      # new: ask and answer, the one path every door calls
 │   ├── subagent.rs          # new: a subagent TJ started, and its state
 │   ├── subagent/ports.rs    # new: start, wait for and stop one
@@ -175,7 +171,7 @@ pub enum AnswerError {
 ```rust
 // src/domain/lane/service.rs
 
-/// Keeps the question and returns the text to judge from.
+/// Saves what was asked and returns the text to judge from.
 pub fn ask(
     judgements: &impl Judgements,
     skill: &impl Skill,
@@ -189,7 +185,7 @@ pub struct Asked {
     pub skill: String,
 }
 
-/// Keeps the answer and returns what TJ does with it.
+/// Saves the answer and returns what TJ does with it.
 pub fn answer(
     judgements: &impl Judgements,
     ladder: &Ladder,
@@ -373,7 +369,7 @@ codex resume --no-daemon <id> -m <model> -c model_reasoning_effort=<effort> '<pr
 | A subagent needs a permission prompt it can't show | That call fails and its result says so. Prompts in subagents stay with the core design's [section 3.8](../core.md#38-permission-prompts-in-subagents) |
 | The client restarts while a subagent runs | The background runtime owns the run, so it carries on and `wait` still answers |
 | An agent starts a client from its shell through a script, or a skill forks its own subagent | Not closed. Each is a work item naming the client, its version and the case that would close it |
-| An agent describes work to get the lane it wants | The reason is kept and shown beside the lane |
+| An agent describes work to get the lane it wants | The reason is saved and shown beside the lane |
 | A usage limit on the lane's model | Unchanged: nothing falls back today |
 
 ---

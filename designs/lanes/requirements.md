@@ -107,7 +107,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 4. **TJ's code acts on it.** It starts the subagent or the tab on the lane's model and effort. Work that stays in the conversation on another lane moves that conversation to the lane's model and effort before its next turn, in the same tab with its history.
 5. **One stage, one judgement.** A judgement covers one stage of an item, such as its design. At the next stage, such as its build, TJ asks again, and the build stays in the item's tab.
 6. **No agent names a model,** and no agent starts a subagent or a tab except through TJ.
-7. **You can see it.** Each judgement is kept and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
+7. **You can see it.** Each judgement is saved and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
 8. **It works anywhere.** Both clients, any repository. Where a repository names no skill, TJ uses its own plain description of the lanes and the three places.
 
 ---

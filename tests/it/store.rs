@@ -354,8 +354,10 @@ fn a_write_that_succeeds_during_an_update_is_never_lost() {
                     if writing.send(()).is_err() {
                         return kept;
                     }
-                    // SQLite gives a waiting writer no turn, so leave the update a gap to lock in.
-                    thread::sleep(Duration::from_millis(2));
+                    // SQLite gives a waiting writer no turn: it only looks again, at most 100 ms
+                    // later. So leave the update a gap it can't miss after each few writes.
+                    let gap = if kept % 10 == 0 { 250 } else { 2 };
+                    thread::sleep(Duration::from_millis(gap));
                 }
             });
             written.recv().unwrap();

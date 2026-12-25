@@ -1,7 +1,7 @@
 //! Native item creation: TJ's tools called from inside a client's session, served by `tj mcp`.
 //! `create_item` creates an item once in a stand-in GitHub, and the same request again returns
 //! the recorded item. `watch_pull_request` records a wait for the session that called it, as its
-//! client names it.
+//! client names it. `tj handoff` asks each client for its limits.
 
 use std::{env, fs, path::Path, process::Command};
 
@@ -169,4 +169,42 @@ fn a_claude_sessions_wait_is_for_its_own_conversation() {
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_codex_sessions_wait_is_for_its_own_thread() {
     waits_for_the_calling_conversation(Client::Codex);
+}
+
+/// Each client still takes TJ's question about its limits. The scratch user has no plan, so each
+/// says that, where a client that dropped the question would refuse or not answer it.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn each_client_answers_what_its_account_has_left() {
+    for (client, answer) in [
+        (Client::Claude, "isn't signed in with a plan"),
+        (Client::Codex, "authentication required"),
+    ] {
+        let model = Model::start();
+        let profile = Profile::new(&model);
+        let root = profile.folder("");
+        let _reaper = super::super::Reaper(&root);
+        let terminal = "[terminal]\ncommand = [\"echo\", \"{command}\"]\n";
+        let settings = profile.folder("config").join("tjentic");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(settings.join("config.toml"), terminal).unwrap();
+        let project = profile.project("project", &[]);
+
+        let output = profile.tj(
+            &project,
+            &[
+                "handoff",
+                "Read the limits",
+                "--title=Limits",
+                "--lane=L1",
+                "--reason=A native case",
+                "--host",
+                client.name(),
+            ],
+        );
+
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(answer), "{client:?}: {said}");
+    }
 }

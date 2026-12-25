@@ -610,16 +610,17 @@ impl Service {
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
             return Ok(());
         };
-        if owner.client() != Client::Codex
-            || item.client() != Client::Codex
-            || item.owner() == Some(recipient)
-        {
+        if owner.client() != Client::Codex || item.owner() == Some(recipient) {
             return Ok(());
         }
-        let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
+        let Some(offer) = db.waiting_offer(item.key(), item.client())? else {
             return Ok(());
         };
-        if offer.requested().is_some() {
+        // The offer may open on Codex though a Claude session sent it.
+        let opens_on_codex = db
+            .handoff(offer.id())?
+            .is_some_and(|handoff| handoff.client == Client::Codex);
+        if !opens_on_codex || offer.requested().is_some() {
             return Ok(());
         }
         // Only the client's first conversation is the recipient, not a subagent, a fork or a

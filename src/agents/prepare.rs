@@ -431,10 +431,10 @@ impl Opening {
                 state: handoff.transfer.state(),
             });
         }
-        if handoff.item.client() != client {
+        if handoff.client != client {
             return Err(ResolveError::OtherClient {
                 id,
-                client: handoff.item.client(),
+                client: handoff.client,
             });
         }
         // A named recipient keeps the items it owns, and comes to own these too.

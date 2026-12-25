@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    scratch, signal, sql, state,
+    limits, scratch, signal, sql, state,
 };
 
 /// What `tj` printed to standard error.
@@ -237,7 +237,7 @@ fn a_command_line_too_long_for_codex_refuses_the_start_and_is_recorded_as_a_repo
 }
 
 /// Have Codex trust `rig`'s project, where it loads the project's plugins only once trusted.
-fn trust_codex(rig: &Rig) {
+pub(super) fn trust_codex(rig: &Rig) {
     let codex = rig.path("codex");
     fs::create_dir_all(&codex).unwrap();
     fs::write(
@@ -771,6 +771,40 @@ fn a_codex_recipient_opening_takes_its_handed_off_item_so_it_can_watch_its_pull_
     assert_eq!(status["owner"], recipient.as_str());
     assert_eq!(status["transfers"][0]["state"], "accepted");
     assert_eq!(status["transfers"][0]["recipient"], recipient.as_str());
+}
+
+#[test]
+fn a_codex_recipient_of_a_claude_session_s_handoff_takes_its_item_too() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    rig.with_codex();
+    trust_codex(&rig);
+    forge(&rig, "https://github.com/paper/widget/pull/17");
+    limits::claude_at_limit(&rig, &["Fable"]);
+    let recipient = Uuid::new_v4().to_string();
+    let item = "Design the parser";
+    let asked = [item, "--title=Parser", "--lane=L1", "--reason=Critical"];
+    let sender = Uuid::new_v4().to_string();
+    let offered = rig.handoff(&sender, &asked);
+    assert!(offered.status.success(), "{}", stderr(&offered));
+    let receipt: Value = serde_json::from_slice(&offered.stdout).unwrap();
+    assert_eq!(receipt["lane"]["client"], "codex");
+    list_threads(&rig, &[Listed::main(&recipient, 100)]);
+
+    let transfer = receipt["transfer"].as_str().unwrap();
+    let held = claim(&rig, transfer, std::process::id());
+    let registered = register(&rig, &recipient, item);
+    drop(held);
+
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    let status = rig.status(item);
+    assert_eq!(status["owner"], recipient.as_str());
+    assert_eq!(status["client"], "codex");
+    // The sender is told whose it is now, not that it is another client's.
+    let again = rig.handoff(&sender, &asked);
+    assert!(!again.status.success());
+    let owned = format!("session {recipient} owns {item}");
+    assert!(stderr(&again).contains(&owned), "{}", stderr(&again));
 }
 
 #[test]

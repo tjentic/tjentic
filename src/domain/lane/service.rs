@@ -70,20 +70,20 @@ pub enum ShowError {
 }
 
 /// Give the agent of `by` what to judge the work of `judgement` by, which a notice named or it lost
-/// again. Its tab had the conversation `before` open when its client started.
+/// again. Its tab had the conversation `left` open before.
 pub fn show(
     judgements: &mut impl Judgements,
     skill: &impl Skill,
     judgement: TypedUuid<Judgement>,
     by: Handle,
-    before: Option<Handle>,
+    left: Option<Handle>,
     now: DateTime<Utc>,
 ) -> Result<(Judgement, Asked), ShowError> {
     loop {
         let mut found = judgements
             .find(judgement)?
             .ok_or(ShowError::Unknown(judgement))?;
-        found.show(by, before, now)?;
+        found.show(by, left, now)?;
         let skill = skill.text()?;
         // Lost to an answer given meanwhile, which the next look finds.
         if judgements.show(&found)? {

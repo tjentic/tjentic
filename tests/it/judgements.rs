@@ -123,6 +123,27 @@ fn a_session_s_handoff_asks_first_then_acts_once_on_its_answer() {
 }
 
 #[test]
+fn work_that_had_a_tab_keeps_its_title_so_the_answer_needs_none() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let sender = Uuid::new_v4().to_string();
+    let asks = |task: &[&str]| {
+        let asked = said(&rig.hand_off(&session(&sender), task));
+        asked["judgement"].as_str().unwrap().to_owned()
+    };
+    let first = said(&answer(&rig, &sender, &TASK, &asks(&TASK), "L6"));
+    let offer = first["transfer"].as_str().unwrap();
+    let cancelled = rig.hand_off(&session(&sender), &["--cancel", offer]);
+    assert!(cancelled.status.success(), "{}", stderr(&cancelled));
+
+    let untitled = &TASK[..1];
+    let second = said(&answer(&rig, &sender, untitled, &asks(untitled), "L6"));
+
+    assert_eq!(second["title"], first["title"]);
+    assert_ne!(second["transfer"], first["transfer"]);
+}
+
+#[test]
 fn one_answer_given_twice_at_once_makes_one_offer() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());

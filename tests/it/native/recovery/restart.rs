@@ -3,6 +3,8 @@
 
 use std::fs;
 
+use serde_json::json;
+
 use super::{
     super::{
         client::Client,
@@ -67,6 +69,30 @@ fn a_claude_conversation_moves_onto_its_lane_and_keeps_it() {
 #[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
 fn a_codex_conversation_moves_onto_its_lane_and_keeps_it() {
     a_conversation_moves_onto_its_lane_and_keeps_it(Client::Codex);
+}
+
+#[test]
+#[ignore = "needs the clients clients.toml pins on PATH; CI's native jobs run it"]
+fn a_codex_conversation_starts_work_only_when_tj_opened_it() {
+    let model = Model::start();
+    let profile = Profile::new(&model);
+    let tab = Tab::open(Client::Codex, &profile, &model);
+    let work = json!({"work": "Read the parser"});
+    tab.say("What is the parser for?");
+    tab.runs("/new");
+
+    let asked = tab.calls("lane", "Judge it.", work.clone());
+
+    assert!(asked.contains("\"judgement\""), "{asked}");
+    let before = tab.conversations();
+    tab.runs("/fork");
+
+    let refused = tab.calls("lane", "Judge it again.", work);
+
+    let mut opened = tab.conversations();
+    opened.retain(|id| !before.contains(id));
+    let recover = format!("tj recover {}", opened[0]);
+    assert!(refused.contains(&recover), "{refused}");
 }
 
 #[test]

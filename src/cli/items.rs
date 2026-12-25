@@ -870,6 +870,13 @@ impl Recipient {
                 sessions::open_here(store, worktree, folders, filer)?
             );
         };
+        if session.parent().is_some() {
+            bail!(
+                "nothing was created: session {handle} is a subagent, which does one task and \
+                 takes no item. Running in this repository:\n{}",
+                sessions::open_here(store, worktree, folders, filer)?
+            );
+        }
         let told = if watched(handle, folders)? {
             "TJ shows it in the running session"
         } else {
@@ -1029,7 +1036,7 @@ impl Creation {
                     }
                     let call = Call::new(Door::Item, [id.to_string().as_str()]);
                     let title = item.title().as_str();
-                    match session.take_on(invocation, &mut store, title, call, &reply)? {
+                    match session.take_on(invocation, &mut store, title, None, call, &reply)? {
                         ControlFlow::Break(asked) => return Ok(asked),
                         ControlFlow::Continue(answered) => taken = Some((session, answered)),
                     }

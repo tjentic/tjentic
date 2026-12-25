@@ -113,7 +113,8 @@ impl Arguments {
             let call = Call::new(Door::Fork, [folder.as_str(), &task, "subagent"]);
             (Place::Subagent { context }, call, None)
         } else {
-            let assignment = self.assignment(invocation, own)?;
+            let tree = Worktree::discover(invocation.directory()?)?;
+            let assignment = self.assignment(own, tree)?;
             let title = assignment.title.clone().context("a tab needs --title")?;
             (
                 Place::Tab { title, context },
@@ -122,7 +123,7 @@ impl Arguments {
             )
         };
         let Some(judgement) = judgement else {
-            if let Some(assignment) = given {
+            if let Some(assignment) = &given {
                 assignment.refuse(folders, store)?;
             }
             return session.judge(folders, store, Work::Task(task), call, |judgement| {
@@ -142,12 +143,12 @@ impl Arguments {
             reason: Reason::new(&reason)?,
         };
         let judgement = TypedUuid::from_untyped_uuid(judgement);
-        let taken = session.take(invocation, store, judgement, call, answer)?;
+        let taken = session.take(invocation, store, judgement, call, answer, given)?;
         taken.finish(session, invocation, store, task, next)
     }
 
-    /// The tab this asks for, from the session `own`, as a copy of it.
-    fn assignment(self, invocation: &Invocation, own: Handle) -> Result<Assignment> {
+    /// The tab this asks for in `tree`, from the session `own`, as a copy of it.
+    fn assignment(self, own: Handle, tree: Worktree) -> Result<Assignment> {
         Ok(Assignment {
             item: self.task,
             next: self.next,
@@ -157,7 +158,7 @@ impl Arguments {
             title: self.title.as_deref().map(TabTitle::new).transpose()?,
             client: own.client(),
             sender: Some(own),
-            tree: Worktree::discover(invocation.directory()?)?,
+            tree,
         })
     }
 
@@ -173,7 +174,7 @@ impl Arguments {
             bail!("only the session TJ asked can answer a judgement");
         }
         let Some(from) = self.from else {
-            bail!("name the session to copy with --from: tj sessions list shows each one's ID");
+            bail!("name the session to copy with --from: tj recover lists each one's ID");
         };
         let folders = &invocation.folders;
         let terms = self
@@ -190,11 +191,11 @@ impl Arguments {
         let original = recover::found(from, None, folders)?;
         let folder = original.directory().to_path_buf();
         let original = original.handle();
+        let tree = Worktree::discover(&folder)?;
         let assignment = Assignment {
             sender: None,
-            tree: Worktree::discover(&folder)?,
             folder: Some(folder),
-            ..self.assignment(invocation, original)?
+            ..self.assignment(original, tree)?
         };
         let opener = Opener::find(invocation, store, None)?;
         let id = TypedUuid::new_v4();

@@ -504,8 +504,9 @@ let next = match self.prepare_next(driver, &restart, running, …) {
     // The client stays open, the doors open, and the next one says why it didn't move.
     Err(error) => { self.end_restart(restart.id(), Failed(error)); continue }
 };
-// Preparing takes seconds, in which you may have sent a message: then wait for that turn too.
-if !matches!(driver.activity(…).await, Ok(Activity::Resting(_))) { continue }
+// Preparing takes seconds, in which you may have sent a message or switched the model, or a lane's
+// restart may have taken this one's place: then prepare again.
+if self.due(launch) != Some(restart) || driver.activity(…).await != Resting(running) { continue }
 if child.try_wait()?.is_some() { break } // you closed it yourself in that moment: it stays closed
 next.closed = close(child);              // false when it had to be killed
 let screen = next.take_over(driver);     // only now are the client's last words on record
@@ -523,6 +524,7 @@ self.open(screen);                       // in the same tab. The restart is now 
   - A Claude that had to be killed comes back in plan mode, and the tab says so.
   - On Windows TJ asks with Ctrl+Break, which reaches only that client's own group of processes. Claude then saves its mode and closes, as on macOS and Linux.
   - Codex reads its own permissions back when it resumes. It opens a copy with your default ones, so TJ passes a copy the original's.
+  - Codex 0.172 no longer takes the `untrusted` approval policy, which an older conversation may have recorded. A copy or a subagent of one can then only read, since no other policy asks as often.
 - **A restart is silent while the old client is open.** It asks nothing, and keeps the answer this tab already gave on trusting the folder. What it has to say is printed once the old client has gone.
 - **It is dropped** when TJ can't read what the client is doing for a minute in a row, when you opened another conversation inside Codex, or while Codex is in its own Plan mode, which a resume may not keep.
 - **You are told why.** A person's `tj restart` waits and prints what happened. An agent reads it at its next door.
@@ -634,7 +636,7 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 | --- | --- | --- | --- |
 | The rule | `here` stays on the lane's own model and moves from any other, also after `tj recover` or `/model` | Unit, `judgement.rs` | 5 |
 | One answer | A second answer, another session's, one at another door and a late one are refused. The same answer again, two at once, one after TJ stopped between saving it and acting on it, and one sent while a restart is due, done or failed leave one item, one tab, one subagent and one restart | Integration, on the real store; unit for a late one | 3 |
-| Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once. The same call with another lane is accepted. After `/clear`, the item belongs to the new conversation, and notices for either one arrive | Integration, `tests/it/judgements` | 3, 8 |
+| Every door asks | Each door's first call starts, creates, links and offers nothing. The same call with an answer does it, once. The same call with another lane is accepted. After `/clear`, the item belongs to the new conversation, notices for each one the tab had arrive, and the new one can judge an item given to any of them. A tab that couldn't be offered is refused before its answer is saved. Codex starts work after `/new`, and none after `/fork` | Integration, `tests/it/judgements`; native for Codex | 3, 8 |
 | Named skill | The text is the named skill's at the pin the session loaded, and TJ's own with none named. A session whose plugins lack the skill doesn't start | Integration | 4 |
 | A subagent's lane | Its requests carry the lane's model and effort where your own settings set another. Each variable that would change them is cleared, whether your shell, your settings or the repository's set it | Native, both clients; unit for each variable | 1 |
 | A subagent's standards | Its first request lists the project's skills and carries the always-on text | Native, both clients | 1 |
@@ -652,7 +654,7 @@ TJ's part sits between the app and the agent there, so there is no terminal scre
 These have no test of their own:
 
 - A restart that is dropped after a minute in which TJ can't read what the client does, or while Codex is in its Plan mode.
-- A message you send in the seconds a restart is being prepared.
+- A message you send, a model you switch to, or a lane's restart that is asked for, in the seconds a restart is being prepared.
 - A subagent in a folder outside Git, a restart in a folder you didn't trust, and TJ's background runtime updating while a subagent works.
 
 ---

@@ -213,7 +213,8 @@ pub fn saved(
 
 /// At most `limit` of the saved conversations, newest first, or of those whose text holds
 /// `search`: those of the project of the folder `scope`, or outside Git of that folder and every
-/// folder under it, and without a `scope` every project's. Says so when Codex's can't be read.
+/// folder under it, and without a `scope` every project's. No subagent's is among them. Says so
+/// when Codex's can't be read.
 pub fn list(
     scope: Option<&Path>,
     search: Option<&str>,
@@ -223,10 +224,19 @@ pub fn list(
     // A blank phrase searches for nothing in particular, so it lists every conversation.
     let query = search.and_then(|text| Query::parse(text).ok());
     let scope = scope.map(Workspace::discover).transpose()?;
+    let mut store = Runtime::of(folders.state()?).store()?;
+    let recorded: HashMap<Handle, Session> = store
+        .sessions()?
+        .into_iter()
+        .map(|session| (session.id(), session))
+        .collect();
     let within = |conversation: &Conversation| {
-        scope
-            .as_ref()
-            .is_none_or(|scope| scope.contains(conversation.directory()))
+        // A subagent's was its session's to read, not a person's to go on with.
+        let session = recorded.get(&conversation.handle());
+        session.is_none_or(|session| session.parent().is_none())
+            && scope
+                .as_ref()
+                .is_none_or(|scope| scope.contains(conversation.directory()))
     };
     let profiles = Profiles::new(folders);
     let mut conversations: Vec<Conversation> = profiles
@@ -253,12 +263,6 @@ pub fn list(
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(limit);
-    let mut store = Runtime::of(folders.state()?).store()?;
-    let recorded: HashMap<Handle, Session> = store
-        .sessions()?
-        .into_iter()
-        .map(|session| (session.id(), session))
-        .collect();
     let mut candidates = Vec::new();
     for conversation in &conversations {
         let session = recorded.get(&conversation.handle());

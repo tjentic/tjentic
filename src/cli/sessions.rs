@@ -210,10 +210,11 @@ fn take(
     let folder = invocation.directory()?;
     calling.may_have(&invocation.folders, store, item)?;
     let name = items::name(item, folder);
+    let action = Some(items::DO.to_owned());
     let mut taken = None;
     if reply.judgement().is_some() || store.item_owner(item)? != Some(own) {
         let call = Call::new(Door::Link, [item.to_string().as_str()]);
-        match calling.take_on(invocation, store, &name, call, reply)? {
+        match calling.take_on(invocation, store, &name, action.as_deref(), call, reply)? {
             ControlFlow::Break(asked) => return Ok(asked),
             ControlFlow::Continue(answered) => taken = Some(answered),
         }
@@ -226,7 +227,6 @@ fn take(
         said.push(format!("linked {own} to {item} as {}", Role::OWNER));
     }
     if let Some(taken) = taken {
-        let action = Some(items::DO.to_owned());
         said.push(taken.finish(calling, invocation, store, name, action)?);
     }
     Ok(said.join("\n"))
@@ -287,6 +287,8 @@ pub(super) fn open_here(
     for session in store.sessions()? {
         let presence = snapshot.of(&session);
         if caller == Some(session.id())
+            // A subagent takes no item.
+            || session.parent().is_some()
             || presence == Presence::Closed
             || !is_here(session.worktree().unwrap_or(session.cwd()))
         {
@@ -302,7 +304,8 @@ pub(super) fn open_here(
     for launch in store.unnamed_launches()? {
         let placement = launch.placement();
         let presence = Snapshot::of_launch(&launch);
-        if presence == Presence::Closed
+        if placement.parent.is_some()
+            || presence == Presence::Closed
             || !is_here(placement.worktree.as_deref().unwrap_or(&placement.cwd))
         {
             continue;

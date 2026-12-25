@@ -72,6 +72,10 @@ pub(super) trait Records {
         launches: &Launches,
     ) -> Result<Option<Session>, ReadError>;
 
+    /// Whether `conversation`, whose agent runs under `launch`, is one that launch opened or
+    /// started, rather than another the user opened inside its client.
+    fn is_of(&mut self, conversation: Uuid, launch: &Launch) -> Result<bool, ReadError>;
+
     /// The conversation `launch` opened, before TJ has recorded it.
     fn opened_by(&mut self, launch: &Launch) -> Result<Option<Uuid>, ReadError>;
 }

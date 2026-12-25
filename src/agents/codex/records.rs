@@ -59,6 +59,17 @@ impl Records {
         })
     }
 
+    /// The thread `launch` started last, or else the one it resumed.
+    fn shown(&mut self, launch: &Launch) -> Result<Option<Uuid>, ReadError> {
+        let newest = binding::newest(
+            self.server()?,
+            &launch.placement().cwd,
+            launch.created_at().timestamp(),
+            launch.id(),
+        )?;
+        Ok(newest.or_else(|| launch.session().map(Handle::native_id)))
+    }
+
     /// What the rollout of `thread` says, or `None` where there is none.
     fn latest(&mut self, thread: Uuid) -> Result<Option<Latest>, ReadError> {
         let Some(mut rollout) = Rollout::of(self.server()?, thread)? else {
@@ -100,18 +111,19 @@ impl records::Records for Records {
     ) -> Result<Option<Session>, records::ReadError> {
         let thread = Handle::new(Client::Codex, conversation);
         for launch in launches.of(Client::Codex) {
-            let newest = binding::newest(
-                self.server()?,
-                &launch.placement().cwd,
-                launch.created_at().timestamp(),
-                launch.id(),
-            )
-            .map_err(ReadError::from)?;
-            if newest.map_or(launch.session() == Some(thread), |id| id == conversation) {
+            if self.shown(launch)? == Some(conversation) {
                 return Ok(Some(Session::new(thread, Some(launch.clone()))));
             }
         }
         Ok(None)
+    }
+
+    /// Codex says nothing of a thread it opens with `/resume` or `/fork`, so it is one that isn't
+    /// the launch's. While no thread of the launch is known, it may be.
+    fn is_of(&mut self, conversation: Uuid, launch: &Launch) -> Result<bool, records::ReadError> {
+        Ok(self
+            .shown(launch)?
+            .is_none_or(|shown| shown == conversation))
     }
 
     fn opened_by(&mut self, launch: &Launch) -> Result<Option<Uuid>, records::ReadError> {

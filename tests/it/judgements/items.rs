@@ -14,10 +14,13 @@ use uuid::Uuid;
 use super::{
     super::{
         ISSUE, PR, Reaper,
-        claude::{Rig, after, compiled, eventually, git, in_kitty},
+        claude::{EXIT, Rig, after, compiled, eventually, git, in_kitty},
         forks::{open, saved},
         github::SELECTION,
-        read_only, state, store_file,
+        read_only,
+        restarts::Open,
+        state, store_file,
+        subagents::{ASKS, worker, working},
     },
     agent, agent_command, configure, said, session, stderr, tabs,
 };
@@ -223,18 +226,31 @@ fn clear(id: &str) -> String {
     )
 }
 
-#[test]
-fn an_item_another_session_gives_is_judged_by_the_conversation_its_tab_has_open() {
+/// An item given to the conversation a tab opened with, or to one it had open since when `later`,
+/// is judged by the one it has open after another `/clear`.
+fn given_and_judged_after_clear(later: bool) {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
-    let now = saved(&rig, &rig.project);
+    let (between, now) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
     let filed = CREATE.map(|word| format!("'{word}'")).join(" ");
+    let given = if later {
+        // The user links it by hand, so TJ knows the conversation.
+        format!(
+            r#"{clear}
+            to="claude:{between}"
+            env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID "$TJ" sessions link --item '#9' --session "$to" > "$out/linked"
+            "#,
+            clear = clear(&between)
+        )
+    } else {
+        r#"to="claude:$CLAUDE_CODE_SESSION_ID""#.to_owned()
+    };
     let script = format!(
         r#"
-        first="claude:$CLAUDE_CODE_SESSION_ID"
-        env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID "$TJ" {filed} "$first" > "$out/filed"
-        {clear}
+        {given}
+        env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID "$TJ" {filed} "$to" > "$out/filed"
         "$TJ" watch --once > "$out/watched"
+        {clear}
         judgement="$(sed 's/.*with the judgement \([^,]*\),.*/\1/' "$out/watched")"
         "$TJ" lane --judgement "$judgement" --place here --lane L3 --reason early
         "$TJ" lane --judgement "$judgement" > "$out/shown"
@@ -260,16 +276,72 @@ fn an_item_another_session_gives_is_judged_by_the_conversation_its_tab_has_open(
 }
 
 #[test]
+fn an_item_another_session_gives_is_judged_by_the_conversation_its_tab_has_open() {
+    for later in [false, true] {
+        given_and_judged_after_clear(later);
+    }
+}
+
+#[test]
+fn a_tab_that_could_not_be_offered_is_refused_before_the_answer_counts() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let (own, other) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
+    let markers = session(&own);
+    let another = format!("claude:{other}");
+    let link = ["sessions", "link", "--item", "#1", "--session", &another];
+    assert!(rig.tj_in_kitty(&[], &link).status.success());
+    let asked = said(&rig.tj_in_kitty(&markers, &["lane", "#1"]));
+    let judgement = asked["judgement"].as_str().unwrap();
+    let answers = |answer: &[&str]| {
+        let answer = answering(&["lane"], judgement, answer);
+        rig.tj_in_kitty(&markers, &answer)
+    };
+
+    let tab = ["--place", "tab", "--lane", "L6", "--tab-title", "Login fix"];
+    let refused = answers(&tab);
+
+    assert!(stderr(&refused).contains(&other), "{}", stderr(&refused));
+    let here = answers(&["--place", "here", "--lane", "L3"]);
+    assert!(here.status.success(), "{}", stderr(&here));
+}
+
+#[test]
+fn a_subagent_is_offered_and_given_no_item() {
+    let rig = rig();
+    let _reaper = Reaper(rig.root.path());
+    let asker = Open::with_subagent(&rig, ASKS, &working());
+    worker(&rig);
+    let arguments = fs::read_to_string(rig.path("subagent-args")).unwrap();
+    let arguments: Vec<String> = arguments.lines().map(str::to_owned).collect();
+    let subagent = after(&arguments, "--session-id");
+
+    let unowned = rig.tj_in_kitty(&[], &CREATE[..CREATE.len() - 1]);
+    let given = rig.tj_in_kitty(&[], &create(&format!("claude:{subagent}")));
+
+    let listed = stderr(&unowned);
+    assert!(listed.contains(&asker.id), "{listed}");
+    assert!(!listed.contains(subagent), "{listed}");
+    assert!(
+        stderr(&given).contains("is a subagent"),
+        "{}",
+        stderr(&given)
+    );
+    assert_eq!(created(&rig), 0);
+    fs::write(rig.path("go"), "").unwrap();
+    asker.end();
+}
+
+#[test]
 fn a_judgement_of_a_given_item_is_only_its_owner_s() {
     let rig = rig();
     let _reaper = Reaper(rig.root.path());
-    let (owner, other) = (saved(&rig, &rig.project), saved(&rig, &rig.project));
+    let opened = rig.claude(&rig.project, None);
+    assert_eq!(opened.status.code(), Some(EXIT), "{}", stderr(&opened));
+    let owner = after(&rig.arguments(), "--session-id").to_owned();
+    let other = saved(&rig, &rig.project);
     let handle = Handle::new(Client::Claude, owner.parse().unwrap());
     let recorded = format!("claude:{owner}");
-    // Linked before to another item, so TJ knows it.
-    let link = ["sessions", "link", "--item", "#9", "--session", &recorded];
-    let known = rig.tj_in_kitty(&[], &link);
-    assert!(known.status.success(), "{}", stderr(&known));
     said(&rig.tj_in_kitty(&session(&other), &create(&recorded)));
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let message = store.pending_messages(handle).unwrap().remove(0);

@@ -86,6 +86,8 @@ Agents have the same thing as a tool, `lane`. Every other way to start work asks
   it, and answers `here`.
 - **An answer counts once.** The same answer again finds the same item, tab, subagent or restart. A different
   one, another session's or one to a different call is refused.
+- **A conversation you opened inside Codex** with `/resume` or `/fork` starts no work: TJ would act on the one it
+  opened in that tab. The refusal names the `tj recover` command that opens yours.
 - **You aren't asked.** From a plain shell, give `--lane` and `--reason` yourself.
 
 ## 2. Where the work runs
@@ -113,7 +115,8 @@ TJ runs the client again without a screen, on the lane's model. The clients' own
 let an agent pick a model.
 
 - **It may do what its session may**, and nobody answers for it. A call that needs your yes is refused, and its result
-  lists each one.
+  lists each one. A Codex session on the `untrusted` approval policy, which Codex no longer takes, gives it read access
+  only.
 - **The agent reads its answer with the `wait` tool**, and ends it with `stop`. A Claude session is also told when it
   finishes.
 - **It goes on through a restart** of its session, and ends when the tab closes.

@@ -39,7 +39,7 @@ impl Arguments {
             if self.session.is_some_and(|id| id != own) {
                 bail!("a session restarts only itself: run tj restart with no session ID");
             }
-            session.restart(&mut store, Reason::Agent, Utc::now())?;
+            session.restart(folders, &mut store, Reason::Agent, Utc::now())?;
             println!(
                 "This session restarts once your turn ends, so finish what you are saying and end \
                  it. What you left running in the background ends with it. You go on from there \
@@ -47,14 +47,17 @@ impl Arguments {
             );
             return Ok(ExitCode::SUCCESS);
         }
+        if invocation.caller.client().is_some() {
+            bail!("this session's ID is missing, so TJ can't tell which session to restart");
+        }
         let Some(id) = self.session else {
-            bail!("name the session to restart: tj sessions list shows each one's ID");
+            bail!("name the session to restart: tj recover lists each one's ID");
         };
         let Some(session) = Session::named(id, folders, &mut store)? else {
             bail!("no tab TJ opened shows session {id}. If it is closed, tj recover {id} opens it");
         };
         let running = session.running(folders)?;
-        let restart = session.restart(&mut store, Reason::Person, Utc::now())?;
+        let restart = session.restart(folders, &mut store, Reason::Person, Utc::now())?;
         // Claude records a model picked with `/model` only with the next message.
         let on = restart
             .setting(running)

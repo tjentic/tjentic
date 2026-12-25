@@ -77,6 +77,11 @@ impl records::Records for Records {
         }))
     }
 
+    /// Claude records which conversation it has open, so that is the one its agent runs in.
+    fn is_of(&mut self, _: Uuid, _: &Launch) -> Result<bool, ReadError> {
+        Ok(true)
+    }
+
     /// TJ names a Claude conversation before it opens, so none is unrecorded.
     fn opened_by(&mut self, _: &Launch) -> Result<Option<Uuid>, ReadError> {
         Ok(None)

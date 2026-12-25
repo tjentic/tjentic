@@ -223,8 +223,7 @@ impl Handoff {
                 let Some(judgement) = judgement else {
                     // Every refusal comes before the question, since its answer couldn't help.
                     let text = assignment.item.clone();
-                    let checked = assignment.check(folders, &mut store)?;
-                    checked.transfer(TypedUuid::new_v4())?;
+                    assignment.refuse(folders, &mut store)?;
                     let asked = session.judge(
                         folders,
                         &mut store,
@@ -244,7 +243,7 @@ impl Handoff {
                 let (Some(lane), Some(reason)) = (lane, reason) else {
                     bail!("an answer to a judgement needs --lane and --reason");
                 };
-                let Some(title) = assignment.title.clone() else {
+                let Some(title) = assignment.tab_title(&mut store)? else {
                     bail!("an answer to a judgement needs the --title the first call had");
                 };
                 let judgement = TypedUuid::from_untyped_uuid(judgement);
@@ -261,7 +260,8 @@ impl Handoff {
                     reason: answer.reason.clone(),
                     own_model,
                 };
-                session.answer(invocation, &mut store, judgement, call, answer)?;
+                let offer = Some(assignment.clone());
+                session.answer(invocation, &mut store, judgement, call, answer, offer)?;
                 opener.offer_judged(folders, &mut store, assignment, judgement, &terms)?
             }
             (None, None) => {
@@ -460,6 +460,7 @@ fn refuse_owned(
 }
 
 /// Work to give a session in a tab of its own, as a command or a tool asked for it.
+#[derive(Clone)]
 pub(super) struct Assignment {
     /// The task, or with `next` an item's name, or several.
     pub(super) item: String,
@@ -517,9 +518,17 @@ impl Assignment {
         )
     }
 
+    /// What its tab is called: the title its item has kept from an earlier tab, or else its own.
+    fn tab_title(&self, store: &mut Store) -> Result<Option<handoff::TabTitle>> {
+        let item = store.handoff_item(self.tree.root(), &self.item)?;
+        let kept = item.and_then(|item| item.title().cloned());
+        Ok(kept.or_else(|| self.title.clone()))
+    }
+
     /// Refuse what no answer to a judgement could make an offer.
-    pub(super) fn refuse(self, folders: &Folders, store: &mut Store) -> Result<()> {
-        self.check(folders, store)?
+    pub(super) fn refuse(&self, folders: &Folders, store: &mut Store) -> Result<()> {
+        self.clone()
+            .check(folders, store)?
             .transfer(TypedUuid::new_v4())
             .map(drop)
     }

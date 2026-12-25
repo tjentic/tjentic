@@ -557,6 +557,16 @@ impl Rig {
 
     /// `tj` with `arguments` in the project, in a Kitty window, from the session `markers` name.
     pub(super) fn tj_in_kitty(&self, markers: &[(&str, &str)], arguments: &[&str]) -> Output {
+        self.tj_from(&self.project, markers, arguments)
+    }
+
+    /// [`Self::tj_in_kitty`], from `folder`.
+    pub(super) fn tj_from(
+        &self,
+        folder: &Path,
+        markers: &[(&str, &str)],
+        arguments: &[&str],
+    ) -> Output {
         self.kitten();
         let path = std::env::join_paths(
             std::iter::once(self.path("bin"))
@@ -567,7 +577,7 @@ impl Rig {
         scratch(&mut command, self.root.path());
         command
             .args(arguments)
-            .current_dir(&self.project)
+            .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
             .envs(markers.iter().copied())

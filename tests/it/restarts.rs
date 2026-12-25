@@ -393,6 +393,13 @@ fn a_session_tj_did_not_open_is_sent_to_tj_recover_and_can_still_answer_otherwis
     };
     let recover = format!("tj recover {id}");
     assert!(stderr(&tj(&["restart"])).contains(&recover));
+    // An agent whose client doesn't say which session it is restarts none, not even one it names.
+    let unnamed = rig.tj_in_kitty(&[("CLAUDECODE", "1")], &["restart", id]);
+    assert!(
+        stderr(&unnamed).contains("session's ID is missing"),
+        "{}",
+        stderr(&unnamed)
+    );
     let asked: serde_json::Value =
         serde_json::from_slice(&tj(&["lane", "Read the parser"]).stdout).unwrap();
     let judgement = asked["judgement"].as_str().unwrap();

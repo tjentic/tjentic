@@ -393,15 +393,15 @@ impl Judgement {
     }
 
     /// The agent of `by` reads the text to judge by at `now`, which starts its time to answer. Its
-    /// tab had the conversation `before` open when its client started, whose judgements are its
-    /// own, since `/clear` changes the conversation and not the tab.
+    /// tab had the conversation `left` open before, whose judgements are its own, since `/clear`
+    /// changes the conversation and not the tab.
     pub fn show(
         &mut self,
         by: Handle,
-        before: Option<Handle>,
+        left: Option<Handle>,
         now: DateTime<Utc>,
     ) -> Result<(), Refusal> {
-        if self.asker != by && Some(self.asker) != before {
+        if self.asker != by && Some(self.asker) != left {
             return Err(Refusal::NotYours);
         }
         if self.call.door != Door::Lane {

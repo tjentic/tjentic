@@ -15,7 +15,7 @@ use tj::{
     },
     folders::Folders,
     ipc::runtime::Runtime,
-    sqlite::Store,
+    sqlite::{Store, handoffs::Handoff},
 };
 use unicode_truncate::UnicodeTruncateStr as _;
 
@@ -38,13 +38,13 @@ pub(super) fn list(folders: &Folders, since: DateTime<Utc>) -> Result<String> {
     let concerned = concerned(&mut store, &judgements, since)?;
     Ok(format!(
         "{}\n\nWhat each session's own turns spent, in thousands of tokens:\n\n{}",
-        judged(&judgements),
+        judged(&mut store, &judgements)?,
         spent(&mut store, folders, &concerned)?
     ))
 }
 
 /// `judgements`, one to a row.
-fn judged(judgements: &[Judgement]) -> String {
+fn judged(store: &mut Store, judgements: &[Judgement]) -> Result<String> {
     let mut table = Table::new();
     table.set_header([
         "judged", "session", "work", "place", "lane", "model", "reason",
@@ -58,16 +58,21 @@ fn judged(judgements: &[Judgement]) -> String {
             } => {
                 let (place, setting, context) = match outcome {
                     Outcome::Stay(setting) | Outcome::Move(setting) => {
-                        ("here".to_owned(), setting, Context::Task)
+                        ("here".to_owned(), setting.clone(), Context::Task)
                     }
                     Outcome::Subagent { setting, context } => {
-                        (answer.lane.subagent(), setting, *context)
+                        (answer.lane.subagent(), setting.clone(), *context)
                     }
                     Outcome::Tab {
                         setting,
                         title,
                         context,
-                    } => (format!("tab {:?}", title.as_str()), setting, *context),
+                    } => {
+                        // The offer chose where it had room, on either client.
+                        let offered = offered(store, judgement)?.and_then(|offer| offer.decision);
+                        let setting = offered.map_or_else(|| setting.clone(), |made| made.setting);
+                        (format!("tab {:?}", title.as_str()), setting, *context)
+                    }
                 };
                 let place = match context {
                     Context::Task => place,
@@ -91,7 +96,13 @@ fn judged(judgements: &[Judgement]) -> String {
             reason.unwrap_or_default(),
         ]);
     }
-    table.aligned()
+    Ok(table.aligned())
+}
+
+/// The offer of the tab that `judgement` was answered with, once it is made.
+fn offered(store: &mut Store, judgement: &Judgement) -> Result<Option<Handoff>> {
+    let transfer = TypedUuid::from_untyped_uuid(judgement.id().into_untyped_uuid());
+    Ok(store.handoff(transfer)?)
 }
 
 /// `text` on one line, cut to [`SHOWN`] columns.
@@ -132,8 +143,7 @@ fn concerned(
             ..
         } = judgement.state()
         {
-            let transfer = TypedUuid::from_untyped_uuid(judgement.id().into_untyped_uuid());
-            let offer = store.handoff(transfer)?;
+            let offer = offered(store, judgement)?;
             if let Some(recipient) = offer.and_then(|offer| offer.transfer.receiver()) {
                 add(recipient);
             }

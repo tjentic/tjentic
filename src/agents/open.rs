@@ -63,6 +63,26 @@ pub enum TabError {
     Launches(#[from] ReadError),
 }
 
+/// A session can't start work or restart.
+#[derive(Debug, Error)]
+pub enum InsideError {
+    /// The user opened its conversation inside a client that TJ started on another.
+    #[error(
+        "this conversation was opened inside {}, so TJ would go on with the one it opened there \
+         itself: close it, then run tj recover {id}",
+        .client.product()
+    )]
+    Inside {
+        /// The client.
+        client: Client,
+        /// The conversation.
+        id: Uuid,
+    },
+    /// Which conversation TJ opened couldn't be told.
+    #[error(transparent)]
+    Records(#[from] records::ReadError),
+}
+
 /// A session can't have an item.
 #[derive(Debug, Error)]
 pub enum ItemError {
@@ -88,6 +108,9 @@ pub enum RestartError {
     /// It is a subagent, which does one task to its end.
     #[error("a subagent can't be restarted")]
     Subagent,
+    /// Its conversation isn't the one TJ opened.
+    #[error(transparent)]
+    Inside(#[from] InsideError),
     /// No `tj` of this version runs its tab.
     #[error(transparent)]
     Tab(#[from] TabError),
@@ -127,14 +150,24 @@ impl Session {
         folders: &Folders,
         store: &mut Store,
     ) -> Result<Option<Self>, FindError> {
-        let launches = Self::launches(store)?;
         for &client in Client::VARIANTS {
-            let mut records = records::of(client, folders).map_err(records::ReadError::from)?;
-            if let Some(session) = records.session(id, &launches)? {
+            if let Some(session) = Self::showing(Handle::new(client, id), folders, store)? {
                 return Ok(Some(session));
             }
         }
         Ok(None)
+    }
+
+    /// The session that has `conversation` open, as [`Session::named`] finds it.
+    pub fn showing(
+        conversation: Handle,
+        folders: &Folders,
+        store: &mut Store,
+    ) -> Result<Option<Self>, FindError> {
+        let launches = Self::launches(store)?;
+        let mut records =
+            records::of(conversation.client(), folders).map_err(records::ReadError::from)?;
+        Ok(records.session(conversation.native_id(), &launches)?)
     }
 
     fn launches(store: &mut Store) -> Result<Launches, ReadError> {
@@ -207,6 +240,7 @@ impl Session {
     /// due, which may be one asked for before.
     pub fn restart(
         &self,
+        folders: &Folders,
         store: &mut Store,
         reason: Reason,
         now: DateTime<Utc>,
@@ -214,8 +248,24 @@ impl Session {
         if self.is_subagent() {
             return Err(RestartError::Subagent);
         }
+        self.refuse_inside(folders)?;
         let restart = Restart::new(self.tab(store)?.id(), self.conversation, reason);
         Ok(store.ask(&restart, now)?)
+    }
+
+    /// Refuse a conversation the user opened inside the client TJ started on another, as Codex's
+    /// own `/resume` and `/fork` do: what the tab's `tj` does would be done to that other one.
+    pub fn refuse_inside(&self, folders: &Folders) -> Result<(), InsideError> {
+        let Some(launch) = &self.launch else {
+            return Ok(());
+        };
+        let (client, id) = (self.conversation.client(), self.conversation.native_id());
+        let mut records = records::of(client, folders).map_err(records::ReadError::from)?;
+        if records.is_of(id, launch)? {
+            Ok(())
+        } else {
+            Err(InsideError::Inside { client, id })
+        }
     }
 
     /// Its launch, whose `tj` can restart it in its tab and start subagents for it.

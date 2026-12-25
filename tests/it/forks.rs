@@ -227,7 +227,14 @@ fn a_person_copies_the_session_they_name_onto_its_own_model_in_its_own_folder() 
     let offer = receipt["transfer"].as_str().unwrap();
     stdout(&rig.handoff_as(&[], &["--cancel", offer]));
 
-    let told = stdout(&rig.tj_in_kitty(&[], &[&FORK[..], &["--from", &original]].concat()));
+    // A person may be anywhere, such as in no project at all.
+    let elsewhere = rig.path("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let told = stdout(&rig.tj_from(
+        &elsewhere,
+        &[],
+        &[&FORK[..], &["--from", &original]].concat(),
+    ));
 
     assert!(
         told.ends_with(&format!(

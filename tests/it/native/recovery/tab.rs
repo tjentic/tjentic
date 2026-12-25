@@ -124,6 +124,18 @@ impl<'a> Tab<'a> {
         self.rests();
     }
 
+    /// Run the client's own `command`, such as `/new`, in the folder it is in.
+    pub(super) fn runs(&self, command: &str) {
+        self.terminal.press(command);
+        self.rests();
+        self.terminal.press("\r");
+        self.rests();
+        if self.screen().contains("Use current Git worktree") {
+            self.terminal.press("\r");
+            self.rests();
+        }
+    }
+
     /// Send `prompt`, and wait for the turn it starts to begin.
     pub(super) fn send(&self, prompt: &str) {
         let shown = || self.screen().matches(prompt).count();

@@ -62,7 +62,7 @@ pub(super) impl Session {
         call: Call,
         next: impl FnOnce(TypedUuid<Judgement>) -> String,
     ) -> Result<String> {
-        self.refuse_subagent()?;
+        self.may_start(folders)?;
         self.refuse_while_due(store)?;
         let guide = self.guide(folders)?;
         let asked = service::ask(store, &guide, self.conversation(), work, call, Utc::now())?;
@@ -71,8 +71,8 @@ pub(super) impl Session {
     }
 
     /// Give its agent what to judge the work of `judgement` by, which a notice named or it lost
-    /// again: what it reads, ending with what `next` says to do then. An item given to the
-    /// conversation its tab had open before `/clear` becomes this one's.
+    /// again: what it reads, ending with what `next` says to do then. An item given to a
+    /// conversation its tab had open before, as `/clear` leaves one, becomes this one's.
     fn show(
         &self,
         invocation: &Invocation,
@@ -80,15 +80,20 @@ pub(super) impl Session {
         judgement: TypedUuid<Judgement>,
         next: impl FnOnce(&Work) -> String,
     ) -> Result<String> {
-        self.refuse_subagent()?;
+        let folders = &invocation.folders;
+        self.may_start(folders)?;
         self.refuse_while_due(store)?;
         let (by, now) = (self.conversation(), Utc::now());
-        let before = self.launch().and_then(Launch::session);
-        let guide = self.guide(&invocation.folders)?;
-        let (judged, asked) = service::show(store, &guide, judgement, by, before, now)?;
+        let asker = Judgements::find(store, judgement)?.map(|found| found.asker());
+        let left = match asker {
+            Some(asker) if asker != by && self.left(asker, folders, store)? => Some(asker),
+            _ => None,
+        };
+        let guide = self.guide(folders)?;
+        let (judged, asked) = service::show(store, &guide, judgement, by, left, now)?;
         if let Work::Given(item) = judged.work() {
             let owner = store.item_owner(item)?;
-            if owner.is_none() || ![Some(by), before].contains(&owner) {
+            if owner.is_none() || ![Some(by), left].contains(&owner) {
                 bail!("this session doesn't own {item} any more, so there is nothing to judge");
             }
             if owner != Some(by) {
@@ -97,6 +102,18 @@ pub(super) impl Session {
             }
         }
         self.told(store, &asked, &next(judged.work()))
+    }
+
+    /// Whether its tab had `conversation`, whose notice its agent read, open before: its client
+    /// opened with that one, or opened it itself since, as `/clear` does, which TJ knows by having
+    /// opened it in no tab, and by no client having it open now.
+    fn left(&self, conversation: Handle, folders: &Folders, store: &mut Store) -> Result<bool> {
+        if self.launch().and_then(Launch::session) == Some(conversation) {
+            return Ok(true);
+        }
+        let recorded = store.session(conversation)?;
+        let launched = recorded.is_some_and(|session| session.launch().is_some());
+        Ok(!launched && Self::showing(conversation, folders, store)?.is_none())
     }
 
     /// Where its launch loaded what it judges by.
@@ -123,15 +140,16 @@ pub(super) impl Session {
         Ok(told.to_string())
     }
 
-    /// Refuse a subagent: only the session that a person sees starts work.
-    fn refuse_subagent(&self) -> Result<()> {
+    /// Refuse what starts no work: a subagent, since only the session that a person sees does, and
+    /// a conversation TJ didn't open in its tab.
+    fn may_start(&self, folders: &Folders) -> Result<()> {
         if self.is_subagent() {
             bail!(
                 "a subagent starts no other work: do your task yourself, and say in your last \
                  message what else should be started"
             );
         }
-        Ok(())
+        Ok(self.refuse_inside(folders)?)
     }
 
     /// Refuse new work while a restart waits for the turn to end: it belongs after it.
@@ -148,7 +166,8 @@ pub(super) impl Session {
         Ok(())
     }
 
-    /// Take its agent's `answer` to `judgement`, given with `call`.
+    /// Take its agent's `answer` to `judgement`, given with `call`. Where that is a tab, `offer` is
+    /// what it would be given, unless its item is still to be created.
     fn answer(
         &self,
         invocation: &Invocation,
@@ -156,9 +175,10 @@ pub(super) impl Session {
         judgement: TypedUuid<Judgement>,
         call: Call,
         answer: Answer,
+        offer: Option<Assignment>,
     ) -> Result<Taken> {
-        self.refuse_subagent()?;
         let folders = &invocation.folders;
+        self.may_start(folders)?;
         // The same answer given again starts nothing new.
         let found = Judgements::find(store, judgement)?;
         if let Some(found) = &found {
@@ -167,6 +187,11 @@ pub(super) impl Session {
         let new = found.is_some_and(|found| matches!(found.state(), State::Asked { .. }));
         if new {
             self.refuse_while_due(store)?;
+            // Whatever would refuse it does so before the answer is saved, so it can still be
+            // another.
+            if let Some(offer) = offer {
+                offer.refuse(folders, store)?;
+            }
         }
         let client = self.conversation().client();
         let ladder = config::File::new(folders.config()?).ladder()?;
@@ -194,7 +219,6 @@ pub(super) impl Session {
             setting = place.setting;
         }
         if moves && running.as_ref() != Some(&setting) {
-            // Refused before the answer is saved, so it can still be another.
             self.tab(store)?;
         }
         let given = Given {
@@ -213,8 +237,8 @@ pub(super) impl Session {
         })
     }
 
-    /// Take its agent's `answer` to `judgement`, given with `call`, to do what it says with
-    /// [`Taken::finish`].
+    /// Take its agent's `answer` to `judgement`, as [`SessionExt::answer`] does, to do what it says
+    /// with [`Taken::finish`].
     fn take(
         &self,
         invocation: &Invocation,
@@ -222,22 +246,51 @@ pub(super) impl Session {
         judgement: TypedUuid<Judgement>,
         call: Call,
         answer: Answer,
+        offer: Option<Assignment>,
     ) -> Result<Taken> {
         // What can't open a tab here is found before the answer is taken.
         let opener = matches!(answer.place, Place::Tab { .. })
             .then(|| Opener::find(invocation, store, Some(self.conversation())))
             .transpose()?;
-        let taken = self.answer(invocation, store, judgement, call, answer)?;
+        let taken = self.answer(invocation, store, judgement, call, answer, offer)?;
         Ok(Taken { opener, ..taken })
     }
 
+    /// What the session of the tab that `place` is would be given: `task`, or with `next` the item
+    /// of that name and what to do with it.
+    fn offer(
+        &self,
+        invocation: &Invocation,
+        place: &Place,
+        task: String,
+        next: Option<String>,
+    ) -> Result<Option<Assignment>> {
+        let Place::Tab { title, context } = place else {
+            return Ok(None);
+        };
+        let own = self.conversation();
+        Ok(Some(Assignment {
+            item: task,
+            next,
+            to: None,
+            copy_of: (*context == Context::Conversation).then_some(own),
+            folder: None,
+            title: Some(title.clone()),
+            client: own.client(),
+            sender: Some(own),
+            tree: Worktree::discover(invocation.directory()?)?,
+        }))
+    }
+
     /// Have its agent judge the item called `name`, which `call` would make this session's, or take
-    /// the answer `reply` holds: what the agent reads, while there is none.
+    /// the answer `reply` holds: what the agent reads, while there is none. `next` is what to do
+    /// with the item, once it exists.
     fn take_on(
         &self,
         invocation: &Invocation,
         store: &mut Store,
         name: &str,
+        next: Option<&str>,
         call: Call,
         reply: &Reply,
     ) -> Result<ControlFlow<String, Taken>> {
@@ -252,7 +305,15 @@ pub(super) impl Session {
             })?;
             return Ok(ControlFlow::Break(asked));
         };
-        let taken = self.take(invocation, store, judgement, call, reply.answer()?)?;
+        let answer = reply.answer()?;
+        let offer = match next {
+            Some(next) => {
+                let (name, next) = (name.to_owned(), Some(next.to_owned()));
+                self.offer(invocation, &answer.place, name, next)?
+            }
+            None => None,
+        };
+        let taken = self.take(invocation, store, judgement, call, answer, offer)?;
         Ok(ControlFlow::Continue(taken))
     }
 
@@ -337,25 +398,16 @@ impl Taken {
             Context::Task => Ok(String::new()),
         };
         let said = match self.outcome {
-            Outcome::Tab { title, context, .. } => {
-                let assignment = Assignment {
-                    item: task,
-                    next,
-                    to: None,
-                    copy_of: (context == Context::Conversation).then_some(conversation),
-                    folder: None,
-                    title: Some(title),
-                    client: conversation.client(),
-                    sender: Some(conversation),
-                    tree: Worktree::discover(invocation.directory()?)?,
-                };
+            Outcome::Tab { context, .. } => {
+                let offer = session.offer(invocation, &answer.place, task, next)?;
+                let offer = offer.context("the answer isn't a tab")?;
                 let terms = Terms {
                     lane,
                     reason,
                     own_model: false,
                 };
                 let opener = self.opener.context("no way to open the tab was found")?;
-                let opened = opener.offer_judged(folders, store, assignment, judgement, &terms)?;
+                let opened = opener.offer_judged(folders, store, offer, judgement, &terms)?;
                 format!("{opened}{}", copied(context)?)
             }
             Outcome::Stay(setting) => format!(
@@ -571,7 +623,11 @@ impl Arguments {
             return session.show(invocation, &mut store, judgement, Self::next);
         }
         let answer = self.reply.answer()?;
-        let taken = session.take(invocation, &mut store, judgement, Call::lane(), answer)?;
+        let work = Judgements::find(&mut store, judgement)?
+            .map_or_default(|judged| judged.work().to_string());
+        let offer = session.offer(invocation, &answer.place, work, None)?;
+        let call = Call::lane();
+        let taken = session.take(invocation, &mut store, judgement, call, answer, offer)?;
         let work = taken.work();
         taken.finish(&session, invocation, &mut store, work, None)
     }

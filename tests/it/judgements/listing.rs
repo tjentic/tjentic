@@ -7,6 +7,7 @@ use super::{
         Reaper,
         claude::{Rig, eventually},
         forks::open,
+        limits::claude_at_limit,
         restarts::Open,
     },
     said, session, stderr,
@@ -26,7 +27,7 @@ const JUDGES: &str = r#"
     asks() { "$TJ" lane "$1" | sed 's/.*"judgement":"\([^"]*\)".*/\1/'; }
     "$TJ" lane --judgement "$(asks 'Read the
         parser')" --place agents:l6 --fork --reason 'an inventory'
-    "$TJ" lane --judgement "$(asks 'Fix the login')" --place tab --lane L5 --reason 'its steps are given' --tab-title 'Login fix'
+    "$TJ" lane --judgement "$(asks 'Fix the login')" --place tab --lane L1 --reason 'who may sign in' --tab-title 'Login fix'
     asks 'Name the tabs'
 "#;
 
@@ -46,6 +47,8 @@ const COPY: &str = r#"
 fn tj_lane_lists_each_judgement_and_what_each_session_s_own_turns_spent() {
     let rig = Rig::new();
     let _reaper = Reaper(rig.root.path());
+    // So the tab opens on the next best model, which is what it is listed with.
+    claude_at_limit(&rig, &["Fable"]);
     let asker = Open::with_subagent(&rig, JUDGES, COPY);
     eventually("the subagent never worked", || rig.path("copy").exists());
     let copy = fs::read_to_string(rig.path("copy")).unwrap();
@@ -84,9 +87,9 @@ fn tj_lane_lists_each_judgement_and_what_each_session_s_own_turns_spent() {
         &[
             "Fix the login",
             "tab \"Login fix\"",
-            "L5",
-            "Sonnet, medium",
-            "its steps are given",
+            "L1",
+            "Opus, xhigh",
+            "who may sign in",
         ],
         &["Name the tabs", "not answered yet"],
     ]) {
@@ -99,6 +102,11 @@ fn tj_lane_lists_each_judgement_and_what_each_session_s_own_turns_spent() {
         ["agents:l6", "Sonnet, low", "7", "0", "9"],
         "{listed}"
     );
+    // A subagent's conversation isn't one a person goes on with.
+    let recovered = rig.tj_in_kitty(&[], &["recover", "--json"]);
+    let recovered = String::from_utf8(recovered.stdout).unwrap();
+    assert!(recovered.contains(&asker.id), "{recovered}");
+    assert!(!recovered.contains(&copy), "{recovered}");
     asker.end();
 
     // The tab's session is there once it has opened.

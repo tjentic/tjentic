@@ -458,7 +458,8 @@ mod tests {
                 .borrow_mut()
                 .push(format!("{posted}{}", settlement.status()));
             Ok(settlement
-                .previous()
+                .ledger()
+                .read()
                 .map_or_else(String::new, |comment| comment.url().to_owned()))
         }
     }

@@ -11,8 +11,8 @@
 ### In 30 seconds
 
 - Every way an agent starts work asks first. The first call returns the text of the skill the repository names, and starts nothing.
-- The agent calls again with a place (`here`, `subagent` or `tab`), a lane and a reason. TJ saves the answer and acts on it.
-- `subagent` starts a headless run of the same client on the lane's model. `tab` opens a tab on it. `here` restarts the conversation, between turns, when it isn't on that lane's model already.
+- The agent calls again with a place, a lane and a reason. The place is `here`, `tab` or a subagent, named by its lane: `agents:l1` to `agents:l6`. TJ saves the answer and acts on it.
+- `agents:l6` starts a headless run of the same client on L6's model. `tab` opens a tab on it. `here` restarts the conversation, between turns, when it isn't on that lane's model already.
 - A subagent or a tab starts with only its task, or as a copy of the conversation: `tj fork`.
 - Every restart goes through one module, which `tj restart` also uses.
 
@@ -47,7 +47,7 @@ The agent can also choose a new tab, start either one as a copy of this conversa
 
 ```json
 {"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
-{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "subagent", "lane": "L6",
+{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "agents:l6",
  "reason": "inventory of three issues"}}
 {"tool": "lane", "arguments": {"judgement": "j_b310", "place": "tab", "fork": true, "tab_title": "Code decides lanes",
  "lane": "L2", "reason": "a side topic that rests on what Tommy said here"}}
@@ -105,6 +105,7 @@ impl Answer {
 ```
 
 - The agent gives a lane, never a model. `Ladder` is today's table, from your own settings.
+- `agents:l6` says the place and the lane at once: a subagent, on L6. The `lane` tool lists all six with what each is for, so an agent picks one as it picks any agent. `here` and `tab` take a separate `lane`.
 - The rule compares what is running, not what TJ last set, because `tj recover` or `/model` may have changed it.
 
 **Restarting a session, one way for everything**
@@ -243,7 +244,7 @@ Each is decided. Tommy accepted the design on 25 Dec 2026, and was told that day
 | Decision | Instead of | Why | What it costs |
 | --- | --- | --- | --- |
 | Every start asks first: the first call returns the skill, the second does the work | A rule in the always-on text, which agents forgot | The skill is in front of the agent at that moment, every time | About 1,000 tokens a judgement |
-| The clients' own subagent tools are off, and TJ starts each subagent as a headless run | Limiting those tools with settings, which a project's own agent files got round | It forces the judgement and the lane's model in both clients | Subagents leave Claude's own list and show in `tj sessions`. No typing to a running one yet |
+| The clients' own subagent tools are off, and TJ starts each subagent as a headless run | Real `agents:l1` to `agents:l6` agents inside each client. Claude can hold those to a model, though not a project's own agent files. Codex can't: its agent can still name another model | It forces the judgement and the lane's model in both clients | Subagents leave Claude's own list and show in `tj sessions`. No typing to a running one yet |
 | A subagent gets its parent's permissions. A call that would need your yes is refused, and its result names each one | Holding the call until you answer, which needs `tj open` | Until then there is nowhere to ask you | A subagent can come back with part of its work undone. In `bypassPermissions`, nothing is refused |
 | `here` on another model restarts the conversation between turns, through the module `tj restart` uses | A new tab, which loses the conversation, or typing `/model` for you, which TJ never does | The only outside way to change model and effort in both clients, and one way to restart for everything | About 1.5 s. The history is read once more. Claude loses a half-typed message and its background shells |
 | A tab or a subagent can start as a copy of the conversation, when the agent asks for it. The lanes skill should say when: the task needs what was said here, and a prompt would lose it | Always starting with only the task, or always copying | A side topic keeps what you already explained, and stops filling the original | The whole history is sent again, in full once when the copy is on another model. A copy shares the original's opinions, so an independent review starts with only its task |
@@ -275,10 +276,10 @@ Each is decided. Tommy accepted the design on 25 Dec 2026, and was told that day
    Created #731, which this session owns.
    End your turn: this conversation restarts on L1 · Fable, xhigh · consequential design.
    ```
-3. **It needs three long issues read.** It asks, and answers `subagent`, `L6`.
+3. **It needs three long issues read.** It asks, and answers `agents:l6`.
 
    ```text
-   Started a_41 on L6 · Sonnet, low · inventory of three issues.
+   Started agents:l6 as a_41 · Sonnet, low · inventory of three issues.
    ```
 4. **A side topic comes up: who decides an agent's lane?** It needs an item and a back-and-forth of its own, and what Tommy has said here. The agent asks through `create_item`, and answers `tab` with `fork`, `L2`.
 
@@ -299,10 +300,10 @@ Each is decided. Tommy accepted the design on 25 Dec 2026, and was told that day
 | Door | First call | Second call, with `judgement`, `place`, `lane` and `reason` |
 | --- | --- | --- |
 | The `lane` tool, `tj lane` | Asks | Does it |
-| `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`, with a `tab_title`: creates it with no owner, then offers it to a new tab, a copy with `fork`. `subagent` is refused, because a subagent does only part of an item |
+| `create_item`, `tj item create` and `tj sessions link`, when the session would own the item | Asks. Creates and links nothing | `here`: creates or links it, then stays or moves. `tab`, with a `tab_title`: creates it with no owner, then offers it to a new tab, a copy with `fork`. A subagent is refused, because it does only part of an item |
 | An item another session gives this one, with `owner` | TJ's message is only a notice: it names the item and says to call `lane`, which asks | As the `lane` tool |
 | An agent's `tj handoff`, with every option it has today | Asks. Offers nothing | `tab`: makes the offer on that lane |
-| An agent's `tj fork`, for a task or an item nobody owns | Asks. Copies nothing | `tab`: makes the offer, as a handoff. `subagent`: starts it. Each on that lane, as a copy |
+| An agent's `tj fork`, for a task or an item nobody owns | Asks. Copies nothing | `tab`: makes the offer, as a handoff. `agents:l1` to `agents:l6`: starts it. Each on that lane, as a copy |
 | `tj design`, when a design is accepted | Asks, with `Work::Stage` | As the `lane` tool |
 
 - A person's `tj handoff`, `--retry` and `--cancel` ask nothing. A person's `tj fork` runs on the conversation's own model, or on the `--lane` they give.
@@ -530,10 +531,11 @@ skill = "agent:lanes"
 $ tj lane
 SESSION                WORK                        WHERE     LANE  RAN ON         WHY
 703 code decides lanes design tj design            here      L1    Fable, xhigh   consequential design
-703 code decides lanes read #497, #604 and #346    a_41      L6    Sonnet, low    inventory of three issues
+703 code decides lanes read #497, #604 and #346    agents:l6 L6    Sonnet, low    inventory of three issues
 703 code decides lanes its own turns                               Fable, xhigh   42 calls, 310k tokens
 ```
 
+- A subagent reads as `agents:l6` wherever it is shown, with its ID, such as `a_41`, where two could be mixed up.
 - A copy's own turns start after the fork. Claude writes the original's turns, with their token counts, into the copy's file too, so TJ leaves out each one whose message ID the original has. Codex writes only the copy's own.
 - With no `skill`, no `.tjentic/` folder, or a folder you don't trust, whose plugins TJ doesn't load, TJ uses its own text: each lane's purpose and one line for each place.
 - A named skill that the plugins a session did load don't hold stops the session from starting, naming it.
@@ -638,7 +640,7 @@ The code above answers modules, names, state, behaviour, ports and error enums.
 | Entities | `Judgement`, `Subagent` and `Restart`, each with a `TypedUuid<Self>`, private fields and `restore` |
 | Aggregates | A `Subagent` holds its judgement by id |
 | Events | None |
-| Wire and row types | The tools' argument structs in `cli::mcp` and the rows in `sqlite`; no domain type derives serde |
+| Wire and row types | The tools' argument structs in `cli::mcp`, where `agents:l6` becomes `Place::Subagent` and its lane, and the rows in `sqlite`; no domain type derives serde |
 | Storage | Diesel on SQLite. `Judgements::answer` is one conditional write in one transaction |
 | Panics | None new |
 | Crates compared | None added |

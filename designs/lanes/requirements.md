@@ -75,12 +75,12 @@ What an agent calls, and what you see:
 
 ```json
 {"tool": "lane", "arguments": {"work": "Read #497, #604 and #346 and list what each decides"}}
-{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "subagent", "lane": "L6",
+{"tool": "lane", "arguments": {"judgement": "j_a771", "place": "agents:l6",
  "reason": "inventory of three issues"}}
 ```
 
 ```text
-Started a_41 on L6 · Sonnet, low · inventory of three issues.
+Started agents:l6 as a_41 · Sonnet, low · inventory of three issues.
 ```
 
 What a repository sets:
@@ -116,7 +116,7 @@ Tommy, 24 Dec 2026, on the lanes skill: "it's non-deterministic and it's not rel
 4. **TJ's code acts on it.** It starts the subagent or the tab on the lane's model and effort. Work that stays in the conversation on another lane moves that conversation to the lane's model and effort before its next turn, in the same tab with its history.
 5. **One stage, one judgement.** A judgement covers one stage of an item, such as its design. At the next stage, such as its build, TJ asks again, and the build stays in the item's tab.
 6. **No agent names a model,** and no agent starts a subagent or a tab except through TJ.
-7. **You can see it.** Each judgement is saved and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason.
+7. **You can see it.** Each judgement is saved and shown wherever the work appears: the work, where it runs, its lane, model, effort and reason. A subagent is named by its lane, `agents:l1` to `agents:l6`. Tommy, 25 Dec 2026: "it should read like agents:l1 agents:l2 etc", because they are "simply lanes".
 8. **It works anywhere.** Both clients, any repository. Where a repository names no skill, TJ uses its own plain description of the lanes and the three places.
 9. **One way to restart.** A person or an agent restarts a session with one command, and everything in TJ that restarts one uses the same code: same conversation, same tab, between turns, with the skills as they are now. Tommy, 25 Dec 2026: if restarting is "a canonical part" of TJentic, "surely we should have a tj restart" command.
 10. **Work can take the conversation with it.** An agent with a reason to, or a person, forks a conversation: a copy of it does the work, in a new tab or as a subagent, on the work's own lane. The original carries on, unchanged, and keeps its work item. Tommy, 25 Dec 2026: "we should have the command tj fork".

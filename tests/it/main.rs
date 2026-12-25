@@ -23,6 +23,8 @@ mod items;
 mod lanes;
 #[cfg(all(test, unix))]
 mod launch;
+#[cfg(all(test, unix))]
+mod limits;
 #[cfg(test)]
 mod local_github;
 #[cfg(test)]
@@ -57,6 +59,8 @@ mod selection;
 mod sessions;
 #[cfg(test)]
 mod store;
+#[cfg(test)]
+mod stores;
 #[cfg(test)]
 mod update;
 #[cfg(test)]
@@ -102,11 +106,13 @@ impl Drop for Reaper<'_> {
                 .with_cwd(UpdateKind::Always),
         );
         let root = self.0.to_string_lossy();
+        // A process's folder has no links in its path, as macOS's temporary folder does.
+        let real = std::fs::canonicalize(self.0).unwrap_or_else(|_| self.0.to_path_buf());
         let own = sysinfo::get_current_pid().ok();
         for (pid, process) in system.processes() {
             let under = process
                 .cwd()
-                .is_some_and(|folder| folder.starts_with(self.0));
+                .is_some_and(|folder| folder.starts_with(self.0) || folder.starts_with(&real));
             let naming = process
                 .cmd()
                 .iter()
@@ -190,8 +196,13 @@ fn tokio() -> tokio::runtime::Runtime {
         .expect("start tokio")
 }
 
+/// This build's store in the state folder `state`.
+fn store_file(state: &Path) -> PathBuf {
+    tj::sqlite::Store::file_in(state).expect("name the store")
+}
+
 fn sql(path: &Path) -> SqliteConnection {
-    open(&path.join("store.sqlite3"))
+    open(&store_file(path))
 }
 
 /// Open a fixture database file, creating it when absent, and wait up to five seconds for another

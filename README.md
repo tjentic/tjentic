@@ -36,14 +36,14 @@ flowchart TB
 | 1 | You start each session from your project's directory |
 | 2 | The client runs unchanged, with TJ's tools and instructions added through its own options |
 | 3 | The agent creates tracker items and waits on pull requests through TJ's tools |
-| 4 | `store.sqlite3`, one SQLite database in your state folder |
+| 4 | TJ's store, one SQLite database in your state folder |
 | 5 | Through your own `gh` sign-in, and Azure Boards' REST API |
 | 6 | A notice reaches the session when a watched pull request needs attention |
 | 7 | As each session starts, TJ loads a copy of each plugin the repository or your clone's personal layer selects, at the marketplace's pin; with none selected, it reads no pins |
 
 [How TJentic is built](docs/architecture/README.md) has the detail.
 
-Read the [vision](VISION.md) first: what TJentic is, who it's for and what it never does.
+To work on TJentic, read [what it is, who it's for and what it never does](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
 
 With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
 
@@ -54,4 +54,4 @@ With TJentic and your preferred native CLI installed, run `tj claude` or `tj cod
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
 - [Set up contributor plugins](docs/project-standards/README.md)
 
-[Vision](VISION.md) · [Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)
+[Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)

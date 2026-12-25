@@ -359,8 +359,8 @@ impl<'a> Copies<'a> {
             .join(format!("tj-staging-{}", self.key.0))
     }
 
-    /// The highest generation a folder in `place` already has, or 0. A reset of the store
-    /// forgets every copy, so a folder a sweep couldn't remove keeps a number no new copy may
+    /// The highest generation a folder in `place` already has, or 0. A store made anew
+    /// knows of no copy, so a folder a sweep couldn't remove keeps a number no new copy may
     /// take.
     fn highest_on_disk(&self, place: &Place) -> Result<u64, ReadFolderError> {
         let names: Vec<String> = match place {
@@ -414,7 +414,7 @@ impl<'a> Copies<'a> {
         )
     }
 
-    /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
+    /// Remove what a crash left behind, then every copy no process holds that isn't
     /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
     /// the store names. A staging folder is removed only here, while no copy is being written.
     ///

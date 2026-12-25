@@ -530,7 +530,7 @@ fn a_codex_wait_needs_the_calling_thread_and_records_nothing_without_it() {
 
     assert!(failed, "{text}");
     assert_eq!(text, "Codex did not supply the calling thread ID");
-    assert!(!super::state(root.path()).join("store.sqlite3").exists());
+    assert!(!super::store_file(&super::state(root.path())).exists());
 }
 
 #[test]

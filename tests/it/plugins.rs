@@ -603,7 +603,7 @@ fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_r
     rig.remote().read(&mut rig.store(), Utc::now()).unwrap();
     rig.github.marketplace(SECOND, &[("example", MOVED)]);
     let mut connection =
-        SqliteConnection::establish(rig.state().join("store.sqlite3").to_str().unwrap()).unwrap();
+        SqliteConnection::establish(crate::store_file(&rig.state()).to_str().unwrap()).unwrap();
     for trigger in [
         "CREATE TRIGGER refuse_insert BEFORE INSERT ON marketplace \
          BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
@@ -826,8 +826,8 @@ mod runtime {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
         let plugins = rig.marketplace_plugins(&mut rig.store());
-        let first = Runtime::new(connector(&rig), rig.archives()).unwrap();
-        let second = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let first = Runtime::new(connector(&rig), rig.archives());
+        let second = Runtime::new(connector(&rig), rig.archives());
         let codex = Place::Codex(rig.codex());
 
         let (one, two, three) = crate::tokio().block_on(async {
@@ -851,12 +851,42 @@ mod runtime {
     }
 
     #[test]
+    fn a_copy_a_session_holds_is_still_there_once_the_store_is_updated() {
+        let rig = Rig::new();
+        let _reaper = Reaper(rig.root.path());
+        let plugins = rig.marketplace_plugins(&mut rig.store());
+        let held = crate::tokio()
+            .block_on(Runtime::new(connector(&rig), rig.archives()).hold(&Place::Own, &plugins))
+            .unwrap();
+        drop(Reaper(rig.root.path()));
+        crate::stores::outdate(&rig.state());
+
+        // The new runtime clears what nothing holds before it gives anyone a copy.
+        let other = crate::tokio()
+            .block_on(
+                Runtime::new(connector(&rig), rig.archives())
+                    .hold(&Place::Codex(rig.codex()), &plugins),
+            )
+            .unwrap();
+
+        assert!(crate::stores::is_sealed(&rig.state()));
+        assert_ne!(held[0].folder(), other[0].folder());
+        assert!(
+            held[0]
+                .folder()
+                .join(".claude-plugin/plugin.json")
+                .is_file()
+        );
+        assert_eq!(rig.store().holds().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_session_on_a_new_state_folder_holds_its_copies_through_the_runtime() {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
-        assert!(!rig.state().join("store.sqlite3").exists());
+        assert!(!crate::store_file(&rig.state()).exists());
 
-        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let session = Runtime::new(connector(&rig), rig.archives());
         let plugins = rig.marketplace_plugins(&mut rig.store());
         let held = crate::tokio()
             .block_on(session.hold(&Place::Own, &plugins))
@@ -868,22 +898,5 @@ mod runtime {
                 .join(".claude-plugin/plugin.json")
                 .is_file()
         );
-    }
-
-    #[test]
-    fn a_session_keeps_the_store_from_being_reset_while_it_uses_its_copies() {
-        let rig = Rig::new();
-        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .open(rig.state().join("store.sqlite3.lock"))
-            .unwrap();
-
-        assert!(
-            matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)),
-            "a reset needs the lock alone"
-        );
-        drop(session);
-        lock.try_lock().unwrap();
     }
 }

@@ -2,9 +2,9 @@
 //! input and output as the clients drive it.
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -25,8 +25,9 @@ const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
 pub(super) struct Server {
-    child: Child,
-    input: ChildStdin,
+    /// Its process, where the test started it.
+    child: Option<Child>,
+    input: Box<dyn Write>,
     replies: mpsc::Receiver<Value>,
     next: u64,
 }
@@ -41,11 +42,17 @@ impl Server {
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        let input = child.stdin.take().unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
+        let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let mut server = Self::over(input, output);
+        server.child = Some(child);
+        server
+    }
+
+    /// The one that reads `input` and writes `output`, whoever started it.
+    pub(super) fn over(input: impl Write + 'static, output: impl Read + Send + 'static) -> Self {
         let (sender, replies) = mpsc::channel();
         thread::spawn(move || {
-            for line in output.lines() {
+            for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
                 if sender.send(serde_json::from_str(&line).unwrap()).is_err() {
                     break;
@@ -53,8 +60,8 @@ impl Server {
             }
         });
         let mut server = Self {
-            child,
-            input,
+            child: None,
+            input: Box::new(input),
             replies,
             next: 0,
         };
@@ -115,8 +122,10 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

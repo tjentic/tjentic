@@ -14,6 +14,8 @@ mod runtime;
 mod selection;
 mod sessions;
 mod subagent;
+#[cfg(unix)]
+mod terminal;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -262,6 +264,10 @@ enum Action {
     /// Run a subagent to its end, as the tab whose agent asked for it starts it.
     #[command(hide = true)]
     Subagent(subagent::Arguments),
+    /// Start a terminal so that it runs under no session.
+    #[cfg(unix)]
+    #[command(name = tj::terminal::stay::unix::COMMAND, hide = true)]
+    Terminal(terminal::Arguments),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -984,6 +990,8 @@ impl Cli {
                 .map(done),
             Action::Mcp(mcp) => mcp.run(service()?, invocation).map(done),
             Action::Subagent(subagent) => subagent.run(invocation),
+            #[cfg(unix)]
+            Action::Terminal(terminal) => Ok(terminal.run()),
             Action::Workflow(command) => service()?.run(command, invocation).map(done),
         }
     }

@@ -5,7 +5,7 @@ mod items;
 mod listing;
 
 use std::{
-    fs,
+    fs::{self, File},
     path::Path,
     process::{Command, Output},
     thread,
@@ -30,8 +30,9 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{EXAMPLE, EXIT, Rig, git, in_kitty},
-    state,
+    claude::{EXAMPLE, EXIT, Rig, eventually, exists, git, in_kitty},
+    mcp::Server,
+    settings, state,
 };
 
 fn stderr(output: &Output) -> String {
@@ -310,4 +311,57 @@ fn work_judged_with_lane_opens_a_tab_on_that_lane_for_the_conversation_open_now(
         "{status}"
     );
     assert_eq!(status["transfers"][0]["reason"], "an inventory");
+}
+
+/// The user's own terminal command, which is the terminal itself, opened by the tool server that
+/// runs for as long as the client does.
+#[test]
+fn a_tab_opened_by_a_session_s_tool_outlives_that_session() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    let path = rig.path_with(
+        &["my-terminal"],
+        "#!/bin/sh\necho \"$$\" > \"$(dirname \"$0\")/../terminal\"\nexec sleep 600\n",
+    );
+    let config = settings(rig.root.path());
+    fs::create_dir_all(&config).unwrap();
+    let command = "[terminal]\ncommand = [\"my-terminal\", \"{command}\"]\n";
+    fs::write(config.join("config.toml"), command).unwrap();
+    let serves = r#"
+        mkfifo "$out/asks" "$out/answers"
+        "$TJ" mcp < "$out/asks" > "$out/answers" &
+        : > "$out/serving"
+        until [ -e "$out/closed" ]; do sleep 0.1; done
+    "#;
+    let mut session = agent_command(&rig, &rig.project, serves)
+        .env("PATH", path)
+        .spawn()
+        .unwrap();
+    eventually("the session never started", || rig.path("serving").exists());
+    let asks = File::options().write(true).open(rig.path("asks")).unwrap();
+    let mut server = Server::over(asks, File::open(rig.path("answers")).unwrap());
+    let mut lane = |arguments: Value| {
+        let (failed, said) = server.call("lane", &arguments, None);
+        assert!(!failed, "{said}");
+        said
+    };
+
+    let asked: Value = serde_json::from_str(&lane(json!({"work": "Read the parser"}))).unwrap();
+    let opened = lane(json!({
+        "judgement": asked["judgement"],
+        "place": "tab",
+        "lane": "L6",
+        "reason": "an inventory",
+        "tab_title": "Parser review",
+    }));
+    assert!(opened.contains("Opened \"Parser review\""), "{opened}");
+    let read = || fs::read_to_string(rig.path("terminal")).unwrap_or_default();
+    eventually("the terminal never started", || !read().is_empty());
+
+    fs::write(rig.path("closed"), "").unwrap();
+    assert_eq!(session.wait().unwrap().code(), Some(EXIT));
+    assert!(
+        exists(read().trim()),
+        "the terminal closed with the session"
+    );
 }

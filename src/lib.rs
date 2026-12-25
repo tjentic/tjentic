@@ -10,6 +10,7 @@ pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod command;
 pub mod config;
+pub mod development;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
 /// Text from files and other programs, made safe to show on the developer's terminal.

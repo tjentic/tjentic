@@ -12,6 +12,8 @@ mod commands;
 #[cfg(test)]
 mod conventions;
 #[cfg(test)]
+mod development;
+#[cfg(test)]
 mod dispatch;
 #[cfg(all(test, unix))]
 mod forks;
@@ -84,7 +86,7 @@ use diesel::{Connection, sqlite::SqliteConnection};
 use easy_ext::ext;
 use std::{
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -142,6 +144,32 @@ const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// What this build, which runs where Cargo built it, names each of TJ's own folders.
+const OWN: &str = "tjentic-development";
+
+/// A copy of this build's `tj` at `program`, which a test can replace as an update does. Cargo's
+/// lock beside it keeps it a development build, so it uses the folders the build itself does.
+fn copy_of_tj(program: &Path) {
+    std::fs::write(program.with_file_name(".cargo-lock"), "").expect("write Cargo's lock");
+    std::fs::copy(env!("CARGO_BIN_EXE_tj"), program).expect("copy tj");
+}
+
+/// Runs `command`, a program a test has just copied, to completion. Linux refuses to run a
+/// file that a process still has open for writing ("text file busy"), and another test thread
+/// that forks while the copy is being written holds that descriptor until it runs its own
+/// program, so the run is tried again for a moment.
+fn output_of_a_copy(command: &mut Command) -> Output {
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            output => return output.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
 /// `tj` run as from a plain shell on scratch folders under `root`, as [`scratch`] sets them.
 fn tj(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
@@ -189,10 +217,10 @@ impl Command {
     }
 }
 
-/// `tj` run as from a plain shell whose state folder is `state`, a folder named `tjentic`, with
+/// `tj` run as from a plain shell whose state folder is `state`, a folder named [`OWN`], with
 /// its other folders under that.
 fn tj_at(state: &Path) -> Command {
-    assert_eq!(state.file_name(), Some("tjentic".as_ref()));
+    assert_eq!(state.file_name(), Some(OWN.as_ref()));
     let mut command = tj(state);
     command
         .env("XDG_STATE_HOME", state.parent().expect("a parent folder"))
@@ -202,7 +230,7 @@ fn tj_at(state: &Path) -> Command {
 
 /// TJ's state folder under a scratch `root`.
 fn state(root: &Path) -> PathBuf {
-    root.join("state").join("tjentic")
+    root.join("state").join(OWN)
 }
 
 /// A temporary folder to run `tj` with. macOS's own is so deep that a runtime's socket in a scratch
@@ -214,7 +242,7 @@ fn shallow_temp() -> tempfile::TempDir {
 
 /// TJ's settings folder under a scratch `root`.
 fn settings(root: &Path) -> PathBuf {
-    root.join("config").join("tjentic")
+    root.join("config").join(OWN)
 }
 
 /// TJ's cache folder under a scratch `root`: in `LOCALAPPDATA`'s folder on Windows.
@@ -222,7 +250,7 @@ fn cache(root: &Path) -> PathBuf {
     if cfg!(windows) {
         state(root).join("cache")
     } else {
-        root.join("cache").join("tjentic")
+        root.join("cache").join(OWN)
     }
 }
 

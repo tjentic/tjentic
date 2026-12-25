@@ -43,6 +43,7 @@ use super::{
 };
 use crate::{
     awake::{self, Awake, Sleeps, turns::Turns},
+    development::CommandExt as _,
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
@@ -1795,6 +1796,7 @@ impl Screen {
     /// The command that runs it for `start`.
     fn command(&self, start: &Start) -> Command {
         let mut command = Command::new(&self.program);
+        command.on_own_profiles();
         command.args(&self.arguments).current_dir(&start.folder);
         // No parent session's markers: the client marks its own session. Nor Git's location
         // variables, which a hook or alias that started `tj` exports: the client's own Git

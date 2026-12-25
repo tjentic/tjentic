@@ -120,7 +120,7 @@ fn ready(
             .unwrap_or_else(|| worktree.root().to_path_buf()),
         None => dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf()),
     };
-    let profile = folders.claude()?;
+    let profile = folders.usual_claude()?;
     let named = memory::named(profile).map_err(ReadyError::Named)?;
     let (own, unknown) = match memory::own(profile, &root) {
         Own::Folder(folder) => (Some(folder), false),

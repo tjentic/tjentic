@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead as _, BufReader, ErrorKind},
+    io::{BufRead as _, BufReader},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, compiled, eventually, exit_within},
-    limits, scratch, state, stores,
+    copy_of_tj, limits, output_of_a_copy, scratch, state, stores,
 };
 
 /// What `tj` printed to standard error.
@@ -512,22 +512,6 @@ fn every_command_runs_while_an_older_build_holds_its_store() {
     }
 }
 
-/// Runs `command`, a program this test has just copied, to completion. Linux refuses to run a
-/// file that a process still has open for writing ("text file busy"), and another test thread
-/// that forks while the copy is being written holds that descriptor until it runs its own
-/// program, so the run is tried again for a moment.
-fn output_of_a_copy(command: &mut Command) -> Output {
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(100));
-            }
-            output => return output.unwrap(),
-        }
-    }
-    command.output().unwrap()
-}
-
 #[test]
 fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_still_polled() {
     let rig = Rig::new();
@@ -535,7 +519,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     let state = state(rig.root.path());
     fs::create_dir(rig.path("installed")).unwrap();
     let program = rig.path("installed/tj");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &program).unwrap();
+    copy_of_tj(&program);
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let thread = Uuid::new_v4().to_string();
     let registered = output_of_a_copy(&mut registration(&rig, &program, &thread, "Task", 7));
@@ -553,7 +537,7 @@ fn the_command_that_updates_the_store_replaces_the_old_runtime_and_waits_are_sti
     // `tj` updates itself, to a build whose store has another name.
     stores::outdate(&state);
     let next = rig.path("installed/tj.next");
-    fs::copy(env!("CARGO_BIN_EXE_tj"), &next).unwrap();
+    copy_of_tj(&next);
     fs::rename(next, &program).unwrap();
     merge(&rig);
     let mut items = items_with_the_forge(&rig, &program);

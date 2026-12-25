@@ -91,7 +91,7 @@ impl Profile {
     pub(super) fn open_no_tabs(&mut self) {
         let command = json!([env!("CARGO_BIN_EXE_tj"), "--version", "{command}"]);
         for folder in ["config", "roaming"] {
-            let folder = self.folder(folder).join("tjentic");
+            let folder = self.folder(folder).join(super::super::OWN);
             fs::create_dir_all(&folder).unwrap();
             let config = format!("[terminal]\ncommand = {command}\n");
             fs::write(folder.join("config.toml"), config).unwrap();

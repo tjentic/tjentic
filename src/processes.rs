@@ -355,6 +355,8 @@ impl Table {
         if process
             .kill_with(sysinfo::Signal::Term)
             .unwrap_or_else(|| process.kill())
+            // Another `tj` may have ended it since it was read.
+            || !runtime.is_running(self)?
         {
             Ok(())
         } else {

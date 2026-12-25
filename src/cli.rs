@@ -458,6 +458,8 @@ impl Service {
                 if let Err(error) = self.observe(&mut db) {
                     // Its store's successor has the waits, for that build's runtime to poll.
                     if Superseded::among(error.chain()).is_some() {
+                        // That runtime's poller needn't wait for this one's deliveries to end.
+                        drop(polling);
                         return Err(error);
                     }
                     eprintln!("{error:#}");

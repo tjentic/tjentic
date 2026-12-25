@@ -43,7 +43,7 @@ flowchart TB
 
 [How TJentic is built](docs/architecture/README.md) has the detail.
 
-Read the [vision](VISION.md) first: what TJentic is, who it's for and what it never does.
+To work on TJentic, read [what it is, who it's for and what it never does](https://github.com/tjentic/standards/blob/main/plugins/tjentic/skills/conventions/overview/SKILL.md) first.
 
 With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
 
@@ -54,4 +54,4 @@ With TJentic and your preferred native CLI installed, run `tj claude` or `tj cod
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
 - [Set up contributor plugins](docs/project-standards/README.md)
 
-[Vision](VISION.md) · [Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)
+[Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)

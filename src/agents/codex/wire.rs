@@ -257,9 +257,6 @@ pub struct Thread {
     /// Its rollout file.
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// The thread it was forked from, if it was.
-    #[serde(default)]
-    pub forked_from_id: Option<String>,
     /// The thread that started it, if it is a subagent's.
     #[serde(default)]
     pub parent_thread_id: Option<String>,
@@ -473,14 +470,12 @@ mod tests {
                 "path": "/home/me/.codex/sessions/rollout.jsonl",
                 "preview": "hello",
                 "status": {"type": "notLoaded"},
-                "forkedFromId": null,
             }],
             "nextCursor": "next",
         }))
         .unwrap();
 
         assert_eq!(page.data[0].created_at, 1_700_000_000);
-        assert_eq!(page.data[0].forked_from_id, None);
         assert_eq!(page.next_cursor.as_deref(), Some("next"));
     }
 

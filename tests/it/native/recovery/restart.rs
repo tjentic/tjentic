@@ -28,7 +28,7 @@ fn a_conversation_moves_onto_its_lane_and_keeps_it(client: Client) {
     let (family, effort) = client.clerical();
     assert!(moved.0.contains(family) && moved.1 == effort, "{moved:?}");
     tab.rests();
-    let again = tab.restart();
+    let again = tab.restart(tab.conversation());
     assert_eq!(succeeded(&again, "tj restart"), "Restarted.\n");
     tab.rests();
     tab.say("And the lexer?");
@@ -68,7 +68,7 @@ fn a_claude_session_switched_to_plan_mode_restarts_in_it() {
     }
     assert!(plans(), "{}", tab.screen());
 
-    succeeded(&tab.restart(), "tj restart");
+    succeeded(&tab.restart(tab.conversation()), "tj restart");
 
     tab.until("it came back in another mode", plans);
 }

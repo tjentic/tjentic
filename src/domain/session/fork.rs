@@ -1,6 +1,8 @@
 //! A fork: a copy of a conversation, made for one task. Its client starts with everything the
 //! original said, and the original never sees what the copy does.
 
+use newtype_uuid::TypedUuid;
+
 use super::{Conversation, Handle, Launch, Start};
 
 /// What tells a copy whose work is whose. Without it, a copy may take the original's unfinished
@@ -35,19 +37,28 @@ pub enum Destination {
 
 impl Fork {
     /// `fresh`, which is prepared as for any new tab or subagent, as a start of this copy: with
-    /// the original's history before its task. The first message names the launch, which tells
-    /// the copy's conversation from the original's.
+    /// the original's history before its task.
     pub fn start(&self, fresh: Start) -> Start {
+        let task = fresh.prompt.as_deref().unwrap_or_default();
+        Start {
+            conversation: Conversation::Fork(self.from),
+            prompt: Some(self.message(fresh.launch, task)),
+            ..fresh
+        }
+    }
+
+    /// The first message of the copy that `launch` opens for `task`. It names the launch, which
+    /// tells the copy's conversation from the original's.
+    pub fn message(&self, launch: TypedUuid<Launch>, task: &str) -> String {
         let place = match self.into {
             Destination::Tab => TAB,
             Destination::Subagent => SUBAGENT,
         };
-        let task = fresh.prompt.as_deref().unwrap_or_default();
-        let prompt = format!("{COPY} {place}\n{}\n\n{task}", Launch::label(fresh.launch));
-        Start {
-            conversation: Conversation::Fork(self.from),
-            prompt: Some(prompt),
-            ..fresh
-        }
+        format!("{COPY} {place}\n{}\n\n{task}", Launch::label(launch))
+    }
+
+    /// Whether `message` is one that a copy starts with.
+    pub fn starts_with(message: &str) -> bool {
+        message.starts_with(COPY)
     }
 }

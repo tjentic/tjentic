@@ -23,7 +23,7 @@ use super::{
     server::{self, Server},
     wire::{Thread, ThreadList, ThreadPage},
 };
-use crate::domain::session::Launch;
+use crate::domain::session::{Launch, fork::Fork};
 
 /// How many threads one page of the listing holds.
 const PAGE: u32 = 50;
@@ -122,7 +122,7 @@ fn first_pages(
     let mut first = None;
     walk(list, folder, since, |thread| {
         // Newest first, so the last thread of the launch seen is its earliest.
-        if let Some(id) = started(thread, folder, |text| text.contains(label)) {
+        if let Some(id) = started(thread, folder, |words| words.text().contains(label)) {
             first = Some(id);
         }
         ControlFlow::Continue(())
@@ -143,7 +143,7 @@ pub fn newest(
         |request| server.call(request),
         folder,
         since,
-        |thread| match started(thread, folder, |text| text.contains(&label)) {
+        |thread| match started(thread, folder, |words| words.text().contains(&label)) {
             Some(id) => {
                 newest = Some(id);
                 ControlFlow::Break(())
@@ -191,33 +191,22 @@ fn walk(
 
 /// `thread`'s ID, when it is the thread in `folder` that `mark` tells.
 fn launched(thread: &Thread, folder: &Path, mark: &Mark) -> Option<Uuid> {
-    match mark {
-        Mark::Instructions(instructions) if thread.forked_from_id.is_none() => {
-            started(thread, folder, |text| text == instructions)
-        }
-        Mark::Copy(launch) if thread.forked_from_id.is_some() => {
-            let label = Launch::label(*launch);
-            started(thread, folder, |text| text.contains(&label))
-        }
-        Mark::Instructions(_) | Mark::Copy(_) => None,
-    }
+    started(thread, folder, |words| match (mark, words) {
+        (Mark::Instructions(instructions), Words::New(text)) => text == instructions,
+        (Mark::Copy(launch), Words::Copy(text)) => text.contains(&Launch::label(*launch)),
+        (Mark::Instructions(_), Words::Copy(_)) | (Mark::Copy(_), Words::New(_)) => false,
+    })
 }
 
-/// `thread`'s ID, when it is a main thread in `folder`, no subagent's, that `says` holds of one
-/// of its launch's own words: a developer message of a new thread, or what a copy was told before
-/// it first answered. A copy may hold its original's developer messages too.
-fn started(thread: &Thread, folder: &Path, says: impl Fn(&str) -> bool) -> Option<Uuid> {
+/// `thread`'s ID, when it is a main thread in `folder`, no subagent's, and `says` holds of what
+/// its launch told it.
+fn started(thread: &Thread, folder: &Path, says: impl Fn(Words<'_>) -> bool) -> Option<Uuid> {
     if thread.parent_thread_id.is_some() {
         return None;
     }
     let id = Uuid::parse_str(&thread.id).ok()?;
     let rollout = thread.path.as_deref().filter(|path| path.is_absolute())?;
-    let role = if thread.forked_from_id.is_some() {
-        USER
-    } else {
-        DEVELOPER
-    };
-    (same(&thread.cwd, folder) && carries(rollout, role, says).unwrap_or(false)).then_some(id)
+    (same(&thread.cwd, folder) && told(rollout, says).unwrap_or(false)).then_some(id)
 }
 
 /// Whether two names reach the same folder.
@@ -226,15 +215,24 @@ fn same(one: &Path, other: &Path) -> bool {
     resolve(one) == resolve(other)
 }
 
-/// One line of a rollout, with what TJ reads of a developer message.
+/// One line of a rollout, with what TJ reads of what a launch told its thread.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Line {
+    /// The thread, on its first line.
+    SessionMeta { payload: Meta },
     /// An item of the conversation.
     ResponseItem { payload: Item },
     /// Anything else.
     #[serde(other)]
     Other,
+}
+
+/// What a rollout says of its thread.
+#[derive(Debug, Deserialize)]
+struct Meta {
+    /// The thread it is a copy of.
+    forked_from_id: Option<String>,
 }
 
 /// An item of the conversation.
@@ -259,49 +257,79 @@ enum Part {
     Other,
 }
 
+/// What a launch told the thread it started.
+#[derive(Debug, Clone, Copy)]
+enum Words<'a> {
+    /// A new thread's developer message.
+    New(&'a str),
+    /// A copy's first message.
+    Copy(&'a str),
+}
+
+impl<'a> Words<'a> {
+    fn text(self) -> &'a str {
+        let (Self::New(text) | Self::Copy(text)) = self;
+        text
+    }
+}
+
 /// Whose words a message of a rollout holds, as Codex names them.
 const DEVELOPER: &str = "developer";
 const USER: &str = "user";
-const ASSISTANT: &str = "assistant";
 
-/// Whether the rollout at `path` holds a message of `role` with a part `says` holds of; for a
-/// user's, before the thread first answers.
-fn carries(path: &Path, role: &str, says: impl Fn(&str) -> bool) -> io::Result<bool> {
-    let [wanted, answered] = [role, ASSISTANT].map(|role| format!("\"{role}\""));
+/// Whether `says` holds of what a launch told the thread whose rollout is at `path`.
+///
+/// The rollout alone says whether the thread is a copy: Codex's list leaves that out. A copy of a
+/// thread from before Codex 0.172 starts with that one's own lines, so its launch is the one that
+/// the last message a copy starts with names.
+fn told(path: &Path, says: impl Fn(Words<'_>) -> bool) -> io::Result<bool> {
+    let mut copy = None;
+    let mut found = false;
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
+        let role = if copy == Some(true) { USER } else { DEVELOPER };
         // Most lines aren't the message, and reading each one whole is slow.
-        if !line.contains(&wanted) && !line.contains(&answered) {
+        if copy.is_some() && !line.contains(&format!("\"{role}\"")) {
             continue;
         }
-        let Ok(Line::ResponseItem {
-            payload: Item::Message { role: by, content },
-        }) = serde_json::from_str(&line)
-        else {
-            continue;
-        };
-        if role == USER && by == ASSISTANT {
-            return Ok(false);
-        }
-        if by == role
-            && content
-                .iter()
-                .any(|part| matches!(part, Part::InputText { text } if says(text)))
-        {
-            return Ok(true);
+        match serde_json::from_str(&line) {
+            Ok(Line::SessionMeta { payload }) if copy.is_none() => {
+                copy = Some(payload.forked_from_id.is_some());
+            }
+            Ok(Line::ResponseItem {
+                payload: Item::Message { role: by, content },
+            }) if by == role => {
+                let mut texts = content.iter().filter_map(|part| match part {
+                    Part::InputText { text } => Some(text.as_str()),
+                    Part::Other => None,
+                });
+                if copy == Some(true) {
+                    if let Some(text) = texts.find(|text| Fork::starts_with(text)) {
+                        found = says(Words::Copy(text));
+                    }
+                } else if texts.any(|text| says(Words::New(text))) {
+                    return Ok(true);
+                }
+            }
+            _ => {}
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
+    use newtype_uuid::GenericUuid as _;
     use serde_json::json;
     use tempfile::TempDir;
 
     use std::path::PathBuf;
 
     use super::*;
+    use crate::domain::{
+        client::Client,
+        session::{Handle, fork::Destination},
+    };
 
     /// A rollout file of `lines` in `folder`.
     fn rollout(folder: &Path, name: &str, lines: &[serde_json::Value]) -> PathBuf {
@@ -320,8 +348,13 @@ mod tests {
         Mark::Instructions(INSTRUCTIONS.to_owned())
     }
 
+    /// The first line of a rollout, of a copy or of a new thread.
+    fn meta(copy: bool) -> serde_json::Value {
+        json!({"type": "session_meta", "payload": {"forked_from_id": copy.then_some("original")}})
+    }
+
     fn message(role: &str, text: &str) -> serde_json::Value {
-        let kind = if role == ASSISTANT {
+        let kind = if role == "assistant" {
             "output_text"
         } else {
             "input_text"
@@ -342,7 +375,6 @@ mod tests {
             created_at: 100,
             cwd: folder.to_path_buf(),
             path: Some(rollout.to_path_buf()),
-            forked_from_id: None,
             parent_thread_id: None,
         }
     }
@@ -355,7 +387,7 @@ mod tests {
         let path = rollout(
             root.path(),
             "a.jsonl",
-            &[json!({"type": "session_meta"}), developer(INSTRUCTIONS)],
+            &[meta(false), developer(INSTRUCTIONS)],
         );
 
         assert_eq!(
@@ -391,8 +423,8 @@ mod tests {
     fn a_fork_or_a_subagent_inherits_the_instructions_but_is_no_launch() {
         let root = TempDir::new().unwrap();
         let path = rollout(root.path(), "a.jsonl", &[developer(INSTRUCTIONS)]);
-        let mut fork = thread(ID, root.path(), &path);
-        fork.forked_from_id = Some("parent".to_owned());
+        let copied = [meta(true), developer(INSTRUCTIONS)];
+        let fork = thread(ID, root.path(), &rollout(root.path(), "b.jsonl", &copied));
         let mut subagent = thread(ID, root.path(), &path);
         subagent.parent_thread_id = Some("parent".to_owned());
 
@@ -404,35 +436,51 @@ mod tests {
     fn a_copy_is_the_launch_s_that_its_first_message_names() {
         let root = TempDir::new().unwrap();
         let launch: TypedUuid<Launch> = LAUNCH.rsplit(' ').next().unwrap().parse().unwrap();
-        let asked = message(USER, &format!("You are a copy.\n{LAUNCH}\n\nRead it."));
-        for (lines, forked, found, why) in [
+        let fork = Fork {
+            from: Handle::new(Client::Codex, Uuid::nil()),
+            into: Destination::Tab,
+        };
+        let copied = |launch| message(USER, &fork.message(launch, "Read it."));
+        let ours = copied(launch);
+        let theirs = copied(TypedUuid::from_untyped_uuid(Uuid::nil()));
+        let done = message("assistant", "done");
+        for (lines, found, why) in [
             (
                 vec![
-                    developer("the original's"),
+                    meta(true),
                     message(USER, "<turn_aborted>"),
-                    asked.clone(),
-                    message(ASSISTANT, "done"),
+                    ours.clone(),
+                    done.clone(),
                 ],
                 true,
-                true,
-                "the copy itself",
+                "a copy with only its own lines",
             ),
             (
                 vec![
-                    developer(LAUNCH),
+                    meta(true),
+                    meta(false),
+                    developer("TJ managed launch 1"),
                     message(USER, "go on"),
-                    message(ASSISTANT, "done"),
-                    asked.clone(),
+                    done.clone(),
+                    ours.clone(),
                 ],
                 true,
-                false,
-                "a copy the user made, told of the label later",
+                "a copy that starts with its original's lines",
             ),
-            (vec![asked], false, false, "no copy"),
+            (
+                vec![meta(true), ours.clone(), done, theirs],
+                false,
+                "a copy of ours, made for another launch",
+            ),
+            (
+                vec![meta(true), developer(LAUNCH), message(USER, LAUNCH)],
+                false,
+                "a copy the user made",
+            ),
+            (vec![meta(false), ours], false, "no copy"),
         ] {
             let path = rollout(root.path(), "a.jsonl", &lines);
-            let mut thread = thread(ID, root.path(), &path);
-            thread.forked_from_id = forked.then(|| "original".to_owned());
+            let thread = thread(ID, root.path(), &path);
 
             let id = launched(&thread, root.path(), &Mark::Copy(launch));
 
@@ -534,8 +582,8 @@ mod tests {
     fn a_fork_or_a_subagent_is_never_the_first_conversation() {
         let root = TempDir::new().unwrap();
         let ours = rollout(root.path(), "a.jsonl", &[developer(LAUNCH)]);
-        let mut fork = thread(ID, root.path(), &ours);
-        fork.forked_from_id = Some("parent".to_owned());
+        let copied = [meta(true), developer(LAUNCH)];
+        let fork = thread(ID, root.path(), &rollout(root.path(), "b.jsonl", &copied));
         let mut subagent = thread("019a0000-0000-7000-8000-000000000002", root.path(), &ours);
         subagent.parent_thread_id = Some("parent".to_owned());
 

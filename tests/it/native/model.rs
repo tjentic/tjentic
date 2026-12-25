@@ -9,6 +9,7 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
 };
@@ -25,6 +26,8 @@ pub(super) struct Model {
 struct State {
     requests: Vec<Value>,
     calls: Vec<Call>,
+    /// The call after which the next answer waits for its sender to be dropped.
+    held: Option<(String, Receiver<()>)>,
 }
 
 /// A call that a turn asks the client to make, once: the next one, unless it waits for its own.
@@ -132,6 +135,14 @@ impl Model {
         call.prompt = Some(prompt.to_owned());
     }
 
+    /// Leaves the turn that makes the call `call` unfinished, once the client has returned what
+    /// the call gave, until what this returns is dropped.
+    pub(super) fn hold_after(&self, call: &str) -> Sender<()> {
+        let (sender, dropped) = mpsc::channel();
+        self.state().held = Some((call.to_owned(), dropped));
+        sender
+    }
+
     fn script(&self, claude: String, codex: (String, Option<String>), arguments: Value) -> String {
         let call = format!("call_{}", serial());
         self.state().calls.push(Call {
@@ -192,6 +203,18 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if path.ends_with("/messages") || path.ends_with("/responses") {
+        let held = {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.requests.push(request.clone());
+            let held = &mut state.held;
+            held.take_if(|(call, _)| result(&request, call).is_some())
+        };
+        if let Some((_, dropped)) = held {
+            // Nothing is sent: it ends once the sender is dropped.
+            let _ = dropped.recv();
+        }
+    }
     let (kind, payload) = if path.ends_with("/messages") {
         // Only a streamed request is a turn of the conversation; one that isn't, such as a
         // title, never takes the scripted call.
@@ -217,11 +240,10 @@ fn answer(stream: &TcpStream, state: &Mutex<State>) {
     );
 }
 
-/// Records `request` and decides its reply: the scripted call, once, if `scripted` allows it,
+/// Decides the reply to `request`: the scripted call, once, if `scripted` allows it,
 /// and otherwise text.
 fn reply(state: &Mutex<State>, request: &Value, scripted: bool) -> Reply {
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    state.requests.push(request.clone());
     let next = state.calls.iter_mut().find(|call| {
         let its = call.prompt.as_ref();
         !call.sent && its.is_none_or(|prompt| asks(request, prompt))

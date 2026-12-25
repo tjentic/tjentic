@@ -45,11 +45,36 @@ impl<'a> Tab<'a> {
         project: &Path,
         github: &GitHub,
     ) -> Self {
+        client.admit(profile, &dunce::canonicalize(project).unwrap());
+        Self::running(client, profile, model, project, github, &[])
+    }
+
+    /// The one a handoff in `project` opens for the transfer `transfer`.
+    pub(super) fn recipient(
+        client: Client,
+        profile: &'a Profile,
+        model: &'a Model,
+        project: &Path,
+        github: &GitHub,
+        transfer: &str,
+    ) -> Self {
+        let handoff = ["--handoff", transfer];
+        Self::running(client, profile, model, project, github, &handoff)
+    }
+
+    fn running(
+        client: Client,
+        profile: &'a Profile,
+        model: &'a Model,
+        project: &Path,
+        github: &GitHub,
+        arguments: &[&str],
+    ) -> Self {
         let project = dunce::canonicalize(project).unwrap();
-        client.admit(profile, &project);
         let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
         command
             .args([client.name(), "--github-api", github.api().as_str()])
+            .args(arguments)
             .current_dir(&project);
         let tab = Self {
             client,
@@ -95,6 +120,12 @@ impl<'a> Tab<'a> {
 
     /// Send `prompt`, and wait for the turn it starts to end.
     pub(super) fn say(&self, prompt: &str) {
+        self.send(prompt);
+        self.rests();
+    }
+
+    /// Send `prompt`, and wait for the turn it starts to begin.
+    pub(super) fn send(&self, prompt: &str) {
         self.terminal.press(prompt);
         // Codex takes a return that comes at once for part of a paste.
         thread::sleep(Duration::from_millis(500));
@@ -102,7 +133,6 @@ impl<'a> Tab<'a> {
         self.until("the model was never asked", || {
             self.model.request_with(prompt).is_some()
         });
-        self.rests();
     }
 
     /// Have the agent call TJ's tool `name` with `arguments`, in a turn that `prompt` starts:
@@ -118,22 +148,34 @@ impl<'a> Tab<'a> {
 
     /// Have the agent judge `work` and answer with the place `place` on L6: what it is told.
     pub(super) fn judges(&self, work: &str, place: &str) -> String {
+        let answer = self.answer(work, json!({"place": place}));
+        self.calls("lane", "Now answer.", answer)
+    }
+
+    /// Have the agent judge `work`: the arguments that answer with `place` on L6.
+    pub(super) fn answer(&self, work: &str, mut place: Value) -> Value {
         let asked = self.calls("lane", "Judge the work.", json!({"work": work}));
         // Codex puts how long the call took before what it said.
         let asked = asked.find('{').map_or("", |start| &asked[start..]);
         let mut asked = serde_json::Deserializer::from_str(asked).into_iter::<Value>();
         let asked = asked.next().expect("the tool said nothing").unwrap();
-        let answer = json!({
-            "judgement": asked["judgement"],
-            "place": place,
-            "lane": "L6",
-            "reason": "an inventory",
-        });
-        self.calls("lane", "Now answer.", answer)
+        place["judgement"] = asked["judgement"].clone();
+        place["lane"] = json!("L6");
+        place["reason"] = json!("an inventory");
+        place
     }
 
-    /// The conversation on the screen.
+    /// The only conversation its client has saved.
     pub(super) fn conversation(&self) -> Uuid {
+        let found = self.conversations();
+        let [only] = found[..] else {
+            panic!("not one conversation: {found:?}");
+        };
+        only
+    }
+
+    /// Every conversation its client has saved.
+    pub(super) fn conversations(&self) -> Vec<Uuid> {
         let folder = self.profile.folder(self.client.name());
         let saved = match self.client {
             Client::Claude => folder.join("projects"),
@@ -145,17 +187,13 @@ impl<'a> Tab<'a> {
             let name = file.file_stem()?.to_str()?;
             Uuid::parse_str(&name[name.len().checked_sub(36)?..]).ok()
         });
-        let found: Vec<Uuid> = names.collect();
-        let [only] = found[..] else {
-            panic!("not one conversation: {found:?}");
-        };
-        only
+        names.collect()
     }
 
-    /// `tj restart` of this tab's conversation, from a shell.
-    pub(super) fn restart(&self) -> Output {
-        let id = self.conversation().to_string();
-        self.profile.tj(&self.project, &["restart", &id])
+    /// `tj restart` of this tab's conversation `id`, from a shell.
+    pub(super) fn restart(&self, id: Uuid) -> Output {
+        self.profile
+            .tj(&self.project, &["restart", &id.to_string()])
     }
 }
 
@@ -173,7 +211,7 @@ fn files(folder: &Path, found: &mut Vec<PathBuf>) {
 
 impl Client {
     /// Have `profile` answered what the client asks on its first screen in `project`.
-    fn admit(self, profile: &Profile, project: &Path) {
+    pub(super) fn admit(self, profile: &Profile, project: &Path) {
         match self {
             Self::Claude => {
                 // Claude names a folder with forward slashes on Windows.

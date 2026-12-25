@@ -1,14 +1,17 @@
 //! `tj lane` and the `lane` tool: an agent judges a piece of work before it starts, and TJ acts
 //! on its answer; and what every other way of starting work shares with them.
 
+use std::path::Path;
+
 use anyhow::{Context as _, Result, bail};
 use chrono::Utc;
 use clap::Args;
+use display_full_error::DisplayFullErrorExt as _;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use serde::Deserialize;
 use serde_json::json;
 use tj::{
-    agents::{open::Session, prepare},
+    agents::{open::Session, prepare, usage::Accounts},
     config,
     domain::{
         item::handoff::{Decision, TabTitle},
@@ -23,6 +26,7 @@ use tj::{
             restart::{self, Restart, ports::Restarts as _},
         },
         subagent::{Subagent, ports::Subagents},
+        usage,
     },
     folders::Folders,
     ipc::runtime::Runtime,
@@ -34,7 +38,7 @@ use uuid::Uuid;
 
 use super::{
     Invocation,
-    handoff::{Assignment, Opener},
+    handoff::{Assignment, Opener, Terms},
 };
 
 /// What every way of starting work does with the session that starts it.
@@ -95,50 +99,65 @@ pub(super) impl Session {
         Ok(())
     }
 
-    /// Take its agent's `answer` to `judgement`, given with `call`: the judged work, and what to
-    /// do with it.
+    /// Take its agent's `answer` to `judgement`, given with `call`.
     fn answer(
         &self,
-        folders: &Folders,
+        invocation: &Invocation,
         store: &mut Store,
         judgement: TypedUuid<Judgement>,
         call: Call,
         answer: Answer,
-    ) -> Result<(Judgement, Outcome)> {
+    ) -> Result<Taken> {
         self.refuse_subagent()?;
-        let ladder = config::File::new(folders.config()?).ladder()?;
+        let folders = &invocation.folders;
         // The same answer given again starts nothing new.
         let found = Judgements::find(store, judgement)?;
-        if found.is_some_and(|found| matches!(found.state(), State::Asked { .. })) {
+        let new = found.is_some_and(|found| matches!(found.state(), State::Asked { .. }));
+        if new {
             self.refuse_while_due(store)?;
         }
-        let running = match answer.place {
-            Place::Here => self.running(folders)?,
-            Place::Tab { .. } | Place::Subagent { .. } => None,
+        let client = self.conversation().client();
+        let ladder = config::File::new(folders.config()?).ladder()?;
+        let mut setting = ladder.setting(answer.lane, client).clone();
+        let (running, moves) = match answer.place {
+            Place::Here => {
+                let running = self.running(folders)?;
+                let moves = running.as_ref() != Some(&setting);
+                (running, moves)
+            }
+            Place::Subagent { .. } => (None, true),
+            // An offer chooses its own, on either client.
+            Place::Tab { .. } => (None, false),
         };
-        let lane = ladder.setting(answer.lane, self.conversation().client());
-        let needs_tab = match answer.place {
-            Place::Here => running.as_ref() != Some(lane),
-            Place::Subagent { .. } => true,
-            Place::Tab { .. } => false,
-        };
-        if needs_tab {
+        let mut notice = None;
+        if new && moves {
+            let asked = usage::Asked {
+                client,
+                lane: answer.lane,
+                own_model: false,
+                own_client: true,
+            };
+            let place = asked.place_now(folders, invocation.directory()?)?;
+            notice = place.notice();
+            setting = place.setting;
+        }
+        if moves && running.as_ref() != Some(&setting) {
             // Refused before the answer is saved, so it can still be another.
             self.tab(store)?;
         }
         let given = Given {
             by: self.conversation(),
             running: running.as_ref(),
+            setting: &setting,
             call,
             answer,
         };
-        Ok(service::answer(
-            store,
-            &ladder,
-            judgement,
-            &given,
-            Utc::now(),
-        )?)
+        let (judged, outcome) = service::answer(store, judgement, &given, Utc::now())?;
+        Ok(Taken {
+            judged,
+            outcome,
+            notice,
+        })
     }
 
     /// Have it go on with the work of `judgement` on `decision`'s model, once its turn ends:
@@ -164,6 +183,40 @@ pub(super) impl Session {
                 format!("End your turn: this conversation restarts on {decision}")
             }
         })
+    }
+}
+
+/// An answer that was taken.
+pub(super) struct Taken {
+    /// The judgement, with it.
+    judged: Judgement,
+    /// What TJ does.
+    outcome: Outcome,
+    /// The model it chose and why, where that isn't the lane's own.
+    notice: Option<String>,
+}
+
+/// Where work opens as the accounts are now.
+#[easy_ext::ext(AskedExt)]
+pub(super) impl usage::Asked {
+    /// Where this opens in `folder`, telling the user when that isn't its lane's own model or a
+    /// client can't be chosen.
+    fn place_now(self, folders: &Folders, folder: &Path) -> Result<usage::Place> {
+        let ladder = config::File::new(folders.config()?).ladder()?;
+        let accounts = Accounts {
+            claude: folders.claude()?.to_path_buf(),
+            codex: folders.codex()?.to_path_buf(),
+            state: folders.state()?.to_path_buf(),
+            folder: folder.to_path_buf(),
+        };
+        let place = self.place(&ladder, &accounts)?;
+        if let Some(unusable) = &place.unusable {
+            eprintln!("tj: {}", unusable.display_full());
+        }
+        if let Some(notice) = place.notice() {
+            eprintln!("tj: opening on {notice}");
+        }
+        Ok(place)
     }
 }
 
@@ -246,10 +299,13 @@ impl Arguments {
         let opener = matches!(answer.place, Place::Tab { .. })
             .then(|| Opener::find(invocation, &mut store, Some(session.conversation())))
             .transpose()?;
-        let (judged, outcome) =
-            session.answer(folders, &mut store, judgement, Call::lane(), answer)?;
-        match outcome {
-            Outcome::Tab { setting, title, .. } => {
+        let Taken {
+            judged,
+            outcome,
+            notice,
+        } = session.answer(invocation, &mut store, judgement, Call::lane(), answer)?;
+        let said = match outcome {
+            Outcome::Tab { title, .. } => {
                 let Work::Task(task) = judged.work();
                 let assignment = Assignment {
                     item: task.clone(),
@@ -261,29 +317,39 @@ impl Arguments {
                     tree: Worktree::discover(invocation.directory()?)?,
                 };
                 let opener = opener.expect("only an answer of a tab has a tab's outcome");
-                let decision = decided(setting);
+                let terms = Terms {
+                    lane,
+                    reason,
+                    own_model: false,
+                };
                 let opened =
-                    opener.offer_judged(folders, &mut store, assignment, judgement, &decision)?;
-                Ok(opened.to_string())
+                    opener.offer_judged(folders, &mut store, assignment, judgement, &terms)?;
+                opened.to_string()
             }
-            Outcome::Stay(setting) => Ok(format!(
+            Outcome::Stay(setting) => format!(
                 "Go on: this conversation is already on {}",
                 decided(setting)
-            )),
-            Outcome::Move(setting) => session.move_onto(&mut store, judgement, &decided(setting)),
+            ),
+            Outcome::Move(setting) => {
+                session.move_onto(&mut store, judgement, &decided(setting))?
+            }
             Outcome::Subagent { setting, .. } => {
                 let tab = session.tab(&mut store)?.wrapper();
                 let folder = invocation.directory()?.to_path_buf();
                 let subagent = Subagent::new(&judged, tab, folder);
                 let subagent = Subagents::add(&mut store, &subagent, Utc::now())?;
-                Ok(format!(
+                format!(
                     "Started {} on {setting}: subagent {}. Go on with your own work, or call \
                      `wait` with it for what it says. `stop` ends it.",
                     lane.subagent(),
                     subagent.id()
-                ))
+                )
             }
-        }
+        };
+        Ok(match notice {
+            Some(notice) => format!("{said}\nTJ chose {notice}."),
+            None => said,
+        })
     }
 
     /// The answer these fields give.

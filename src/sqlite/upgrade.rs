@@ -63,9 +63,9 @@ pub enum UpgradeError {
     /// A migration failed on the copy.
     #[error("cannot bring a copy of it to this build's schema")]
     Migrate(#[source] MigrateError),
-    /// What was being given to a session couldn't be made to wait again.
+    /// What was being given to a session couldn't be kept as uncertain.
     #[error("cannot keep what its copy was giving to a session")]
-    Release(#[source] StorageError),
+    Claims(#[source] StorageError),
     /// The migrated copy isn't a whole store of this build.
     #[error("its migrated copy isn't a store this build can use")]
     Check(#[source] CheckError),
@@ -264,6 +264,12 @@ impl<'a> Stores<'a> {
         Ok(self.state.join(Migrations::embedded()?.store_name()))
     }
 
+    /// Whether this build's store is there and no later build has replaced it.
+    pub(super) fn is_in_use(&self) -> Result<bool, StorageError> {
+        let kept = StoreFile(self.own()?).read()?;
+        Ok(kept.is_some_and(|kept| kept.successor().is_none()))
+    }
+
     /// When the store this build's was made from was sealed, or `None` when it was made empty.
     pub(super) fn updated_at(&self) -> Result<Option<DateTime<Utc>>, StorageError> {
         let own = Migrations::embedded()?.store_name();
@@ -437,7 +443,7 @@ impl<'a> Stores<'a> {
     }
 
     /// Wait briefly for what is being given to a session now, so that it is recorded as given
-    /// before `old` is sealed rather than given again.
+    /// before `old` is sealed rather than kept as uncertain.
     fn let_claims_settle(old: &mut SqliteConnection) -> Result<(), StorageError> {
         let deadline = Instant::now() + SETTLE;
         while Tables(old).has_claims()? && Instant::now() < deadline {
@@ -657,11 +663,9 @@ impl<'a> Stores<'a> {
         build
             .apply(&mut connection)
             .map_err(UpgradeError::Migrate)?;
-        // Whoever claimed these can record nothing in this copy. What it still gives is given
-        // twice, since the other way it could be lost.
         connection
-            .write(StorageError::from, |tx| Ok(Tables(tx).release_claims()?))
-            .map_err(UpgradeError::Release)
+            .write(StorageError::from, |tx| Ok(Tables(tx).doubt_claims()?))
+            .map_err(UpgradeError::Claims)
     }
 
     /// Check that `draft` holds exactly what a new store of this build does, and that `SQLite`

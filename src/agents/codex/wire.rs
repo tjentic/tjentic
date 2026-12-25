@@ -359,6 +359,77 @@ impl Call for ModelList {
     type Answer = ModelPage;
 }
 
+/// `account/rateLimits/read`: what the account has left.
+#[derive(Debug, Serialize)]
+pub struct RateLimitsRead {}
+
+/// What the account has left.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimits {
+    /// Whether Codex allows more use within the plan; `None` when it doesn't know.
+    pub ordinary_usage_allowed: Option<bool>,
+    /// The limit on every model's use.
+    pub rate_limits: Snapshot,
+    /// Every limit, by its ID.
+    pub rate_limits_by_limit_id: Option<BTreeMap<String, Snapshot>>,
+}
+
+/// One limit and how much of it is used.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// Its ID, `codex` for every model's use.
+    pub limit_id: Option<String>,
+    /// The model it counts, when it counts one.
+    pub normal_model_slug: Option<String>,
+    /// Its shorter window.
+    pub primary: Option<Window>,
+    /// Its longer window.
+    pub secondary: Option<Window>,
+    /// Credits that pay for use past the plan.
+    pub credits: Option<Credits>,
+    /// The account's own spend limit.
+    pub individual_limit: Option<SpendLimit>,
+    /// Whether that spend limit is reached.
+    pub spend_control_reached: Option<bool>,
+    /// Which limit stopped the account, once one has.
+    pub rate_limit_reached_type: Option<String>,
+}
+
+/// A span of time a limit counts use in.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    /// How much is used, from 0 to 100.
+    pub used_percent: i32,
+    /// When it resets, in seconds since 1970.
+    pub resets_at: Option<i64>,
+}
+
+/// Credits that pay for use past the plan.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credits {
+    /// Whether any are left.
+    pub has_credits: bool,
+    /// Whether they never run out.
+    pub unlimited: bool,
+}
+
+/// The account's own spend limit.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendLimit {
+    /// When it resets, in seconds since 1970.
+    pub resets_at: i64,
+}
+
+impl Call for RateLimitsRead {
+    const METHOD: &'static str = "account/rateLimits/read";
+    type Answer = RateLimits;
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

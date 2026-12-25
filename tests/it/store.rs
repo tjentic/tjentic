@@ -359,8 +359,10 @@ fn a_write_that_succeeds_during_an_update_is_never_lost() {
                     if writing.send(()).is_err() {
                         return kept;
                     }
-                    // SQLite gives a waiting writer no turn, so leave the update a gap to lock in.
-                    thread::sleep(Duration::from_millis(2));
+                    // SQLite gives a waiting writer no turn: it only looks again, at most 100 ms
+                    // later. So leave the update a gap it can't miss after each few writes.
+                    let gap = if kept % 10 == 0 { 250 } else { 2 };
+                    thread::sleep(Duration::from_millis(gap));
                 }
             });
             written.recv().unwrap();
@@ -549,7 +551,7 @@ const CLAIM: &str = "UPDATE receipts SET state = 'claimed', reply = NULL;
     UPDATE pr_decisions SET delivery = 'dispatching', dispatch_token = 'token'";
 
 #[test]
-fn what_was_being_given_to_a_session_as_the_store_was_updated_is_given_again() {
+fn what_was_being_given_to_a_session_as_the_store_was_updated_is_kept_as_uncertain() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
     let mut older = Older::december_5(root);
@@ -558,12 +560,12 @@ fn what_was_being_given_to_a_session_as_the_store_was_updated_is_given_again() {
 
     Store::open(root).unwrap();
 
-    assert_eq!(deliveries(&mut sql(root)), ["pending"]);
+    assert_eq!(deliveries(&mut sql(root)), ["uncertain", "uncertain"]);
     assert_eq!(count(&mut sql(root), "SELECT count(*) FROM messages"), 1);
 }
 
 #[test]
-fn what_a_session_gets_while_the_update_waits_is_not_given_again() {
+fn what_a_session_gets_while_the_update_waits_is_recorded_as_given() {
     let tmp = tempfile::tempdir().unwrap();
     let root = &super::state(tmp.path());
     let mut older = Older::december_5(root);
@@ -742,6 +744,7 @@ fn a_store_a_later_build_sealed_is_refused_and_its_backup_named_once_that_build_
     let root = &super::state(tmp.path());
     let _older = Older::december_5(root);
     Store::open(root).unwrap();
+    assert!(Store::is_in_use(root).unwrap());
     // A later build has moved this build's store on.
     let later = root.join("store-20270101000000-0badcafe.sqlite3");
     fs::write(&later, "").unwrap();
@@ -749,6 +752,8 @@ fn a_store_a_later_build_sealed_is_refused_and_its_backup_named_once_that_build_
         .batch_execute("INSERT INTO __diesel_schema_migrations(version) VALUES('moved to store-20270101000000-0badcafe.sqlite3 (restart this session)')")
         .unwrap();
 
+    // So this build ends no runtime for being on another store.
+    assert!(!Store::is_in_use(root).unwrap());
     let refused = Store::open(root).err().unwrap();
     assert!(
         matches!(refused, OpenError::Storage(StorageError::Replaced(_))),

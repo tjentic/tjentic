@@ -158,34 +158,18 @@ impl Tables<'_> {
             || select(exists(notice)).get_result(self.0)?)
     }
 
-    /// Have each claimed message and review notice wait for its session again, but not a message
-    /// that tells of an item the session has lost since.
-    pub(super) fn release_claims(&mut self) -> Result<(), DieselError> {
-        let claimed: Vec<MessageRow> = messages::table
-            .filter(exists(
-                receipts::table
-                    .filter(receipts::message.eq(messages::id))
-                    .filter(receipts::state.eq(Receipt::Claimed.as_str())),
-            ))
-            .select(MessageRow::as_select())
-            .load(self.0)?;
-        delete(receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str())))
+    /// Keep each claimed message and review notice as uncertain: whoever claimed it can't record
+    /// here whether its session got it, and one is never sent again blindly.
+    pub(super) fn doubt_claims(&mut self) -> Result<(), DieselError> {
+        update(receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str())))
+            .set(receipts::state.eq(Receipt::Uncertain.as_str()))
             .execute(self.0)?;
-        // One that can't be read is left to whoever reads it next, as any other is.
-        for message in claimed
-            .into_iter()
-            .filter_map(|row| Message::try_from(row).ok())
-        {
-            if self.tells_of_a_lost_item(&message)? {
-                self.withdraw(message.id())?;
-            }
-        }
         update(
             pr_decisions::table
                 .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str())),
         )
         .set((
-            pr_decisions::delivery.eq(delivery::State::Pending.as_str()),
+            pr_decisions::delivery.eq(delivery::State::Uncertain.as_str()),
             pr_decisions::dispatch_token.eq(None::<String>),
         ))
         .execute(self.0)

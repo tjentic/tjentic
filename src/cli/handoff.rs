@@ -25,11 +25,12 @@ use tj::{
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::{
             Lane,
-            judgement::{self, Answer, Call, Door, Judgement, Outcome, Place, Reason},
+            judgement::{self, Answer, Call, Door, Judgement, Reason},
         },
         session::Handle,
         tab::Items,
         tracker::Reference,
+        usage::{Asked, Place},
     },
     folders::{Folders, PathExt as _},
     ipc::runtime::Runtime,
@@ -37,7 +38,7 @@ use tj::{
     project::items,
     sqlite::{
         Store,
-        handoffs::{NewItem, Offer},
+        handoffs::{self, NewItem, Offer},
     },
     terminal::{self, Tab, TabError, Terminal, recover, script::Script, system::System},
     update::{gate, program},
@@ -47,7 +48,7 @@ use uuid::Uuid;
 
 use super::{
     Invocation,
-    lane::{self, SessionExt as _},
+    lane::{self, AskedExt as _, SessionExt as _},
 };
 
 /// The variables the recipient's tab gets from the sender, so it runs on the same folders and
@@ -115,6 +116,10 @@ pub(crate) struct Handoff {
     /// prints this, and what to judge the work by.
     #[arg(long, value_name = "ID", conflicts_with_all = ["retry", "cancel"])]
     judgement: Option<Uuid>,
+    /// Keep the work on its lane's own model: when that is at its usage limit, open nothing and
+    /// say when it resets, instead of using the next model.
+    #[arg(long, conflicts_with_all = ["retry", "cancel"])]
+    own_model: bool,
     /// The client, `claude` or `codex`, when starting a handoff from a plain shell.
     #[arg(long, value_name = "CLIENT", conflicts_with_all = ["retry", "cancel"])]
     host: Option<String>,
@@ -203,11 +208,16 @@ impl Handoff {
                     item.worktree(),
                     caller,
                 )?;
+                Self::place_again(folders, &mut store, &handoff)?;
+                let handoff = store
+                    .handoff(id)?
+                    .with_context(|| format!("no transfer {id}"))?;
                 opener.open(folders, handoff)?
             }
             (None, Some(session)) => {
                 let judgement = self.judgement;
                 let (lane, reason) = (self.lane.clone(), self.reason.clone());
+                let own_model = self.own_model;
                 let assignment = self.assignment(invocation, caller)?;
                 let call = assignment.call();
                 let Some(judgement) = judgement else {
@@ -239,24 +249,20 @@ impl Handoff {
                 };
                 let judgement = TypedUuid::from_untyped_uuid(judgement);
                 let answer = Answer {
-                    place: Place::Tab {
+                    place: judgement::Place::Tab {
                         title,
                         context: judgement::Context::Task,
                     },
                     lane: lane::parse(&lane)?,
                     reason: Reason::new(&reason)?,
                 };
-                let lane = answer.lane;
-                let (_, outcome) = session.answer(folders, &mut store, judgement, call, answer)?;
-                let Outcome::Tab { setting, .. } = outcome else {
-                    unreachable!("a handoff's answer is a tab");
+                let terms = Terms {
+                    lane: answer.lane,
+                    reason: answer.reason.clone(),
+                    own_model,
                 };
-                let decision = Decision {
-                    lane,
-                    setting,
-                    reason,
-                };
-                opener.offer_judged(folders, &mut store, assignment, judgement, &decision)?
+                session.answer(invocation, &mut store, judgement, call, answer)?;
+                opener.offer_judged(folders, &mut store, assignment, judgement, &terms)?
             }
             (None, None) => {
                 if self.judgement.is_some() {
@@ -269,18 +275,19 @@ impl Handoff {
                         Lane::purposes()
                     );
                 };
-                let assignment = self.assignment(invocation, caller)?;
-                let ladder = config::File::new(folders.config()?).ladder()?;
-                let lane = lane::parse(&lane)?;
-                let decision = Decision {
-                    lane,
-                    setting: ladder.setting(lane, assignment.client).clone(),
-                    reason: Reason::new(&reason)?.as_str().to_owned(),
+                let terms = Terms {
+                    lane: lane::parse(&lane)?,
+                    reason: Reason::new(&reason)?,
+                    own_model: self.own_model,
                 };
+                let assignment = self.assignment(invocation, caller)?;
                 let checked = assignment.check(folders, &mut store)?;
-                let id = match checked.repeated(&mut store, &decision)? {
-                    Some(id) => id,
-                    None => checked.record(&mut store, TypedUuid::new_v4(), &decision)?,
+                let id = match checked.repeated(&mut store, &terms)? {
+                    Some(waiting) => {
+                        Self::place_again(folders, &mut store, &waiting)?;
+                        waiting.transfer.id()
+                    }
+                    None => checked.record(folders, &mut store, TypedUuid::new_v4(), &terms)?,
                 };
                 let handoff = store
                     .handoff(id)?
@@ -321,6 +328,82 @@ impl Handoff {
             client,
             sender,
             tree: Worktree::discover(invocation.directory()?)?,
+        })
+    }
+
+    /// The recipient's first prompt, which says when it isn't on its lane's own model.
+    fn prompt(transfer: &Transfer, item: &Work, place: &Place) -> String {
+        let assignment = transfer.assignment(item);
+        match place.notice() {
+            Some(notice) => format!("{assignment}\n\nTJ opened this on {notice}."),
+            None => assignment,
+        }
+    }
+
+    /// Choose again where the waiting offer `handoff` opens, since a limit may have been reached
+    /// or reset since it was made.
+    fn place_again(
+        folders: &Folders,
+        store: &mut Store,
+        handoff: &handoffs::Handoff,
+    ) -> Result<()> {
+        let Some(decision) = &handoff.decision else {
+            return Ok(());
+        };
+        let transfer = &handoff.transfer;
+        let id = transfer.id();
+        let kept = Terms {
+            lane: decision.lane,
+            reason: Reason::new(&decision.reason)?,
+            own_model: true,
+        };
+        let kept = kept.hash(transfer.next_action(), transfer.requested());
+        let asked = Asked {
+            // The item's client is the sender's until a recipient takes it.
+            client: handoff.item.client(),
+            lane: decision.lane,
+            own_model: handoff.input_hash.as_ref() == Some(&kept),
+            own_client: transfer.requested().is_some(),
+        };
+        let place = asked.place_now(folders, handoff.item.worktree())?;
+        let prompt = Self::prompt(transfer, &handoff.item, &place);
+        if place.setting == decision.setting && handoff.prompt.as_ref() == Some(&prompt) {
+            return Ok(());
+        }
+        let Some(_claim) = RecipientClaim::take(folders.state()?, id)? else {
+            bail!("a recipient is opening transfer {id}, so it can't move to another model now");
+        };
+        store.place_offer(id, &place.setting, &prompt)?;
+        Ok(())
+    }
+}
+
+/// What an offer is made with, beside the work itself.
+pub(super) struct Terms {
+    /// The capability the work needs.
+    pub(super) lane: Lane,
+    /// Why.
+    pub(super) reason: Reason,
+    /// Whether it waits for its lane's own model.
+    pub(super) own_model: bool,
+}
+
+impl Terms {
+    /// What an offer of `next` to `to` was asked with, so a rerun asking otherwise is told apart.
+    fn hash(&self, next: &str, to: Option<Handle>) -> String {
+        let (lane, to) = (
+            self.lane.to_string(),
+            to.map_or_default(|to| to.native_id().to_string()),
+        );
+        let mut asked = vec![lane.as_str(), self.reason.as_str(), next, &to];
+        if self.own_model {
+            asked.push("own-model");
+        }
+        let hash = Sha256::digest(asked.join("\0"));
+        hash.iter().fold(String::new(), |mut text, byte| {
+            // Writing to a `String` can't fail.
+            let _ = write!(text, "{byte:02x}");
+            text
         })
     }
 }
@@ -465,7 +548,7 @@ impl Assignment {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item };
+        let item = if linked { item.released() } else { item }.offered_from(client);
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -494,46 +577,24 @@ impl Assignment {
 }
 
 impl Checked {
-    /// What the offer was asked with on `decision`'s lane, so a rerun asking otherwise is told
-    /// apart.
-    fn hash(&self, decision: &Decision) -> String {
-        let asked = Sha256::digest(
-            [
-                decision.lane.to_string().as_str(),
-                &decision.reason,
-                &self.next,
-                &self.to.map_or_default(|h| h.native_id().to_string()),
-            ]
-            .join("\0"),
-        );
-        asked.iter().fold(String::new(), |mut text, byte| {
-            // Writing to a `String` can't fail.
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
-    }
-
-    /// The same offer made before, on `decision`'s lane, when it still waits.
-    fn repeated(
-        &self,
-        store: &mut Store,
-        decision: &Decision,
-    ) -> Result<Option<TypedUuid<Transfer>>> {
+    /// The same offer made before, on the same `terms`, when it still waits.
+    fn repeated(&self, store: &mut Store, terms: &Terms) -> Result<Option<handoffs::Handoff>> {
         let Some(waiting) = &self.waiting else {
             return Ok(None);
         };
         if !waiting.repeats(self.sender, &self.next, self.to) {
             return Ok(None);
         }
-        let recorded = store.handoff(waiting.id())?.and_then(|h| h.input_hash);
-        if recorded.as_deref() != Some(self.hash(decision).as_str()) {
+        let id = waiting.id();
+        let recorded = store
+            .handoff(id)?
+            .with_context(|| format!("no transfer {id}"))?;
+        if recorded.input_hash.as_ref() != Some(&terms.hash(&self.next, self.to)) {
             bail!(
-                "transfer {} offered this with another lane or reason; retry it with tj handoff --retry {}, or cancel it first",
-                waiting.id(),
-                waiting.id()
+                "transfer {id} offered this with another lane, reason or --own-model; retry it with tj handoff --retry {id}, or cancel it first"
             );
         }
-        Ok(Some(waiting.id()))
+        Ok(Some(recorded))
     }
 
     /// The offer as the transfer `id`, unless the item's work stays where it is or has no title.
@@ -541,7 +602,6 @@ impl Checked {
         let transfer = Transfer::offer(
             id,
             &self.item,
-            self.client,
             self.sender,
             &self.next,
             self.to,
@@ -558,12 +618,13 @@ impl Checked {
         Ok(transfer)
     }
 
-    /// Record the offer as the transfer `id`, on `decision`'s lane.
+    /// Record the offer as the transfer `id`, on `terms`, for the first model with room.
     fn record(
         &self,
+        folders: &Folders,
         store: &mut Store,
         id: TypedUuid<Transfer>,
-        decision: &Decision,
+        terms: &Terms,
     ) -> Result<TypedUuid<Transfer>> {
         let item = &self.item;
         let transfer = self.transfer(id)?;
@@ -579,16 +640,29 @@ impl Checked {
             (Some(_), _) => None,
             (None, given) => given.as_ref(),
         };
+        let asked = Asked {
+            client: self.client,
+            lane: terms.lane,
+            own_model: terms.own_model,
+            own_client: self.to.is_some(),
+        };
+        let place = asked.place_now(folders, item.worktree())?;
+        let prompt = Handoff::prompt(&transfer, item, &place);
+        let decision = Decision {
+            lane: terms.lane,
+            setting: place.setting,
+            reason: terms.reason.as_str().to_owned(),
+        };
         store.record_offer(&Offer {
             item,
             new_item: self.new_item.then(|| NewItem {
                 git_dir: self.tree.git_dir(),
             }),
             transfer: &transfer,
-            decision,
-            input_hash: &self.hash(decision),
+            decision: &decision,
+            input_hash: &terms.hash(&self.next, self.to),
             title: title.map(handoff::TabTitle::as_str),
-            prompt: &transfer.assignment(item),
+            prompt: &prompt,
             directory: self.directory.as_deref().unwrap_or(item.worktree()),
         })?;
         Ok(id)
@@ -606,7 +680,7 @@ pub(super) struct Opener {
 
 /// An offer and what became of its tab.
 pub(super) struct Opened {
-    handoff: tj::sqlite::handoffs::Handoff,
+    handoff: handoffs::Handoff,
     title: String,
     /// Whether the tab opened now, rather than for the same call before.
     now: bool,
@@ -685,13 +759,13 @@ impl Opener {
         store: &mut Store,
         assignment: Assignment,
         judgement: TypedUuid<Judgement>,
-        decision: &Decision,
+        terms: &Terms,
     ) -> Result<Opened> {
         let id = TypedUuid::from_untyped_uuid(judgement.into_untyped_uuid());
         if store.handoff(id)?.is_none() {
             let made = assignment
                 .check(folders, store)
-                .and_then(|checked| checked.record(store, id, decision));
+                .and_then(|checked| checked.record(folders, store, id, terms));
             // The same answer given at the same moment may have made it first.
             if made.is_err() && store.handoff(id)?.is_none() {
                 made?;
@@ -717,7 +791,7 @@ impl Opener {
     }
 
     /// The name of the tab of `handoff`'s recipient.
-    fn title(handoff: &tj::sqlite::handoffs::Handoff) -> String {
+    fn title(handoff: &handoffs::Handoff) -> String {
         let item = &handoff.item;
         let items = items::offered(&handoff.transfer, item);
         let items = Items::new(&items, items::tracker(item.worktree()).as_ref());
@@ -726,12 +800,12 @@ impl Opener {
     }
 
     /// Open the tab of `handoff`'s recipient.
-    fn open(&self, folders: &Folders, handoff: tj::sqlite::handoffs::Handoff) -> Result<Opened> {
+    fn open(&self, folders: &Folders, handoff: handoffs::Handoff) -> Result<Opened> {
         let id = handoff.transfer.id();
         let title = Self::title(&handoff);
         let command: Vec<OsString> = vec![
             program::installed()?.into(),
-            handoff.item.client().as_str().into(),
+            handoff.client.as_str().into(),
             "--handoff".into(),
             id.to_string().into(),
         ];
@@ -783,6 +857,7 @@ impl Opened {
         let lane = self.handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
+                "client": self.handoff.client.as_str(),
                 "model": decision.setting.family().to_string(),
                 "effort": decision.setting.effort().as_str(),
                 "reason": decision.reason,

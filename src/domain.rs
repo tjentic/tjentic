@@ -32,5 +32,7 @@ pub mod subagent;
 pub mod tab;
 /// Provider-scoped tracker work item references.
 pub mod tracker;
+/// What a client's account has left, and where work opens when a model is at its limit.
+pub mod usage;
 /// Decisions made while observing one accepted candidate.
 pub mod wait;

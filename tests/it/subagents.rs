@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{
     Reaper,
     claude::{EXAMPLE, Rig, after, eventually, exists},
+    limits::claude_at_limit,
     mcp::Server,
     restarts::Open,
     scratch, state,
@@ -230,4 +231,37 @@ fn a_subagent_ends_when_it_is_stopped_or_its_tab_closes_or_is_killed() {
             "{how}: the end you asked for is no news"
         );
     }
+}
+
+#[test]
+fn work_judged_onto_a_lane_whose_model_is_at_its_limit_gets_the_next_model() {
+    let rig = Rig::new();
+    let _reaper = Reaper(rig.root.path());
+    claude_at_limit(&rig, &["Fable"]);
+    let judged = r#"
+        [ -e "$out/asked" ] && exit
+        : > "$out/asked"
+        judged() {
+            judgement="$("$TJ" lane "$1" | sed 's/.*"judgement":"\([^"]*\)".*/\1/')"
+            "$TJ" lane --judgement "$judgement" --place "$2" --lane L1 --reason 'Critical design'
+        }
+        judged 'Design the parser' agents:l1
+        judged 'Design the lexer' here
+    "#;
+    let session = Open::with_subagent(&rig, judged, ANSWERS);
+
+    let told = fs::read_to_string(rig.path("agent")).unwrap();
+
+    assert!(told.contains("Started agents:l1 on Opus, xhigh"), "{told}");
+    assert!(
+        told.contains("this conversation restarts on L1 · Opus, xhigh"),
+        "{told}"
+    );
+    let why = "TJ chose claude opus (L2), because claude fable is at its limit until 30 Dec";
+    assert_eq!(told.matches(why).count(), 2, "{told}");
+    call(&rig, &session.id, "wait", &started(&rig));
+    let arguments = fs::read_to_string(rig.path("subagent-args")).unwrap();
+    let arguments: Vec<String> = arguments.lines().map(str::to_owned).collect();
+    assert_eq!(after(&arguments, "--model"), "opus");
+    session.end();
 }

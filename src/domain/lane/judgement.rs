@@ -6,8 +6,8 @@ use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use super::{Ladder, Lane, Setting};
-use crate::domain::{client::Client, item::handoff::TabTitle, session::Handle};
+use super::{Lane, Setting};
+use crate::domain::{item::handoff::TabTitle, session::Handle};
 
 /// What an agent judges by where its repository names no skill: each lane's purpose, and what
 /// each place is for.
@@ -118,10 +118,9 @@ pub enum Outcome {
 }
 
 impl Answer {
-    /// What TJ does with this answer on `client`, whose conversation runs on `running` now, as
-    /// the client last recorded it.
-    fn outcome(&self, running: Option<&Setting>, ladder: &Ladder, client: Client) -> Outcome {
-        let setting = ladder.setting(self.lane, client).clone();
+    /// What TJ does with this answer, for which there is `setting`, when the conversation runs on
+    /// `running` now, as its client last recorded it.
+    fn outcome(&self, running: Option<&Setting>, setting: Setting) -> Outcome {
         match &self.place {
             Place::Here if running == Some(&setting) => Outcome::Stay(setting),
             Place::Here => Outcome::Move(setting),
@@ -313,15 +312,15 @@ impl Judgement {
         }
     }
 
-    /// `by` answers with `call` at `now`, while its conversation runs on `running`. The same
-    /// answer again changes nothing.
+    /// `by` answers with `call` at `now`, while its conversation runs on `running`, and `setting`
+    /// is what the answer's lane has now. The same answer again changes nothing.
     pub fn answer(
         &mut self,
         by: Handle,
         call: &Call,
         answer: Answer,
         running: Option<&Setting>,
-        ladder: &Ladder,
+        setting: &Setting,
         now: DateTime<Utc>,
     ) -> Result<(), Refusal> {
         if self.asker != by {
@@ -335,7 +334,7 @@ impl Judgement {
             State::Answered { .. } => Err(Refusal::Answered),
             State::Asked { at } if now - at > Self::LASTS => Err(Refusal::Expired),
             State::Asked { .. } => {
-                let outcome = answer.outcome(running, ladder, by.client());
+                let outcome = answer.outcome(running, setting.clone());
                 self.state = State::Answered {
                     answer,
                     outcome,
@@ -377,6 +376,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::domain::client::Client;
 
     const CLIENT: Client = Client::Claude;
 
@@ -390,9 +390,8 @@ mod tests {
 
     #[test]
     fn here_stays_only_on_the_lane_s_own_model_and_effort() {
-        let ladder = Ladder::default();
-        let l4 = ladder.setting(Lane::L4, CLIENT);
-        let l2 = ladder.setting(Lane::L2, CLIENT);
+        let l4 = &CLIENT.default_setting(Lane::L4);
+        let l2 = &CLIENT.default_setting(Lane::L2);
         for (running, outcome) in [
             (Some(l4), Outcome::Stay(l4.clone())),
             (Some(l2), Outcome::Move(l4.clone())),
@@ -400,7 +399,7 @@ mod tests {
         ] {
             let here = answer(Place::Here, Lane::L4);
 
-            assert_eq!(here.outcome(running, &ladder, CLIENT), outcome);
+            assert_eq!(here.outcome(running, l4.clone()), outcome);
         }
     }
 
@@ -414,7 +413,8 @@ mod tests {
         let late = now + Judgement::LASTS + TimeDelta::seconds(1);
         let judge = |judgement: &mut Judgement, by, call: &Call, lane, at| {
             let given = answer(Place::Here, lane);
-            judgement.answer(by, call, given, None, &Ladder::default(), at)
+            let setting = CLIENT.default_setting(lane);
+            judgement.answer(by, call, given, None, &setting, at)
         };
         let new = || Judgement::ask(asker, Work::Task("Read it".into()), asked.clone(), now);
 

@@ -25,6 +25,8 @@ mod judgements;
 mod lanes;
 #[cfg(all(test, unix))]
 mod launch;
+#[cfg(all(test, unix))]
+mod limits;
 #[cfg(test)]
 mod local_github;
 #[cfg(test)]

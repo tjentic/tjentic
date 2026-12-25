@@ -6,6 +6,8 @@ pub(crate) mod model;
 mod monitor;
 /// A subagent on Claude, without a screen.
 mod subagent;
+/// What Claude's account has left.
+pub mod usage;
 /// A session's notices and messages as events of its monitor.
 pub mod watch;
 

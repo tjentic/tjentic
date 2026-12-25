@@ -5,7 +5,7 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Ladder, Setting,
+    Setting,
     judgement::{Answer, Call, Judgement, Outcome, Refusal, State, Work},
     ports::{FindError, Judgements, SaveError, Skill, SkillError},
 };
@@ -73,6 +73,8 @@ pub struct Given<'a> {
     pub by: Handle,
     /// What it runs on now, as its client last recorded it.
     pub running: Option<&'a Setting>,
+    /// The model and effort its lane has now.
+    pub setting: &'a Setting,
     /// The call that answers.
     pub call: Call,
     /// The answer.
@@ -83,7 +85,6 @@ pub struct Given<'a> {
 /// The same answer again gives the same.
 pub fn answer(
     judgements: &mut impl Judgements,
-    ladder: &Ladder,
     judgement: TypedUuid<Judgement>,
     given: &Given<'_>,
     now: DateTime<Utc>,
@@ -98,7 +99,7 @@ pub fn answer(
             &given.call,
             given.answer.clone(),
             given.running,
-            ladder,
+            given.setting,
             now,
         )?;
         // Lost to another answer given meanwhile, which the next look compares with this one.

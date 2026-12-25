@@ -5,10 +5,10 @@
 //! Each client's driver writes the [`Launch`] file and gives its client the hook at launch, only
 //! where a skill says what it covers.
 //!
-//! WORKAROUND(Claude Code 2.1.358 and Codex 0.172.0,
-//! <https://github.com/tjentic/tjentic/issues/605>): neither client shows a call to anything
-//! outside it before the call runs, or lets it stop one, so TJ runs inside them. Remove when both
-//! ask a program that started them about each call.
+//! WORKAROUND(Claude Code 2.1.358, <https://code.claude.com/docs/en/hooks>, and Codex 0.172.0,
+//! <https://learn.chatgpt.com/docs/hooks>): only a hook is shown a call before it runs and can
+//! stop it, so TJ runs inside the clients. Remove when both ask the program that started them
+//! about each call, in their own screens and whatever the permission mode.
 
 use std::{
     collections::HashSet,

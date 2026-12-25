@@ -7,7 +7,7 @@
 //! its owner's issue fields reply; `refuse-field-values` refuses each issue field value with a 422;
 //! `labels` lists the repository's labels, one a line. `pulls.json` lists the open pull requests as
 //! GraphQL's nodes, without which that query fails, and `files-N.json` the files of
-//! number N as REST lists them. While `elsewhere` exists, the clone has no remote on GitHub. While a
+//! number N as REST lists them, without which that request fails. While `elsewhere` exists, the clone has no remote on GitHub. While a
 //! `signed-out` file exists, every call, or only each call with input when the file says
 //! `input`, exits with status 4 before reading it, as an unauthenticated CLI does.
 
@@ -160,9 +160,9 @@ fn main() {
         .find_map(|p| p.strip_prefix("page="))
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
-        (_, ["graphql"])
+        (_, path)
             if directory.join("elsewhere").exists()
-                && params.iter().any(|p| p == "owner={owner}") =>
+                && (path.contains(&"{owner}") || params.iter().any(|p| p == "owner={owner}")) =>
         {
             eprintln!(
                 "error parsing \"owner\" value: none of the git remotes configured for this \
@@ -210,18 +210,23 @@ fn main() {
             )
         }
         (_, ["graphql"]) if params.iter().any(|p| p.contains("pullRequests(states:OPEN")) => {
+            let errors = r#"[{"message":"Not yours","path":["repository","page","nodes",0,"closingIssuesReferences","nodes",0]}]"#;
             match fs::read_to_string(directory.join("pulls.json")) {
+                // What one entry's hidden issue adds to a reply that is whole otherwise.
                 Ok(pulls) => respond(
                     "200 OK",
                     &format!(
-                        r#"{{"data":{{"repository":{{"page":{{"nodes":{pulls},"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}"#
+                        r#"{{"data":{{"repository":{{"page":{{"nodes":{pulls},"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}},"errors":{errors}}}"#
                     ),
                 ),
                 Err(_) => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
             }
         }
         ("GET", ["repos", _, _, "pulls", number, "files"]) => {
-            let files = fs::read_to_string(directory.join(format!("files-{number}.json"))).unwrap();
+            let Ok(files) = fs::read_to_string(directory.join(format!("files-{number}.json")))
+            else {
+                respond("502 Bad Gateway", r#"{"message":"Server Error"}"#)
+            };
             let page: usize = page.parse().unwrap();
             let files: Vec<String> = Json::parse(&files)
                 .items()

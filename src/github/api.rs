@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
-const TIMEOUT: Duration = Duration::from_mins(1);
+pub(super) const TIMEOUT: Duration = Duration::from_mins(1);
 /// The most entries GitHub returns on one page.
 const PAGE: usize = 100;
 /// How long the write to an exited CLI's stdin gets to end.
@@ -59,24 +59,25 @@ pub(super) fn pages<T: DeserializeOwned>(
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
 /// it printed. The request stops as [`Stop`] says.
 pub(super) fn api(args: &[&str], input: Option<&str>, stop: Stop<'_>) -> Result<Response, Failure> {
-    exchange(Command::new("gh"), args, input, stop)
+    exchange(Command::new("gh"), args, input, stop, TIMEOUT)
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
 /// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` and Git's
 /// repository variables are ignored, since the clone is what the request asks about. The request
-/// stops as [`Stop`] says.
+/// stops as [`Stop`] says, and after `within`.
 pub(super) fn read_in<T: DeserializeOwned>(
     clone: &Path,
     args: &[&str],
     stop: Stop<'_>,
+    within: Duration,
 ) -> Result<T, RequestError> {
     let mut command = Command::new("gh");
     command
         .current_dir(clone)
         .env_remove("GH_REPO")
         .without_repository();
-    exchange(command, args, None, stop)
+    exchange(command, args, None, stop, within)
         .map_err(RequestError::Exchange)?
         .success()
 }
@@ -100,13 +101,14 @@ impl<'a> From<Option<&'a AtomicBool>> for Stop<'a> {
     }
 }
 
-/// Run `command` with `args`, stopped at the deadline or as `stop` says. `input` goes to its
+/// Run `command` with `args`, stopped after `within` or as `stop` says. `input` goes to its
 /// stdin from another thread, so a CLI that never reads it still meets the deadline.
 fn exchange(
     mut command: Command,
     args: &[&str],
     input: Option<&str>,
     stop: Stop<'_>,
+    within: Duration,
 ) -> Result<Response, Failure> {
     command
         .args(["api", "-i", "--hostname", "github.com"])
@@ -131,7 +133,7 @@ fn exchange(
         Writing::start(stdin, input.as_bytes().to_vec())
     });
     let output = child
-        .output_until(TIMEOUT, flag)
+        .output_until(within, flag)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
                 Failure::Interrupted
@@ -139,7 +141,7 @@ fn exchange(
                 Failure::Wait(error)
             }
         })?
-        .ok_or(Failure::Timeout)?;
+        .ok_or(Failure::Timeout(within))?;
     // The CLI has exited, so its stdin is closed and the write has ended or soon fails.
     let unwritten =
         writing.and_then(|writing| writing.finish_by(Instant::now() + WRITE_RELEASE).err());
@@ -191,8 +193,8 @@ pub(super) enum Failure {
     #[error("the GitHub CLI failed: {0}")]
     Failed(String),
     /// The CLI did not finish in time and was stopped; the request may have been sent.
-    #[error("the GitHub CLI did not reply within {} seconds", TIMEOUT.as_secs())]
-    Timeout,
+    #[error("the GitHub CLI did not reply within {} seconds", .0.as_secs())]
+    Timeout(Duration),
     /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped the CLI; the request may have been sent.
     #[error("the request to GitHub was stopped")]
     Interrupted,
@@ -483,7 +485,7 @@ mod tests {
             Failure::Write(io::ErrorKind::BrokenPipe.into()),
             Failure::Silent,
             Failure::Failed("HTTP 502".to_owned()),
-            Failure::Timeout,
+            Failure::Timeout(TIMEOUT),
             Failure::Interrupted,
         ] {
             assert!(failure.sent(), "{failure}");
@@ -506,7 +508,13 @@ mod tests {
         thread::spawn(move || {
             let mut cli = Command::new("sh");
             cli.args(["-c", "sleep 30", "sh"]);
-            let _ = sender.send(exchange(cli, &[], Some(&input), Stop::Apart(&asked)));
+            let _ = sender.send(exchange(
+                cli,
+                &[],
+                Some(&input),
+                Stop::Apart(&asked),
+                TIMEOUT,
+            ));
         });
         thread::sleep(Duration::from_millis(300));
         stop.store(true, std::sync::atomic::Ordering::SeqCst);

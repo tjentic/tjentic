@@ -28,6 +28,19 @@ pub(super) struct Reply<T> {
 #[derive(Deserialize)]
 struct Refusal {
     message: String,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl Refusal {
+    /// Whether it is about a field inside one entry, which GitHub then leaves null, such as an
+    /// issue this sign-in can't see.
+    fn is_inside_an_entry(&self) -> bool {
+        self.path
+            .iter()
+            .position(|part| part == "nodes")
+            .is_some_and(|nodes| self.path.len() > nodes + 2)
+    }
 }
 
 #[derive(Deserialize)]
@@ -75,8 +88,9 @@ pub(super) fn all<T, E: From<PageError>>(
             args.extend(["-f", after]);
         }
         let reply = read(&args)?;
-        if !reply.errors.is_empty() {
-            let said: Vec<String> = reply.errors.into_iter().map(|e| e.message).collect();
+        let whole = reply.errors.into_iter().filter(|e| !e.is_inside_an_entry());
+        let said: Vec<String> = whole.map(|refusal| refusal.message).collect();
+        if !said.is_empty() {
             return Err(PageError::Refused(said.join("; ")).into());
         }
         let Page { nodes, page_info } = reply

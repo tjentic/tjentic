@@ -22,7 +22,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::{Comment, Note, Pages, Tail};
-use super::api::{RequestError, Response, Stop, api, read, read_in};
+use super::api::{RequestError, Response, Stop, TIMEOUT, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, OidError, PullRef, ReferenceError, Repository, RepositoryError},
@@ -269,11 +269,16 @@ impl Pull {
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
-        let own: Hosted = read_in(clone, &["repos/{owner}/{repo}"], Stop::Apart(interrupted))
-            .map_err(|source| ReadError::Clone {
-                clone: clone.display().to_string(),
-                source: source.into(),
-            })?;
+        let own: Hosted = read_in(
+            clone,
+            &["repos/{owner}/{repo}"],
+            Stop::Apart(interrupted),
+            TIMEOUT,
+        )
+        .map_err(|source| ReadError::Clone {
+            clone: clone.display().to_string(),
+            source: source.into(),
+        })?;
         let own = Repository::parse(&own.full_name).map_err(ReadError::Repository)?;
         let asked = match named {
             Named::Number(number) => PullRef::new(own.clone(), *number),
@@ -287,7 +292,7 @@ impl Pull {
         };
         let path = format!("repos/{repository}/pulls/{}", asked.number());
         let returned: Returned =
-            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(request)?;
+            read_in(clone, &[&path], Stop::Apart(interrupted), TIMEOUT).map_err(request)?;
         let base = returned.base.branch.clone();
         let mut pull = Self::try_from(returned)?;
         // A pull request's own `base.sha` can stay where its base branch was long after the
@@ -298,7 +303,7 @@ impl Pull {
             utf8_percent_encode(&base, BRANCH)
         );
         let branch: Branch =
-            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(|source| {
+            read_in(clone, &[&path], Stop::Apart(interrupted), TIMEOUT).map_err(|source| {
                 ReadError::Branch {
                     branch: base,
                     pull: asked.clone(),

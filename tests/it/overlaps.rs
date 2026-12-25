@@ -33,7 +33,7 @@ fn pull(number: u32, branch: &str, base: &str, files: &[&str]) -> Value {
         "baseRefName": base,
         "isCrossRepository": false,
         "changedFiles": files.len(),
-        "closingIssuesReferences": {"nodes": []},
+        "closingIssuesReferences": {"nodes": [null]},
         "files": {"nodes": nodes, "pageInfo": {"hasNextPage": false, "endCursor": null}},
     })
 }
@@ -162,6 +162,9 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
     moves["files"]["nodes"][0]["changeType"] = json!("RENAMED");
     let moved = json!([{"filename": "src/handoff.rs", "previous_filename": FILE}]);
     hosted.serve("files-10.json", &moved);
+    // One whose files can't all be read hides none of the others.
+    let mut unread = pull(12, "feature/unread", "main", &[FILE]);
+    unread["files"]["pageInfo"]["hasNextPage"] = json!(true);
     let mut own = pull(11, "feature/own", "main", &[FILE]);
     own["closingIssuesReferences"]["nodes"] =
         json!([{"url": "https://github.com/paper/widget/issues/3"}]);
@@ -173,6 +176,7 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
             large,
             moves,
             own,
+            unread,
         ]),
     );
 
@@ -184,12 +188,22 @@ fn a_session_that_takes_an_item_is_shown_the_open_work_on_the_files_it_names() {
         )),
         "{said}"
     );
-    assert!(said.contains("Not stacked on #6, #8, #10: WHY"), "{said}");
+    assert!(
+        said.contains("Not stacked on #6, #8, #10, #12: WHY"),
+        "{said}"
+    );
     assert!(said.contains("> - #4 Restructure the commands"), "{said}");
-    assert!(said.contains("every file of #8,"), "{said}");
-    for unrelated in ["#7", "#5", "#3 ", "#11"] {
+    assert!(said.contains("every file of #8, #12,"), "{said}");
+    for unrelated in ["#7", "#5", "#3 "] {
         assert!(!said.contains(unrelated), "{unrelated}: {said}");
     }
+
+    // One that already closes the item is no overlap to stack on.
+    assert!(said.contains("already close this item"), "{said}");
+    assert!(
+        said.contains("> - #11 from feature/own into main (Change feature/own)\n"),
+        "{said}"
+    );
 
     // An item that names no file overlaps nothing.
     hosted.issue(9, "Say hello", "Politely.");
@@ -212,6 +226,20 @@ fn a_clone_with_no_remote_on_github_is_told_nothing() {
     let hosted = Hosted::new("refuse");
     hosted.serve("elsewhere", &json!(true));
 
+    assert_eq!(hosted.take(3), "");
+}
+
+#[test]
+fn a_clone_on_another_host_is_told_nothing_of_a_signed_out_github_cli() {
+    let hosted = Hosted::new("refuse");
+    hosted.serve("signed-out", &json!(true));
+    assert!(hosted.take(3).contains("not signed in"));
+
+    let elsewhere = "https://gitlab.example/paper/widget";
+    git(
+        &hosted.checkout(),
+        &["remote", "set-url", "origin", elsewhere],
+    );
     assert_eq!(hosted.take(3), "");
 }
 

@@ -21,12 +21,12 @@ use crate::{
     domain::{forge::PullRef, tracker::Reference, wait::Candidate},
     escape::{INERT_AT, StrExt as _},
     github::open::{Issue, ListError, Pull, Reader},
-    worktree::{GitError, Worktree},
+    worktree::{GitError, Remotes, Worktree},
 };
 
 use super::{Mode, Settings};
 
-/// The most pull requests shown to a session that takes an item.
+/// The most pull requests shown to a session that takes an item, or named as not fully read.
 const PULLS: usize = 10;
 /// The most open items shown.
 const ITEMS: usize = 5;
@@ -63,16 +63,23 @@ impl str {
 struct Named(BTreeSet<String>);
 
 impl Named {
-    fn parse(text: &str) -> Self {
+    /// Those `text` names in the clone with these `remotes`. A link counts only to a repository
+    /// of theirs.
+    fn parse(text: &str, remotes: &Remotes) -> Self {
         let text = text.replace('\\', "/");
         let words = text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;:*|#?".contains(c));
         let paths = words
             .map(|word| {
                 // What a link to a file on GitHub leaves after its scheme.
                 let linked = word.strip_prefix("//github.com/").and_then(|link| {
-                    let mut parts = link.splitn(5, '/').skip(2);
-                    let kind = parts.next()?;
-                    ["blob", "tree"].contains(&kind).then(|| parts.nth(1))?
+                    let (repository, rest) = link
+                        .match_indices('/')
+                        .nth(1)
+                        .map(|(at, _)| (&link[..at], &link[at + 1..]))?;
+                    let (kind, rest) = rest.split_once('/')?;
+                    let (_, path) = rest.split_once('/')?;
+                    let here = remotes.include(repository) && ["blob", "tree"].contains(&kind);
+                    here.then_some(path)
                 });
                 let word = linked.unwrap_or(word);
                 let word = word.strip_prefix("./").unwrap_or(word);
@@ -121,11 +128,15 @@ impl Overlap {
     fn of(pull: &Pull, worktree: &Worktree, shared: impl Fn(&str) -> bool) -> Option<Self> {
         let files = pull.files.iter().filter(|file| shared(file));
         let files: Vec<String> = files.cloned().collect();
-        (!files.is_empty()).then(|| Self {
+        (!files.is_empty()).then(|| Self::new(pull, worktree, files))
+    }
+
+    fn new(pull: &Pull, worktree: &Worktree, files: Vec<String>) -> Self {
+        Self {
             pull: pull.clone(),
             files,
             held: worktree.contains(&pull.head),
-        })
+        }
     }
 
     fn line(&self) -> String {
@@ -148,10 +159,14 @@ impl Overlap {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
+        let files = if shown.is_empty() {
+            String::new()
+        } else {
+            format!(": {}{more}", shown.join(", "))
+        };
         format!(
-            "#{} from {branch}{fork} into {base}{held}: {}{more} ({title})",
-            reference.number(),
-            shown.join(", ")
+            "#{} from {branch}{fork} into {base}{held}{files} ({title})",
+            reference.number()
         )
         .quoted()
     }
@@ -173,31 +188,46 @@ fn apart(overlaps: &[Overlap]) -> String {
     format!("{APART}{}: WHY", numbers.join(", #"))
 }
 
-/// That GitHub doesn't list every file of some of `pulls`, if so.
+/// That TJ couldn't read every file of some of `pulls`, if so.
 fn unread<'a>(pulls: impl IntoIterator<Item = &'a Pull>) -> Option<String> {
     let numbers: Vec<String> = pulls
         .into_iter()
         .filter(|pull| !pull.complete)
         .map(|pull| format!("#{}", pull.reference.number()))
         .collect();
+    let more = match numbers.len().saturating_sub(PULLS) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
     (!numbers.is_empty()).then(|| {
         format!(
-            "GitHub doesn't list every file of {}, so check for yourself what else overlaps.",
-            numbers.join(", ")
+            "TJ couldn't read every file of {}{more}, so check for yourself what else overlaps.",
+            numbers[..numbers.len().min(PULLS)].join(", ")
         )
     })
 }
 
-/// The open work on the files a session's work names.
+/// The open work on the item a session takes, and on the files its work names.
 struct Found {
+    /// The pull requests that close the item.
+    closing: Vec<Overlap>,
     pulls: Vec<Overlap>,
     planned: Vec<Issue>,
-    unread: Option<String>,
+    /// What TJ couldn't read, a line to each.
+    gaps: Vec<String>,
 }
 
 impl fmt::Display for Found {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
+        if !self.closing.is_empty() {
+            parts.push(
+                "Open pull requests already close this item, so don't start it again unless \
+                 they are your own:"
+                    .to_owned(),
+            );
+            parts.push(lines(&self.closing[..self.closing.len().min(PULLS)]));
+        }
         if !self.pulls.is_empty() {
             let shown = &self.pulls[..self.pulls.len().min(PULLS)];
             parts.push("Open pull requests change files this work names:".to_owned());
@@ -227,7 +257,7 @@ impl fmt::Display for Found {
         if !parts.is_empty() {
             parts.push(DATA.to_owned());
         }
-        parts.extend(self.unread.clone());
+        parts.extend(self.gaps.iter().cloned());
         write!(f, "{}", parts.join("\n"))
     }
 }
@@ -271,10 +301,9 @@ fn find(
     items: &[Reference],
     stop: Option<&AtomicBool>,
 ) -> Result<Option<Found>, FindError> {
-    if items.is_empty() && Named::parse(task).0.is_empty() {
-        return Ok(None);
-    }
-    if !worktree.has_remote().map_err(FindError::Remotes)?
+    let remotes = worktree.remotes().map_err(FindError::Remotes)?;
+    if remotes.is_empty()
+        || (items.is_empty() && Named::parse(task, &remotes).0.is_empty())
         || Settings::read(worktree)
             .map_err(FindError::Settings)?
             .overlapping_work()
@@ -282,37 +311,82 @@ fn find(
     {
         return Ok(None);
     }
+    let github = Reader::new(worktree.root(), stop);
+    match look(worktree, &remotes, &github, task, items) {
+        // Without the GitHub CLI, only a remote's address can say that the clone is there.
+        Err(ListError::Unavailable(_)) if !remotes.name_github() => Ok(None),
+        found => found.map(Some).map_err(FindError::List),
+    }
+}
+
+/// [`find`] in a clone with `remotes` whose gate is on.
+fn look(
+    worktree: &Worktree,
+    remotes: &Remotes,
+    github: &Reader<'_>,
+    task: &str,
+    items: &[Reference],
+) -> Result<Found, ListError> {
     let taken =
         |url: &str| Reference::parse(url, None).is_ok_and(|reference| items.contains(&reference));
-    let github = Reader::new(worktree.root(), stop);
-    let issues = github.issues().map_err(FindError::List)?;
-    let (own, others): (Vec<_>, Vec<_>) = issues.into_iter().partition(|issue| taken(&issue.url));
     let mut text = task.to_owned();
-    for issue in own {
-        text = [text, issue.title, issue.description].join("\n");
+    for item in items {
+        let hosted = item.scope().as_str().strip_prefix("github.com/");
+        if !hosted.is_some_and(|repository| remotes.include(repository)) {
+            continue;
+        }
+        let Ok(number) = item.native_id().as_str().parse() else {
+            continue;
+        };
+        let issue = github.issue(number)?;
+        // `gh` reads one of the remotes' repositories, which may not be the item's.
+        if taken(&issue.url) {
+            text = [text, issue.title, issue.description].join("\n");
+        }
     }
-    let named = Named::parse(&text);
-    if named.0.is_empty() {
-        return Ok(None);
-    }
-    let mut open = github.pulls().map_err(FindError::List)?;
-    // One that closes the item is the item's own work.
-    open.retain(|pull| !pull.closes.iter().any(|url| taken(url)));
+    let named = Named::parse(&text, remotes);
+    let (closing, open): (Vec<_>, Vec<_>) = github
+        .pulls()?
+        .into_iter()
+        .partition(|pull| pull.closes.iter().any(|url| taken(url)));
+    let closing = closing
+        .iter()
+        .map(|pull| Overlap::new(pull, worktree, Vec::new()))
+        .collect();
     let mut pulls: Vec<Overlap> = open
         .iter()
         .filter_map(|pull| Overlap::of(pull, worktree, |file| named.covers(file)))
         .collect();
     pulls.sort_by_key(|overlap| Reverse(overlap.files.len()));
+    let mut gaps = Vec::new();
+    if !named.0.is_empty() {
+        gaps.extend(unread(&open));
+    }
     let named = named.in_checkout(worktree.root());
-    let planned = others.into_iter().filter(|issue| {
-        let theirs = Named::parse(&format!("{}\n{}", issue.title, issue.description));
-        theirs.in_checkout(worktree.root()).meets(&named)
-    });
-    Ok(Some(Found {
+    let mut planned = Vec::new();
+    if !named.0.is_empty() {
+        // Read last, since a repository can have more issues than there is time to read.
+        match github.issues() {
+            Ok(issues) => {
+                planned = issues;
+                planned.retain(|issue| {
+                    let text = format!("{}\n{}", issue.title, issue.description);
+                    let theirs = Named::parse(&text, remotes).in_checkout(worktree.root());
+                    !taken(&issue.url) && theirs.meets(&named)
+                });
+            }
+            Err(error) => gaps.push(format!(
+                "TJ couldn't read the other open items, so check what they plan: {}",
+                error.display_full()
+            )),
+        }
+    }
+    Ok(Found {
+        closing,
         pulls,
-        planned: planned.collect(),
-        unread: unread(&open),
-    }))
+        planned,
+        gaps,
+    })
 }
 
 /// A pull request that changes the files of earlier open ones, and doesn't say why it isn't
@@ -357,7 +431,8 @@ pub enum CheckError {
 ///
 /// GitHub failing to say what is open stops no work, so that is only told.
 pub fn on_wait(worktree: &Worktree, candidate: &Candidate) -> Result<Option<String>, CheckError> {
-    if !worktree.has_remote().map_err(CheckError::Remotes)? {
+    let remotes = worktree.remotes().map_err(CheckError::Remotes)?;
+    if remotes.is_empty() {
         return Ok(None);
     }
     let mode = Settings::read(worktree)
@@ -371,14 +446,17 @@ pub fn on_wait(worktree: &Worktree, candidate: &Candidate) -> Result<Option<Stri
             "TJ couldn't check whether the pull request overlaps another: {why}"
         )))
     };
-    let pulls = match Reader::new(worktree.root(), None).pulls() {
+    let github = Reader::new(worktree.root(), None);
+    let pulls = match github.pulls() {
         Ok(pulls) => pulls,
         Err(error) => return unchecked(&error.display_full().to_string()),
     };
     let Some(own) = pulls.iter().find(|pull| pull.reference == *candidate.pr()) else {
         return unchecked("it isn't among those open in this clone's repository");
     };
-    let earlier = own.independent(&pulls);
+    // Without them each stack is followed to its end, which can only ask for a reason too many.
+    let lasting = github.lasting().unwrap_or_default();
+    let earlier = own.independent(&pulls, &lasting);
     let told = unread(earlier.iter().copied().chain([own]));
     let files: BTreeSet<&str> = own.files.iter().map(String::as_str).collect();
     let overlaps: Vec<Overlap> = earlier
@@ -415,15 +493,18 @@ impl Pull {
         stack
     }
 
-    /// The branch this one's stack ends up in.
-    fn target<'a>(&'a self, pulls: &'a [Self]) -> &'a str {
+    /// The branch this one's stack ends up in: the first of `lasting`, or else its last one.
+    fn target<'a>(&'a self, pulls: &'a [Self], lasting: &BTreeSet<String>) -> &'a str {
         let stack = self.stack(pulls);
-        stack.last().map_or(&self.base, |bottom| &bottom.base)
+        let below = stack
+            .iter()
+            .take_while(|pull| !lasting.contains(&pull.branch));
+        below.last().map_or(&self.base, |bottom| &bottom.base)
     }
 
     /// The earlier ones of `pulls` this one could have been stacked on, but isn't and doesn't
     /// say why. A later one is held to its own choice.
-    fn independent<'a>(&self, pulls: &'a [Self]) -> Vec<&'a Self> {
+    fn independent<'a>(&self, pulls: &'a [Self], lasting: &BTreeSet<String>) -> Vec<&'a Self> {
         let stack = self.stack(pulls);
         let named = self.apart_from();
         pulls
@@ -434,7 +515,7 @@ impl Pull {
                     && !named.contains(&number)
                     && !stack.contains(pull)
                     && !pull.stack(pulls).contains(&self)
-                    && pull.target(pulls) == self.target(pulls)
+                    && pull.target(pulls, lasting) == self.target(pulls, lasting)
             })
             .collect()
     }
@@ -457,6 +538,10 @@ impl Pull {
 mod tests {
     use super::*;
     use crate::domain::forge::Oid;
+
+    fn remotes() -> Remotes {
+        Remotes::parse("origin\tgit@work:o/r.git (fetch)\norigin\tgit@work:o/r.git (push)\n")
+    }
 
     #[test]
     fn work_overlaps_the_files_and_folders_its_text_names() {
@@ -483,7 +568,7 @@ mod tests {
             (r"Fix src\cli.rs", "src/cli.rs"),
             ("Bump Cargo.toml.", "Cargo.toml"),
         ] {
-            assert!(Named::parse(text).covers(file), "{text}");
+            assert!(Named::parse(text, &remotes()).covers(file), "{text}");
         }
         for (text, file) in [
             ("Tidy the handoff", "src/cli/handoff.rs"),
@@ -492,8 +577,16 @@ mod tests {
             ("Fix src/cli.rs", "src/cli/handoff.rs"),
             ("Read /etc/hosts and ../src/cli.rs", "src/cli.rs"),
             ("https://github.com/o/r/issues/7", "issues/7"),
+            (
+                "https://github.com/other/r/blob/main/Cargo.toml",
+                "Cargo.toml",
+            ),
+            (
+                "https://github.com/foo/r/blob/main/Cargo.toml",
+                "Cargo.toml",
+            ),
         ] {
-            assert!(!Named::parse(text).covers(file), "{text}");
+            assert!(!Named::parse(text, &remotes()).covers(file), "{text}");
         }
     }
 
@@ -534,9 +627,10 @@ mod tests {
 
     #[test]
     fn a_pull_request_answers_for_each_earlier_one_it_could_have_been_stacked_on() {
+        let lasting = BTreeSet::from(["main".to_owned(), "develop".to_owned()]);
         let independent = |own: &Pull, others: &[Pull]| {
             let pulls = [others, std::slice::from_ref(own)].concat();
-            let found = own.independent(&pulls);
+            let found = own.independent(&pulls, &lasting);
             Vec::from_iter(found.iter().map(|pull| pull.reference.number()))
         };
         let (six, seven) = (pull(6, "main", ""), pull(7, "main", ""));
@@ -565,6 +659,12 @@ mod tests {
         let mut release = pull(6, "production", "");
         release.branch = "main".to_owned();
         assert_eq!(independent(&pull(9, "main", ""), &[release, seven]), [7]);
+        // Work for `develop` isn't work for `main`, though a pull request releases it there.
+        let mut release = pull(8, "main", "");
+        release.branch = "develop".to_owned();
+        let develop = [pull(6, "develop", ""), release];
+        assert_eq!(independent(&pull(9, "develop", ""), &develop), [6]);
+        assert_eq!(independent(&pull(9, "main", ""), &develop), [8]);
         // Two that would each merge into the other don't go round for ever.
         assert_eq!(
             independent(&pull(9, "b7", ""), &[pull(7, "b9", "")]),

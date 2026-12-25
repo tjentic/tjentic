@@ -13,6 +13,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
+    collections::BTreeSet,
     collections::{HashMap, HashSet},
     fs,
     hash::{Hash, Hasher},
@@ -306,6 +307,40 @@ fn rev_parse(
     Answer::ask(git, &["rev-parse", option], LOCAL_TIMEOUT, stop)?.line()
 }
 
+/// The addresses of a clone's remotes, in lower case, as GitHub ignores it.
+pub(crate) struct Remotes(BTreeSet<String>);
+
+impl Remotes {
+    /// Those `git remote -v` lists.
+    pub(crate) fn parse(listed: &str) -> Self {
+        let addresses = listed.lines().filter_map(|line| {
+            let address = line.split_whitespace().nth(1)?.trim_end_matches('/');
+            Some(address.trim_end_matches(".git").to_lowercase())
+        });
+        Self(addresses.collect())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether one is of `repository`, such as `owner/name`, on any host, since an SSH alias
+    /// hides which.
+    pub(crate) fn include(&self, repository: &str) -> bool {
+        let repository = repository.to_lowercase();
+        self.0.iter().any(|address| {
+            address
+                .strip_suffix(&repository)
+                .is_some_and(|before| before.ends_with(['/', ':']))
+        })
+    }
+
+    /// Whether one says it is on GitHub.
+    pub(crate) fn name_github(&self) -> bool {
+        self.0.iter().any(|address| address.contains("github"))
+    }
+}
+
 impl Worktree {
     /// Resolve the same binding from the root or any subdirectory of a linked checkout.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
@@ -444,10 +479,12 @@ impl Worktree {
         }))
     }
 
-    /// Whether the clone has a remote.
-    pub(crate) fn has_remote(&self) -> Result<bool, GitError> {
-        let remotes = self.git(&["remote"]).and_then(Answer::printed)?;
-        Ok(!remotes.is_empty())
+    /// Where the clone's remotes are.
+    pub(crate) fn remotes(&self) -> Result<Remotes, GitError> {
+        let listed = self.git(&["remote", "-v"]).and_then(Answer::printed)?;
+        String::from_utf8(listed)
+            .map(|listed| Remotes::parse(&listed))
+            .map_err(GitError::Encoding)
     }
 
     /// Whether the checked-out branch's history holds `commit`. One this clone never fetched

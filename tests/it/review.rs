@@ -2749,7 +2749,7 @@ impl Forge {
 
 #[test]
 fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
-    let stood_in = "`opus` did this review because `fable`, the lane's model, reached its usage or \
+    let stood_in = "`opus` did this review because `fable`, the lane's model, reached a usage or \
                     spend limit.";
     for (pass, ran) in [
         (
@@ -2780,7 +2780,7 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
         assert_eq!(forge.states(), ["pending", "success"]);
         let described = forge.said();
         assert!(
-            described.starts_with("By opus, as fable hit its limit: No blocking findings in "),
+            described.starts_with("By opus, as fable hit a limit: No blocking findings in "),
             "{described}"
         );
         let [comment] = forge.comments().try_into().unwrap();
@@ -2811,41 +2811,100 @@ fn a_review_whose_fable_is_at_its_limit_runs_again_on_opus_and_says_so() {
 }
 
 #[test]
-fn a_limit_on_opus_too_ends_in_error_and_says_opus_tried() {
-    let forge = Forge::with_a_design();
-    forge.answer("native", "limit fable opus");
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.ran(), ["native fable xhigh", "native opus xhigh"]);
-    let described = forge.said();
-    assert!(
-        described.starts_with(
-            "By opus, as fable hit its limit: Review did not finish: claude failed (exit "
-        ),
-        "{described}"
-    );
-}
-
-#[test]
-fn a_failure_other_than_fable_s_limit_is_reported_on_the_model_that_failed() {
+fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     let design = "[review]\ndesign-paths = [\"app.txt\"]\n";
     let critical = "[review]\ncritical-paths = [\"app.txt\"]\n";
-    for (settings, behaviour, model, reason) in [
-        (design, "throttle", "fable", "claude failed (exit "),
-        (design, "refuse", "fable", "claude failed (exit "),
+    let haiku = "[lanes.claude.L4]\nmodel = \"haiku\"\n";
+    for (settings, lanes, limited, ran, exit, by, why) in [
         (
             design,
-            "hang",
-            "fable",
-            "claude did not finish within 2 seconds",
+            "",
+            "limit fable opus",
+            &[
+                "native fable xhigh",
+                "native opus xhigh",
+                "native sonnet xhigh",
+                "judge sonnet xhigh",
+            ][..],
+            0,
+            "By sonnet, as fable and opus hit a limit: No blocking findings in ",
+            "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
         ),
-        // Only Fable has a stand-in.
-        (critical, "limit opus", "opus", "claude failed (exit "),
+        (
+            critical,
+            "",
+            "limit opus",
+            &[
+                "native opus xhigh",
+                "native sonnet xhigh",
+                "judge sonnet xhigh",
+            ],
+            0,
+            "By sonnet, as opus hit a limit: No blocking findings in ",
+            "`sonnet` did this review because `opus`, the lane's model, reached a usage",
+        ),
+        (
+            "",
+            haiku,
+            "limit haiku sonnet",
+            &[
+                "native haiku high",
+                "native sonnet high",
+                "native opus high",
+                "judge opus high",
+            ],
+            0,
+            "By opus, as haiku and sonnet hit a limit: No blocking findings in ",
+            "`opus` did this review because `haiku`, the lane's model, and `sonnet` reached a usage",
+        ),
+        (
+            "",
+            "",
+            "limit sonnet",
+            &["native sonnet high", "native opus high", "judge opus high"],
+            0,
+            "By opus, as sonnet hit a limit: No blocking findings in ",
+            "`opus` did this review because `sonnet`, the lane's model, reached a usage",
+        ),
+        (
+            design,
+            "",
+            "limit fable opus sonnet",
+            &[
+                "native fable xhigh",
+                "native opus xhigh",
+                "native sonnet xhigh",
+            ],
+            2,
+            "By sonnet, as fable and opus hit a limit: Review did not finish: claude failed (exit ",
+            "`sonnet` did this review because `fable`, the lane's model, and `opus` reached a usage",
+        ),
     ] {
         let mut forge = Forge::new();
         forge.configure(settings);
+        let own = forge.path().join("config/tjentic");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("config.toml"), lanes).unwrap();
+        forge.answer("native", limited);
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), exit, "{limited}: {}", stderr(&output));
+        assert_eq!(forge.ran(), ran, "{limited}");
+        assert!(forge.said().starts_with(by), "{}", forge.said());
+        let [comment] = forge.comments().try_into().unwrap();
+        assert!(comment.contains(why), "{comment}");
+    }
+}
+
+#[test]
+fn a_failure_other_than_a_limit_is_reported_on_the_model_that_failed() {
+    for (behaviour, reason) in [
+        ("throttle", "claude failed (exit "),
+        ("refuse", "claude failed (exit "),
+        ("hang", "claude did not finish within 2 seconds"),
+    ] {
+        let forge = Forge::with_a_design();
         forge.answer("native", behaviour);
 
         let deadline: &[&str] = if behaviour == "hang" {
@@ -2856,11 +2915,13 @@ fn a_failure_other_than_fable_s_limit_is_reported_on_the_model_that_failed() {
         let output = forge.review(deadline);
 
         assert_eq!(code(&output), 2, "{behaviour}: {}", stderr(&output));
-        assert_eq!(forge.ran(), [format!("native {model} xhigh")]);
-        let described = forge.said();
+        assert_eq!(forge.ran(), ["native fable xhigh"]);
         assert!(
-            described.starts_with(&format!("Review did not finish: {reason}")),
-            "{described}"
+            forge
+                .said()
+                .starts_with(&format!("Review did not finish: {reason}")),
+            "{}",
+            forge.said()
         );
     }
 }

@@ -1129,8 +1129,8 @@ pub struct Reviewer {
     lane: Lane,
     model: Family,
     effort: Effort,
-    /// The lane's model, when it reached its limit and `model` stands in for it.
-    limited: Option<Family>,
+    /// The models that reached a limit before `model` stood in, the lane's own first.
+    limited: Vec<Family>,
 }
 
 impl Reviewer {
@@ -1141,16 +1141,20 @@ impl Reviewer {
             lane,
             model,
             effort,
-            limited: None,
+            limited: Vec::new(),
         }
     }
 
-    /// This reviewer on the model that [stands in](Family::stand_in) for its own, which reached
-    /// its limit, at the same effort. None where no model does.
+    /// This reviewer on the next model that [stands in](Family::stand_ins) for the lane's, now
+    /// that its own reached a limit too, at the same effort. None once each has.
     pub(crate) fn stand_in(&self) -> Option<Self> {
+        let lane = self.limited.first().copied().unwrap_or(self.model);
+        let model = *lane.stand_ins().get(self.limited.len())?;
+        let mut limited = self.limited.clone();
+        limited.push(self.model);
         Some(Self {
-            model: self.model.stand_in()?,
-            limited: Some(self.model),
+            model,
+            limited,
             ..self.clone()
         })
     }
@@ -1167,9 +1171,9 @@ impl Reviewer {
         self.model
     }
 
-    /// The lane's model, when it reached its limit and [`Self::model`] stands in for it.
-    pub(crate) fn limited(&self) -> Option<Family> {
-        self.limited
+    /// The models that reached a limit before [`Self::model`] stood in, the lane's own first.
+    pub(crate) fn limited(&self) -> &[Family] {
+        &self.limited
     }
 
     pub(crate) fn effort(&self) -> &Effort {
@@ -1314,11 +1318,14 @@ impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let range = self.candidate.short_range();
         // First, because GitHub's length limit cuts a status's end.
-        if let Some(limited) = self.reviewer.limited() {
+        let limited = self.reviewer.limited();
+        if !limited.is_empty() {
+            let limited: Vec<String> = limited.iter().map(Family::to_string).collect();
             write!(
                 f,
-                "By {}, as {limited} hit its limit: ",
-                self.reviewer.model()
+                "By {}, as {} hit a limit: ",
+                self.reviewer.model(),
+                limited.join(" and ")
             )?;
         }
         match self.outcome {

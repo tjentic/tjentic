@@ -88,10 +88,8 @@ impl Bench {
         let root = tempfile::tempdir().unwrap();
         let codex = root.path().join("bin");
         let fixture = codex.join(executable("codex"));
-        compile(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/app_server.rs"),
-            &fixture,
-        );
+        fs::create_dir(&codex).unwrap();
+        super::stand_in("app_server", &fixture);
         Self {
             root,
             fixture,

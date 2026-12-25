@@ -294,16 +294,10 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     // The GitHub CLI stand-in, holding issue 7 to be the parent.
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
-    let gh = fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
-    let compiled = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(source)
-        .arg("-o")
-        .arg(gh)
-        .status()
-        .unwrap();
-    assert!(compiled.success());
+    super::stand_in(
+        "gh",
+        &fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
+    );
     std::fs::write(
         fixtures.join("issues/7.json"),
         r#"{"number":7,"id":1007,"html_url":"https://github.com/paper/widget/issues/7","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}"#,
@@ -403,14 +397,10 @@ fn a_note_is_saved_only_with_an_open_replacement() {
     repository(&project);
     let fixtures = root.path().join("bin");
     std::fs::create_dir_all(fixtures.join("issues")).unwrap();
-    let status = Command::new("rustc")
-        .arg("--edition=2024")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs"))
-        .arg("-o")
-        .arg(fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)))
-        .status()
-        .unwrap();
-    assert!(status.success());
+    super::stand_in(
+        "gh",
+        &fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
+    );
     for (number, issue) in [
         (1, r#"{"state":"open"}"#),
         (2, r#"{"state":"closed","state_reason":"completed"}"#),

@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use super::{
     Reaper,
-    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, compiled, eventually, exit_within},
-    scratch, sql, state,
+    claude::{ENDS_WITHIN, EXAMPLE, EXIT, MANIFEST, Rig, after, eventually, exit_within},
+    scratch, sql, stand_in, state,
 };
 
 /// What `tj` printed to standard error.
@@ -580,7 +580,7 @@ fn a_command_reaches_the_runtime_before_it_opens_a_store_an_older_runtime_holds(
 /// A repository for a wait to be registered in: the rig's project, whose issue is closed by a
 /// pull request at its head, as the `gh` stand-in answers.
 fn forge(rig: &Rig, issue_closed_by: &str) {
-    fs::copy(compiled("gh"), rig.path("bin/gh")).unwrap();
+    stand_in("gh", &rig.path("bin/gh"));
     let head = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&rig.project)

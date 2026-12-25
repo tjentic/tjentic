@@ -2,12 +2,10 @@
 //! a local GitHub serving the marketplace and the plugins' tarballs, and a real store.
 
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Output, Stdio},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +15,7 @@ use tempfile::TempDir;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
 
-use super::{Reaper, local_github::GitHub, scratch, state};
+use super::{Reaper, local_github::GitHub, scratch, stand_in, state};
 
 pub(super) const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const ACME: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -181,7 +179,7 @@ impl Rig {
     /// Put a stand-in `codex` among the executables: an app-server double that answers what a
     /// launch asks and logs the environment it started with to `app-server.env`.
     pub(super) fn with_codex(&self) {
-        fs::copy(compiled("app_server"), self.path("bin/codex")).unwrap();
+        stand_in("app_server", &self.path("bin/codex"));
     }
 
     /// The arguments Codex's stand-in last started its screen with.
@@ -399,32 +397,6 @@ fn a_plugin_that_cannot_be_downloaded_refuses_the_start_and_names_it() {
         "{errors}"
     );
     assert!(!rig.path("args").exists(), "Claude started anyway");
-}
-
-/// The test fixture `tests/it/fixtures/<name>.rs`, compiled once for the whole run, since every
-/// compile is a load the tests that time a runtime's start feel.
-pub(super) fn compiled(name: &'static str) -> PathBuf {
-    static BUILT: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
-    let mut built = BUILT.lock().unwrap();
-    built
-        .entry(name)
-        .or_insert_with(|| {
-            let output = Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("fixture-{name}{}", std::env::consts::EXE_SUFFIX));
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/it/fixtures")
-                .join(format!("{name}.rs"));
-            let status = Command::new("rustc")
-                .args(["--edition", "2024"])
-                .arg(source)
-                .arg("-o")
-                .arg(&output)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            output
-        })
-        .clone()
 }
 
 /// Waits up to a minute for `done`, failing with `what` if it never holds.

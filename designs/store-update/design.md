@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 25 Dec 2026 |
+| Status | Built, as accepted by Tommy on 25 Dec 2026 |
 | Requirements | [Requirements](requirements.md) |
 | Work item | [#641](https://github.com/tjentic/tjentic/issues/641) |
 | Replaces | The store's lock and reset in the [Rust-only design](../rust-only/design.md#28-the-store) |
@@ -47,7 +47,9 @@ src/sqlite/baseline.rs            the embedded migrations and their newest versi
 migrations/                       only ever added to; CI fails a change to a merged migration, or a new one dated before the last on `main`
 src/ipc/link.rs                   the runtime's own error in place of the bare timeout
 src/cli/runtime.rs                puts its process ID on the line it fails with
-src/cli.rs, src/cli/*.rs          one way to open the store: update it, then retire the old runtime
+src/ipc/runtime.rs                Runtime::store(), the one way to open the store: update it, then retire the old runtime
+src/cli.rs, src/cli/*.rs          open it that way
+src/update/outdated.rs            new: the open sessions to restart, and how each is reopened
 src/cli/sessions.rs               new `tj sessions outdated`: the open sessions to restart, in every project
 src/update.rs                     its copy before each update stays, and takes the name of the store file it copies
 docs/, AGENTS.md                  what they say about resets
@@ -63,11 +65,11 @@ pub(super) struct Stores<'a> { state: &'a Path }
 /// What a build finds before it has a store of its own.
 enum Found {
     Nothing,
-    Older(PathBuf),
+    Older(StoreFile),
     /// Sealed for `successor`, whose finished draft still has its draft name.
-    Unfinished { draft: PathBuf, successor: PathBuf },
+    Unfinished { sealed: Kept, successor: StoreFile },
     /// Sealed, and its successor is gone.
-    Orphaned { backup: PathBuf },
+    Orphaned { backup: Option<PathBuf> },
 }
 
 /// This build's store, and whether this call made it from an older one.
@@ -89,8 +91,8 @@ pub enum OpenError {
     Updating,
     /// The old store stays in use.
     Upgrade { from: Recorded, source: UpgradeError },
-    /// The store that replaced this one is gone; names the backup to restore.
-    Orphaned { backup: PathBuf },
+    /// The store that replaced this one is gone; names the backup to restore, if it's still there.
+    Orphaned { backup: Option<PathBuf> },
 }
 
 // ipc/link.rs
@@ -108,7 +110,7 @@ pub enum ConnectError {
 ```text
 store-20261220000000-3f9a1c02.sqlite3         this build's store: its newest migration, and a digest of the whole list
 store-20261220000000-3f9a1c02.sqlite3.draft   a copy being migrated
-store.sqlite3.20261205000000.<time>.bak       the old store as it was before the seal
+store.sqlite3.20261205000000.<time>.bak       the old store as it was before the seal; it ends in .partial until the seal commits
 store.update.lock                             held only while a tj updates the store
 store.sqlite3                                 the store of every build before this one, sealed and kept
 ```
@@ -119,8 +121,9 @@ CREATE TRIGGER seal_items_insert BEFORE INSERT ON items BEGIN
   SELECT RAISE(ABORT, 'tj was updated: restart this session with tj recover'); END;  -- each table; insert, update, delete
 ALTER TABLE pr_waits RENAME TO sealed_pr_waits;       -- what a listening session reads every second
 CREATE VIEW pr_waits AS SELECT * FROM "tj was updated: restart this session with tj recover";
-INSERT INTO __diesel_schema_migrations(version)       -- sorts after every date, so older builds refuse the file
-  VALUES ('moved to store-20261220000000-3f9a1c02.sqlite3 (restart this session)');
+INSERT INTO __diesel_schema_migrations(version, run_on)  -- sorts after every date, so older builds refuse the file
+  VALUES ('moved to store-20261220000000-3f9a1c02.sqlite3 (restart this session)',
+          strftime('%Y-%m-%d %H:%M:%f', 'now'));         -- to the millisecond, so a launch in the same second is told apart
 ```
 
 **Decisions**

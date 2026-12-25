@@ -320,6 +320,8 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 
 ### 2.8 The store
 
+The [store update design](../store-update/design.md) decides how the store is named, opened, locked and brought to a new schema. Where this section describes one file, a lock held while it is open, or a reset, that design holds instead.
+
 - **Rust's database is `store.sqlite3` in TJ's state folder.** It is one baseline migration under `migrations/`, embedded with `diesel_migrations`.
 - **While the schema is in development** (`personal:migrations`):
   - a database from a newer build is refused, naming its version;

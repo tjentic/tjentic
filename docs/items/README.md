@@ -1,6 +1,6 @@
 # Create tracker items
 
-TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. Every work item has the same fields, which TJ writes into GitHub's and Azure Boards' own types, priorities, labels or tags and description, so anyone can search them. The CLI and both hosts use the same request record in TJ's store, `store.sqlite3` in its state folder.
+TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. Every work item has the same fields, which TJ writes into GitHub's and Azure Boards' own types, priorities, labels or tags and description, so anyone can search them. The CLI and both hosts use the same request record in TJ's store, in its state folder.
 
 ## Select the project's tracker
 
@@ -186,4 +186,4 @@ tj item resolve REQUEST_ID --created 42
 
 Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item, reads it back and finishes any outstanding parent link.
 
-A TJ build with a new baseline resets TJ's store the first time it opens it. The old store stays beside it as a copy, `store.sqlite3.<version>.<time>.bak`, and the new one starts empty, item requests included, as [when the store is reset](../sessions/README.md#when-the-store-is-reset) says. To return to an earlier TJ build, restore that copy.
+Requests stay when [an update changes TJ's store](../sessions/README.md#when-an-update-changes-the-store), except those an older build made before 23 December 2026, which lack the fields an item now needs. Make an unfinished one of those again; items already created are unaffected.

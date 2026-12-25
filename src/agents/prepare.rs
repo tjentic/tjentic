@@ -1,4 +1,4 @@
-//! Opening a client's own screen, the session service every launcher runs: `tj claude`,
+//! Opening an agent's own screen, the session service every launcher runs: `tj claude`,
 //! `tj codex`, `tj recover <id>` and a handoff's recipient, through the same [`Driver`] port;
 //! the claim that recipient holds on its transfer; and whether something has a session open.
 
@@ -36,7 +36,7 @@ use super::{
 use crate::{
     awake::{self, Sleeps, turns::Turns},
     domain::{
-        client::Client,
+        agent::Agent,
         delivery::{Failure as Undelivered, Receipt, Submission},
         item::handoff::{State, TabTitle, Transfer},
         lane,
@@ -89,7 +89,7 @@ use crate::{
     worktree::{DiscoverError, LOCATION_VARIABLES, Worktree},
 };
 
-/// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
+/// The exit code of a session TJ was asked to end: the agent was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
 const ENDED: u8 = 128 + 15;
 
@@ -99,14 +99,14 @@ type Cause = Box<dyn StdError + Send + Sync>;
 /// A session couldn't be opened.
 #[derive(Debug, Error)]
 pub enum OpenError {
-    /// One of TJ's folders or the client's profile isn't known.
+    /// One of TJ's folders or the agent's profile isn't known.
     #[error(transparent)]
     Folders(UnknownError),
     /// The folder it would start in is no folder.
-    #[error("cannot start {} in {}, which is not a folder", .client.product(), .folder.display())]
+    #[error("cannot start {} in {}, which is not a folder", .agent.product(), .folder.display())]
     NotFolder {
-        /// The client.
-        client: Client,
+        /// The agent.
+        agent: Agent,
         /// The folder.
         folder: PathBuf,
     },
@@ -151,7 +151,7 @@ pub enum OpenError {
     /// You haven't trusted its folder, or whether you have couldn't be told.
     #[error(transparent)]
     Trust(#[from] AdmitError),
-    /// The client's driver couldn't be made.
+    /// The agent's driver couldn't be made.
     #[error(transparent)]
     Driver(Cause),
     /// What the project selects couldn't be read.
@@ -183,13 +183,13 @@ pub enum OpenError {
         /// Why.
         source: io::Error,
     },
-    /// The client's profile can't name the session's notices.
+    /// The agent's profile can't name the session's notices.
     #[error(transparent)]
     Owner(#[from] ProfileError),
     /// The notices and messages waiting for the session couldn't be claimed.
     #[error(transparent)]
     Notices(#[from] waits::ClaimError),
-    /// The client couldn't be run.
+    /// The agent couldn't be run.
     #[error(transparent)]
     Run(#[from] RunError),
 }
@@ -214,17 +214,17 @@ pub enum ResolveError {
         /// What became of it.
         state: State,
     },
-    /// The transfer is for the other client.
-    #[error("transfer {id} is for a {} session", .client.product())]
+    /// The transfer is for the other agent.
+    #[error("transfer {id} is for a {} session", .agent.product())]
     OtherClient {
         /// The transfer.
         id: TypedUuid<Transfer>,
-        /// The client it is for.
-        client: Client,
+        /// The agent it is for.
+        agent: Agent,
     },
 }
 
-/// A client couldn't be run.
+/// An agent couldn't be run.
 #[derive(Debug, Error)]
 pub enum RunError {
     /// Its driver couldn't make its screen ready.
@@ -242,10 +242,10 @@ pub enum RunError {
     /// The launch couldn't be recorded.
     #[error(transparent)]
     Record(#[from] sessions::OpenError),
-    /// The client's program couldn't be started.
+    /// The agent's program couldn't be started.
     #[error(transparent)]
     Child(#[from] child::StartError),
-    /// Whether the client has exited couldn't be told.
+    /// Whether the agent has exited couldn't be told.
     #[error(transparent)]
     Wait(#[from] WaitError),
 }
@@ -313,7 +313,7 @@ pub enum FirstThreadError {
 pub struct Opening {
     /// The conversation.
     pub conversation: Conversation,
-    /// The folder the client starts in.
+    /// The folder the agent starts in.
     pub folder: PathBuf,
     /// What the tab says the work is, if TJ names it.
     pub title: Option<Title>,
@@ -325,7 +325,7 @@ pub struct Opening {
     pub had: Vec<Reference>,
     /// The saved conversation `tj recover` found.
     pub saved: Option<history::Conversation>,
-    /// The model family and effort of the lane a handoff chose; `None` keeps the client's own.
+    /// The model and effort of the lane a handoff chose; `None` keeps the agent's own.
     pub setting: Option<lane::Setting>,
     /// The first prompt, as a handoff's assignment.
     pub prompt: Option<String>,
@@ -369,7 +369,7 @@ impl Opening {
     }
 
     /// Claim the review notices and messages waiting for the Codex thread this opening resumes in
-    /// `client`, and add them to its first prompt. TJ can't yet wake a Codex thread, so what is
+    /// `agent`, and add them to its first prompt. TJ can't yet wake a Codex thread, so what is
     /// for a Codex session waits until it is next opened through TJ. Claude's sessions receive
     /// theirs through `tj watch`.
     fn hold_notices(
@@ -377,13 +377,13 @@ impl Opening {
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         folders: &Folders,
-        client: Client,
+        agent: Agent,
     ) -> Result<Held, OpenError> {
-        let (Client::Codex, Conversation::Resume(handle)) = (client, self.conversation) else {
+        let (Agent::Codex, Conversation::Resume(handle)) = (agent, self.conversation) else {
             return Ok(Held::default());
         };
         let owner = Owner::new(
-            Client::Codex,
+            Agent::Codex,
             folders.codex().map_err(OpenError::Folders)?.to_path_buf(),
             handle.native_id(),
         )?;
@@ -414,7 +414,7 @@ impl Opening {
         self,
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
-        client: Client,
+        agent: Agent,
     ) -> Result<Self, ResolveError> {
         let Some(id) = self.transfer else {
             return Ok(self);
@@ -430,10 +430,10 @@ impl Opening {
                 state: handoff.transfer.state(),
             });
         }
-        if handoff.item.client() != client {
+        if handoff.item.agent() != agent {
             return Err(ResolveError::OtherClient {
                 id,
-                client: handoff.item.client(),
+                agent: handoff.item.agent(),
             });
         }
         // A named recipient keeps the items it owns, and comes to own these too.
@@ -484,7 +484,7 @@ impl Opening {
 
     /// This opening of a saved conversation with the items its session owns, and named when TJ
     /// named it before or it has any: by the name it was given, or else the title TJ recorded, or
-    /// else the start of what its client calls it. A handoff's has all of it from the offer.
+    /// else the start of what its agent calls it. A handoff's has all of it from the offer.
     fn recorded(
         mut self,
         runtime: &tokio::runtime::Runtime,
@@ -620,7 +620,7 @@ impl Renamed {
             None => !called.given,
         };
         if !already {
-            // The client has ended, so nothing stops this but its own time limit.
+            // The agent has ended, so nothing stops this but its own time limit.
             terminal::rename(terminal, name.as_deref(), &AtomicBool::new(false));
         }
     }
@@ -694,7 +694,7 @@ impl Naming {
     }
 
     /// Call the tab that this process runs in what [`Self::name`] says, as a program asks its
-    /// terminal to, which holds until the client says something else.
+    /// terminal to, which holds until the agent says something else.
     #[cfg(unix)]
     fn announce(&self) {
         let mut out = io::stdout().lock();
@@ -813,7 +813,7 @@ impl Naming {
         let given = renamed
             .as_ref()
             .map_or(called.given, |renamed| renamed.before.is_some());
-        // A tab that has its name from the client still says what the client does.
+        // A tab that has its name from the agent still says what the agent does.
         let unnamed = words.is_none() && !given;
         if unnamed && items.is_empty() {
             let released = renamed.is_none() || terminal::rename(terminal, None, stopped);
@@ -844,12 +844,12 @@ impl Naming {
     }
 }
 
-/// Open `opening` in the client of the driver `make` builds on the launch's store, from the
+/// Open `opening` in the agent of the driver `make` builds on the launch's store, from the
 /// command `command` (`tj <command>`), which `caller` runs with `folders`, reading GitHub through
 /// `api` where a development build is given one: make sure this build is current, reach the
 /// runtime, ask for each yes the folder still needs, hold the selected plugins at their pins,
-/// record the launch, and run the client's own screen in the foreground until it exits, ending
-/// everything it started. Returns the client's exit code, or 128 plus the signal that ended it.
+/// record the launch, and run the agent's own screen in the foreground until it exits, ending
+/// everything it started. Returns the agent's exit code, or 128 plus the signal that ended it.
 pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     make: impl FnOnce(Arc<Worker>) -> Result<D, E>,
     opening: Opening,
@@ -866,7 +866,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
     }
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
-            client: D::CLIENT,
+            agent: D::CLIENT,
             folder: opening.folder,
         });
     }
@@ -902,7 +902,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .map_err(OpenError::Resolve)?;
     if !opening.folder.is_dir() {
         return Err(OpenError::NotFolder {
-            client: D::CLIENT,
+            agent: D::CLIENT,
             folder: opening.folder,
         });
     }
@@ -918,7 +918,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         .recorded(&runtime, &worker)
         .map_err(OpenError::Resolve)?;
     let launch = TypedUuid::<Launch>::new_v4();
-    // Which launch and folder hold the claim, so only the client's first conversation takes the
+    // Which launch and folder hold the claim, so only the agent's first conversation takes the
     // item before the launch binds it.
     if let Some(claim) = &claim {
         let holder = Holder::new(launch, Utc::now().timestamp(), opening.folder.clone());
@@ -1028,7 +1028,7 @@ pub fn open<D: Driver, E: Into<Box<dyn StdError + Send + Sync>>>(
         transfer: opening.transfer,
         held: Mutex::new(held),
         _claim: claim,
-        recorded_in: (D::CLIENT == Client::Claude)
+        recorded_in: (D::CLIENT == Agent::Claude)
             .then(|| {
                 folders
                     .claude()
@@ -1072,11 +1072,11 @@ struct Held {
 }
 
 impl Held {
-    /// How long TJ waits for another process to unlock the store, for what a client that never
+    /// How long TJ waits for another process to unlock the store, for what an agent that never
     /// started was to get.
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    /// Record what became of each: given to the session when the client `started`, or pending
+    /// Record what became of each: given to the session when the agent `started`, or pending
     /// again. Each is recorded on its own, so one that can't be keeps none of the others claimed,
     /// but once the store stays locked for longer than `patience`, no more are tried. Returns the
     /// failures.
@@ -1088,7 +1088,7 @@ impl Held {
                 Err(Undelivered::Unsubmitted(NotStarted))
             }
         };
-        // Once the client has started, its screen is up and it has what was held.
+        // Once the agent has started, its screen is up and it has what was held.
         let limit = if started { Duration::ZERO } else { patience };
         let notices = self.notices.iter().map(Kept::Notice);
         let mut failed = Vec::new();
@@ -1119,7 +1119,7 @@ enum Kept<'a> {
     Message(&'a Message),
 }
 
-/// How often a handoff's recipient looks for its conversation's record in the client's history.
+/// How often a handoff's recipient looks for its conversation's record in the agent's history.
 const RECORDED_POLL: Duration = Duration::from_millis(500);
 
 /// How far a file's time may lag the clock: Linux stamps files with the kernel's last tick.
@@ -1164,7 +1164,7 @@ struct Opened {
     /// The hold on the transfer this launch is the recipient of, for as long as it runs.
     _claim: Option<RecipientClaim>,
     /// The Claude profile that says when a Claude session is working, and that a Claude
-    /// recipient's conversation must be recorded in before it takes the item; `None` for a client
+    /// recipient's conversation must be recorded in before it takes the item; `None` for an agent
     /// TJ reads no history for.
     recorded_in: Option<ClaudeProfile>,
 }
@@ -1178,7 +1178,7 @@ impl Opened {
         reason: "a TJ session is working",
     };
 
-    /// Start the screen `driver` gives for `start`, record the launch, run the client until it
+    /// Start the screen `driver` gives for `start`, record the launch, run the agent until it
     /// exits or this process is asked to end, then end what it started and record the end.
     fn run<D: Driver>(
         &self,
@@ -1193,7 +1193,7 @@ impl Opened {
             .map_err(|error| RunError::Start(Box::new(error)))?;
         let wrapper = Wrapper::running(std::process::id(), &Table)?.ok_or(RunError::NoProcess)?;
         let placement = Placement {
-            client: D::CLIENT,
+            agent: D::CLIENT,
             cwd: start.folder.clone(),
             worktree,
             terminal: None,
@@ -1238,7 +1238,7 @@ impl Opened {
         ran
     }
 
-    /// Bind the launch to the conversation its client opened without naming it first, as a new
+    /// Bind the launch to the conversation its agent opened without naming it first, as a new
     /// Codex thread, once `driver` can tell which; a launch that can't be bound records a
     /// report, and still ends.
     fn bind<D: Driver>(&self, runtime: &tokio::runtime::Runtime, driver: &mut D) {
@@ -1257,7 +1257,7 @@ impl Opened {
                 }
                 bound
             }
-            // The client was closed before it opened any conversation.
+            // The agent was closed before it opened any conversation.
             Ok(None) => Ok(()),
             Err(error) => Err(error.into()),
         };
@@ -1283,7 +1283,7 @@ impl Opened {
     }
 
     /// Record what became of the held review notices and messages: given to the session once the
-    /// client has started with them, or pending again when it never started.
+    /// agent has started with them, or pending again when it never started.
     fn settle_held(&self, runtime: &tokio::runtime::Runtime, started: bool) {
         let held = mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner));
         if held.notices.is_empty() && held.messages.is_empty() {
@@ -1373,7 +1373,7 @@ impl Opened {
     ) {
         let mut unreadable = 0;
         loop {
-            // Read before the check, so a conversation recorded as the client exits is still
+            // Read before the check, so a conversation recorded as the agent exits is still
             // taken.
             let last = stopped.load(Ordering::Acquire);
             match Self::recorded_since(profile, handle, before) {
@@ -1457,7 +1457,7 @@ impl Opened {
 
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
     /// `wrapper` so the runtime ends it if this process dies, until it exits or this process is
-    /// asked to end; then end everything it started. Once the client has started, a handoff's
+    /// asked to end; then end everything it started. Once the agent has started, a handoff's
     /// recipient whose conversation is already known, `conversation`, takes the item.
     fn foreground(
         &self,
@@ -1470,8 +1470,8 @@ impl Opened {
     ) -> Result<ExitCode, RunError> {
         let mut command = Command::new(&screen.program);
         command.args(&screen.arguments).current_dir(folder);
-        // No parent session's markers: the client marks its own session. Nor Git's location
-        // variables, which a hook or alias that started `tj` exports: the client's own Git
+        // No parent session's markers: the agent marks its own session. Nor Git's location
+        // variables, which a hook or alias that started `tj` exports: the agent's own Git
         // commands would act on that repository, not the folder's.
         for name in Caller::MARKERS.into_iter().chain(LOCATION_VARIABLES) {
             command.env_remove(name);
@@ -1479,7 +1479,7 @@ impl Opened {
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
         // Asked first, since a terminal can be slow to answer.
         let terminal = terminal::renames(|name| std::env::var_os(name), &Ancestor::all());
-        // The last moment an ending stops the client before it starts; held notices then stay
+        // The last moment an ending stops the agent before it starts; held notices then stay
         // pending, which `run` records.
         if endings.asked() {
             return Ok(ExitCode::from(ENDED));
@@ -1595,7 +1595,7 @@ impl Drop for Opened {
     }
 }
 
-/// The client never started, so a held notice didn't reach it.
+/// The agent never started, so a held notice didn't reach it.
 #[derive(Debug, Error)]
 #[error("the client never started")]
 struct NotStarted;
@@ -1615,7 +1615,7 @@ fn report(failure: &str) {
     let _ = writeln!(io::stderr().lock(), "tj: {failure}");
 }
 
-/// The exit code `tj` passes on for a client that exited with `status`: its own, or 128 plus the
+/// The exit code `tj` passes on for an agent that exited with `status`: its own, or 128 plus the
 /// signal that ended it.
 fn exit_code(status: ExitStatus) -> ExitCode {
     #[cfg(unix)]
@@ -1651,14 +1651,14 @@ pub struct Holder {
     /// The launch, whose label names its Codex threads' instructions.
     launch: TypedUuid<Launch>,
     /// When the launch recorded this, in seconds since the Unix epoch, before it started its
-    /// client.
+    /// agent.
     since: i64,
-    /// The folder the client runs in.
+    /// The folder the agent runs in.
     folder: PathBuf,
 }
 
 impl Holder {
-    /// The record of the launch of this process, `launch`, that starts its client in `folder`.
+    /// The record of the launch of this process, `launch`, that starts its agent in `folder`.
     fn new(launch: TypedUuid<Launch>, since: i64, folder: PathBuf) -> Self {
         Self {
             process: std::process::id(),
@@ -1801,7 +1801,7 @@ fn runs_under(pid: u32) -> bool {
 pub enum Presence {
     /// Its `tj` runs, or it runs this command.
     Running,
-    /// Its client has it open with no `tj`.
+    /// Its agent has it open with no `tj`.
     Outside,
     /// Nothing has it open.
     Closed,
@@ -1823,7 +1823,7 @@ impl Presence {
     }
 }
 
-/// What the clients have open at one moment, read once for all the sessions a command shows.
+/// What the agents have open at one moment, read once for all the sessions a command shows.
 pub struct Snapshot {
     /// The session that runs this command.
     caller: Option<Handle>,
@@ -1863,8 +1863,8 @@ impl Snapshot {
             return Presence::Running;
         }
         let id = session.id().native_id();
-        let open = match session.id().client() {
-            Client::Claude => match &self.claude {
+        let open = match session.id().agent() {
+            Agent::Claude => match &self.claude {
                 Some(open) => open.get(&id).map(|read| {
                     if *read {
                         Presence::Outside
@@ -1874,7 +1874,7 @@ impl Snapshot {
                 }),
                 None => Some(Presence::Unknown),
             },
-            Client::Codex => match &self.codex {
+            Agent::Codex => match &self.codex {
                 Some(screens) if screens.name(id) => Some(Presence::Outside),
                 // A new Codex session is bound to its `tj` only once its screen exits.
                 Some(screens)
@@ -2149,7 +2149,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let placement = Placement {
-            client: Client::Claude,
+            agent: Agent::Claude,
             cwd: folder.to_path_buf(),
             worktree: None,
             terminal: None,

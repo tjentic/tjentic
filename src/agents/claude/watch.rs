@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::{
     agents::notices::Transport,
     domain::{
-        client::Client,
+        agent::Agent,
         delivery::{Failure, Notice, Receipt, Submission},
         message::Message,
     },
@@ -64,7 +64,7 @@ pub enum SendError {
 }
 
 impl Transport for Monitor {
-    const HOST: Client = Client::Claude;
+    const HOST: Agent = Agent::Claude;
     type PreflightError = Infallible;
     type SendError = SendError;
 

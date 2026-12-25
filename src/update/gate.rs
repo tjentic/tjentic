@@ -33,7 +33,7 @@ pub fn require_current(
     refused: ExitCode,
 ) -> ControlFlow<ExitCode> {
     // A client's session runs the command for an agent.
-    let audience = if caller.client().is_some() {
+    let audience = if caller.agent().is_some() {
         Audience::Agent
     } else {
         Audience::Person

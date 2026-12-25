@@ -15,7 +15,7 @@ use std::{
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use serde_json::{Value, json};
 use tj::{
-    domain::{client::Client, session::Handle},
+    domain::{agent::Agent, session::Handle},
     sqlite::Store,
     worktree::LOCATION_VARIABLES,
 };
@@ -457,7 +457,7 @@ fn one_yes_starts_every_client_and_a_no_takes_it_back() {
 
     let started = on_terminal(&mut rig.command(&rig.project, None), "y\n");
     assert_eq!(started.status.code(), Some(EXIT), "{}", stderr(&started));
-    // Neither client is asked about it again.
+    // Neither agent is asked about it again.
     let codex = rig.codex_command(&rig.project).output().unwrap();
     assert!(codex.status.success(), "{}", stderr(&codex));
 
@@ -917,7 +917,7 @@ fn the_last_session_to_wait_for_an_issue_owns_it() {
     rig.with_codex();
     forge(&rig, "https://github.com/paper/widget/pull/17");
     let mut store = tj::sqlite::Store::open(&state(rig.root.path())).unwrap();
-    let handle = |thread: &str| Handle::new(Client::Codex, thread.parse().unwrap());
+    let handle = |thread: &str| Handle::new(Agent::Codex, thread.parse().unwrap());
     let owner = |store: &mut tj::sqlite::Store| {
         let items = store.items().unwrap();
         assert_eq!(items.len(), 1);
@@ -1057,7 +1057,7 @@ fn signal(process: u32, name: &str) {
 fn told(rig: &Rig, id: Uuid) -> Vec<String> {
     Store::open(&state(rig.root.path()))
         .unwrap()
-        .pending_messages(Handle::new(Client::Claude, id))
+        .pending_messages(Handle::new(Agent::Claude, id))
         .unwrap()
         .iter()
         .map(|message| message.body().as_str().to_owned())

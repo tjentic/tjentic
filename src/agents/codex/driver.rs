@@ -19,11 +19,11 @@ use super::{
     instructions::{self, TooLongError},
     server::{self, Server},
     settings::{self, Loading, Screen as Settings},
-    wire::{ConfigRead, HooksList, ListedSkill, Model, ModelList, SkillsList, ThreadResume},
+    wire::{ConfigRead, HooksList, ListedSkill, ModelList, Offered, SkillsList, ThreadResume},
 };
 use crate::{
     domain::{
-        client::{Client, Family},
+        agent::{Agent, Model},
         plugin::{Identity, replica::Place},
         report::{Failure, ports::Reports as _},
         session::{Conversation, Handle, Screen, Start, ports::Driver as Port},
@@ -91,15 +91,15 @@ pub enum StartError {
     Twice(#[from] TwiceError),
 }
 
-/// The newest model of a lane's family couldn't be chosen.
+/// The newest release of a lane's model couldn't be chosen.
 #[derive(Debug, Error)]
 pub enum ModelError {
     /// Codex's app-server failed.
     #[error(transparent)]
     Server(#[from] server::Error),
-    /// Codex offers no model of the lane's family.
+    /// Codex offers no release of the lane's model.
     #[error("Codex offers no {0} model, by a name such as gpt-5.5-{lower}", lower = .0.to_string().to_lowercase())]
-    NoModel(Family),
+    NoModel(Model),
     /// Codex's model list repeated a page.
     #[error("Codex's model list repeated the page at {0}")]
     RepeatedPage(String),
@@ -188,7 +188,7 @@ impl Driver {
 }
 
 impl Port for Driver {
-    const CLIENT: Client = Client::Codex;
+    const CLIENT: Agent = Agent::Codex;
     type StartError = StartError;
     type BindError = BindError;
 
@@ -289,7 +289,7 @@ impl Driver {
         };
         let model = match &start.setting {
             Some(setting) => Some((
-                newest(&mut server, setting.family())?,
+                newest(&mut server, setting.model())?,
                 setting.effort().as_str(),
             )),
             None => None,
@@ -373,7 +373,7 @@ impl Driver {
         )?;
         server.close();
         match found {
-            Found::One(thread) => Ok(Some(Handle::new(Client::Codex, thread))),
+            Found::One(thread) => Ok(Some(Handle::new(Agent::Codex, thread))),
             // Codex was closed before its first message, so it started no thread.
             Found::Nothing => Ok(None),
             Found::Several => Err(BindError::Several),
@@ -381,9 +381,9 @@ impl Driver {
     }
 }
 
-/// The newest model of `family` Codex offers, as `-m` takes it: `gpt-<release>-<family>`, the
+/// The newest release of `model` Codex offers, as `-m` takes it: `gpt-<release>-<model>`, the
 /// highest release by its numbers.
-fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
+fn newest(server: &mut Server, model: Model) -> Result<String, ModelError> {
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
@@ -399,18 +399,18 @@ fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
             Some(next) => cursor = Some(next),
         }
     }
-    models.newest(family).ok_or(ModelError::NoModel(family))
+    models.newest(model).ok_or(ModelError::NoModel(model))
 }
 
 /// The models Codex lists.
 #[ext(SliceExt)]
-impl [Model] {
-    /// The name of the model of `family` with the highest release.
-    fn newest(&self, family: Family) -> Option<String> {
+impl [Offered] {
+    /// The name of `model`'s highest release.
+    fn newest(&self, model: Model) -> Option<String> {
         self.iter()
-            .filter_map(|model| model.release(family).map(|numbers| (numbers, model)))
+            .filter_map(|offered| Some((offered.release(model)?, offered)))
             .max_by(|(left, _), (right, _)| left.cmp(right))
-            .map(|(_, model)| model.model.clone())
+            .map(|(_, offered)| offered.model.clone())
     }
 }
 
@@ -418,10 +418,10 @@ impl [Model] {
 mod tests {
     use super::*;
 
-    fn models(names: &[&str]) -> Vec<Model> {
+    fn models(names: &[&str]) -> Vec<Offered> {
         names
             .iter()
-            .map(|name| Model {
+            .map(|name| Offered {
                 model: (*name).to_owned(),
             })
             .collect()
@@ -437,16 +437,16 @@ mod tests {
         ]);
 
         assert_eq!(
-            offered.newest(Family::Terra).as_deref(),
+            offered.newest(Model::Terra).as_deref(),
             Some("gpt-5.10-terra")
         );
-        assert_eq!(offered.newest(Family::Sol).as_deref(), Some("gpt-6-sol"));
+        assert_eq!(offered.newest(Model::Sol).as_deref(), Some("gpt-6-sol"));
     }
 
     #[test]
     fn a_family_codex_doesnt_offer_has_no_model() {
         assert_eq!(
-            models(&["gpt-5.5-terra", "gpt-x-luna"]).newest(Family::Luna),
+            models(&["gpt-5.5-terra", "gpt-x-luna"]).newest(Model::Luna),
             None
         );
     }

@@ -10,7 +10,7 @@ use newtype_uuid::{GenericUuid, TypedUuid};
 use tj::{
     agents::prepare::{Presence, Snapshot},
     domain::{
-        client::Client,
+        agent::Agent,
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
         tracker::Reference,
     },
@@ -161,7 +161,7 @@ pub(super) fn name(session: &session::Session, folders: &Folders) -> String {
     if let Some(title) = session.title() {
         return title.as_str().to_owned();
     }
-    if session.id().client() == Client::Codex {
+    if session.id().agent() == Agent::Codex {
         return String::new();
     }
     // A name only helps to recognise the session, so one that can't be read is left out.
@@ -231,11 +231,11 @@ pub(super) fn open_here(
             continue;
         }
         // The caller may be its conversation, or a subagent of that one.
-        let above = caller.is_some_and(|caller| caller.client() == placement.client)
+        let above = caller.is_some_and(|caller| caller.agent() == placement.agent)
             && ProcessTable
                 .is_ours(launch.wrapper().pid())
                 .unwrap_or(false);
-        let product = placement.client.product();
+        let product = placement.agent.product();
         table.add_row([
             if above {
                 format!(

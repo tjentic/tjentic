@@ -1,6 +1,6 @@
 //! Values and transitions for linked-PR waits, native sessions and tracker links.
 
-pub mod client;
+pub mod agent;
 /// Notifications recorded for an exact native session.
 pub mod delivery;
 /// GitHub issue, pull request and commit identities.

@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::client::Client;
+use super::agent::Agent;
 
-/// A native session is identified by its client, profile, and immutable thread UUID.
+/// A native session is identified by its agent, profile, and immutable thread UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {
-    client: Client,
+    agent: Agent,
     profile: String,
     thread: Uuid,
 }
@@ -26,7 +26,7 @@ pub enum ProfileError {
 
 impl Owner {
     /// Bind a native thread to its explicit provider profile.
-    pub fn new(client: Client, profile: PathBuf, thread: Uuid) -> Result<Self, ProfileError> {
+    pub fn new(agent: Agent, profile: PathBuf, thread: Uuid) -> Result<Self, ProfileError> {
         if !profile.is_absolute() {
             return Err(ProfileError::Relative);
         }
@@ -35,14 +35,14 @@ impl Owner {
             .into_string()
             .map_err(|_| ProfileError::Encoding)?;
         Ok(Self {
-            client,
+            agent,
             profile,
             thread,
         })
     }
-    /// The client that runs this session, which selects the adapter that delivers to it.
-    pub fn client(&self) -> Client {
-        self.client
+    /// The agent that runs this session, which selects the adapter that delivers to it.
+    pub fn agent(&self) -> Agent {
+        self.agent
     }
     /// Identify the native account directory for operations on this thread.
     pub fn profile(&self) -> &Path {

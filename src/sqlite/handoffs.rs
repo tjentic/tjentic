@@ -20,7 +20,7 @@ use super::{
     sessions::{LinkError, Tables},
 };
 use crate::domain::{
-    client::{Client, Effort, Family},
+    agent::{Agent, Effort, Model},
     delivery,
     item::handoff::{AnswerError, Decision, State, TabTitle, Transfer, Work},
     lane::{Lane, Setting},
@@ -170,13 +170,13 @@ fn invalid(
     }
 }
 
-/// The handle of `thread` on `client`, or `None` for the empty thread a shell records.
-fn thread(client: Client, thread: &str) -> Result<Option<Handle>, ReadError> {
+/// The handle of `thread` on `agent`, or `None` for the empty thread a shell records.
+fn thread(agent: Agent, thread: &str) -> Result<Option<Handle>, ReadError> {
     if thread.is_empty() {
         return Ok(None);
     }
     let id = Uuid::parse_str(thread).map_err(|error| invalid("thread", error))?;
-    Ok(Some(Handle::new(client, id)))
+    Ok(Some(Handle::new(agent, id)))
 }
 
 fn thread_text(handle: Option<Handle>) -> String {
@@ -185,7 +185,7 @@ fn thread_text(handle: Option<Handle>) -> String {
 
 fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Work, ReadError> {
     let (key, name, host, owner, worktree, title, state) = row;
-    let client = Client::parse(&host).map_err(|error| invalid("host", error))?;
+    let agent = Agent::parse(&host).map_err(|error| invalid("host", error))?;
     let new_task: bool = offers::table
         .inner_join(transfers::table)
         .filter(transfers::item.eq(&key))
@@ -204,8 +204,8 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Work, ReadError> {
     Ok(Work::restore(
         key,
         name,
-        client,
-        thread(client, &owner)?,
+        agent,
+        thread(agent, &owner)?,
         PathBuf::from(worktree),
         title
             .map(|title| TabTitle::new(&title))
@@ -246,19 +246,19 @@ type TransferRow = (
     String,
 );
 
-fn transfer(client: Client, row: TransferRow) -> Result<Transfer, ReadError> {
+fn transfer(agent: Agent, row: TransferRow) -> Result<Transfer, ReadError> {
     let (id, item, sender, requested, receiver, next_action, state) = row;
     let id = Uuid::parse_str(&id).map_err(|error| invalid("transfer", error))?;
     let optional = |text: Option<String>| -> Result<Option<Handle>, ReadError> {
         match text {
-            Some(text) => thread(client, &text),
+            Some(text) => thread(agent, &text),
             None => Ok(None),
         }
     };
     Ok(Transfer::restore(
         TypedUuid::from_untyped_uuid(id),
         item,
-        thread(client, &sender)?,
+        thread(agent, &sender)?,
         optional(requested)?,
         optional(receiver)?,
         next_action,
@@ -287,22 +287,22 @@ fn transfer_columns() -> (
 }
 
 fn decision(
-    client: Client,
+    agent: Agent,
     (lane, model, effort, reason): (String, String, String, String),
 ) -> Result<Decision, ReadError> {
     let lane = Lane::parse(&lane).map_err(|error| invalid("lane", error))?;
-    let family = Family::parse(&model, client).map_err(|error| invalid("model", error))?;
+    let model = Model::parse(&model, agent).map_err(|error| invalid("model", error))?;
     let effort = Effort::new(effort).map_err(|error| invalid("effort", error))?;
     Ok(Decision {
         lane,
-        setting: Setting::new(family, effort),
+        setting: Setting::new(model, effort),
         reason,
     })
 }
 
 fn decision_of(
     tx: &mut SqliteConnection,
-    client: Client,
+    agent: Agent,
     id: &str,
 ) -> Result<Option<(Decision, String)>, ReadError> {
     let row: Option<(String, String, String, String, String)> = lane_decisions::table
@@ -318,7 +318,7 @@ fn decision_of(
         .optional()
         .map_err(StorageError::from)?;
     row.map(|(lane, model, effort, reason, hash)| {
-        Ok((decision(client, (lane, model, effort, reason))?, hash))
+        Ok((decision(agent, (lane, model, effort, reason))?, hash))
     })
     .transpose()
 }
@@ -344,7 +344,7 @@ impl Store {
     pub fn waiting_offer(
         &mut self,
         key: &str,
-        client: Client,
+        agent: Agent,
     ) -> Result<Option<Transfer>, ReadError> {
         let row: Option<TransferRow> = transfers::table
             .filter(transfers::item.eq(key))
@@ -353,7 +353,7 @@ impl Store {
             .first(&mut self.connection)
             .optional()
             .map_err(StorageError::from)?;
-        row.map(|row| transfer(client, row)).transpose()
+        row.map(|row| transfer(agent, row)).transpose()
     }
 
     /// Record `offer`: its new item, if it brings one, the transfer, its lane and the
@@ -368,7 +368,7 @@ impl Store {
                     .values((
                         items::id.eq(item.key()),
                         items::name.eq(item.name()),
-                        items::host.eq(item.client().as_str()),
+                        items::host.eq(item.agent().as_str()),
                         items::thread.eq(thread_text(item.owner())),
                         items::worktree.eq(item.worktree().to_string_lossy()),
                         items::git_dir.eq(new.git_dir.to_string_lossy()),
@@ -401,7 +401,7 @@ impl Store {
                 .values((
                     lane_decisions::id.eq(&id),
                     lane_decisions::lane.eq(offer.decision.lane.to_string()),
-                    lane_decisions::model.eq(offer.decision.setting.family().to_string()),
+                    lane_decisions::model.eq(offer.decision.setting.model().to_string()),
                     lane_decisions::effort.eq(offer.decision.setting.effort().as_str()),
                     lane_decisions::reason.eq(&offer.decision.reason),
                     lane_decisions::input_hash.eq(offer.input_hash),
@@ -410,7 +410,7 @@ impl Store {
             diesel::insert_into(recipient_launches::table)
                 .values((
                     recipient_launches::transfer.eq(&id),
-                    recipient_launches::host.eq(item.client().as_str()),
+                    recipient_launches::host.eq(item.agent().as_str()),
                     recipient_launches::prompt.eq(offer.prompt),
                     recipient_launches::directory.eq(offer.directory.to_string_lossy()),
                     recipient_launches::history.eq(""),
@@ -435,8 +435,8 @@ impl Store {
                 return Ok(None);
             };
             let item = item(tx, item_row)?;
-            let transfer = transfer(item.client(), transfer_row)?;
-            let decided = decision_of(tx, item.client(), &id)?;
+            let transfer = transfer(item.agent(), transfer_row)?;
+            let decided = decision_of(tx, item.agent(), &id)?;
             let launch: Option<(String, String)> = recipient_launches::table
                 .find(&id)
                 .select((recipient_launches::prompt, recipient_launches::directory))
@@ -470,7 +470,7 @@ impl Store {
             rows.into_iter()
                 .map(|(offer, work)| {
                     let work = item(tx, work)?;
-                    Ok((transfer(work.client(), offer)?, work))
+                    Ok((transfer(work.agent(), offer)?, work))
                 })
                 .collect()
         })
@@ -499,7 +499,7 @@ impl Store {
                     .map_err(StorageError::from)?
                     .ok_or(AcceptError::Unknown(id))?;
                 let item = item(tx, item_row)?;
-                let mut transfer = transfer(item.client(), transfer_row)?;
+                let mut transfer = transfer(item.agent(), transfer_row)?;
                 if transfer.state() == State::Accepted && transfer.receiver() == Some(receiver) {
                     return Ok(Vec::new());
                 }
@@ -511,7 +511,7 @@ impl Store {
                 )
                 .set((
                     items::thread.eq(receiver.native_id().to_string()),
-                    items::host.eq(receiver.client().as_str()),
+                    items::host.eq(receiver.agent().as_str()),
                 ))
                 .execute(tx)
                 .map_err(StorageError::from)?;
@@ -532,7 +532,7 @@ impl Store {
                     .map_err(StorageError::from)?;
                 let mut tracked = tracked.to_vec();
                 // A session opened for this transfer may have finished an item already, before
-                // its client recorded it.
+                // its agent recorded it.
                 if transfer.requested().is_none() {
                     let finished: Vec<String> = pr_waits::table
                         .inner_join(pr_decisions::table)
@@ -569,7 +569,7 @@ impl Store {
                     .map_err(StorageError::from)?
                     .ok_or(CancelError::Unknown(id))?;
                 let mut transfer = transfer(
-                    Client::parse(&host).map_err(|error| invalid("host", error))?,
+                    Agent::parse(&host).map_err(|error| invalid("host", error))?,
                     transfer_row,
                 )?;
                 transfer.cancel()?;
@@ -602,7 +602,7 @@ impl Store {
                 return Ok(None);
             };
             let item = item(tx, row)?;
-            let client = item.client();
+            let agent = item.agent();
             let rows: Vec<TransferRow> = transfers::table
                 .filter(transfers::item.eq(item.key()))
                 .order_by(diesel::dsl::sql::<diesel::sql_types::BigInt>(
@@ -613,8 +613,8 @@ impl Store {
                 .map_err(StorageError::from)?;
             let mut transfers = Vec::new();
             for row in rows {
-                let transfer = transfer(client, row)?;
-                let decision = decision_of(tx, client, &transfer.id().to_string())?
+                let transfer = transfer(agent, row)?;
+                let decision = decision_of(tx, agent, &transfer.id().to_string())?
                     .map(|(decision, _)| decision);
                 transfers.push((transfer, decision));
             }
@@ -641,7 +641,7 @@ impl Store {
                     .left_join(receipts::table.on(receipts::message.eq(messages::id)))
                     .filter(
                         messages::host
-                            .eq(owner.client().as_str())
+                            .eq(owner.agent().as_str())
                             .and(messages::native_id.eq(owner.native_id().to_string())),
                     )
                     .order_by(messages::sequence)

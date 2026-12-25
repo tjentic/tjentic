@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use super::{Handle, Screen, Start};
-use crate::domain::{client::Client, plugin::replica::Place};
+use crate::domain::{agent::Agent, plugin::replica::Place};
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
 #[derive(Debug, Error)]
@@ -15,8 +15,8 @@ pub trait Processes {
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError>;
 }
 
-/// What TJ needs from a client: core's driver port, which `claude::Driver` and `codex::Driver`
-/// implement. The session service starts the client's own screen in the foreground, in a process
+/// What TJ needs from an agent: core's driver port, which `claude::Driver` and `codex::Driver`
+/// implement. The session service starts the agent's own screen in the foreground, in a process
 /// group of its own, and records the launch around it.
 // TODO(#53): deliver a notice.
 #[expect(
@@ -24,8 +24,8 @@ pub trait Processes {
     reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
 )]
 pub trait Driver {
-    /// The client it drives.
-    const CLIENT: Client;
+    /// The agent it drives.
+    const CLIENT: Agent;
 
     /// Why the screen can't be started.
     type StartError: std::error::Error + Send + Sync + 'static;
@@ -33,16 +33,16 @@ pub trait Driver {
     /// Why the conversation the screen opened can't be told.
     type BindError: std::error::Error + Send + Sync + 'static;
 
-    /// Where the client loads plugin copies from, which TJ holds at their pins there.
+    /// Where the agent loads plugin copies from, which TJ holds at their pins there.
     fn place(&self) -> Place;
 
-    /// The client's own screen for `start`: its program, arguments and environment, with TJ's
+    /// The agent's own screen for `start`: its program, arguments and environment, with TJ's
     /// plugins, instructions and tools, and the conversation it opens when the driver names it
     /// before it starts. It may write files the screen reads into `start.scratch`.
     async fn start(&mut self, start: &Start) -> Result<Screen, Self::StartError>;
 
-    /// The conversation the screen opened, once its client has exited, for a screen that
+    /// The conversation the screen opened, once its agent has exited, for a screen that
     /// couldn't name it before it started ([`Screen::conversation`] was `None`); `None` when it
-    /// opened none, as when the client was closed before its first message.
+    /// opened none, as when the agent was closed before its first message.
     async fn bind(&mut self) -> Result<Option<Handle>, Self::BindError>;
 }

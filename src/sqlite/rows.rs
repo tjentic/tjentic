@@ -17,7 +17,7 @@ use super::{
     schema::{items, pr_decisions, pr_waits, receipts, tracker_references, transfers},
 };
 use crate::domain::{
-    client::Client,
+    agent::Agent,
     delivery::{self, Notice},
     forge::{IssueRef, Oid, PullRef},
     id::Id,
@@ -291,7 +291,7 @@ impl TryFrom<PendingRow> for Pending {
     fn try_from(row: PendingRow) -> Result<Self, Self::Error> {
         let wait = Wait::try_from(row.wait)?;
         let owner = Owner::new(
-            Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             PathBuf::from(row.profile),
             Uuid::parse_str(&row.thread).map_err(|e| ReadError::invalid("thread", e))?,
         )
@@ -349,7 +349,7 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn read(
         db: &mut SqliteConnection,
-        host: Option<Client>,
+        host: Option<Agent>,
         owner: Option<&Owner>,
     ) -> Result<Self, ReadError> {
         // A wait's pending review notice, when the wait is eligible: its decision for the wait's

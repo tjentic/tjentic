@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     agents::codex::{FindError, Program},
-    domain::{client::Client, session::Handle},
+    domain::{agent::Agent, session::Handle},
     folders::{Folders, UnknownError},
 };
 
@@ -68,10 +68,10 @@ impl Conversation {
     }
 }
 
-/// A client's saved conversations couldn't be read.
+/// An agent's saved conversations couldn't be read.
 #[derive(Debug, Error)]
 pub enum ProfileError {
-    /// The client's profile isn't known.
+    /// The agent's profile isn't known.
     #[error(transparent)]
     Folder(UnknownError),
     /// Codex's program couldn't be found.
@@ -88,7 +88,7 @@ pub enum ProfileError {
     NoCodex(Uuid),
 }
 
-/// Where each client keeps its saved conversations: its profile, as `main` resolved it, and the
+/// Where each agent keeps its saved conversations: its profile, as `main` resolved it, and the
 /// `codex` on PATH, whose app server reads Codex's.
 pub struct Profiles<'a> {
     folders: &'a Folders,
@@ -135,9 +135,9 @@ impl<'a> Profiles<'a> {
     /// The saved conversation for an exact handle.
     pub fn find(&self, handle: Handle) -> Result<Option<Conversation>, ProfileError> {
         let id = handle.native_id();
-        match handle.client() {
-            Client::Claude => self.claude()?.find(id).map_err(ProfileError::Claude),
-            Client::Codex => match self.codex()? {
+        match handle.agent() {
+            Agent::Claude => self.claude()?.find(id).map_err(ProfileError::Claude),
+            Agent::Codex => match self.codex()? {
                 Some(mut server) => server.find(id).map_err(ProfileError::Server),
                 None => Err(ProfileError::NoCodex(id)),
             },

@@ -20,7 +20,7 @@ use tj::{
         servers::{Approvals, Server},
     },
     domain::{
-        client::Client,
+        agent::Agent,
         item::{
             Created, Field, FieldError, FieldName, Found, Gap, Incomplete, Item, Kind, Placement,
             Progress, Request, Revision, State, Title,
@@ -852,12 +852,12 @@ impl Recipient {
         let told = if watched(handle, folders)? {
             "TJ shows it in the running session"
         } else {
-            match (handle.client(), Snapshot::read(folders, filer).of(&session)) {
-                (Client::Claude, Presence::Running) => {
+            match (handle.agent(), Snapshot::read(folders, filer).of(&session)) {
+                (Agent::Claude, Presence::Running) => {
                     "the session runs without `tj watch`, so it is told only once that runs or it \
                      is next opened with tj recover: tell the user now"
                 }
-                (Client::Codex, Presence::Running) => {
+                (Agent::Codex, Presence::Running) => {
                     "TJ can't reach a running Codex session yet: it is told when next opened with \
                      tj recover, so tell the user now"
                 }
@@ -917,14 +917,14 @@ impl Recipient {
 
 /// Whether a `tj watch` runs for the Claude session `handle`, on the caller's own Claude profile.
 fn watched(handle: Handle, folders: &Folders) -> Result<bool> {
-    if handle.client() != Client::Claude {
+    if handle.agent() != Agent::Claude {
         return Ok(false);
     }
     let Ok(profile) = folders.claude() else {
         return Ok(false);
     };
     Ok(Service::at(folders.state()?).subscribed(&Owner::new(
-        Client::Claude,
+        Agent::Claude,
         profile.to_path_buf(),
         handle.native_id(),
     )?)?)

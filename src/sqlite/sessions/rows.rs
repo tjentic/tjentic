@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::folders::{NotUnicodeError, PathExt as _};
 use crate::{
     domain::{
-        client::Client,
+        agent::Agent,
         session::{
             self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
             State, Terminal, Title, Wrapper,
@@ -59,7 +59,7 @@ impl HandleColumns {
     /// The handle stored as `host` and `native_id`.
     fn parse(host: &str, native_id: &str) -> Result<Handle, ReadError> {
         Ok(Handle::new(
-            Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
+            Agent::parse(host).map_err(|e| ReadError::invalid("host", e))?,
             Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
         ))
     }
@@ -433,7 +433,7 @@ impl TryFrom<Launch> for session::Launch {
             (Some(_), true) => return Err(ReadError::invalid("session", MissingRow)),
         };
         let placement = Placement {
-            client: Client::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
+            agent: Agent::parse(&row.host).map_err(|e| ReadError::invalid("host", e))?,
             worktree: place.worktree(),
             terminal: place.terminal()?,
             title: place.title()?,
@@ -515,7 +515,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
         Ok(Self {
-            host: handle.client().as_str(),
+            host: handle.agent().as_str(),
             native_id: handle.native_id().to_string(),
             cwd: session.cwd().text()?,
             worktree: session.worktree().map(Path::text).transpose()?,
@@ -567,7 +567,7 @@ impl<'a> NewLaunch<'a> {
         let state = LaunchStateColumns::from(launch.state());
         Ok(Self {
             launch_id: launch.id().to_string(),
-            host: placement.client.as_str(),
+            host: placement.agent.as_str(),
             title: placement.title.as_ref().map(Title::as_str),
             cwd: placement.cwd.text()?,
             worktree: placement.worktree.as_deref().map(Path::text).transpose()?,

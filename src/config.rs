@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::{
     domain::{
-        client::{self, Client},
+        agent::{self, Agent},
         lane::{self, Ladder, Lane, Override, OverrideError},
     },
     terminal::template::{self, Template},
@@ -153,14 +153,14 @@ pub enum LanesError {
 /// Why a table in `[lanes]` is refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TableError {
-    /// The table names a client TJ doesn't drive.
+    /// The table names an agent TJ doesn't drive.
     #[error("invalid client table")]
-    Client(#[source] client::ParseError),
+    Agent(#[source] agent::ParseError),
     /// The table names no lane.
-    #[error("cannot override a {client} lane")]
+    #[error("cannot override a {agent} lane")]
     Lane {
-        /// The client the table addresses.
-        client: Client,
+        /// The agent the table addresses.
+        agent: Agent,
         /// Why the lane's name is refused.
         #[source]
         source: lane::ParseError,
@@ -173,7 +173,7 @@ pub enum TableError {
 /// The parts of the file read here. Its other tables belong to other features.
 #[derive(Deserialize)]
 struct Document {
-    /// `[lanes.<client>.<lane>]`, by client name and then lane name.
+    /// `[lanes.<agent>.<lane>]`, by agent name and then lane name.
     #[serde(default)]
     lanes: BTreeMap<String, BTreeMap<String, Entry>>,
 }
@@ -302,12 +302,12 @@ impl TryFrom<Document> for Ladder {
         let mut overrides = Vec::new();
         for (name, lanes) in document.lanes {
             // Parsed for each table, so that one holding no lane is checked too.
-            let client = Client::parse(&name).map_err(TableError::Client)?;
+            let agent = Agent::parse(&name).map_err(TableError::Agent)?;
             for (name, entry) in lanes {
                 let lane =
-                    Lane::parse(&name).map_err(|source| TableError::Lane { client, source })?;
+                    Lane::parse(&name).map_err(|source| TableError::Lane { agent, source })?;
                 overrides.push(
-                    Override::parse(client, lane, entry.model.as_deref(), entry.effort)
+                    Override::parse(agent, lane, entry.model.as_deref(), entry.effort)
                         .map_err(TableError::Override)?,
                 );
             }
@@ -451,7 +451,7 @@ mod tests {
     fn an_unknown_client_is_refused_even_when_its_table_holds_no_lane() {
         assert_eq!(
             refused("[lanes.gemini]\n"),
-            TableError::Client(Client::parse("gemini").unwrap_err())
+            TableError::Agent(Agent::parse("gemini").unwrap_err())
         );
     }
 
@@ -461,7 +461,7 @@ mod tests {
             (
                 "[lanes.gemini]\n",
                 "invalid client table",
-                Client::parse("gemini").unwrap_err().to_string(),
+                Agent::parse("gemini").unwrap_err().to_string(),
             ),
             (
                 "[lanes.codex.L7]\n",
@@ -471,7 +471,7 @@ mod tests {
             (
                 "[lanes.codex.L3]\nmodel = \"opus\"\n",
                 "invalid lane table",
-                Override::parse(Client::Codex, Lane::L3, Some("opus"), None)
+                Override::parse(Agent::Codex, Lane::L3, Some("opus"), None)
                     .unwrap_err()
                     .to_string(),
             ),

@@ -23,7 +23,7 @@ use tj::{
     azure::{self, servers::Approvals},
     config,
     domain::{
-        client::Client,
+        agent::Agent,
         forge::{Oid, Repository},
         item::PriorityPlace,
         part::Parts,
@@ -67,10 +67,10 @@ pub(super) struct Review {
     /// The pull request: a number, #N, OWNER/REPO#N or its address
     #[arg(value_name = "PR")]
     pull_request: String,
-    /// The client that reviews, which only a plain shell must name. Claude reviews, from
-    /// either client's session, until Codex can be confined to the checkout.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The agent that reviews, which only a plain shell must name. Claude reviews, from
+    /// either agent's session, until Codex can be confined to the checkout.
+    #[arg(long, value_parser = Agent::parse)]
+    host: Option<Agent>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -129,8 +129,8 @@ impl Review {
         ) {
             return Ok(code);
         }
-        match (self.host, invocation.caller.client()) {
-            (Some(Client::Codex), _) => bail!(
+        match (self.host, invocation.caller.agent()) {
+            (Some(Agent::Codex), _) => bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
                  on this machine, your credentials included. Pass --host claude."
             ),
@@ -138,7 +138,7 @@ impl Review {
                 "no client's session runs tj, so pass --host claude to name the client that \
                  reviews"
             ),
-            (Some(Client::Claude), _) | (None, Some(_)) => {}
+            (Some(Agent::Claude), _) | (None, Some(_)) => {}
         }
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
@@ -178,7 +178,7 @@ impl Review {
         };
         // An agent that waits for this review starts its next turn after `tj` has exited. Any agent
         // may, so all that rules one out is a person's terminal.
-        let waited_for = invocation.caller.client().is_some() || !std::io::stdout().is_terminal();
+        let waited_for = invocation.caller.agent().is_some() || !std::io::stdout().is_terminal();
         if awake.is_held() && waited_for && !self.no_handover && !interrupted.load(Ordering::SeqCst)
         {
             Runtime::of(invocation.folders.state()?).linger();
@@ -383,7 +383,7 @@ impl Review {
         // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
         let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(lane, Client::Claude);
+        let setting = ladder.setting(lane, Agent::Claude);
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -394,7 +394,7 @@ impl Review {
             interrupted,
         )
         .listing(listed);
-        let passes = Claude::new(pass, setting.family(), setting.effort().clone(), lane)?;
+        let passes = Claude::new(pass, setting.model(), setting.effort().clone(), lane)?;
         let concluded = service::review(
             &Ports {
                 forge: &pull,
@@ -515,7 +515,7 @@ impl Review {
 }
 
 /// What the author runs on their fixes to the failed `head` before the next round: the review
-/// skill `settings` name for each kind of file, and the client's built-in review where they name
+/// skill `settings` name for each kind of file, and the agent's built-in review where they name
 /// none.
 struct Recheck<'a> {
     head: &'a Oid,
@@ -890,7 +890,7 @@ fn report<R: tj::domain::item::ports::Requests>(
         };
         let _ = writeln!(stderr, "tj review {what}:\n\n{}\n", report.for_terminal());
     }
-    // Even when posting failed, since only the terminal says what the client said.
+    // Even when posting failed, since only the terminal says what the agent said.
     let unfinished = match &concluded {
         Ok(concluded) => concluded.cause.as_deref(),
         Err(error) => error.unfinished(),

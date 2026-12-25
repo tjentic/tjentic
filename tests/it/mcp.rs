@@ -1,5 +1,5 @@
-//! `tj mcp`, TJ's tools served over MCP to each client's session, driven through its standard
-//! input and output as the clients drive it.
+//! `tj mcp`, TJ's tools served over MCP to each agent's session, driven through its standard
+//! input and output as the agents drive it.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -30,7 +30,7 @@ struct Server {
 }
 
 impl Server {
-    /// Start `command` as a client starts its server, and initialize the session.
+    /// Start `command` as an agent starts its server, and initialize the session.
     fn start(command: &mut Command) -> Self {
         // Its errors go to the test's own output, so a full pipe never stops it.
         let mut child = command
@@ -378,7 +378,7 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("nothing was created"), "{text}");
 }
 
-/// A note's file and line are written only when what replaces it is open, whichever client asks,
+/// A note's file and line are written only when what replaces it is open, whichever agent asks,
 /// in a repository that selects no plugin and no tracker.
 #[test]
 fn a_note_is_saved_only_with_an_open_replacement() {
@@ -420,13 +420,13 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         }
         note
     };
-    let clients = [
+    let agents = [
         ("claude", &[][..], CLAUDE),
         ("codex", &["--host", "codex"][..], &[][..]),
     ];
     // Where you haven't trusted the folder, nothing there is made or written.
     let tabs = note("tabs", Some("https://github.com/other/place/issues/1"));
-    for (_, arguments, markers) in clients {
+    for (_, arguments, markers) in agents {
         let mut server = Server::start(
             mcp(root.path(), &project, arguments)
                 .envs(markers.iter().copied())
@@ -439,7 +439,7 @@ fn a_note_is_saved_only_with_an_open_replacement() {
     }
     super::say_yes(root.path(), &super::state(root.path()), &project);
 
-    for (client, arguments, markers) in clients {
+    for (agent, arguments, markers) in agents {
         let mut server = Server::start(
             mcp(root.path(), &project, arguments)
                 .envs(markers.iter().copied())
@@ -461,18 +461,18 @@ fn a_note_is_saved_only_with_an_open_replacement() {
                 "can't read it",
             ),
         ] {
-            let (failed, text) = server.call("write_note", &note(client, replaced_by), None);
+            let (failed, text) = server.call("write_note", &note(agent, replaced_by), None);
 
             assert!(failed, "{replaced_by:?}: {text}");
             assert!(text.contains(why), "{replaced_by:?}: {text}");
-            assert!(!notes.join(format!("{client}.md")).exists());
+            assert!(!notes.join(format!("{agent}.md")).exists());
         }
 
         let open = Some("https://github.com/other/place/issues/1");
-        let (failed, text) = server.call("write_note", &note(client, open), None);
+        let (failed, text) = server.call("write_note", &note(agent, open), None);
 
         assert!(!failed, "{text}");
-        let saved = std::fs::read_to_string(notes.join(format!("{client}.md"))).unwrap();
+        let saved = std::fs::read_to_string(notes.join(format!("{agent}.md"))).unwrap();
         assert!(
             saved.contains("  replaced_by: https://github.com/other/place/issues/1\n")
                 && saved.ends_with("Indent with tabs.\n"),
@@ -480,7 +480,7 @@ fn a_note_is_saved_only_with_an_open_replacement() {
         );
         let index = std::fs::read_to_string(notes.join("MEMORY.md")).unwrap();
         assert!(
-            index.contains(&format!("- [{client}]({client}.md) — Use tabs\n")),
+            index.contains(&format!("- [{agent}]({agent}.md) — Use tabs\n")),
             "{index}"
         );
     }
@@ -521,7 +521,7 @@ fn an_unknown_tool_is_refused() {
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
 }
 
-/// A wait is registered for the session its client names, Codex in each call's `_meta` and
+/// A wait is registered for the session its agent names, Codex in each call's `_meta` and
 /// Claude in the server's environment, and never for one a model names. Codex passes its
 /// servers only the variables it is told to: the Codex server here gets only those.
 #[cfg(unix)]

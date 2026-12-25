@@ -25,7 +25,7 @@ pub(super) struct Trusting {
 impl Trusting {
     /// Ask about each yes a start in the folder needs, and record the answers.
     pub(super) fn run(self, invocation: &Invocation) -> Result<()> {
-        if invocation.caller.client().is_some() {
+        if invocation.caller.agent().is_some() {
             bail!("tj trust asks you, not an agent: run it in a terminal of your own");
         }
         if !io::stdin().is_terminal() {

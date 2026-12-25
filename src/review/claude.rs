@@ -6,7 +6,7 @@ use thiserror::Error;
 use self::brief::Brief;
 use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
-    client::{Client, Effort, Family},
+    agent::{Agent, Effort, Model},
     lane::Lane,
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
@@ -58,7 +58,7 @@ const TOOLS: &str = "Read,Grep,Glob";
 /// in the cloud, which a pass confined to the checkout can't run.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The variables by which a developer or a parent session can change the model, its effort or
-/// its thinking under `--model` and `--effort`, each model family's default among them, as
+/// its thinking under `--model` and `--effort`, each model's default among them, as
 /// Claude Code 2.1.335 reads them. A pass runs without them, so it runs at the lane's setting
 /// and the comment names what ran.
 const OVERRIDES: [&str; 10] = [
@@ -101,7 +101,7 @@ impl Claude {
     /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
     pub fn new(
         pass: Pass,
-        model: Family,
+        model: Model,
         effort: Effort,
         lane: Lane,
     ) -> Result<Self, UnsupportedEffort> {
@@ -110,7 +110,7 @@ impl Claude {
         }
         Ok(Self {
             pass,
-            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
+            reviewer: Reviewer::new(Agent::Claude, lane, model, effort),
         })
     }
 

@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        client::Client,
+        agent::Agent,
         item::handoff,
         plugin::{Identity, Marketplace, replica::Place},
         session::{Conversation, Handle, Screen, Start, ports},
@@ -269,7 +269,7 @@ impl Driver {
 }
 
 impl ports::Driver for Driver {
-    const CLIENT: Client = Client::Claude;
+    const CLIENT: Agent = Agent::Claude;
 
     type StartError = StartError;
     type BindError = Infallible;
@@ -293,7 +293,7 @@ impl Driver {
     /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
     fn screen(&self, start: &Start) -> Result<Screen, StartError> {
         let (flag, conversation) = match start.conversation {
-            Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
+            Conversation::New => ("--session-id", Handle::new(Agent::Claude, Uuid::new_v4())),
             Conversation::Resume(handle) => ("--resume", handle),
         };
         let mut arguments: Vec<OsString> = vec![
@@ -359,7 +359,7 @@ impl Driver {
         arguments.push(self.tools().to_string().into());
         if let Some(setting) = &start.setting {
             arguments.push("--model".into());
-            arguments.push(setting.family().to_string().into());
+            arguments.push(setting.model().to_string().into());
             arguments.push("--effort".into());
             arguments.push(setting.effort().as_str().into());
         }
@@ -434,7 +434,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        client::{Effort, Family},
+        agent::{Effort, Model},
         lane::Setting,
         note::Briefing,
         plugin::{
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn a_resumed_conversation_keeps_its_id() {
         let rig = Rig::new("");
-        let handle = Handle::new(Client::Claude, Uuid::new_v4());
+        let handle = Handle::new(Agent::Claude, Uuid::new_v4());
 
         let screen = rig.screen(&rig.start(Conversation::Resume(handle)));
 
@@ -637,7 +637,7 @@ mod tests {
         let rig = Rig::new("");
         let mut start = rig.start(Conversation::New);
         start.setting = Some(Setting::new(
-            Family::Opus,
+            Model::Opus,
             Effort::new("high".to_owned()).unwrap(),
         ));
         start.title = Some(Title::parse("-fix the tabs").unwrap());

@@ -17,7 +17,7 @@ use newtype_uuid::TypedUuid;
 use serde_json::{Value, json};
 use tj::{
     domain::{
-        client::Client,
+        agent::Agent,
         delivery::{Failure, Receipt},
         item::{Created, assignment::Assignment},
         session::{Handle, Launch, Placement, Role, Title, Wrapper},
@@ -57,24 +57,18 @@ const FIELDS: [&str; 15] = [
     "It settles",
 ];
 
-/// Record that `client`'s session `id` runs in `folder` in a tab named `title`. This process
+/// Record that `agent`'s session `id` runs in `folder` in a tab named `title`. This process
 /// stands in for its `tj`.
-pub(super) fn running(
-    state: &Path,
-    client: Client,
-    id: &str,
-    folder: &Path,
-    title: &str,
-) -> Handle {
-    let handle = Handle::new(client, id.parse().unwrap());
-    launched(state, client, Some(handle), folder, title);
+pub(super) fn running(state: &Path, agent: Agent, id: &str, folder: &Path, title: &str) -> Handle {
+    let handle = Handle::new(agent, id.parse().unwrap());
+    launched(state, agent, Some(handle), folder, title);
     handle
 }
 
 /// As [`running`], for a launch whose `session` may not be known yet.
-fn launched(state: &Path, client: Client, session: Option<Handle>, folder: &Path, title: &str) {
+fn launched(state: &Path, agent: Agent, session: Option<Handle>, folder: &Path, title: &str) {
     let placement = Placement {
-        client,
+        agent,
         cwd: folder.to_path_buf(),
         worktree: Some(folder.to_path_buf()),
         terminal: None,
@@ -109,8 +103,8 @@ fn project() -> (Project, Handle) {
     let project = Project::new(Some(SELECTION));
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    running(&state, Client::Claude, FILER, &folder, "Build priority");
-    let owner = running(&state, Client::Claude, OWNER, &folder, "Fix review faults");
+    running(&state, Agent::Claude, FILER, &folder, "Build priority");
+    let owner = running(&state, Agent::Claude, OWNER, &folder, "Fix review faults");
     (project, owner)
 }
 
@@ -129,7 +123,7 @@ fn an_item_without_an_owner_is_refused_with_the_sessions_running_here() {
     let elsewhere = tempfile::tempdir().unwrap();
     let state = super::state(project.root.path());
     let away = "019a0000-0000-7000-8000-0000000000e1";
-    running(&state, Client::Claude, away, elsewhere.path(), "Elsewhere");
+    running(&state, Agent::Claude, away, elsewhere.path(), "Elsewhere");
 
     let error = failure(&file(&project, &[]));
 
@@ -267,7 +261,7 @@ fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
 
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
-    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let filer = Handle::new(Agent::Claude, FILER.parse().unwrap());
     assert_eq!(waiting(&project, filer), 0);
 }
 
@@ -277,7 +271,7 @@ fn a_filer_is_told_that_a_running_codex_session_hears_of_it_later() {
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
     let thread = "019a0000-0000-7000-8000-0000000000c1";
-    let codex = running(&state, Client::Codex, thread, &folder, "Merge five");
+    let codex = running(&state, Agent::Codex, thread, &folder, "Merge five");
 
     let filed = json(&file(&project, &["--owner", &codex.to_string()]));
 
@@ -395,7 +389,7 @@ fn a_new_codex_session_is_listed_as_running_though_it_has_no_name_yet() {
     let (project, _) = project();
     let state = super::state(project.root.path());
     let folder = project.root.path().join("checkout");
-    launched(&state, Client::Codex, None, &folder, "Merge five");
+    launched(&state, Agent::Codex, None, &folder, "Merge five");
 
     let error = failure(&file(&project, &[]));
 
@@ -460,7 +454,7 @@ fn a_codex_session_is_offered_only_while_a_codex_outside_tj_may_have_it_open() {
     ] {
         store
             .register_discovered(
-                Handle::new(Client::Codex, thread.parse().unwrap()),
+                Handle::new(Agent::Codex, thread.parse().unwrap()),
                 &folder,
                 recorded,
             )
@@ -503,7 +497,7 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
 
     assert!(store.claim_message(&message).unwrap());
     let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
-    let other = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let other = Handle::new(Agent::Claude, FILER.parse().unwrap());
     store.link(other, item, Role::owner(), Utc::now()).unwrap();
     store.finish_message(&message, &not_started()).unwrap();
 
@@ -514,7 +508,7 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
 fn an_item_that_lost_its_owner_goes_to_another_session_by_filing_it_again() {
     let (project, owner) = project();
     let _reaper = Reaper(project.root.path());
-    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let filer = Handle::new(Agent::Claude, FILER.parse().unwrap());
     let give = |session: Handle| {
         let named = session.to_string();
         json(&project.run(&[&FIELDS[..], &["--owner", &named]].concat()))
@@ -600,7 +594,7 @@ fn sessions_of_another_bare_repository_are_not_offered() {
             "work",
             &format!("../{tree}"),
         ]);
-        running(&state, Client::Claude, session, &root.join(&tree), name);
+        running(&state, Agent::Claude, session, &root.join(&tree), name);
         sessions.push(session);
     }
 
@@ -628,7 +622,7 @@ fn a_session_is_not_told_of_an_item_that_its_pull_request_already_finished() {
         "https://github.com/paper/widget/issues/{}",
         item.native_id().as_str()
     );
-    let waiter = waits::owner(Client::Claude, &root, OWNER);
+    let waiter = waits::owner(Agent::Claude, &root, OWNER);
     let mut wait =
         waits::register(&mut store, &root, &waiter, &issue, super::PR, super::SHA).unwrap();
 
@@ -646,7 +640,7 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
     let work = bench.path("work");
     fs::create_dir(&work).unwrap();
     bench.thread(sessions::CODEX, &work, "Fix the parser", 1_800_000_000);
-    let codex = Handle::new(Client::Codex, sessions::CODEX.parse().unwrap());
+    let codex = Handle::new(Agent::Codex, sessions::CODEX.parse().unwrap());
     let created = Created::new(
         Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap(),
         None,
@@ -685,7 +679,7 @@ fn an_address_is_read_by_every_tracker_the_project_lists_and_any_other_is_kept()
     let project = Project::new(Some(&trackers));
     let root = project.root.path();
     let folder = root.join("checkout");
-    let owner = running(&super::state(root), Client::Claude, OWNER, &folder, "Keys");
+    let owner = running(&super::state(root), Agent::Claude, OWNER, &folder, "Keys");
     let link = |item: &str| {
         super::tj(root)
             .args(["sessions", "link", "--session", &owner.to_string()])

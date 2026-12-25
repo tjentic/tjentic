@@ -17,7 +17,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{client::Client, session::Handle};
+use crate::domain::{agent::Agent, session::Handle};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
@@ -46,7 +46,7 @@ pub enum ServerError {
     /// The server exited first.
     #[error("Codex exited before answering {0}")]
     Exited(String),
-    /// The server asked the client for a decision.
+    /// The server asked the agent for a decision.
     #[error("Codex needs developer input for {0}")]
     Input(String),
     /// The server rejected the request.
@@ -83,7 +83,7 @@ impl<T> Member<T> {
 }
 
 /// One JSON-RPC message from the app server: a reply, a notification or a request. Any `id`
-/// marks a request or reply and any `error` a failure; replies to this client carry the number
+/// marks a request or reply and any `error` a failure; replies to this agent carry the number
 /// it sent.
 #[serde_as]
 #[derive(Deserialize, Default)]
@@ -190,7 +190,7 @@ impl TryFrom<Member<Thread>> for Conversation {
             .find(|title| !title.is_empty())
             .unwrap_or_default();
         Ok(Conversation::new(
-            Handle::new(Client::Codex, id),
+            Handle::new(Agent::Codex, id),
             cwd,
             title,
             name,

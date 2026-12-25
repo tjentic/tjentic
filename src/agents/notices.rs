@@ -1,18 +1,18 @@
 use std::error::Error;
 
 use crate::domain::{
-    client::Client,
+    agent::Agent,
     delivery::{Notice, Submission},
     message::Message,
 };
 
-/// Gives one client's sessions what waits for them.
+/// Gives one agent's sessions what waits for them.
 pub trait Transport {
-    /// The client whose sessions it reaches.
-    const HOST: Client;
+    /// The agent whose sessions it reaches.
+    const HOST: Agent;
     /// Why a session can't be given anything now.
     type PreflightError: Error + Send + Sync + 'static;
-    /// Why the client didn't take what it was sent.
+    /// Why the agent didn't take what it was sent.
     type SendError: Error + Send + Sync + 'static;
 
     /// Whether `notice` can be sent now, which [`Self::send`] does.

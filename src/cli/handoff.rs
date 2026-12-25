@@ -15,7 +15,7 @@ use tj::{
     agents::prepare::RecipientClaim,
     config,
     domain::{
-        client::Client,
+        agent::Agent,
         item::handoff::{self, Decision, OfferError, State, Transfer, Work},
         lane::Lane,
         session::Handle,
@@ -98,7 +98,7 @@ pub(crate) struct Handoff {
     /// Why the delegation has that lane.
     #[arg(long, conflicts_with_all = ["retry", "cancel"])]
     reason: Option<String>,
-    /// The client, `claude` or `codex`, when starting a handoff from a plain shell.
+    /// The agent, `claude` or `codex`, when starting a handoff from a plain shell.
     #[arg(long, value_name = "CLIENT", conflicts_with_all = ["retry", "cancel"])]
     host: Option<String>,
 }
@@ -117,7 +117,7 @@ impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
         let caller = invocation.caller.conversation();
-        if invocation.caller.client().is_some() && caller.is_none() {
+        if invocation.caller.agent().is_some() && caller.is_none() {
             bail!(
                 "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
             );
@@ -221,7 +221,7 @@ impl Handoff {
         let program = program::installed()?;
         let command: Vec<OsString> = vec![
             program.into(),
-            item.client().as_str().into(),
+            item.agent().as_str().into(),
             "--handoff".into(),
             id.to_string().into(),
         ];
@@ -240,11 +240,11 @@ impl Handoff {
             title: &title,
             script: &script,
         };
-        // As the sender's `tj` started, without what its client added for the commands it runs.
-        // The client's process group names that `tj` before the client's session is known.
+        // As the sender's `tj` started, without what its agent added for the commands it runs.
+        // The agent's process group names that `tj` before the agent's session is known.
         // A handoff that outlived the shell that ran it has left that `tj`'s process tree, so then
         // the recorded session names it.
-        let clients = store.groups()?;
+        let agents = store.groups()?;
         let recorded = match caller {
             Some(handle) => store.session(handle)?,
             None => None,
@@ -252,7 +252,7 @@ impl Handoff {
         let sender = Ancestor::all()
             .iter()
             .find_map(|ancestor| {
-                clients
+                agents
                     .iter()
                     .map(|(wrapper, _)| *wrapper)
                     .find(|wrapper| wrapper.pid() == ancestor.pid)
@@ -281,7 +281,7 @@ impl Handoff {
         let lane = handoff.decision.as_ref().map(|decision| {
             json!({
                 "lane": decision.lane.to_string(),
-                "model": decision.setting.family().to_string(),
+                "model": decision.setting.model().to_string(),
                 "effort": decision.setting.effort().as_str(),
                 "reason": decision.reason,
             })
@@ -351,12 +351,12 @@ impl Handoff {
         if reason.trim().is_empty() {
             bail!("--reason says why the work has its lane, so it can't be empty");
         }
-        let client = match (invocation.caller.client(), self.host.as_deref()) {
-            (Some(client), Some(host)) if host != client.as_str() => {
-                bail!("start the handoff from the sender's own client, {client}")
+        let agent = match (invocation.caller.agent(), self.host.as_deref()) {
+            (Some(agent), Some(host)) if host != agent.as_str() => {
+                bail!("start the handoff from the sender's own client, {agent}")
             }
-            (Some(client), _) => client,
-            (None, Some(host)) => Client::parse(host)?,
+            (Some(agent), _) => agent,
+            (None, Some(host)) => Agent::parse(host)?,
             (None, None) => bail!("outside a session, pass --host claude or --host codex"),
         };
         let title = self
@@ -365,11 +365,11 @@ impl Handoff {
             .map(handoff::TabTitle::new)
             .transpose()?;
         let tree = Worktree::discover(invocation.directory()?)?;
-        // A named recipient is a saved session of the client, recorded in this worktree, not
+        // A named recipient is a saved session of the agent, recorded in this worktree, not
         // one nested in it, that nothing has open. It resumes in the folder it was recorded in.
         let (to, directory) = match self.to {
             Some(thread) => {
-                let saved = recover::saved(thread, Some(client), &invocation.folders)?;
+                let saved = recover::saved(thread, Some(agent), &invocation.folders)?;
                 let (handle, folder) = (saved.handle(), saved.directory().to_path_buf());
                 let root = |path: &Path| std::fs::canonicalize(path).ok();
                 let same = Worktree::discover(&folder)
@@ -390,7 +390,7 @@ impl Handoff {
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         let decision = Decision {
             lane,
-            setting: ladder.setting(lane, client).clone(),
+            setting: ladder.setting(lane, agent).clone(),
             reason: reason.to_owned(),
         };
         let asked = Sha256::digest(
@@ -413,7 +413,7 @@ impl Handoff {
             None => Work::restore(
                 Uuid::new_v4().simple().to_string(),
                 name.clone(),
-                client,
+                agent,
                 caller,
                 tree.root().to_path_buf(),
                 None,
@@ -455,7 +455,7 @@ impl Handoff {
                 .into());
             }
         }
-        let waiting = store.waiting_offer(item.key(), item.client())?;
+        let waiting = store.waiting_offer(item.key(), item.agent())?;
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)
         {
@@ -469,7 +469,7 @@ impl Handoff {
             }
             return Ok(waiting.id());
         }
-        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
+        let transfer = Transfer::offer(&item, agent, caller, &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
             (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(
@@ -534,7 +534,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
                 "lane": decision.as_ref().map(|d| d.lane.to_string()),
-                "model": decision.as_ref().map(|d| d.setting.family().to_string()),
+                "model": decision.as_ref().map(|d| d.setting.model().to_string()),
                 "effort": decision.as_ref().map(|d| d.setting.effort().as_str().to_owned()),
                 "reason": decision.as_ref().map(|d| d.reason.clone()),
             })
@@ -555,7 +555,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             "{}",
             json!({
                 "item": item.name(),
-                "client": item.client().as_str(),
+                "client": item.agent().as_str(),
                 "owner": owner,
                 "title": item.title().map(handoff::TabTitle::as_str),
                 "transfers": transfers,
@@ -568,7 +568,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
     println!(
         "{} ({}), owned by {}",
         item.name(),
-        item.client(),
+        item.agent(),
         owner.as_deref().unwrap_or("no session")
     );
     for (transfer, decision) in &status.transfers {
@@ -580,7 +580,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             format!(
                 ", lane {} ({} at {})",
                 d.lane,
-                d.setting.family(),
+                d.setting.model(),
                 d.setting.effort().as_str()
             )
         });

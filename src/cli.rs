@@ -36,7 +36,7 @@ use tj::{
         prepare::{self, Opening, RecipientClaim},
     },
     domain::{
-        client::Client,
+        agent::Agent,
         forge::IssueRef,
         owner::Owner,
         session::{Caller, Handle, Role},
@@ -73,7 +73,7 @@ pub(crate) struct Cli {
 pub(crate) struct Invocation {
     /// Who runs the command.
     pub(crate) caller: Caller,
-    /// TJ's folders and the clients' profiles.
+    /// TJ's folders and the agents' profiles.
     pub(crate) folders: Folders,
     /// The folder the command runs from, which a command that doesn't use it may run without.
     pub(crate) directory: std::io::Result<PathBuf>,
@@ -91,48 +91,48 @@ impl Invocation {
 /// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
 #[derive(Args)]
 struct Address {
-    /// The session's client [default: the client whose session runs tj]
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    /// The session's agent [default: the agent whose session runs tj]
+    #[arg(long, value_parser = Agent::parse)]
+    host: Option<Agent>,
     /// The session's conversation ID [default: the conversation that runs tj]
     #[arg(long)]
     thread: Option<Uuid>,
 }
 
 impl Address {
-    /// The session these arguments and the caller name, in its client's profile.
+    /// The session these arguments and the caller name, in its agent's profile.
     fn owner(self, invocation: &Invocation) -> Result<Owner> {
-        let client = client(&invocation.caller, self.host)?;
+        let agent = agent(&invocation.caller, self.host)?;
         let calling = invocation
             .caller
             .conversation()
-            .filter(|conversation| conversation.client() == client)
+            .filter(|conversation| conversation.agent() == agent)
             .map(tj::domain::session::Handle::native_id);
         let thread = match (calling, self.thread) {
             (Some(calling), Some(named)) if calling != named => bail!(
-                "tj runs in {client} conversation {calling}, so --thread {named} names another"
+                "tj runs in {agent} conversation {calling}, so --thread {named} names another"
             ),
             (Some(thread), _) | (None, Some(thread)) => thread,
             (None, None) => {
-                bail!("no {client} conversation runs tj, so pass --thread with the session's ID")
+                bail!("no {agent} conversation runs tj, so pass --thread with the session's ID")
             }
         };
-        let profile = match client {
-            Client::Claude => invocation.folders.claude()?,
-            Client::Codex => invocation.folders.codex()?,
+        let profile = match agent {
+            Agent::Claude => invocation.folders.claude()?,
+            Agent::Codex => invocation.folders.codex()?,
         };
-        Ok(Owner::new(client, profile.to_path_buf(), thread)?)
+        Ok(Owner::new(agent, profile.to_path_buf(), thread)?)
     }
 }
 
-/// The client a command acts for: the caller's, or the one `named` from a plain shell.
-fn client(caller: &Caller, named: Option<Client>) -> Result<Client> {
-    match (caller.client(), named) {
+/// The agent a command acts for: the caller's, or the one `named` from a plain shell.
+fn agent(caller: &Caller, named: Option<Agent>) -> Result<Agent> {
+    match (caller.agent(), named) {
         (Some(calling), Some(named)) if calling != named => bail!(
             "tj runs in a {} session, so --host {named} names another client",
             calling.product()
         ),
-        (Some(client), _) | (None, Some(client)) => Ok(client),
+        (Some(agent), _) | (None, Some(agent)) => Ok(agent),
         (None, None) => bail!("no client's session runs tj, so pass --host"),
     }
 }
@@ -192,9 +192,9 @@ enum Action {
     Recover(recover::Recover),
     /// Give a task, or an item no session owns, to a new session in a terminal tab of its own.
     ///
-    /// The recipient runs on the sender's client, in the item's worktree, on the model and
+    /// The recipient runs on the sender's agent, in the item's worktree, on the model and
     /// effort TJ sets from --lane, with the assignment as its first prompt. It takes the item
-    /// once its client records the session. An item a session owns stays in that session's tab.
+    /// once its agent records the session. An item a session owns stays in that session's tab.
     ///
     /// It works in any terminal, on Linux, macOS and Windows: the tab opens beside yours where the
     /// terminal lets TJ open one, and otherwise in a window of your default terminal. To open it
@@ -206,7 +206,7 @@ enum Action {
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
     Items(items::Items),
-    /// Print each lane's model and effort for each client, after the [lanes] table of your
+    /// Print each lane's model and effort for each agent, after the [lanes] table of your
     /// config.toml.
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read here. Its
@@ -224,7 +224,7 @@ enum Action {
     /// tjentic/config.toml in the repository's Git folder are added. The pins are the
     /// tommystandards marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
     Selection(arguments::GitHubApi),
-    /// Print every error TJ recorded, by number, with its session, the tj and client versions,
+    /// Print every error TJ recorded, by number, with its session, the tj and agent versions,
     /// the command and its output.
     Report,
     /// Review a pull request's head and set its review status.
@@ -236,7 +236,7 @@ enum Action {
     /// sets the head's `review` status. Run it from a clone of the pull request's repository.
     /// Exits 0 when nothing blocks, 1 when a finding does, and 2 when the review didn't finish.
     Review(review::Review),
-    /// Serve TJ's tools to the client that starts it, over MCP on standard input and output.
+    /// Serve TJ's tools to the agent that starts it, over MCP on standard input and output.
     #[command(hide = true)]
     Mcp(mcp::Mcp),
     #[command(flatten)]
@@ -469,7 +469,7 @@ impl Service {
                 }
                 sending.retain(|_, worker| !worker.is_finished());
                 let notices = if Queue::CHECKS_THREADS {
-                    db.notices(Client::Codex, None)
+                    db.notices(Agent::Codex, None)
                 } else {
                     Ok(Vec::new())
                 };
@@ -530,7 +530,7 @@ impl Service {
         std::fs::create_dir_all(self.state.join("deliveries"))?;
         let sending = self.lock_file(&format!(
             "deliveries/{}-{}.lock",
-            owner.client().as_str(),
+            owner.agent().as_str(),
             owner.thread()
         ))?;
         match sending.try_lock() {
@@ -543,7 +543,7 @@ impl Service {
                 if held.lock().is_ok_and(|mut held| held.insert(owner.clone())) {
                     eprintln!(
                         "holding back review notices for {} session {}: another runtime is still sending to it",
-                        owner.client().as_str(),
+                        owner.agent().as_str(),
                         owner.thread()
                     );
                 }
@@ -561,7 +561,7 @@ impl Service {
         owner.profile().hash(&mut hash);
         self.lock_file(&format!(
             "watch-{}-{}-{:x}.lock",
-            owner.client().as_str(),
+            owner.agent().as_str(),
             owner.thread(),
             hash.finish()
         ))
@@ -584,7 +584,7 @@ impl Service {
     ) -> Result<()> {
         let subscription = self.subscription(owner)?;
         subscription.lock_shared()?;
-        let session = Handle::new(owner.client(), owner.thread());
+        let session = Handle::new(owner.agent(), owner.thread());
         let mut round = || -> Result<bool> {
             let given = deliver(db, adapter, Some(owner), once)?;
             if once && given {
@@ -614,23 +614,23 @@ impl Service {
         name: &ItemName,
         tree: &Worktree,
     ) -> Result<()> {
-        let recipient = Handle::new(owner.client(), owner.thread());
+        let recipient = Handle::new(owner.agent(), owner.thread());
         let Some(item) = db.handoff_item(tree.root(), name.as_str())? else {
             return Ok(());
         };
-        if owner.client() != Client::Codex
-            || item.client() != Client::Codex
+        if owner.agent() != Agent::Codex
+            || item.agent() != Agent::Codex
             || item.owner() == Some(recipient)
         {
             return Ok(());
         }
-        let Some(offer) = db.waiting_offer(item.key(), Client::Codex)? else {
+        let Some(offer) = db.waiting_offer(item.key(), Agent::Codex)? else {
             return Ok(());
         };
         if offer.requested().is_some() {
             return Ok(());
         }
-        // Only the client's first conversation is the recipient, not a subagent, a fork or a
+        // Only the agent's first conversation is the recipient, not a subagent, a fork or a
         // thread opened later in the same screen.
         let Some(holder) = RecipientClaim::holder(&self.state, offer.id()) else {
             return Ok(());
@@ -654,7 +654,7 @@ impl Service {
 
     /// Record that `owner`, which waits to finish `issue`, owns it now, whoever did before.
     fn own(db: &mut Store, owner: &Owner, issue: &IssueRef, directory: &Path) -> Result<()> {
-        let session = Handle::new(owner.client(), owner.thread());
+        let session = Handle::new(owner.agent(), owner.thread());
         let item = Reference::parse(&issue.to_string(), None)?;
         let now = chrono::Utc::now();
         db.register_discovered(session, directory, now)?;
@@ -664,7 +664,7 @@ impl Service {
 
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `from_shell` says no session's client called, so the session can't see where the wait is.
+    /// `from_shell` says no session's agent called, so the session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
@@ -687,7 +687,7 @@ impl Service {
                 bail!("{issue} is not one of the items {item}");
             }
             // The wait goes under the issue's own name, so the name of them all is checked here.
-            let owner = Handle::new(owner.client(), owner.thread());
+            let owner = Handle::new(owner.agent(), owner.thread());
             let handed = db.handoff_item(tree.root(), name.as_str())?;
             if handed.is_some_and(|handed| handed.owner() != Some(owner)) {
                 return Err(BindError::Owner.into());
@@ -717,7 +717,7 @@ impl Service {
         let unowned = Self::own(db, owner, &issue, directory).err();
         let unreached = self.runtime.ensure().err().map(anyhow::Error::from);
         let mut lines = Vec::new();
-        if owner.client() == Client::Claude && !self.subscribed(owner)? {
+        if owner.agent() == Agent::Claude && !self.subscribed(owner)? {
             // The running program, which may not be the `tj` on PATH.
             let program = program::installed().map_or_else(
                 |_| "tj".to_owned(),
@@ -751,7 +751,7 @@ impl Service {
             candidate.revision().as_str(),
             candidate.pr()
         ));
-        if owner.client() == Client::Codex && !Queue::CHECKS_THREADS {
+        if owner.agent() == Agent::Codex && !Queue::CHECKS_THREADS {
             lines.push(format!(
                 "TJ can't wake a Codex session yet: it gives the session any notice when you next open it with tj recover {}.",
                 owner.thread()
@@ -808,7 +808,7 @@ impl Service {
                     &item,
                     &issue,
                     invocation.directory()?,
-                    invocation.caller.client().is_none(),
+                    invocation.caller.agent().is_none(),
                 )?;
                 println!("{report}");
                 Ok(())
@@ -820,9 +820,9 @@ impl Service {
                 reached
                     .or_else(|_| self.runtime.ensure())
                     .context("tj watch needs the background runtime, which it couldn't reach")?;
-                match owner.client() {
-                    Client::Claude => self.watch(&mut db, &Monitor, &owner, once),
-                    Client::Codex => self.watch(&mut db, &Queue, &owner, once),
+                match owner.agent() {
+                    Agent::Claude => self.watch(&mut db, &Monitor, &owner, once),
+                    Agent::Codex => self.watch(&mut db, &Queue, &owner, once),
                 }
             }
         }
@@ -918,11 +918,11 @@ mod tests {
         assert!(matches!(Signal::Poll.settle(&queued), Signal::Stop));
     }
 
-    /// A client that locks the store as it is given a message, for longer than a statement waits.
+    /// An agent that locks the store as it is given a message, for longer than a statement waits.
     struct Locking(PathBuf);
 
     impl Transport for Locking {
-        const HOST: Client = Client::Claude;
+        const HOST: Agent = Agent::Claude;
         type PreflightError = std::convert::Infallible;
         type SendError = std::convert::Infallible;
 

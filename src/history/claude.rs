@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{Conversation, Query};
 use crate::domain::{
-    client::Client,
+    agent::Agent,
     session::{
         Handle,
         ports::{ProcessTableError, Processes},
@@ -308,7 +308,7 @@ impl Profile {
             return Ok(None);
         }
         Ok(Some(Conversation::new(
-            Handle::new(Client::Claude, id),
+            Handle::new(Agent::Claude, id),
             cwd,
             title,
             name,

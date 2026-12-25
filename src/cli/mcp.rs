@@ -1,7 +1,7 @@
 //! The hidden `mcp` command: TJ's tools, served over MCP on standard input and output to the
-//! client session that starts it. Each tool runs the use case of the command it stands for, `tj
+//! agent session that starts it. Each tool runs the use case of the command it stands for, `tj
 //! register` or `tj item create`, or saves a memory note, for the calling session, from the
-//! folder the client started it in.
+//! folder the agent started it in.
 
 use std::{
     collections::BTreeMap,
@@ -25,7 +25,7 @@ use serde_json::Value;
 use tj::{
     agents::{self, trust::Trust},
     domain::{
-        client::Client,
+        agent::Agent,
         item::{FieldName, Kind, Request},
         note::{self, Note, Replacement},
         part::Parts,
@@ -42,27 +42,27 @@ use tj::{
 use uuid::Uuid;
 
 use super::{
-    Address, Invocation, Service, client, credential,
+    Address, Invocation, Service, agent, credential,
     items::{Creation, DesignArg, Given, Spelling},
 };
 
 /// `tj mcp`'s arguments.
 #[derive(Args)]
 pub(crate) struct Mcp {
-    /// The client that starts the server, when its environment doesn't say. Codex passes its
+    /// The agent that starts the server, when its environment doesn't say. Codex passes its
     /// servers only the variables it is told to, and none of its session's markers.
-    #[arg(long, value_parser = Client::parse)]
-    host: Option<Client>,
+    #[arg(long, value_parser = Agent::parse)]
+    host: Option<Agent>,
 }
 
 impl Mcp {
-    /// Serve TJ's tools until the client closes standard input.
+    /// Serve TJ's tools until the agent closes standard input.
     pub(crate) fn run(self, service: Service, invocation: &Invocation) -> Result<()> {
-        // A server that can't tell its client fails here, where the client shows it, rather
+        // A server that can't tell its agent fails here, where the agent shows it, rather
         // than on the first call.
-        let client = client(&invocation.caller, self.host)?;
+        let agent = agent(&invocation.caller, self.host)?;
         let server = Server(Arc::new(Tools {
-            client,
+            agent,
             service,
             invocation: Invocation {
                 caller: invocation.caller.clone(),
@@ -83,13 +83,13 @@ impl Mcp {
     }
 }
 
-/// The MCP server for one client session.
+/// The MCP server for one agent session.
 struct Server(Arc<Tools>);
 
 /// TJ's tools for one session: who they act for, and how.
 struct Tools {
-    /// The client that started the server.
-    client: Client,
+    /// The agent that started the server.
+    agent: Agent,
     service: Service,
     invocation: Invocation,
 }
@@ -137,7 +137,7 @@ impl Name {
 
     const ALL: [Self; 3] = [Self::Watch, Self::Create, Self::Note];
 
-    /// The tool's name, which clients show as `mcp__<server>__<name>`.
+    /// The tool's name, which agents show as `mcp__<server>__<name>`.
     fn as_str(self) -> &'static str {
         match self {
             Self::Watch => "watch_pull_request",
@@ -298,7 +298,7 @@ impl Name {
 }
 
 /// `watch_pull_request`'s arguments. The session it waits for is never one of them: it is the
-/// calling session, as its client names it.
+/// calling session, as its agent names it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WatchArguments {
@@ -411,14 +411,14 @@ impl Tools {
             .map_or_default(|settings| settings.parts().clone())
     }
 
-    /// The calling conversation, where the client names it.
+    /// The calling conversation, where the agent names it.
     fn conversation(&self, meta: &JsonObject) -> Result<Option<Handle>> {
-        Ok(match self.client {
-            Client::Codex => CodexMeta::deserialize(meta)
+        Ok(match self.agent {
+            Agent::Codex => CodexMeta::deserialize(meta)
                 .context("Codex's thread ID isn't a UUID")?
                 .thread
-                .map(|thread| Handle::new(Client::Codex, thread)),
-            Client::Claude => self.invocation.caller.conversation(),
+                .map(|thread| Handle::new(Agent::Codex, thread)),
+            Agent::Claude => self.invocation.caller.conversation(),
         })
     }
 
@@ -428,22 +428,22 @@ impl Tools {
         match tool {
             Name::Watch => {
                 let WatchArguments { issue, item } = tool.decode(arguments)?;
-                let thread = match self.client {
-                    Client::Codex => Some(
+                let thread = match self.agent {
+                    Agent::Codex => Some(
                         CodexMeta::deserialize(meta)
                             .context("Codex's thread ID isn't a UUID")?
                             .thread
                             .context("Codex did not supply the calling thread ID")?,
                     ),
                     // Without it, the command's error would name a `--thread` the tool hasn't.
-                    Client::Claude if self.invocation.caller.conversation().is_none() => bail!(
+                    Agent::Claude if self.invocation.caller.conversation().is_none() => bail!(
                         "Claude gave this server no conversation ID ({}), so TJ can't tell which conversation waits",
                         Caller::CLAUDE_SESSION
                     ),
-                    Client::Claude => None,
+                    Agent::Claude => None,
                 };
                 let owner = Address {
-                    host: Some(self.client),
+                    host: Some(self.agent),
                     thread,
                 }
                 .owner(&self.invocation)?;

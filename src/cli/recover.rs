@@ -7,7 +7,7 @@ use easy_ext::ext;
 use serde_json::json;
 use tj::{
     agents::prepare::Opening,
-    domain::client::Client,
+    domain::agent::Agent,
     terminal::recover::{self, Candidate},
 };
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use super::{Invocation, arguments::GitHubApi, codex};
 /// project is the current folder and every folder under it.
 #[derive(Args)]
 pub(crate) struct Recover {
-    /// The session to resume, by its ID, in its own client and the folder it was recorded in.
+    /// The session to resume, by its ID, in its own agent and the folder it was recorded in.
     #[arg(value_name = "SESSION_ID", conflicts_with_all = ["search", "limit", "json", "all"])]
     session: Option<String>,
     /// List recoverable sessions from every project, whatever folder this runs from.
@@ -94,7 +94,7 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Resume the session `text` names: its client is found from whichever history holds it, and
+/// Resume the session `text` names: its agent is found from whichever history holds it, and
 /// it reopens in the folder that history recorded. A session whose folder is gone, or that a
 /// live process holds, is refused, saying why.
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
@@ -103,9 +103,9 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
     let conversation = recover::saved(id, None, &invocation.folders)?;
     let handle = conversation.handle();
     let opening = Opening::resume(conversation);
-    match handle.client() {
-        Client::Claude => super::claude(invocation, opening, api),
-        Client::Codex => codex::run(invocation, opening, api),
+    match handle.agent() {
+        Agent::Claude => super::claude(invocation, opening, api),
+        Agent::Codex => codex::run(invocation, opening, api),
     }
 }
 

@@ -157,7 +157,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::domain::client::Client;
+    use crate::domain::agent::Agent;
 
     #[test]
     fn a_notice_names_its_pull_request_by_full_url_never_a_bare_number() {
@@ -173,7 +173,7 @@ mod tests {
             PullRef::parse("https://github.com/paper/widget/pull/14").unwrap(),
             Oid::parse(&"a".repeat(40)).unwrap(),
             "Checks failed on".to_owned(),
-            Owner::new(Client::Codex, profile, Uuid::nil()).unwrap(),
+            Owner::new(Agent::Codex, profile, Uuid::nil()).unwrap(),
         );
         let text = notice.to_string();
         assert_eq!(

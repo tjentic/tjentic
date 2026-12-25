@@ -4,7 +4,7 @@ use thiserror::Error;
 use crate::{
     agents::notices::Transport,
     domain::{
-        client::Client,
+        agent::Agent,
         delivery::{Failure, Notice, Receipt, Submission},
         message::Message,
     },
@@ -46,7 +46,7 @@ pub enum SendError {
 }
 
 impl Transport for Queue {
-    const HOST: Client = Client::Codex;
+    const HOST: Agent = Agent::Codex;
     type PreflightError = PrepareError;
     type SendError = SendError;
 

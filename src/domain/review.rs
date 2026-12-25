@@ -1,7 +1,7 @@
 //! A review of a pull request's exact head: the commits it covers, the standards it applies,
 //! what the reviewer found, and the `review` status that follows.
 
-/// What a review needs from GitHub, the reviewing client and the checkout.
+/// What a review needs from GitHub, the reviewing agent and the checkout.
 pub mod ports;
 /// A pull request's review record: its findings tracked by ID across reviews, the cap and the
 /// handover.
@@ -23,7 +23,7 @@ use strum::Display;
 use thiserror::Error;
 
 use super::{
-    client::{Client, Effort, Family},
+    agent::{Agent, Effort, Model},
     forge::Oid,
     lane::Lane,
     part,
@@ -1121,23 +1121,23 @@ impl Standards {
     }
 }
 
-/// Who reviews: the client, the lane, and the model and effort the lane gives, or the model that
+/// Who reviews: the agent, the lane, and the model and effort the lane gives, or the model that
 /// stands in for the lane's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reviewer {
-    client: Client,
+    agent: Agent,
     lane: Lane,
-    model: Family,
+    model: Model,
     effort: Effort,
     /// The lane's model, when it reached its limit and `model` stands in for it.
-    limited: Option<Family>,
+    limited: Option<Model>,
 }
 
 impl Reviewer {
-    /// `client` running `model` at `effort`, which `lane` gives it.
-    pub fn new(client: Client, lane: Lane, model: Family, effort: Effort) -> Self {
+    /// `agent` running `model` at `effort`, which `lane` gives it.
+    pub fn new(agent: Agent, lane: Lane, model: Model, effort: Effort) -> Self {
         Self {
-            client,
+            agent,
             lane,
             model,
             effort,
@@ -1145,7 +1145,7 @@ impl Reviewer {
         }
     }
 
-    /// This reviewer on the model that [stands in](Family::stand_in) for its own, which reached
+    /// This reviewer on the model that [stands in](Model::stand_in) for its own, which reached
     /// its limit, at the same effort. None where no model does.
     pub(crate) fn stand_in(&self) -> Option<Self> {
         Some(Self {
@@ -1155,20 +1155,20 @@ impl Reviewer {
         })
     }
 
-    pub(crate) fn client(&self) -> Client {
-        self.client
+    pub(crate) fn agent(&self) -> Agent {
+        self.agent
     }
 
     pub(crate) fn lane(&self) -> Lane {
         self.lane
     }
 
-    pub(crate) fn model(&self) -> Family {
+    pub(crate) fn model(&self) -> Model {
         self.model
     }
 
     /// The lane's model, when it reached its limit and [`Self::model`] stands in for it.
-    pub(crate) fn limited(&self) -> Option<Family> {
+    pub(crate) fn limited(&self) -> Option<Model> {
         self.limited
     }
 
@@ -1323,7 +1323,7 @@ impl fmt::Display for Report<'_> {
         }
         match self.outcome {
             Outcome::Incomplete(reason) => {
-                // Only what failed: the errors behind it can hold a client's or Git's output
+                // Only what failed: the errors behind it can hold an agent's or Git's output
                 // and local paths, which the terminal shows instead.
                 write!(f, "Review did not finish: {reason}")
             }
@@ -1689,9 +1689,9 @@ mod tests {
     fn a_review_that_did_not_finish_says_why() {
         let candidate = candidate();
         let reviewer = Reviewer::new(
-            Client::Claude,
+            Agent::Claude,
             Lane::L4,
-            Family::Sonnet,
+            Model::Sonnet,
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), standards::Skills::new([]), Vec::new());

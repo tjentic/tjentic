@@ -36,8 +36,8 @@ pub(super) fn run(state: &Path) -> Result<()> {
             lines.push(format!("session   {session}"));
         }
         lines.push(format!("tj        {}", field(&failure.tj_version)));
-        if let Some(client) = &failure.client_version {
-            lines.push(format!("client    {}", field(client)));
+        if let Some(agent) = &failure.client_version {
+            lines.push(format!("client    {}", field(agent)));
         }
         lines.push(format!("command   {}", field(&failure.command)));
         lines.push("output:".to_owned());

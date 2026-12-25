@@ -1,4 +1,4 @@
-//! The clients TJ drives, and the model families and efforts each one is asked for.
+//! The agents TJ drives, and the models and efforts each one is asked for.
 
 use enum_map::Enum;
 use strum::{Display, VariantArray};
@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use super::lane::{Lane, Setting};
 
-/// A client TJ drives. Its name is its key in settings and in TJ's output.
+/// An agent TJ drives. Its name is its key in settings and in TJ's output.
 #[derive(
     Debug,
     Clone,
@@ -21,38 +21,38 @@ use super::lane::{Lane, Setting};
     Enum,
 )]
 #[strum(serialize_all = "lowercase")]
-pub enum Client {
+pub enum Agent {
     /// Claude Code.
     Claude,
     /// The Codex CLI.
     Codex,
 }
 
-/// The text does not name a client.
+/// The text does not name an agent.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
     "unknown client {name:?}: expected one of {}",
-    <Client as strum::VariantNames>::VARIANTS.join(", ")
+    <Agent as strum::VariantNames>::VARIANTS.join(", ")
 )]
 pub struct ParseError {
     name: String,
 }
 
-impl Client {
-    /// Accept a client's exact name. Any other text is an error, never a default client.
+impl Agent {
+    /// Accept an agent's exact name. Any other text is an error, never a default agent.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
     pub fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
             .copied()
-            .find(|client| client.to_string() == name)
+            .find(|agent| agent.to_string() == name)
             .ok_or_else(|| ParseError {
                 name: name.to_owned(),
             })
     }
 
-    /// The client's name, as settings, the store and TJ's output spell it.
+    /// The agent's name, as settings, the store and TJ's output spell it.
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -65,40 +65,40 @@ impl Client {
         }
     }
 
-    /// What a lane gets on this client when no setting overrides it.
+    /// What a lane gets on this agent when no setting overrides it.
     pub(crate) fn default_setting(self, lane: Lane) -> Setting {
-        let (family, effort) = match (self, lane) {
-            (Self::Claude, Lane::L1) => (Family::Fable, "xhigh"),
-            (Self::Claude, Lane::L2) => (Family::Opus, "xhigh"),
-            (Self::Claude, Lane::L3) => (Family::Opus, "high"),
-            (Self::Claude, Lane::L4) => (Family::Sonnet, "high"),
-            (Self::Claude, Lane::L5) => (Family::Sonnet, "medium"),
-            (Self::Claude, Lane::L6) => (Family::Sonnet, "low"),
-            (Self::Codex, Lane::L1) => (Family::Astra, "xhigh"),
-            (Self::Codex, Lane::L2) => (Family::Sol, "xhigh"),
-            (Self::Codex, Lane::L3) => (Family::Sol, "high"),
-            (Self::Codex, Lane::L4) => (Family::Terra, "high"),
-            (Self::Codex, Lane::L5) => (Family::Luna, "high"),
-            (Self::Codex, Lane::L6) => (Family::Luna, "medium"),
+        let (model, effort) = match (self, lane) {
+            (Self::Claude, Lane::L1) => (Model::Fable, "xhigh"),
+            (Self::Claude, Lane::L2) => (Model::Opus, "xhigh"),
+            (Self::Claude, Lane::L3) => (Model::Opus, "high"),
+            (Self::Claude, Lane::L4) => (Model::Sonnet, "high"),
+            (Self::Claude, Lane::L5) => (Model::Sonnet, "medium"),
+            (Self::Claude, Lane::L6) => (Model::Sonnet, "low"),
+            (Self::Codex, Lane::L1) => (Model::Astra, "xhigh"),
+            (Self::Codex, Lane::L2) => (Model::Sol, "xhigh"),
+            (Self::Codex, Lane::L3) => (Model::Sol, "high"),
+            (Self::Codex, Lane::L4) => (Model::Terra, "high"),
+            (Self::Codex, Lane::L5) => (Model::Luna, "high"),
+            (Self::Codex, Lane::L6) => (Model::Luna, "medium"),
         };
         Setting::new(
-            family,
+            model,
             Effort::new(effort.to_owned()).expect("a built-in effort is a lowercase word"),
         )
     }
 
-    fn families(self) -> impl Iterator<Item = Family> {
-        Family::VARIANTS
+    fn models(self) -> impl Iterator<Item = Model> {
+        Model::VARIANTS
             .iter()
             .copied()
-            .filter(move |family| family.client() == self)
+            .filter(move |model| model.agent() == self)
     }
 }
 
-/// A model family, offered by one client. It names no release: the family's newest is meant.
+/// A model, offered by one agent. It names no release: its newest is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray)]
 #[strum(serialize_all = "lowercase")]
-pub enum Family {
+pub enum Model {
     /// Claude Opus.
     Opus,
     /// Claude Sonnet.
@@ -117,32 +117,32 @@ pub enum Family {
     Luna,
 }
 
-/// The text names no model family of the client.
+/// The text names no model of the agent.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "{name:?} is not a {client} model family: expected one of {}",
-    .client.families().map(|family| family.to_string()).collect::<Vec<_>>().join(", ")
+    "{name:?} is not a {agent} model family: expected one of {}",
+    .agent.models().map(|model| model.to_string()).collect::<Vec<_>>().join(", ")
 )]
-pub struct FamilyError {
-    client: Client,
+pub struct ModelError {
+    agent: Agent,
     name: String,
 }
 
-impl Family {
-    /// Accept the exact name of one of the client's families.
+impl Model {
+    /// Accept the exact name of one of the agent's models.
     /// Looked up among them, because `strum`'s `EnumString` would add a public `FromStr` and
-    /// `TryFrom<&str>` that no caller needs and that accept any client's family.
-    pub(crate) fn parse(name: &str, client: Client) -> Result<Self, FamilyError> {
-        client
-            .families()
-            .find(|family| family.to_string() == name)
-            .ok_or_else(|| FamilyError {
-                client,
+    /// `TryFrom<&str>` that no caller needs and that accept any agent's model.
+    pub(crate) fn parse(name: &str, agent: Agent) -> Result<Self, ModelError> {
+        agent
+            .models()
+            .find(|model| model.to_string() == name)
+            .ok_or_else(|| ModelError {
+                agent,
                 name: name.to_owned(),
             })
     }
 
-    /// The family that does this one's work while its usage or spend limit is reached, if any.
+    /// The model that does this one's work while its usage or spend limit is reached, if any.
     pub(crate) fn stand_in(self) -> Option<Self> {
         match self {
             Self::Fable => Some(Self::Opus),
@@ -156,15 +156,15 @@ impl Family {
         }
     }
 
-    fn client(self) -> Client {
+    fn agent(self) -> Agent {
         match self {
-            Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Client::Claude,
-            Self::Astra | Self::Sol | Self::Terra | Self::Luna => Client::Codex,
+            Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Agent::Claude,
+            Self::Astra | Self::Sol | Self::Terra | Self::Luna => Agent::Codex,
         }
     }
 }
 
-/// How much reasoning a client asks of a model: a non-empty lowercase word, such as `high`.
+/// How much reasoning an agent asks of a model: a non-empty lowercase word, such as `high`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Effort(String);
 
@@ -206,15 +206,15 @@ mod tests {
 
     #[test]
     fn every_client_parses_from_its_name() {
-        for &client in Client::VARIANTS {
-            assert_eq!(Client::parse(&client.to_string()), Ok(client));
+        for &agent in Agent::VARIANTS {
+            assert_eq!(Agent::parse(&agent.to_string()), Ok(agent));
         }
     }
 
     #[test]
     fn an_unknown_client_is_refused_by_name_with_the_known_ones() {
         for text in ["Codex", "codex\0", ""] {
-            let error = Client::parse(text).unwrap_err();
+            let error = Agent::parse(text).unwrap_err();
 
             assert_eq!(
                 error.to_string(),
@@ -225,11 +225,11 @@ mod tests {
 
     #[test]
     fn a_family_parses_from_its_name_on_its_own_client_only() {
-        for &family in Family::VARIANTS {
-            for &client in Client::VARIANTS {
-                let parsed = Family::parse(&family.to_string(), client);
+        for &model in Model::VARIANTS {
+            for &agent in Agent::VARIANTS {
+                let parsed = Model::parse(&model.to_string(), agent);
 
-                assert_eq!(parsed.ok(), (family.client() == client).then_some(family));
+                assert_eq!(parsed.ok(), (model.agent() == agent).then_some(model));
             }
         }
     }
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn a_release_or_unknown_name_is_refused_with_the_clients_families() {
         for text in ["gpt-6.1-sol", "opus", "Sol", " sol", "", "a\0b"] {
-            let error = Family::parse(text, Client::Codex).unwrap_err();
+            let error = Model::parse(text, Agent::Codex).unwrap_err();
 
             assert_eq!(
                 error.to_string(),
@@ -246,7 +246,7 @@ mod tests {
                 )
             );
         }
-        let error = Family::parse("claude-opus-4-8", Client::Claude).unwrap_err();
+        let error = Model::parse("claude-opus-4-8", Agent::Claude).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -257,9 +257,9 @@ mod tests {
 
     #[test]
     fn every_built_in_lane_uses_a_family_of_its_client() {
-        for &client in Client::VARIANTS {
+        for &agent in Agent::VARIANTS {
             for &lane in Lane::VARIANTS {
-                assert_eq!(client.default_setting(lane).family().client(), client);
+                assert_eq!(agent.default_setting(lane).model().agent(), agent);
             }
         }
     }

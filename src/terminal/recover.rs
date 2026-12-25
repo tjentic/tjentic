@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        client::Client,
+        agent::Agent,
         session::{Handle, Session, ports::ProcessTableError},
     },
     folders::{Folders, UnknownError},
@@ -25,18 +25,18 @@ use crate::{
 /// A saved conversation can't be opened again.
 #[derive(Debug, Error)]
 pub enum SavedError {
-    /// The clients' saved conversations couldn't be read.
+    /// The agents' saved conversations couldn't be read.
     #[error(transparent)]
     History(#[from] ProfileError),
-    /// The client asked for saved none with this ID.
-    #[error("no saved {} session has the ID {id}", .client.product())]
+    /// The agent asked for saved none with this ID.
+    #[error("no saved {} session has the ID {id}", .agent.product())]
     NotOf {
-        /// The client.
-        client: Client,
+        /// The agent.
+        agent: Agent,
         /// The ID.
         id: Uuid,
     },
-    /// No client saved one with this ID.
+    /// No agent saved one with this ID.
     #[error("no saved Claude or Codex session has the ID {0}")]
     Unknown(Uuid),
     /// Its folder is gone.
@@ -103,13 +103,13 @@ pub struct Link {
 /// A saved conversation `tj recover` offers, with what TJ recorded about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Candidate {
-    /// The client that saved it.
+    /// The agent that saved it.
     pub provider: &'static str,
     /// Its ID.
     pub id: Uuid,
     /// The folder it ran in.
     pub cwd: PathBuf,
-    /// The client's name for it, or its first prompt.
+    /// The agent's name for it, or its first prompt.
     pub title: String,
     /// When it last changed, in seconds since the Unix epoch.
     pub updated_at: i64,
@@ -125,7 +125,7 @@ impl Candidate {
     fn new(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Self {
         let handle = conversation.handle();
         Self {
-            provider: handle.client().as_str(),
+            provider: handle.agent().as_str(),
             id: handle.native_id(),
             cwd: conversation.directory().to_path_buf(),
             title: conversation.title().to_owned(),
@@ -145,12 +145,12 @@ impl Candidate {
     }
 }
 
-/// The saved conversation `id`, of `client` when one is given, in the profiles `folders` names.
+/// The saved conversation `id`, of `agent` when one is given, in the profiles `folders` names.
 /// Refused when the folder is gone, or while a Claude Code process or a plain Codex terminal has
 /// it open.
 pub fn saved(
     id: Uuid,
-    client: Option<Client>,
+    agent: Option<Agent>,
     folders: &Folders,
 ) -> Result<Conversation, SavedError> {
     let profiles = Profiles::new(folders);
@@ -162,17 +162,17 @@ pub fn saved(
             None => None,
         })
     };
-    let found = match client {
-        Some(Client::Claude) => in_claude()?,
-        Some(Client::Codex) => in_codex()?,
+    let found = match agent {
+        Some(Agent::Claude) => in_claude()?,
+        Some(Agent::Codex) => in_codex()?,
         None => match in_claude()? {
             Some(conversation) => Some(conversation),
             None => in_codex()?,
         },
     };
     let Some(conversation) = found else {
-        return Err(match client {
-            Some(client) => SavedError::NotOf { client, id },
+        return Err(match agent {
+            Some(agent) => SavedError::NotOf { agent, id },
             None => SavedError::Unknown(id),
         });
     };
@@ -184,14 +184,14 @@ pub fn saved(
             folder: folder.to_path_buf(),
         });
     }
-    if handle.client() == Client::Claude
+    if handle.agent() == Agent::Claude
         && let Some(pid) = claude.running(id, &Table).map_err(ProfileError::Claude)?
     {
         return Err(SavedError::InClaude { id, pid });
     }
     // Codex records no process for a thread, so a plain `codex resume <id>` shows only in the
     // process table.
-    if handle.client() == Client::Codex
+    if handle.agent() == Agent::Codex
         && let Some(pid) = Table.codex_holding(id)?
     {
         return Err(SavedError::InCodex { id, pid });

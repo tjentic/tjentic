@@ -366,7 +366,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
     // The launch was recorded and ended, with the session it started.
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let recorded = store
-        .session(Handle::new(tj::domain::client::Client::Claude, session))
+        .session(Handle::new(tj::domain::agent::Agent::Claude, session))
         .unwrap()
         .expect("the session is recorded");
     assert!(matches!(

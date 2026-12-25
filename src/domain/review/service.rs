@@ -56,13 +56,13 @@ pub struct Concluded {
     pub stale: Option<String>,
 }
 
-/// What a review runs on: GitHub, the client's passes, the checkout they run in, and where
+/// What a review runs on: GitHub, the agent's passes, the checkout they run in, and where
 /// findings are filed.
 #[derive(Debug, Clone, Copy)]
 pub struct Ports<'a, F, P, C, B> {
     /// The pull request on GitHub.
     pub forge: &'a F,
-    /// The client's passes.
+    /// The agent's passes.
     pub passes: &'a P,
     /// The checkout the passes run in.
     pub checkout: &'a C,
@@ -384,7 +384,7 @@ mod tests {
     use super::*;
     use crate::domain::review::ports::{CheckoutError, FileError, Stage};
     use crate::domain::{
-        client::{Client, Effort, Family},
+        agent::{Agent, Effort, Model},
         forge::Oid,
         lane::Lane,
         review::{
@@ -463,7 +463,7 @@ mod tests {
         }
     }
 
-    /// A client whose passes answer as told.
+    /// An agent whose passes answer as told.
     struct Told {
         interrupted: bool,
         findings: Vec<Finding>,
@@ -480,9 +480,9 @@ mod tests {
                 verdicts: Vec::new(),
                 unread: Vec::new(),
                 reviewer: Reviewer::new(
-                    Client::Claude,
+                    Agent::Claude,
                     Lane::L4,
-                    Family::Sonnet,
+                    Model::Sonnet,
                     Effort::new("high".to_owned()).unwrap(),
                 ),
             }

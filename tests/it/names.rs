@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde_json::Value;
 use tj::{
     domain::{
-        client::Client,
+        agent::Agent,
         session::{Handle, Role},
         tracker::Reference,
     },
@@ -129,7 +129,7 @@ fn recovering(rig: &Rig, session: &str) -> Command {
     command
 }
 
-/// The name the stand-in client was last given.
+/// The name the stand-in agent was last given.
 fn named(rig: &Rig) -> Option<String> {
     let arguments = rig.arguments();
     let name = arguments.iter().find_map(|a| a.strip_prefix("--name="));
@@ -157,7 +157,7 @@ fn a_tab_for_items_starts_with_each_when_handed_off_and_when_recovered() {
     );
     assert_eq!(named(&rig).as_deref(), Some(name));
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     assert_eq!(store.item_owner(&issue(620)).unwrap(), Some(handle));
 
@@ -223,7 +223,7 @@ fn kitty(rig: &Rig, window: &str) {
     fs::write(rig.path("window"), window).unwrap();
 }
 
-/// Have `command` run its client in `rig`'s Kitty until it is ended.
+/// Have `command` run its agent in `rig`'s Kitty until it is ended.
 fn in_kitty(command: &mut Command) -> &mut Command {
     command
         .env("STAND_IN_WAIT", "1")
@@ -233,10 +233,10 @@ fn in_kitty(command: &mut Command) -> &mut Command {
         .stdout(Stdio::null())
 }
 
-/// End the client that waits in `rig`, and wait for `running`, its `tj`.
+/// End the agent that waits in `rig`, and wait for `running`, its `tj`.
 fn close(rig: &Rig, mut running: std::process::Child) {
-    let client = fs::read_to_string(rig.path("pid")).unwrap();
-    let ended = Command::new("kill").arg(client.trim()).status().unwrap();
+    let agent = fs::read_to_string(rig.path("pid")).unwrap();
+    let ended = Command::new("kill").arg(agent.trim()).status().unwrap();
     assert!(ended.success());
     running.wait().unwrap();
 }
@@ -279,7 +279,7 @@ fn a_running_tab_keeps_its_items_first_whoever_renames_it_or_links_another() {
     close(&rig, running);
 }
 
-/// `tj claude` in `rig`'s Kitty, once its tab, which the client names, starts with its item.
+/// `tj claude` in `rig`'s Kitty, once its tab, which the agent names, starts with its item.
 fn with_an_item(rig: &Rig) -> std::process::Child {
     kitty(rig, "* Fix the parser");
     let running = in_kitty(&mut rig.command(&rig.project, None))
@@ -287,7 +287,7 @@ fn with_an_item(rig: &Rig) -> std::process::Child {
         .unwrap();
     eventually("the client never started", || rig.path("pid").exists());
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .link(handle, issue(620), Role::owner(), Utc::now())
@@ -344,7 +344,7 @@ fn a_name_the_user_gives_the_tab_stays_after_its_items_and_at_the_end() {
 fn neighbour(rig: &Rig, item: &Reference) {
     let state = state(rig.root.path());
     let session = Uuid::new_v4().to_string();
-    let other = owners::running(&state, Client::Claude, &session, &rig.project, "Other");
+    let other = owners::running(&state, Agent::Claude, &session, &rig.project, "Other");
     Store::open(&state)
         .unwrap()
         .link(other, item.clone(), Role::owner(), Utc::now())
@@ -407,7 +407,7 @@ fn a_recipient_shows_the_items_it_owns_beside_those_handed_to_it() {
     let _reaper = Reaper(rig.root.path());
     rig.claude(&rig.project, None);
     let session = after(&rig.arguments(), "--session-id").to_owned();
-    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .link(handle, issue(7), Role::owner(), Utc::now())
@@ -485,7 +485,7 @@ fn an_item_of_any_tracker_that_a_session_owns_is_not_handed_off_by_its_address()
         store
             .item_owner(&Reference::parse(free, None).unwrap())
             .unwrap(),
-        Some(Handle::new(Client::Claude, session.parse().unwrap()))
+        Some(Handle::new(Agent::Claude, session.parse().unwrap()))
     );
 }
 
@@ -541,7 +541,7 @@ fn a_recovered_session_says_what_its_work_is_once_the_session_that_named_the_tab
     eventually("the client never started", || rig.path("pid").exists());
     another_look();
     assert!(called("#7 Fix the parser"));
-    // The other session ends, and releases the name it took from its client.
+    // The other session ends, and releases the name it took from its agent.
     fs::write(rig.path("tab"), "").unwrap();
 
     eventually("the tab never said what the work is", || called("A task"));
@@ -561,7 +561,7 @@ fn a_finished_item_stays_out_of_the_name_of_a_recovered_session_whose_title_star
     );
     let kept = fs::read_to_string(&history).unwrap();
     fs::write(&history, format!("{kept}{title}\n")).unwrap();
-    let handle = Handle::new(Client::Claude, session.parse().unwrap());
+    let handle = Handle::new(Agent::Claude, session.parse().unwrap());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     let link = |store: &mut Store, role| {
         store.link(handle, issue(620), role, Utc::now()).unwrap();
@@ -596,7 +596,7 @@ fn an_item_a_session_owns_is_not_handed_off_however_it_is_written() {
     let _reaper = Reaper(rig.root.path());
     let sender = Uuid::new_v4().to_string();
     let waiting = transfer(&hand_off_from(&rig, &sender, "#620"));
-    let owner = Handle::new(Client::Claude, Uuid::new_v4());
+    let owner = Handle::new(Agent::Claude, Uuid::new_v4());
     let mut store = Store::open(&state(rig.root.path())).unwrap();
     store
         .register_discovered(owner, &rig.project, Utc::now())

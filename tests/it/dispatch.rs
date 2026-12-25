@@ -335,12 +335,12 @@ fn claude_watch_from_the_session_itself_watches_that_session() {
 #[test]
 fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     use tj::{
-        domain::{client::Client, delivery::Receipt},
+        domain::{agent::Agent, delivery::Receipt},
         sqlite::{Store, waits::FinishError},
     };
     let mut trial = Trial::new("codex");
     let mut store = Store::open(&super::state(trial.root.path())).unwrap();
-    let notice = store.notices(Client::Codex, None).unwrap().remove(0);
+    let notice = store.notices(Agent::Codex, None).unwrap().remove(0);
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     trial
         .db

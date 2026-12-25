@@ -181,7 +181,7 @@ TJ's background runtime follows the PR after the terminal closes. Starting eithe
 
 Before sending a review event, the listener rechecks the item’s owner and accepted revision. It records the claim and releases SQLite before contacting the host. A handoff can take effect while that send is in flight. In `tj item status ITEM`, each review notice shows its receipt: `dispatching` while TJ is sending it; `emitted` once Claude's `tj watch` wrote it; `prompted` once Codex started with it; and `uncertain` when TJ couldn't tell. TJ never sends an uncertain notice again on its own.
 
-Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a Codex session yet. It holds the notice and adds it to the session's first prompt when you next open the session with `tj recover SESSION_UUID`, so a notice is never lost and never sent twice. Routine merges and unchanged CI use zero model requests.
+Claude’s session plugin runs `tj watch` to receive events. TJ doesn't wake a Codex session yet. It holds the notice and adds it to the session's first prompt when you next open the session with `tj recover SESSION_UUID`, so a notice is never lost. It is sent twice only if [an update changes TJ's store](../sessions/README.md#when-an-update-changes-the-store) while it is on its way. Routine merges and unchanged CI use zero model requests.
 
 ## Review a pull request
 
@@ -204,10 +204,18 @@ The lane comes from what the pull request changes:
 - **Subjects.** Each changed path gets one: a design where one of the base branch's `design-paths` patterns matches, critical code where one of its `critical-paths` patterns does, documents for a Markdown file, and code otherwise. A path both patterns match is a design.
 - **Lane.** The review runs once, on the most capable lane of its subjects: L1 for a design, L2 for critical code, and L4 for code and documents.
 - **Comment.** It names each subject with its paths' count, lane and procedure, and the lane the review ran on.
-- **Fable at its limit.** When Claude says Fable reached a usage or spend limit, TJ runs both passes again on Opus, at the same effort.
-  - The comment and the `review` status say that Opus did the review, and why.
-  - Your `[lanes]` settings stay as they are, and the next review tries Fable first.
-  - A limit on any other model, or on Opus too, ends the review in `error`, as any other failure does.
+- **A model at its limit.** When Claude says the lane's model reached a usage or spend limit, TJ runs both passes again on the next model, at the same effort:
+
+  | The lane's model | Then |
+  | --- | --- |
+  | Fable | Opus, then Sonnet |
+  | Opus | Sonnet |
+  | Sonnet | Opus |
+  | Haiku | Sonnet, then Opus |
+
+  - The comment and the `review` status name the model that did the review, and why.
+  - Your `[lanes]` settings stay as they are, and the next review tries the lane's model first.
+  - When each of them is at a limit, the review ends in `error`, as after any other failure.
 
 TJ reads one `[review]` table in `.tjentic/config.toml`, at the base branch, and refuses the old `review` and `review-documents` keys, naming the key that replaced each:
 

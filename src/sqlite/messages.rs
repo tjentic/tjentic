@@ -13,14 +13,14 @@ use newtype_uuid::TypedUuid;
 use uuid::Uuid;
 
 use super::{
-    ReadError, SqliteConnectionExt, Store,
-    schema::{messages, receipts},
+    ReadError, SqliteConnectionExt, StorageError, Store,
+    schema::{messages, pr_decisions, receipts},
     sessions::Tables,
     worker::Worker,
 };
 use crate::domain::{
     client::Client,
-    delivery::{Failure, Submission},
+    delivery::{self, Failure, Submission},
     message::{
         Message, Receipt,
         ports::{Messages, PendingError, RecordReceiptError, SendError},
@@ -84,12 +84,12 @@ impl Tables<'_> {
             .on_conflict(messages::id)
             .do_nothing()
             .execute(self.0)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))?;
         let stored = messages::table
             .filter(messages::id.eq(message.id().to_string()))
             .select(MessageRow::as_select())
             .get_result(self.0)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))?;
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))?;
         let stored = Message::try_from(stored).map_err(|e| SendError::Unavailable(Box::new(e)))?;
         if stored.matches(message) {
             Ok(())
@@ -131,7 +131,7 @@ impl Tables<'_> {
             .do_nothing()
             .execute(self.0)
             .map(|rows| rows == 1)
-            .map_err(|e| SendError::Unavailable(Box::new(e)))
+            .map_err(|e| SendError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// Claim `message` for one delivery, before anything contacts its session. Returns whether
@@ -147,12 +147,56 @@ impl Tables<'_> {
             .execute(self.0)
             .map(|rows| rows == 1)
     }
+
+    /// Whether a message or a review notice is claimed, so that something is giving it to its
+    /// session now, or stopped while it did.
+    pub(super) fn has_claims(&mut self) -> Result<bool, DieselError> {
+        let message = receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str()));
+        let notice = pr_decisions::table
+            .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str()));
+        Ok(select(exists(message)).get_result(self.0)?
+            || select(exists(notice)).get_result(self.0)?)
+    }
+
+    /// Have each claimed message and review notice wait for its session again, but not a message
+    /// that tells of an item the session has lost since.
+    pub(super) fn release_claims(&mut self) -> Result<(), DieselError> {
+        let claimed: Vec<MessageRow> = messages::table
+            .filter(exists(
+                receipts::table
+                    .filter(receipts::message.eq(messages::id))
+                    .filter(receipts::state.eq(Receipt::Claimed.as_str())),
+            ))
+            .select(MessageRow::as_select())
+            .load(self.0)?;
+        delete(receipts::table.filter(receipts::state.eq(Receipt::Claimed.as_str())))
+            .execute(self.0)?;
+        // One that can't be read is left to whoever reads it next, as any other is.
+        for message in claimed
+            .into_iter()
+            .filter_map(|row| Message::try_from(row).ok())
+        {
+            if self.tells_of_a_lost_item(&message)? {
+                self.withdraw(message.id())?;
+            }
+        }
+        update(
+            pr_decisions::table
+                .filter(pr_decisions::delivery.eq(delivery::State::Dispatching.as_str())),
+        )
+        .set((
+            pr_decisions::delivery.eq(delivery::State::Pending.as_str()),
+            pr_decisions::dispatch_token.eq(None::<String>),
+        ))
+        .execute(self.0)
+        .map(|_| ())
+    }
 }
 
 impl Store {
     pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         self.connection.write(
-            |e| SendError::Unavailable(Box::new(e)),
+            |e| SendError::Unavailable(Box::new(StorageError::from(e))),
             |tx| Tables(tx).send_message(message),
         )
     }
@@ -162,7 +206,7 @@ impl Store {
     pub fn claim_message(&mut self, message: &Message) -> Result<bool, RecordReceiptError> {
         Tables(&mut self.connection)
             .claim_message(message)
-            .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+            .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// Record what became of a claimed `message`: delivered, uncertain, or when nothing reached
@@ -193,7 +237,7 @@ impl Store {
                 .execute(&mut self.connection),
         }
         .map(|_| ())
-        .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))
+        .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))
     }
 
     /// The messages for `session` without a receipt, in the order they were first sent.
@@ -207,7 +251,7 @@ impl Store {
             .order_by(messages::sequence)
             .select(MessageRow::as_select())
             .load(&mut self.connection)
-            .map_err(|e| PendingError::Unavailable(Box::new(e)))?
+            .map_err(|e| PendingError::Unavailable(Box::new(StorageError::from(e))))?
             .into_iter()
             .map(|row| Message::try_from(row).map_err(|e| PendingError::Unavailable(Box::new(e))))
             .collect()
@@ -220,7 +264,7 @@ impl Store {
     ) -> Result<(), RecordReceiptError> {
         let key = id.to_string();
         self.connection.write(
-            |e| RecordReceiptError::Unavailable(Box::new(e)),
+            |e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))),
             |tx| {
                 let addressed = select(exists(
                     messages::table
@@ -229,7 +273,7 @@ impl Store {
                         .filter(messages::native_id.eq(session.native_id().to_string())),
                 ))
                 .get_result::<bool>(tx)
-                .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
+                .map_err(|e| RecordReceiptError::Unavailable(Box::new(StorageError::from(e))))?;
                 if !addressed {
                     return Err(RecordReceiptError::UnknownMessage { id });
                 }
@@ -243,7 +287,9 @@ impl Store {
                     .do_update()
                     .set(receipts::state.eq(Receipt::Delivered.as_str()))
                     .execute(tx)
-                    .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
+                    .map_err(|e| {
+                        RecordReceiptError::Unavailable(Box::new(StorageError::from(e)))
+                    })?;
                 Ok(())
             },
         )

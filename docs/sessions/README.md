@@ -210,11 +210,17 @@ Restart each when it suits you. Until then:
 - Its `tj watch` ends. Started again, it listens to the new store.
 - `tj sessions outdated` lists it, whichever project it is in.
 
+A review event or message that was on its way to a session as the store was updated is sent again from the new store, so that session can get it twice.
+
+If the state folder held another store that wasn't sealed, such as one an older install made for itself, `tj` names it. Its records are still in that file, but not in the store `tj` now uses.
+
 | What `tj` says | What to do |
 | --- | --- |
 | It cannot update the store from a schema | The older store stays in use, and open sessions carry on. The rest of the message says what failed; the next `tj` tries again |
 | Another `tj` is still updating the store | Try again once it ends. `tj` waits a minute for it |
+| Another `tj` is still creating a work item | Try again once it ends. The update waits a minute for it, since the item could otherwise be created twice |
 | The store is newer than this build | Update `tj` |
+| The store is too old to update | It is from before 5 December 2026. Move the file `tj` names elsewhere, and the next `tj` starts with an empty store |
 | The store was replaced, and the one that replaced it is gone | Restore the backup it names, as [rolling back](#roll-back) does |
 
 An unfinished request to create a tracker item, made with a build from 5 to 23 December 2026, stays only in the older store: make it again. `tj` deletes no sealed store and none of these backups, and never opens the Python build's `workflows.sqlite3`.

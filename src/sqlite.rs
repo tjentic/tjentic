@@ -193,12 +193,29 @@ pub enum OpenError {
         "TJ's store holds schema change {0}, which this tj doesn't have; use the tj that made it, or a later one"
     )]
     Newer(Version),
+    /// The store is from before the first schema this build can update.
+    #[error(
+        "TJ's store holds schema {from}, which is too old for this tj to update; move {} elsewhere to start with an empty store, and keep it for its records",
+        .store.display()
+    )]
+    TooOld {
+        /// The schema it holds.
+        from: Recorded,
+        /// Its file.
+        store: PathBuf,
+    },
     /// A lock file could not be opened or taken.
     #[error("cannot lock TJ's store")]
     Lock(#[source] std::io::Error),
     /// Another `tj` was still updating the store after a minute.
     #[error("another tj is still updating TJ's store; try again once it ends")]
     Updating,
+    /// Another `tj` was still creating a tracker item after a minute, and couldn't record it once
+    /// the store was updated.
+    #[error(
+        "another tj is still creating a work item, so TJ's store can't be updated yet; try again once it ends"
+    )]
+    Creating,
     /// The store couldn't be updated. Unless only its new name was left to give, it is as it was
     /// and stays in use.
     #[error("cannot update TJ's store from schema {from}")]
@@ -385,10 +402,11 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
     /// Every table, index, trigger and view, as its kind, name and `SQL`, apart from `SQLite`'s
-    /// own and Diesel's record of migrations, whose text is Diesel's to change.
+    /// own and Diesel's record of migrations, whose text is Diesel's to change. Line endings are
+    /// made one, since a build has those its checkout gave the migrations.
     fn schema(&mut self) -> Result<Vec<(String, String, Option<String>)>, StorageError> {
         Ok(sql::<(Text, Text, Nullable<Text>)>(
-            "SELECT type, name, sql FROM sqlite_schema \
+            "SELECT type, name, replace(sql, char(13, 10), char(10)) FROM sqlite_schema \
              WHERE name NOT GLOB 'sqlite_*' AND name <> '__diesel_schema_migrations' \
              ORDER BY type, name",
         )
@@ -569,7 +587,8 @@ impl StoreFile {
 
     /// Copy the store beside itself before an update replaces `build`, the build that wrote it,
     /// and keep the newest copy of each of the [`UPDATE_COPIES`] builds copied last. A store that
-    /// doesn't exist yet has nothing to copy.
+    /// doesn't exist yet has nothing to copy, and one a later build sealed keeps the copies taken
+    /// before that, which `build` can still open.
     fn keep_before_update(
         &self,
         build: &Oid,
@@ -585,6 +604,9 @@ impl StoreFile {
             .existing()
             .and_then(|mut source| baseline::applied(&mut source))
             .map_err(CopyError::Read)?;
+        if found.iter().any(|version| version.successor().is_some()) {
+            return Ok(None);
+        }
         let found = Recorded(found.into_iter().next());
         // A name of its own, so two installs updating over one state folder don't share it.
         let staging = tempfile::Builder::new()
@@ -638,6 +660,7 @@ pub struct Store {
     connection: SqliteConnection,
     state: PathBuf,
     updated: bool,
+    left: Vec<PathBuf>,
 }
 
 impl Store {
@@ -657,7 +680,7 @@ impl Store {
     /// whose data it holds, as `<store>.<UTC time>.<commit>.bak` beside it, and keep the newest
     /// copy of each of the three builds copied last. The copy is one committed snapshot, checked
     /// against the schema it was taken from. Returns the copy, or `None` when this build has no
-    /// store yet. A sealed store's backup is left.
+    /// store yet, or only a sealed one. A sealed store's backup is left.
     pub fn keep_before_update(
         state: &Path,
         build: &Oid,
@@ -676,13 +699,18 @@ impl Store {
         }
         state.create_private().map_err(OpenError::Directory)?;
         let stores = Stores::new(state);
-        let Current { path, updated } = stores.current()?;
+        let Current {
+            path,
+            updated,
+            left,
+        } = stores.current()?;
         let mut connection = path.existing()?;
         stores.admit(baseline::applied(&mut connection)?)?;
         Ok(Self {
             connection,
             state: state.to_path_buf(),
             updated,
+            left,
         })
     }
 
@@ -690,5 +718,11 @@ impl Store {
     /// runtime and open sessions are left on the old one.
     pub fn was_updated(&self) -> bool {
         self.updated
+    }
+
+    /// The other earlier stores the state folder held as opening it updated one, such as one an
+    /// older install made for itself. They keep their records, which this store doesn't have.
+    pub fn left_out(&self) -> &[PathBuf] {
+        &self.left
     }
 }

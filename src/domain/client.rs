@@ -150,17 +150,17 @@ impl Family {
             .find_map(|word| Self::parse(word, client).ok())
     }
 
-    /// The family that does this one's work while its usage or spend limit is reached, if any.
-    pub(crate) fn stand_in(self) -> Option<Self> {
+    /// The families that do this one's work while it is at a usage or spend limit, in the order
+    /// to try them. Only Opus and Sonnet stand in: Haiku would weaken the work most, and Fable is
+    /// kept for the most critical work.
+    pub(crate) fn stand_ins(self) -> &'static [Self] {
         match self {
-            Self::Fable => Some(Self::Opus),
-            Self::Opus
-            | Self::Sonnet
-            | Self::Haiku
-            | Self::Astra
-            | Self::Sol
-            | Self::Terra
-            | Self::Luna => None,
+            Self::Fable => &[Self::Opus, Self::Sonnet],
+            Self::Opus => &[Self::Sonnet],
+            Self::Sonnet => &[Self::Opus],
+            Self::Haiku => &[Self::Sonnet, Self::Opus],
+            // TJ runs no work headless with Codex that could fall back.
+            Self::Astra | Self::Sol | Self::Terra | Self::Luna => &[],
         }
     }
 

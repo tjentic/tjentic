@@ -44,8 +44,8 @@ impl Outdated {
         self.0.is_empty()
     }
 
-    /// Say on standard error, once `store` was updated as it opened, that it was and which
-    /// sessions to restart.
+    /// Say on standard error, once `store` was updated as it opened, that it was, which sessions to
+    /// restart, and which other store its records don't include.
     pub fn announce(store: &mut Store) {
         if !store.was_updated() {
             return;
@@ -68,7 +68,16 @@ impl Outdated {
             ),
         };
         // The update is done whether or not anyone reads this.
-        let _ = writeln!(std::io::stderr().lock(), "{}", said.for_terminal());
+        let mut terminal = std::io::stderr().lock();
+        let _ = writeln!(terminal, "{}", said.for_terminal());
+        for left in store.left_out() {
+            let said = format!(
+                "tj: another store, {}, wasn't updated: its sessions, waits and other records are \
+                 still there, but not in the store this tj uses.",
+                left.display()
+            );
+            let _ = writeln!(terminal, "{}", said.for_terminal());
+        }
     }
 }
 

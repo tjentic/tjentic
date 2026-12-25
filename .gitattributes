@@ -4,3 +4,6 @@
 # it, and so does the conventions text expected from it.
 tests/it/fixtures/revisions/** text eol=lf
 tests/it/fixtures/expected-conventions.md text eol=lf
+
+# SQLite keeps each table's text as the migration that made it spelled it.
+*.sql text eol=lf

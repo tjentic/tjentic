@@ -206,11 +206,12 @@ impl Runtime {
     }
 
     /// Open this state folder's store, as every command that uses it does, and then reach the
-    /// runtime, so an older build's retires or is ended. The store comes first, since updating it from an
-    /// earlier build's may take longer than a session waits for its runtime. The command that
-    /// updated it starts the new runtime, so waits are still polled, and names the sessions to
-    /// restart. With no socket none runs, and any other command that needs one starts it itself.
-    /// A runtime that can't be reached doesn't stop a command that needs none.
+    /// runtime, so an older build's retires or is ended. The store comes first, since updating it
+    /// from an earlier build's may take longer than a session waits for its runtime. The command
+    /// that updated it starts the new runtime, so waits are still polled, and names the sessions to
+    /// restart. With no socket no runtime runs, and one is started only for waits, which a `tj`
+    /// stopped as it updated the store leaves with nothing polling them. A runtime that can't be
+    /// reached doesn't stop a command that needs none.
     pub fn store(&self) -> Result<Store, OpenError> {
         let mut store = Store::open(&self.state)?;
         Outdated::announce(&mut store);
@@ -222,6 +223,8 @@ impl Runtime {
                     self.ensure()
                 } else if endpoint.socket().as_path().exists() || endpoint.recorded().is_some() {
                     self.greet()
+                } else if store.waits().is_ok_and(|waits| !waits.is_empty()) {
+                    self.ensure()
                 } else {
                     Ok(())
                 }

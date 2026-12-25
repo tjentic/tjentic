@@ -111,7 +111,9 @@ jobs:
           set -euo pipefail
           cargo install --locked --git https://github.com/tommystandards/rust.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
           check-rust-standards --root .
-      # A store records which migrations it ran, and never runs one again or one it skipped.
+      # A store never runs a changed migration again, and runs one dated before its last out of the
+      # order a new store does. This compares with the base this run merged, so it misses one that
+      # merged since.
       - name: Check that migrations are only added, after the last one
         if: runner.os == 'Linux'
         run: |
@@ -146,7 +148,7 @@ jobs:
           version: "0.14.0"
       - name: Check the documentation against the documentation standards
         if: runner.os == 'Linux'
-        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@1770a1e6f59f8382d48b20b8fa6bd919dab48c8c#subdirectory=packages/check-docs" check-docs --root .
+        run: uv tool run --from "git+https://github.com/tommystandards/documentation.git@5784f85e7fb02a61451de8720e652051e1dbf52c#subdirectory=packages/check-docs" check-docs --root .
 
   workflows:
     name: Workflows

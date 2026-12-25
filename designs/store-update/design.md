@@ -66,17 +66,17 @@ pub(super) struct Stores<'a> { state: &'a Path }
 enum Found {
     Nothing,
     Older(StoreFile),
-    /// Sealed for `successor`, whose finished draft still has its draft name.
+    /// Sealed for `successor`, whose finished draft from it still has its draft name.
     Unfinished { sealed: Kept, successor: StoreFile },
     /// Sealed, and its successor is gone.
     Orphaned { backup: Option<PathBuf> },
 }
 
-/// This build's store, and whether this call made it from an older one.
-pub(super) struct Current { path: PathBuf, updated: bool }
+/// This build's store, whether this call made it from an older one, and the other unsealed stores.
+pub(super) struct Current { path: PathBuf, updated: bool, left: Vec<PathBuf> }
 
 impl Stores<'_> {
-    /// This build's store, updated from the one store that isn't sealed if it isn't there yet.
+    /// This build's store, updated from the newest one that isn't sealed if it isn't there yet.
     pub(super) fn current(&self) -> Result<Current, OpenError>;
 }
 
@@ -86,9 +86,13 @@ pub enum OpenError {
     Directory(io::Error),
     Storage(StorageError),
     Newer(Version),
+    /// From before the first schema this build updates.
+    TooOld { from: Recorded, store: PathBuf },
     Lock(io::Error),
     /// Another `tj` was still updating the store after a minute.
     Updating,
+    /// Another `tj` was still creating a tracker item after a minute.
+    Creating,
     /// The old store stays in use.
     Upgrade { from: Recorded, source: UpgradeError },
     /// The store that replaced this one is gone; names the backup to restore, if it's still there.
@@ -100,7 +104,7 @@ pub enum ConnectError {
     Start { program: PathBuf, source: io::Error },
     /// The runtime this started failed; `reason` is its line in the log, found by its process ID.
     Failed { reason: String },
-    /// The runtime that answers uses the store an update replaced, and can't be ended.
+    /// The runtime that answers uses another store than this build's, and can't be ended.
     Outdated { process: u32, source: EndRuntimeError },
     Timeout,
     Protocol { ours: u32, theirs: u32 },
@@ -111,7 +115,7 @@ pub enum ConnectError {
 
 ```text
 store-20261220000000-3f9a1c02.sqlite3         this build's store: its newest migration, and a digest of the whole list
-store-20261220000000-3f9a1c02.sqlite3.draft   a copy being migrated
+store-20261220000000-3f9a1c02.sqlite3.store.sqlite3.draft   a copy of store.sqlite3 being migrated
 store.sqlite3.20261205000000.<time>.bak       the old store as it was before the seal; it ends in .partial until the seal commits
 store.update.lock                             held only while a tj updates the store
 store.sqlite3                                 the store of every build before this one, sealed and kept
@@ -165,13 +169,13 @@ Three sessions are open on the 5 Dec schema when `tj review` updates `tj`.
 | Step | Rule | Why |
 | --- | --- | --- |
 | Open | A build opens only the file named for its own list of migrations | It never meets another schema |
-| Order | Every command opens the store, then reaches the runtime if one runs. The command that updated the store always starts the new one. Any command that reaches a runtime which opened its store before the seal ends that runtime and starts its own; a command that needs nothing of the runtime has it poll nothing | The update never runs inside the 5 seconds a session waits for the runtime, and the old runtime never outlives it, so waits are still polled |
-| Turns | One `tj` updates at a time, under `store.update.lock`; others wait up to a minute, then look again. It also holds the old `store.sqlite3.lock` shared, as open sessions do | Two that start together make one store, and an old build can't reset the store meanwhile |
+| Order | Every command opens the store, then reaches the runtime if one runs. The command that updated the store always starts the new one. So does one that finds waits and no runtime, which a `tj` stopped in between leaves. A runtime names the store it uses. Any command that reaches one on another store than its own ends that runtime and starts its own; a command that needs nothing of the runtime has it poll nothing | The update never runs inside the 5 seconds a session waits for the runtime, and the old runtime never outlives it, so waits are still polled |
+| Turns | One `tj` updates at a time, under `store.update.lock`; others wait up to a minute, then look again. It also holds the old `store.sqlite3.lock` shared, as open sessions do, then `store.sqlite3.items.lock`, which a `tj` creating a tracker item holds until it has recorded it, for up to a minute each | Two that start together make one store, an old build can't reset the store meanwhile, and no item is created and then forgotten. A `tj` creating an item has its store open already, so it never waits for the update in turn |
 | Copy | `BEGIN IMMEDIATE` holds the old store while a second connection runs `VACUUM INTO` twice, for the draft and the backup. The backup gets its name only once the seal commits | No write falls between the copies and the seal, and a failed update leaves no backup behind |
-| Migrate | A 5 Dec store first gets `20261205.sql`; then Diesel runs each migration the draft lacks, in order. Foreign keys are off meanwhile and checked after | A store that missed several changes takes each in turn |
-| Save | Before the seal commits, the draft must have exactly a fresh store's tables, columns, indexes and triggers, pass SQLite's checks, and be synced | A sealed store always has a complete successor, and a migration that drops something by accident is caught first |
-| Finish | The draft is renamed after the seal. If `tj` stops in between, the next one reads the successor's name from the seal and renames it | At every point exactly one store takes writes |
-| Refuse | A build updates only from the 5 Dec store, or one whose every migration it has itself. It refuses any other, naming the migration it lacks, or its own once sealed. A sealed store whose successor is gone is refused, naming the backup | Records never split between two stores |
+| Migrate | A 5 Dec store first gets `20261205.sql`; then Diesel runs each migration the draft lacks, in order. Foreign keys are off meanwhile and checked after. A message or review event that was being given to a session gets 5 seconds to be recorded; then the draft has it wait to be given again | A store that missed several changes takes each in turn. What claimed the message can't record it in the new store, so a session may get it twice, but never loses it |
+| Save | Before the seal commits, the draft must have exactly a fresh store's tables, columns, indexes and triggers, whatever their line endings, pass SQLite's checks, and be synced | A sealed store always has a complete successor, and a migration that drops something by accident is caught first |
+| Finish | The draft is renamed after the seal. If `tj` stops in between, the next one reads the successor's name from the seal and renames the draft made from that store. A draft names the store it was copied from, so one cut short is never taken for it | At every point exactly one store takes writes |
+| Refuse | A build updates only from the 5 Dec store, or one whose every migration it has itself. It refuses any other, naming the migration it lacks, or for one from before 5 Dec, the file to move aside. It refuses its own once sealed. Of several that aren't sealed it updates the newest, and names the others in the terminal, which keep their records. A sealed store whose successor is gone is refused, naming the backup | Records never split between two stores |
 | Keep | `tj` deletes no sealed store and no backup | They are your records, and there is one pair for each schema change |
 | Tell | A session needs a restart when its launch was recorded before the time on the older store's seal and its process still runs. When the runtime does the update, the list waits for `tj sessions outdated`. From this build on, `tj watch` prints the message as an event when it meets the seal | Claude shows an agent a listener's output only from its events, not its errors |
 
@@ -217,9 +221,10 @@ Held plugin copies need no lock: their rows move with the rest, so the new runti
 | An old session ends after the update | It can't record that, and prints two store errors. It then shows as `[interrupted]` in `tj recover`, which reopens it as usual |
 | An old Codex session was opened by a handoff | It can't take the item when it exits, so the handoff stays on offer and `tj item status` shows it. `tj` never offers it again by itself |
 | A session has no `tj watch` running | Your terminal and `tj sessions outdated` name it, and its next `tj` tool call says so |
-| Another install's old runtime still runs | The next command that reaches it ends that runtime, and no session, then starts its own. A build before this one can't tell that its store was sealed, so it would stay and refuse every plugin. From this build on, a runtime leaves by itself once it reads its sealed store |
+| Another install's runtime still runs, whether or not its store was sealed | The next command that reaches it ends that runtime, and no session, then starts its own. A build before this one can't tell that its store was sealed, so it would stay and refuse every plugin. From this build on, a runtime leaves by itself once it reads its sealed store |
 | The runtime fails to start | The terminal shows that runtime's own line. One that loses its turn to another exits cleanly and isn't a failure |
 | A development build opens your real store | It updates and seals it, so scratch folders stay the rule |
+| On Windows, sessions still hold the pipe of a runtime that has gone | Windows makes no new pipe of that name until they end, so the new runtime listens under a name of its own and records it in `store-runtime.pipe` |
 | The disk is full | The draft can't be written, and the old store stays in use |
 
 ---
@@ -244,6 +249,13 @@ All use real SQLite files and processes. **Old build** means a store made from t
 | A runtime that can't start shows its own error in the terminal | 6 |
 | Another install's runtime on the older store, with a session connected: `tj claude` works and a wait is polled, that runtime has gone and the session's process still runs | 1, 5 |
 | A write that succeeds while the store is updated is in the new store | 2 |
+| A message and a review event claimed as the store is copied wait again in the new one; one recorded as given meanwhile doesn't | 2 |
+| An update waits for a `tj` that is creating a tracker item | 2 |
+| A store built with CRLF migrations is updated by a build with LF ones | 1 |
+| Another unsealed store is named in the terminal and keeps its records | 2 |
+| Another install's runtime, with no store sealed, is ended; this build's own stays, though the clock was set back | 5 |
+| Waits with no runtime running get one from the next command that opens the store | 5 |
+| On Windows, a new runtime answers while a session holds the pipe of the one before | 1 |
 
 By hand before merging, in scratch folders: a real `tj claude` of the 5 Dec build keeps its conversation through an update.
 

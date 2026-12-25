@@ -212,11 +212,6 @@ impl Wrapper {
         self.started_at
     }
 
-    /// Whether it started before `time`, or so close to it that the process table can't tell.
-    pub fn started_before(self, time: DateTime<Utc>) -> bool {
-        self.started_at - SAME_PROCESS <= time
-    }
-
     /// Whether this exact process still runs; a reused PID with another start time does not count.
     pub fn is_running(self, processes: &impl Processes) -> Result<bool, ProcessTableError> {
         Ok(processes

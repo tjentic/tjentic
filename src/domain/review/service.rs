@@ -198,18 +198,21 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog, K: Keep>(
     let written = forge.write(&report);
     // Before posting, so a run killed while it posts loses nothing. Only a review that finished
     // is worth posting later.
-    let mut kept = written
-        .as_ref()
-        .ok()
-        .filter(|written| report.round().is_some() && written.status() != Status::Error)
-        .map(|written| {
-            keep.keep(&Unposted::of(
+    let mut kept = match (&written, &passed) {
+        (Ok(written), Ok((_, _, Some(progress)))) if written.status() != Status::Error => {
+            // The run that posts it files nothing, so its status promises no filing.
+            let verdict = report
+                .with_round(Round::new(&ledger, progress, false))
+                .to_string();
+            Some(keep.keep(&Unposted::of(
                 candidate.head(),
                 forge.base(),
                 &ledger,
-                written.clone(),
-            ))
-        });
+                written.clone().described(verdict),
+            )))
+        }
+        _ => None,
+    };
     // Without knowing which record is newest, none can be posted, so the findings go to the
     // terminal instead.
     let posted = match newest {
@@ -276,10 +279,12 @@ pub fn deliver(
     let written = unposted.written();
     let failed = |source: ForgeError| {
         let _ = forge.abandon(unposted.head(), &source.to_string());
-        let posted = source.report().is_none();
-        let kept = if posted || source.is_refused() {
+        let kept = if source.report().is_none() {
             keep.discard();
             None
+        } else if source.is_refused() {
+            keep.discard();
+            Some(Err(KeepError("GitHub refused it again".into())))
         } else {
             Some(Ok(()))
         };

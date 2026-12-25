@@ -18,7 +18,8 @@
 //! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. `unreachable` holds a line `N METHOD path` for requests whose
 //! method and path contain that text, the next N of which can't connect to GitHub;
-//! `reset-comments` makes it post each comment but lose the connection before it replies; and
+//! `reset-comments` makes it post each comment but lose the connection before it replies;
+//! `base-was` holds `N COMMIT` and makes the base branch's next N reads say it is at COMMIT; and
 //! `list-late` holds N and makes the next N lists after a comment is posted leave out the
 //! newest. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues, and to
@@ -185,6 +186,17 @@ fn main() {
         reply("404 Not Found", "{\"message\":\"Not Found\"}");
     }
     if path.ends_with(&format!("/git/ref/heads/{}", setting("base-branch-path"))) {
+        let was = folder.join("base-was");
+        let earlier = fs::read_to_string(&was).ok();
+        let earlier = earlier.as_deref().and_then(|was| was.split_once(' '));
+        let base = match earlier {
+            Some((left, earlier)) if left != "0" => {
+                let left: usize = left.parse().unwrap();
+                fs::write(&was, format!("{} {earlier}", left - 1)).unwrap();
+                earlier
+            }
+            _ => base,
+        };
         reply(
             "200 OK",
             &format!(

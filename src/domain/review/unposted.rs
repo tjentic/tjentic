@@ -24,6 +24,12 @@ impl Written {
         }
     }
 
+    /// This, described by `verdict` instead.
+    #[must_use]
+    pub(crate) fn described(self, verdict: String) -> Self {
+        Self { verdict, ..self }
+    }
+
     /// The status it sets.
     pub fn status(&self) -> Status {
         self.status
@@ -85,7 +91,7 @@ impl Unposted {
     /// Whether it still says what a review of `head` against `base` would build on, now that
     /// the pull request's newest record is `newest`: the same commits, the same record and the
     /// same boxes ticked in its comment.
-    pub(crate) fn fits(&self, head: &Oid, base: &Base, newest: Option<&Posted>) -> bool {
+    pub fn fits(&self, head: &Oid, base: &Base, newest: Option<&Posted>) -> bool {
         let unticked = Decisions::default();
         let ticked = newest.map_or(&unticked, Posted::decisions);
         self.head == *head

@@ -273,7 +273,7 @@ A finished review whose comment wasn't posted is kept in TJ's state folder on yo
 
 - It first deletes any part of that comment an earlier run left on the pull request, so none is there twice.
 - It files nothing more. A finding that can wait stays open, with a File box to tick.
-- When GitHub refuses the kept review for a reason that will last, TJ prints it, drops it and reviews again on the next run.
+- When GitHub refuses the kept review's text, or refuses to delete a part an earlier run left, TJ prints the review, drops it and reviews again on the next run. The terminal says so.
 - TJ drops the kept review and reviews again when the head, the base branch or its tip, the newest record or a ticked box has changed. It reads them again just before posting.
 - A review that didn't finish is never kept.
 

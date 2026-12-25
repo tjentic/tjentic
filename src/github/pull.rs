@@ -449,7 +449,10 @@ impl Pull {
                 Err(source) => source,
             };
             let sent = source.sent();
-            let refused = source.refused();
+            // One refused for who asks, not for its text, would be refused in a new review too.
+            let refused = source
+                .refused()
+                .is_some_and(|status| status != http::StatusCode::FORBIDDEN);
             let mut error = ForgeError::new("post the review comment", source.into());
             if refused {
                 error = error.refused();
@@ -543,8 +546,8 @@ impl Pull {
     }
 
     /// Delete each comment that is one of `parts`, which an earlier run posted before it
-    /// failed, so posting them all never leaves one twice. The failure names a part TJ couldn't
-    /// delete and carries the whole comment for the terminal.
+    /// failed, so posting them all never leaves one twice. The failure names each part TJ
+    /// couldn't delete and carries the whole comment for the terminal.
     fn clear(&self, parts: &[String]) -> Result<(), ForgeError> {
         let whole = || parts.join("\n");
         let comments = self.comments().map_err(|source| {
@@ -554,22 +557,30 @@ impl Pull {
             )
             .unposted(whole())
         })?;
+        let mut left: Vec<String> = Vec::new();
+        let mut refused = false;
+        let mut failure = None;
         for listed in comments {
             if !parts.iter().any(|part| listed.says(part)) {
                 continue;
             }
             let part = kept::Comment::new(listed.id, listed.html_url);
             if let Err(source) = self.delete(&part) {
-                let refused = source.refused();
-                let error = ForgeError::new("delete a part an earlier try posted", source.into())
-                    .unposted(format!(
-                        "TJ couldn't delete this part an earlier run posted, so delete it \
-                         yourself: {}\n\n{}",
-                        part.url(),
-                        whole()
-                    ));
-                return Err(if refused { error.refused() } else { error });
+                left.push(part.url().to_owned());
+                refused |= source.refused().is_some();
+                failure.get_or_insert(source);
             }
+        }
+        if let Some(source) = failure {
+            let error = ForgeError::new("delete the parts an earlier try posted", source.into())
+                .unposted(format!(
+                    "TJ couldn't delete these parts an earlier run posted, so delete them \
+                     yourself: {}\n\n{}",
+                    left.join(", "),
+                    whole()
+                ));
+            // A new review deletes nothing, so it can post where this one can't.
+            return Err(if refused { error.refused() } else { error });
         }
         Ok(())
     }

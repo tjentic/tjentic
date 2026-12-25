@@ -96,6 +96,7 @@ impl Keep for File {
     fn keep(&self, unposted: &Unposted) -> Result<(), KeepError> {
         let text = serde_json::to_string(&Saved::from(unposted)).expect("a review serializes");
         let write = || {
+            #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets a mode"))]
             let mut options = AtomicWriteFile::options();
             // A review can quote a private repository and describe an unfixed weakness.
             #[cfg(unix)]

@@ -5343,6 +5343,11 @@ fn a_kept_review_s_finding_that_can_wait_keeps_its_boxes_in_the_one_comment() {
     assert_eq!(forge.passes(), passes);
     assert_eq!(forge.comments().len(), 1, "no second set of boxes");
     assert_eq!(forge.issues(), Vec::<Value>::new());
+    assert!(
+        forge.said().ends_with(": 1 to fix in this PR, 0 filed"),
+        "{}",
+        forge.said()
+    );
     forge.tick("File R1-1");
     assert_eq!(code(&forge.review(&[])), 0);
     assert_eq!(forge.issues().len(), 1);
@@ -5355,8 +5360,14 @@ fn a_kept_review_github_refuses_for_good_does_not_stop_the_next_review() {
     fs::write(&refuse, "").unwrap();
     assert_eq!(code(&forge.review(&[])), 2);
     let passes = forge.passes();
-    assert_eq!(code(&forge.review(&[])), 2);
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 2);
     assert_eq!(forge.passes(), passes, "it tries the kept review once more");
+    assert!(
+        stderr(&output).contains("so the next run reviews again"),
+        "{}",
+        stderr(&output)
+    );
     fs::remove_file(&refuse).unwrap();
 
     let output = forge.review(&[]);
@@ -5366,19 +5377,57 @@ fn a_kept_review_github_refuses_for_good_does_not_stop_the_next_review() {
 }
 
 #[test]
-fn a_push_while_a_kept_review_is_fetched_drops_it() {
-    let forge = Forge::new();
-    forge.keep_a_review();
+fn parts_an_earlier_try_left_that_cannot_be_deleted_are_all_named_and_a_new_review_posts() {
+    let forge = long_findings();
+    fs::write(forge.path().join("gh/refuse-comments-from"), "1").unwrap();
+    fs::write(forge.path().join("gh/refuse-deletes"), "").unwrap();
+    assert_eq!(code(&forge.review(&[])), 2);
+    // Another failed run left the same part.
+    let mut left = forge.held();
+    assert_eq!(left.len(), 1);
+    let mut again = left[0].clone();
+    again["id"] = 1000.into();
+    again["html_url"] = "https://github.com/tjentic/demo/pull/7#comment-1000".into();
+    left.push(again);
+    let lines: Vec<String> = left.iter().map(Value::to_string).collect();
+    fs::write(
+        forge.path().join("gh/comments"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
     let passes = forge.passes();
-    // The next run reads the head it reviewed first, and the pushed one after that.
-    fs::remove_file(forge.path().join("gh/pull-read")).unwrap();
-    fs::write(forge.path().join("gh/pushed"), "c".repeat(40)).unwrap();
+    fs::remove_file(forge.path().join("gh/refuse-comments-from")).unwrap();
 
     let output = forge.review(&[]);
 
-    assert!(forge.passes() > passes, "{}", stderr(&output));
+    assert_eq!(code(&output), 2);
+    assert_eq!(forge.passes(), passes);
+    for part in &left {
+        let address = part["html_url"].as_str().unwrap();
+        assert!(stderr(&output).contains(address), "{address}");
+    }
+    assert_eq!(code(&forge.review(&[])), 1);
+    assert!(forge.passes() > passes);
+}
+
+#[test]
+fn a_change_while_a_kept_review_is_fetched_starts_the_run_again_on_what_is_there_now() {
+    let mut forge = Forge::new();
+    forge.keep_a_review();
+    let passes = forge.passes();
+    let old = forge.base.clone();
+    forge.configure("[review]\ndesign-paths = [\"app.txt\"]\n");
+    // The next run first reads the base branch where the kept review had it.
+    fs::write(forge.path().join("gh/base-was"), format!("1 {old}")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.passes(), passes * 2, "one new review");
+    assert_eq!(forge.comments().len(), 1);
+    // The new base branch's settings make the change a design.
     assert!(
-        forge.shown().contains("moved on to `ccc"),
+        forge.shown().contains("Procedures: design ("),
         "{}",
         forge.shown()
     );

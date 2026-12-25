@@ -315,20 +315,24 @@ impl RequestError {
         }
     }
 
-    /// Whether GitHub refused the request for its own fault, so the same one would be refused
-    /// again: not for a rate limit, which passes.
-    pub(super) fn refused(&self) -> bool {
-        match self {
-            Self::Rejected(rejection) => {
-                let limited = rejection.status == StatusCode::TOO_MANY_REQUESTS
-                    || rejection
-                        .said
-                        .as_ref()
-                        .is_some_and(|said| said.to_lowercase().contains("rate limit"));
-                !limited && !self.sent()
-            }
-            Self::Exchange(_) | Self::Malformed(_) => false,
-        }
+    /// The status by which GitHub refused the request, when waiting or signing in again
+    /// wouldn't change its answer.
+    pub(super) fn refused(&self) -> Option<StatusCode> {
+        let Self::Rejected(rejection) = self else {
+            return None;
+        };
+        let lasting = matches!(
+            rejection.status,
+            StatusCode::BAD_REQUEST
+                | StatusCode::FORBIDDEN
+                | StatusCode::PAYLOAD_TOO_LARGE
+                | StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let hurried = rejection.said.as_ref().is_some_and(|said| {
+            let said = said.to_lowercase();
+            said.contains("rate limit") || said.contains("too quickly")
+        });
+        (lasting && !hurried).then_some(rejection.status)
     }
 
     /// Whether the connection to GitHub failed, so the same request may get through later.
@@ -536,11 +540,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_limit_and_a_server_error_are_no_lasting_refusal() {
+    fn a_refusal_that_waiting_or_signing_in_lifts_is_not_a_lasting_one() {
         for (status, said, refused) in [
             (422, "Validation Failed", true),
             (403, "Must have admin rights", true),
+            (422, "Validation Failed; was submitted too quickly", false),
             (403, "You have exceeded a secondary rate limit", false),
+            (401, "Bad credentials", false),
             (429, "Too many requests", false),
             (502, "Server Error", false),
         ] {
@@ -548,7 +554,7 @@ mod tests {
                 status: StatusCode::from_u16(status).unwrap(),
                 said: Some(said.to_owned()),
             });
-            assert_eq!(error.refused(), refused, "{status} {said}");
+            assert_eq!(error.refused().is_some(), refused, "{status} {said}");
         }
     }
 

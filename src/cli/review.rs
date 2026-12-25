@@ -31,6 +31,7 @@ use tj::{
         plugin::{self, Identity, Selection},
         review::{
             Candidate, Part, Procedure, Procedures, Skill, Standards, Status,
+            ports::Keep as _,
             record::{Cap, Ledger, Next, Record, Settled, Since},
             service::{self, Concluded, Ports, ReviewError},
             subject::{Subject, Subjects},
@@ -165,7 +166,7 @@ impl Review {
         let mut settle = Duration::from_secs(self.settle_seconds);
         let code = loop {
             let code = self
-                .review(invocation, credential.clone(), &interrupted)
+                .review(invocation, credential, &interrupted)
                 .unwrap_or_else(|error| Self::refused(&error));
             if code != Self::unfinished() || interrupted.load(Ordering::SeqCst) || !sleeps.slept() {
                 break code;
@@ -193,13 +194,29 @@ impl Review {
         Ok(code)
     }
 
-    /// Reviews the pull request once, stopped when `interrupted` is set.
+    /// Reviews the pull request, stopped when `interrupted` is set: again from the start when it
+    /// changed just as a kept review was to be posted.
     fn review(
+        &self,
+        invocation: &Invocation,
+        credential: &azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Result<ExitCode> {
+        loop {
+            if let Some(code) = self.attempt(invocation, credential.clone(), interrupted)? {
+                return Ok(code);
+            }
+        }
+    }
+
+    /// Reviews the pull request once, as it is now, or posts the review kept for it. `None` when
+    /// that no longer fits because the pull request changed since this run read it.
+    fn attempt(
         &self,
         invocation: &Invocation,
         credential: azure::Credential,
         interrupted: &Arc<AtomicBool>,
-    ) -> Result<ExitCode> {
+    ) -> Result<Option<ExitCode>> {
         let interrupted = Arc::clone(interrupted);
         let directory = invocation.directory()?;
         let clone =
@@ -336,14 +353,14 @@ impl Review {
         }
         let keep = unposted::File::new(state, pull.repository(), pull.number());
         match keep.read() {
-            Ok(Some(unposted)) => {
+            Ok(Some(unposted)) if unposted.fits(candidate.head(), pull.base(), posted.as_ref()) => {
                 // Settings a new review would refuse refuse a kept one too.
                 let settings = project::review::settings(checkout.repository(), pull.base_head())?;
-                let delivered = service::deliver(&pull, &keep, &unposted).transpose();
-                if let Some(concluded) = delivered {
-                    return Ok(conclude(concluded, &backlog, &pull, &candidate, &settings));
-                }
+                return Ok(service::deliver(&pull, &keep, &unposted)
+                    .transpose()
+                    .map(|concluded| conclude(concluded, &backlog, &pull, &candidate, &settings)));
             }
+            Ok(Some(_)) => keep.discard(),
             Ok(None) => {}
             Err(error) => {
                 let _ = writeln!(
@@ -397,13 +414,23 @@ impl Review {
             } else {
                 service::restate(&pull, settled, &ledger, &candidate)
             };
-            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+            return Ok(Some(report(
+                concluded,
+                Some(&backlog),
+                &pull,
+                candidate.head(),
+            )));
         }
         if candidate.since().is_some_and(Since::is_empty) {
             ledger.carry(&candidate);
             let concluded =
                 service::conclude(&pull, &backlog, Settled::Carry, &mut ledger, &candidate);
-            return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));
+            return Ok(Some(report(
+                concluded,
+                Some(&backlog),
+                &pull,
+                candidate.head(),
+            )));
         }
         let change = checkout.render(&candidate, change)?;
         // The base's, so the pull request can't choose its own review.
@@ -455,7 +482,7 @@ impl Review {
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
-        Ok(code)
+        Ok(Some(code))
     }
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or

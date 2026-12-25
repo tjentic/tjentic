@@ -53,26 +53,46 @@ impl From<RateLimits> for Limits {
             Some(each) if !each.is_empty() => each.into_values().collect(),
             _ => vec![read.rate_limits],
         };
-        let refused = read.ordinary_usage_allowed == Some(false);
-        // Credits are the account's, though one limit alone may carry them.
-        let credits = snapshots
-            .iter()
-            .filter_map(|snapshot| snapshot.credits.as_ref())
-            .any(|credits| credits.has_credits || credits.unlimited);
+        // Credits and their spend limit are the account's, though one limit alone may carry them.
+        let spent = |snapshot: &&Snapshot| snapshot.spend_control_reached == Some(true);
+        let account = Account {
+            refused: read.ordinary_usage_allowed == Some(false),
+            credits: snapshots
+                .iter()
+                .filter_map(|snapshot| snapshot.credits.as_ref())
+                .any(|credits| credits.has_credits || credits.unlimited),
+            spent: snapshots.iter().any(|snapshot| spent(&snapshot)),
+            spend_resets: snapshots
+                .iter()
+                .filter(spent)
+                .filter_map(|snapshot| Some(snapshot.individual_limit.as_ref()?.resets_at))
+                .max(),
+        };
         Self::new(
             snapshots
                 .into_iter()
-                .filter_map(|snapshot| snapshot.limit(refused, credits))
+                .filter_map(|snapshot| snapshot.limit(&account))
                 .collect(),
         )
     }
 }
 
+/// What holds for each of an account's limits.
+#[derive(Debug, Clone, Copy)]
+struct Account {
+    /// Codex allows no more use within the plan.
+    refused: bool,
+    /// It can pay for use past the plan, until its spend limit.
+    credits: bool,
+    /// Its spend limit is reached.
+    spent: bool,
+    /// When that resets, in seconds since 1970.
+    spend_resets: Option<i64>,
+}
+
 impl Snapshot {
     /// The limit this is once reached, or `None` while it has room or stops no model TJ uses.
-    /// `refused` says that Codex allows no more use within the plan, and `credits` that the
-    /// account can pay for use past it, until its own spend limit.
-    fn limit(self, refused: bool, credits: bool) -> Option<Limit> {
+    fn limit(self, account: &Account) -> Option<Limit> {
         let every = self.limit_id.as_deref().is_none_or(|id| id == EVERY_MODEL);
         let family = if every {
             None
@@ -88,23 +108,19 @@ impl Snapshot {
         };
         let windows = [self.primary, self.secondary];
         let full = || windows.iter().flatten().filter(|window| window.is_full());
-        let spent = self.spend_control_reached == Some(true);
         // Without a plan's windows, the spend limit is the only one.
         let planless = windows.iter().all(Option::is_none);
+        let spent = self.spend_control_reached == Some(true);
         let used = self.rate_limit_reached_type.is_some()
             || full().next().is_some()
-            || (every && refused)
+            || (every && account.refused)
             || (planless && spent);
-        if !used || (credits && !spent) {
+        if !used || (account.credits && !account.spent) {
             return None;
         }
         let window = full().filter_map(|window| window.resets_at).max();
-        let spend = self
-            .individual_limit
-            .filter(|_| spent)
-            .map(|limit| limit.resets_at);
         // Either one resetting gives room again.
-        let resets = window.into_iter().chain(spend).min();
+        let resets = window.into_iter().chain(account.spend_resets).min();
         Some(Limit {
             family,
             until: resets
@@ -175,12 +191,16 @@ mod tests {
         let mut spent_with_room = spent.clone();
         spent_with_room["secondary"]["usedPercent"] = json!(5);
         let paying = snapshot("codex", None, 40, true);
-        let cases: [(Vec<Value>, &[Option<Family>]); 8] = [
+        let cases: [(Vec<Value>, &[Option<Family>]); 9] = [
             (vec![room.clone()], &[]),
             (vec![snapshot("codex", None, 100, false)], &[None]),
             (vec![snapshot("codex", None, 100, true)], &[]),
             (vec![spent], &[None]),
-            (vec![spent_with_room], &[]),
+            (vec![spent_with_room.clone()], &[]),
+            (
+                vec![spent_with_room, snapshot("astra", astra, 100, true)],
+                &[Some(Family::Astra)],
+            ),
             (vec![paying, snapshot("astra", astra, 100, false)], &[]),
             (
                 vec![room.clone(), snapshot("astra", astra, 100, false)],

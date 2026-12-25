@@ -627,7 +627,7 @@ impl Service {
         if owner.client() != Client::Codex || item.owner() == Some(recipient) {
             return Ok(());
         }
-        let Some(offer) = db.waiting_offer(item.key(), item.client())? else {
+        let Some(offer) = db.waiting_offer(item.key())? else {
             return Ok(());
         };
         // The offer may open on Codex though a Claude session sent it.

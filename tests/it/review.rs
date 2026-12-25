@@ -2878,7 +2878,7 @@ fn a_model_at_its_limit_gives_way_to_the_next_until_one_has_room() {
     ] {
         let mut forge = Forge::new();
         forge.configure(settings);
-        let own = forge.path().join("config/tjentic");
+        let own = super::settings(forge.path());
         fs::create_dir_all(&own).unwrap();
         fs::write(own.join("config.toml"), lanes).unwrap();
         forge.answer("native", limited);
@@ -3083,7 +3083,7 @@ fn codex_is_refused_before_anything_is_fetched_or_set() {
 fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
     for effort in ["minimal", "ultra"] {
         let forge = Forge::new();
-        let settings = forge.path().join("config/tjentic");
+        let settings = super::settings(forge.path());
         fs::create_dir_all(&settings).unwrap();
         fs::write(
             settings.join("config.toml"),

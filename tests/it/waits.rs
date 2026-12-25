@@ -310,9 +310,7 @@ fn a_finished_item_is_no_session_s_any_more() {
     let item = Reference::parse(ISSUE, None).unwrap();
     let now = chrono::Utc::now();
     store.register_discovered(session, root, now).unwrap();
-    store
-        .link(session, item.clone(), Role::owner(), now)
-        .unwrap();
+    super::link(&mut store, session, item.clone(), Role::owner());
     assert_eq!(store.item_owner(&item).unwrap(), Some(session));
 
     wait.observe(&links(merged(), SHA)).unwrap();
@@ -343,9 +341,7 @@ fn a_recipient_owns_the_items_no_other_session_has_and_it_has_not_finished() {
     let mut wait = bind(&mut store, root, &owner(Client::Codex, root, THREAD));
     wait.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut wait).unwrap();
-    store
-        .link(other, taken.clone(), Role::owner(), now)
-        .unwrap();
+    super::link(&mut store, other, taken.clone(), Role::owner());
     let id = Uuid::new_v4();
     let mut db = sql(root);
     sql_query(

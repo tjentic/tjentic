@@ -1820,6 +1820,31 @@ impl Snapshot {
         self.with(session, &Table)
     }
 
+    /// Whether the Claude screen this command runs in has `session` open, or had it open until
+    /// `/clear` opened another conversation there. Claude's servers go on naming the first.
+    pub fn is_here(&self, folders: &Folders, session: &Session) -> bool {
+        let (Client::Claude, Ok(profile)) = (session.id().client(), folders.claude()) else {
+            return false;
+        };
+        let id = session.id().native_id();
+        let ancestors = Ancestor::all();
+        let Some(shown) = ClaudeProfile::new(profile.to_path_buf()).nearest(&ancestors, &Table)
+        else {
+            return false;
+        };
+        let cleared = || {
+            let left = self
+                .claude
+                .as_ref()
+                .is_some_and(|open| !open.contains_key(&id));
+            let wrapper = session.wrapper().map(Wrapper::pid);
+            left && ancestors
+                .iter()
+                .any(|ancestor| Some(ancestor.pid) == wrapper)
+        };
+        shown == id || cleared()
+    }
+
     fn with(&self, session: &Session, processes: &impl Processes) -> Presence {
         if self.caller == Some(session.id()) {
             return Presence::Running;

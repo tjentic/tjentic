@@ -116,6 +116,12 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             item: text,
             role,
         } => {
+            let caller = invocation.caller.conversation();
+            if invocation.caller.client().is_some() && caller.is_none() {
+                bail!(
+                    "tj sessions link runs inside a session whose ID is missing, so TJ can't tell who asks"
+                );
+            }
             let handle = Handle::parse(&session)?;
             if store.session(handle)?.is_none() {
                 let conversation = Profiles::new(&invocation.folders)
@@ -133,7 +139,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 handle,
                 item.clone(),
                 role.clone(),
-                invocation.caller.conversation(),
+                caller,
             )?;
             if let Some(broken) = change.broken() {
                 eprintln!("tj: {}", broken.to_string().for_terminal());

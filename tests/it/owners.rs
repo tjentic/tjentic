@@ -444,6 +444,109 @@ fn a_session_takes_an_open_session_s_item_only_as_the_owner_s_repository_lets_it
 }
 
 #[test]
+fn an_owner_whose_gate_can_not_be_read_keeps_its_item() {
+    let (project, _) = project();
+    let state = super::state(project.root.path());
+    let item = Reference::parse(ITEM, None).unwrap();
+    let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
+    let mut store = Store::open(&state).unwrap();
+    let checkout = project.root.path().join("checkout");
+    fs::write(
+        checkout.join(".tjentic/config.toml"),
+        "[gates]\nowned-items = \"block\"\n",
+    )
+    .unwrap();
+    // Its worktree was removed while it stayed open, so its repository can't be told.
+    let removed = project.root.path().join("removed");
+
+    for (folder, said) in [(&checkout, "[gates]"), (&removed, "which repository")] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let owner = running(&state, Client::Claude, &id, folder, "Keys");
+        super::link(&mut store, owner, item.clone(), Role::owner());
+
+        let error = failure(&link(
+            &project,
+            Some(FILER),
+            &["--session", &filer.to_string()],
+        ));
+
+        assert!(error.contains(&id) && error.contains(said), "{error}");
+        assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
+    }
+}
+
+#[test]
+fn the_conversations_of_one_claude_screen_keep_its_items() {
+    let (project, cleared) = project();
+    json(&file(&project, &["--owner", &cleared.to_string()]));
+    fs::write(
+        project.root.path().join("checkout/.tjentic/config.toml"),
+        "[gates]\nowned-items = \"refuse\"\n",
+    )
+    .unwrap();
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let item = Reference::parse(ITEM, None).unwrap();
+    let after = Handle::new(Client::Claude, uuid::Uuid::new_v4());
+    store
+        .register_discovered(after, &project.root.path().join("checkout"), Utc::now())
+        .unwrap();
+    let records = project.root.path().join("claude/sessions");
+    fs::create_dir_all(&records).unwrap();
+    let record = |screen: u32| records.join(format!("{screen}.json"));
+    let shows = |screen: u32, conversation: Handle| {
+        let shown = json!({
+            "pid": screen,
+            "sessionId": conversation.native_id(),
+            "startedAt": Utc::now().timestamp_millis(),
+        });
+        fs::write(record(screen), shown.to_string()).unwrap();
+    };
+    let take = |session: Handle| {
+        let id = session.native_id().to_string();
+        link(&project, Some(&id), &["--session", &session.to_string()])
+    };
+    let other = Screen(
+        super::tj(project.root.path())
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    // This process stands in for the screen the commands run in, and the owner is open in another.
+    shows(std::process::id(), after);
+    shows(other.0.id(), cleared);
+    assert!(!take(after).status.success());
+    // The owner was in this one until `/clear`.
+    fs::remove_file(record(other.0.id())).unwrap();
+    assert!(take(after).status.success());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(after));
+    // Claude's servers go on naming the first conversation.
+    assert!(take(cleared).status.success());
+    assert_eq!(store.item_owner(&item).unwrap(), Some(cleared));
+}
+
+#[test]
+fn a_session_that_lost_its_id_links_nothing() {
+    let (project, owner) = project();
+    json(&file(&project, &["--owner", &owner.to_string()]));
+    let filer = format!("claude:{FILER}");
+
+    let output = super::tj(project.root.path())
+        .args(["sessions", "link", "--item", ITEM, "--session", &filer])
+        .current_dir(project.root.path())
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+
+    assert!(failure(&output).contains("ID is missing"));
+    let mut store = Store::open(&super::state(project.root.path())).unwrap();
+    let item = Reference::parse(ITEM, None).unwrap();
+    assert_eq!(store.item_owner(&item).unwrap(), Some(owner));
+}
+
+#[test]
 fn a_closed_session_s_item_is_free_to_take() {
     let (project, _) = project();
     let folder = project.root.path().join("checkout");
@@ -458,9 +561,7 @@ fn a_closed_session_s_item_is_free_to_take() {
     store
         .register_discovered(closed, &folder, Utc::now())
         .unwrap();
-    store
-        .link(closed, item.clone(), Role::owner(), Utc::now())
-        .unwrap();
+    super::link(&mut store, closed, item.clone(), Role::owner());
     let filer = Handle::new(Client::Claude, FILER.parse().unwrap());
 
     let taken = link(&project, Some(FILER), &["--session", &filer.to_string()]);
@@ -599,7 +700,7 @@ fn a_session_that_lost_an_item_while_it_was_being_told_is_not_told_later() {
     assert!(store.claim_message(&message).unwrap());
     let item = Reference::parse("https://github.com/paper/widget/issues/1", None).unwrap();
     let other = Handle::new(Client::Claude, FILER.parse().unwrap());
-    store.link(other, item, Role::owner(), Utc::now()).unwrap();
+    super::link(&mut store, other, item, Role::owner());
     store.finish_message(&message, &not_started()).unwrap();
 
     assert_eq!(waiting(&project, owner), 0);

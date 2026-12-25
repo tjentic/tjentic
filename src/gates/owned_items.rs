@@ -3,7 +3,7 @@
 //! It holds whoever asks from inside a session, for any item but its own. A person's own shell
 //! may give an item to any session.
 
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -16,7 +16,7 @@ use crate::{
     },
     folders::Folders,
     sqlite::{ReadError, Store, sessions::RelinkError},
-    worktree::Worktree,
+    worktree::{DiscoverError, Worktree},
 };
 
 use super::{Mode, Settings};
@@ -63,11 +63,28 @@ pub enum CheckError {
         owned: Box<Owned>,
         /// Why.
         #[source]
-        source: Box<super::ReadError>,
+        source: Box<ModeError>,
     },
     /// The recorded sessions can't be read.
     #[error("cannot read who owns the item")]
     Read(#[source] ReadError),
+}
+
+/// How the owner's repository sets the gate can't be told.
+#[derive(Debug, Error)]
+pub enum ModeError {
+    /// Whether the owner works in a repository, and in which.
+    #[error("cannot tell which repository {} is in", folder.display())]
+    Worktree {
+        /// The folder the owner works in.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: DiscoverError,
+    },
+    /// The repository's gates.
+    #[error(transparent)]
+    Settings(super::ReadError),
 }
 
 /// A session's new role on an item, which the gate let through.
@@ -110,8 +127,9 @@ impl Change {
         let Some(owner) = store.session(owner).map_err(CheckError::Read)? else {
             return Ok(change);
         };
-        let presence = Snapshot::read(folders, caller).of(&owner);
-        if presence == Presence::Closed {
+        let open = Snapshot::read(folders, caller);
+        let presence = open.of(&owner);
+        if presence == Presence::Closed || open.is_here(folders, &owner) {
             return Ok(change);
         }
         let owned = Box::new(Owned {
@@ -146,10 +164,16 @@ impl Change {
 }
 
 /// How the repository `owner` works in sets the gate, wherever the session that asks runs.
-fn mode(owner: &Session) -> Result<Mode, super::ReadError> {
-    match Worktree::discover(owner.worktree().unwrap_or(owner.cwd())) {
-        Ok(worktree) => Settings::read(&worktree).map(Settings::owned_items),
-        // It works in no repository, so none sets the gate.
-        Err(_) => Ok(Mode::default()),
-    }
+fn mode(owner: &Session) -> Result<Mode, ModeError> {
+    let folder = owner.worktree().unwrap_or(owner.cwd());
+    let worktree = Worktree::discover_if_in_git(folder).map_err(|source| ModeError::Worktree {
+        folder: folder.to_path_buf(),
+        source,
+    })?;
+    // An owner outside any repository has none to set the gate.
+    worktree.map_or(Ok(Mode::default()), |worktree| {
+        Settings::read(&worktree)
+            .map(Settings::owned_items)
+            .map_err(ModeError::Settings)
+    })
 }

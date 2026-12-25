@@ -91,8 +91,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// a later run finds the same item, and say so in that comment: a failure there leaves the
 /// review as it was posted.
 ///
-/// When the passes' model reaches its usage or spend limit, both run again on the model that
-/// stands in for it, if one does, and the report says so. This review alone changes model.
+/// When the passes' model reaches a usage or spend limit, both run again on the next model that
+/// stands in for it, until one has room or none is left, and the report says so. This review alone changes model.
 ///
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
@@ -131,12 +131,12 @@ pub fn review<F: Forge, C: Checkout, B: Backlog>(
     };
     let mut passed = attempt(passes);
     // A failed pass leaves the record as it was, so the whole review can run again.
-    let stand_in = match &passed {
-        Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) => passes.stand_in(),
-        _ => None,
-    };
-    if let Some(stand_in) = &stand_in {
-        passed = attempt(stand_in.as_ref());
+    let mut stand_in: Option<Box<dyn Passes>> = None;
+    while let Err(Unfinished::Pass(PassError::Failed { limited: true, .. })) = &passed
+        && let Some(next) = stand_in.as_deref().unwrap_or(passes).stand_in()
+    {
+        passed = attempt(next.as_ref());
+        stand_in = Some(next);
     }
     let reviewer = stand_in.as_deref().unwrap_or(passes).reviewer();
     // Just before posting: a newer record wins, and boxes ticked on the comment read while the

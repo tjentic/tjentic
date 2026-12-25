@@ -1129,8 +1129,8 @@ pub struct Reviewer {
     lane: Lane,
     model: Model,
     effort: Effort,
-    /// The lane's model, when it reached its limit and `model` stands in for it.
-    limited: Option<Model>,
+    /// The models that reached a limit before `model` stood in, the lane's own first.
+    limited: Vec<Model>,
 }
 
 impl Reviewer {
@@ -1141,18 +1141,25 @@ impl Reviewer {
             lane,
             model,
             effort,
-            limited: None,
+            limited: Vec::new(),
         }
     }
 
-    /// This reviewer on `model`, which stands in for its own, which reached its limit, at the
-    /// same effort.
-    pub(crate) fn on(&self, model: Model) -> Self {
-        Self {
+    /// This reviewer on the next of the models that `stand_ins` gives for the lane's, in the order
+    /// to try them, now that its own reached a limit too, at the same effort. None once each has.
+    pub(crate) fn stand_in(
+        &self,
+        stand_ins: impl FnOnce(&Model) -> &'static [Model],
+    ) -> Option<Self> {
+        let lane = self.limited.first().unwrap_or(&self.model);
+        let model = stand_ins(lane).get(self.limited.len())?.clone();
+        let mut limited = self.limited.clone();
+        limited.push(self.model.clone());
+        Some(Self {
             model,
-            limited: Some(self.model.clone()),
+            limited,
             ..self.clone()
-        }
+        })
     }
 
     pub(crate) fn agent(&self) -> &Agent {
@@ -1167,9 +1174,9 @@ impl Reviewer {
         &self.model
     }
 
-    /// The lane's model, when it reached its limit and [`Self::model`] stands in for it.
-    pub(crate) fn limited(&self) -> Option<&Model> {
-        self.limited.as_ref()
+    /// The models that reached a limit before [`Self::model`] stood in, the lane's own first.
+    pub(crate) fn limited(&self) -> &[Model] {
+        &self.limited
     }
 
     pub(crate) fn effort(&self) -> &Effort {
@@ -1314,11 +1321,14 @@ impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let range = self.candidate.short_range();
         // First, because GitHub's length limit cuts a status's end.
-        if let Some(limited) = self.reviewer.limited() {
+        let limited = self.reviewer.limited();
+        if !limited.is_empty() {
+            let limited: Vec<String> = limited.iter().map(Model::to_string).collect();
             write!(
                 f,
-                "By {}, as {limited} hit its limit: ",
-                self.reviewer.model()
+                "By {}, as {} hit a limit: ",
+                self.reviewer.model(),
+                limited.join(" and ")
             )?;
         }
         match self.outcome {

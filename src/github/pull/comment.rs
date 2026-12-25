@@ -158,11 +158,16 @@ impl<'a> Comment<'a> {
                 ),
             },
         ];
-        if let Some(limited) = reviewer.limited() {
+        if let Some((lane, others)) = reviewer.limited().split_first() {
+            let others: Vec<String> = others
+                .iter()
+                .map(|other| format!(" and `{other}`"))
+                .collect();
             lines.push(format!(
-                "`{}` did this review because `{limited}`, the lane's model, reached its usage or \
-                 spend limit. The next review tries `{limited}` first.",
-                reviewer.model()
+                "`{}` did this review because `{lane}`, the lane's model,{others} reached a usage \
+                 or spend limit. The next review tries `{lane}` first.",
+                reviewer.model(),
+                others = others.concat()
             ));
         }
         lines

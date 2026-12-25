@@ -81,9 +81,19 @@ pub struct UnsupportedEffort {
     effort: Effort,
 }
 
-/// The model that does `model`'s work while its usage or spend limit is reached, if any.
-fn stand_in(model: &Model) -> Option<Model> {
-    (model.as_str() == "fable").then_some(Model::named("opus"))
+/// The models that do `model`'s work while it is at a usage or spend limit, in the order to try
+/// them. Only Opus and Sonnet stand in: Haiku would weaken the work most, and Fable is kept for the
+/// most critical work.
+fn stand_ins(model: &Model) -> &'static [Model] {
+    static OPUS_FIRST: [Model; 2] = [Model::named("opus"), Model::named("sonnet")];
+    static SONNET_FIRST: [Model; 2] = [Model::named("sonnet"), Model::named("opus")];
+    match model.as_str() {
+        "fable" => &OPUS_FIRST,
+        "opus" => &SONNET_FIRST[..1],
+        "sonnet" => &OPUS_FIRST[..1],
+        "haiku" => &SONNET_FIRST,
+        _ => &[],
+    }
 }
 
 /// Claude Code reviewing with one model at one effort.
@@ -157,7 +167,7 @@ impl Passes for Claude {
     fn stand_in(&self) -> Option<Box<dyn Passes>> {
         Some(Box::new(Self {
             pass: self.pass.clone(),
-            reviewer: self.reviewer.on(stand_in(self.reviewer.model())?),
+            reviewer: self.reviewer.stand_in(stand_ins)?,
         }))
     }
 

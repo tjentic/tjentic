@@ -184,8 +184,8 @@ pub trait Passes {
     /// Who reviews: the agent, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
 
-    /// These passes on the model that stands in for theirs once it reaches its usage or spend
-    /// limit, if one does.
+    /// These passes on the next model that stands in for the lane's, now that theirs reached a
+    /// usage or spend limit, if one is left.
     fn stand_in(&self) -> Option<Box<dyn Passes>>;
 
     /// The agent's built-in review of the range `candidate`'s round reads: the whole pull

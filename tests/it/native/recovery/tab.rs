@@ -1,9 +1,9 @@
-//! A client on a screen of its own, which `tmux` holds, as the cases drive it.
+//! A client on a terminal of its own, as the cases drive it.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Output,
     thread,
     time::{Duration, Instant},
 };
@@ -11,18 +11,22 @@ use std::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::{client::Client, model::Model, profile::Profile, skills::MARKETPLACE};
+use super::{
+    super::{client::Client, model::Model, profile::Profile, skills::MARKETPLACE},
+    terminal::Terminal,
+};
 use crate::local_github::GitHub;
 
 /// How long one step of a client may take.
 const STEP: Duration = Duration::from_mins(1);
 
-/// `tj claude` or `tj codex` on a terminal of its own, which `tmux` holds.
+/// `tj claude` or `tj codex` on a terminal of its own.
 pub(super) struct Tab<'a> {
     client: Client,
     profile: &'a Profile,
     model: &'a Model,
     pub(super) project: PathBuf,
+    terminal: Terminal,
 }
 
 impl<'a> Tab<'a> {
@@ -41,42 +45,25 @@ impl<'a> Tab<'a> {
         project: &Path,
         github: &GitHub,
     ) -> Self {
-        let project = fs::canonicalize(project).unwrap();
+        let project = dunce::canonicalize(project).unwrap();
         client.admit(profile, &project);
+        let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
+        command
+            .args([client.name(), "--github-api", github.api().as_str()])
+            .current_dir(&project);
         let tab = Self {
             client,
             profile,
             model,
             project,
+            terminal: Terminal::run(&command),
         };
-        let opens = format!("exec tj {} --github-api {}", client.name(), github.api());
-        let size = ["-x", "160", "-y", "50"];
-        let mut command = tab.tmux();
-        command
-            .args(["new-session", "-d"])
-            .args(size)
-            .arg(opens)
-            .current_dir(&tab.project);
-        assert!(command.status().unwrap().success(), "tmux didn't start");
         tab.rests();
         tab
     }
 
-    fn tmux(&self) -> Command {
-        let mut command = self.profile.command("tmux");
-        command
-            .arg("-S")
-            .arg(self.profile.folder("tmux"))
-            .args(["-f", "/dev/null"])
-            .env("TERM", "xterm-256color")
-            .env_remove("TMUX")
-            .stdin(Stdio::null());
-        command
-    }
-
     pub(super) fn screen(&self) -> String {
-        let shown = self.tmux().args(["capture-pane", "-p"]).output().unwrap();
-        String::from_utf8_lossy(&shown.stdout).into_owned()
+        self.terminal.screen()
     }
 
     pub(super) fn until(&self, what: &str, done: impl Fn() -> bool) {
@@ -100,23 +87,18 @@ impl<'a> Tab<'a> {
         });
     }
 
-    pub(super) fn key(&self, name: &str) {
-        assert!(
-            self.tmux()
-                .args(["send-keys", name])
-                .status()
-                .unwrap()
-                .success()
-        );
+    /// Press `Shift+Tab`, which switches Claude's permission mode.
+    pub(super) fn switch_mode(&self) {
+        self.terminal.press("\x1b[Z");
+        self.rests();
     }
 
     /// Send `prompt`, and wait for the turn it starts to end.
     pub(super) fn say(&self, prompt: &str) {
-        let typed = self.tmux().args(["send-keys", "-l", prompt]).status();
-        assert!(typed.unwrap().success());
+        self.terminal.press(prompt);
         // Codex takes a return that comes at once for part of a paste.
         thread::sleep(Duration::from_millis(500));
-        self.key("Enter");
+        self.terminal.press("\r");
         self.until("the model was never asked", || {
             self.model.request_with(prompt).is_some()
         });
@@ -177,12 +159,6 @@ impl<'a> Tab<'a> {
     }
 }
 
-impl Drop for Tab<'_> {
-    fn drop(&mut self) {
-        let _ = self.tmux().arg("kill-server").output();
-    }
-}
-
 /// Every file in `folder`, however deep.
 fn files(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).unwrap() {
@@ -200,11 +176,13 @@ impl Client {
     fn admit(self, profile: &Profile, project: &Path) {
         match self {
             Self::Claude => {
+                // Claude names a folder with forward slashes on Windows.
+                let project = project.to_str().unwrap().replace('\\', "/");
                 let state = json!({
                     "hasCompletedOnboarding": true,
                     "theme": "dark",
                     "customApiKeyResponses": {"approved": ["fixture-only"], "rejected": []},
-                    "projects": {project.to_str().unwrap(): {
+                    "projects": {project: {
                         "hasTrustDialogAccepted": true,
                         "hasCompletedProjectOnboarding": true,
                     }},

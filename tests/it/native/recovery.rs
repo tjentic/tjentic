@@ -7,13 +7,11 @@
 //! stage 6a's interactive sessions are.
 
 /// Restarting a session on its own screen.
-#[cfg(unix)]
 mod restart;
 /// A session's subagents.
-#[cfg(unix)]
 mod subagent;
-#[cfg(unix)]
 mod tab;
+mod terminal;
 
 use std::path::{Path, PathBuf};
 

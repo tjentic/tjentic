@@ -201,7 +201,7 @@ pub(super) struct Taken {
 pub(super) impl usage::Asked {
     /// Where this opens in `folder`, telling the user when that isn't its lane's own model or a
     /// client can't be chosen.
-    fn place_now(self, folders: &Folders, folder: &Path) -> Result<usage::Place> {
+    fn place_now(&self, folders: &Folders, folder: &Path) -> Result<usage::Place> {
         let ladder = config::File::new(folders.config()?).ladder()?;
         let accounts = Accounts {
             claude: folders.claude()?.to_path_buf(),

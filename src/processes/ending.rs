@@ -3,7 +3,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::io;
+use std::{io, time::Duration};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -15,6 +15,11 @@ use crate::domain::session::{Group, ports::ProcessTableError};
 use unix as imp;
 #[cfg(windows)]
 use windows as imp;
+
+/// How long what is asked to end has before it is killed.
+const GRACE: Duration = Duration::from_secs(5);
+/// How often a waiting end looks whether it has ended.
+const POLL: Duration = Duration::from_millis(50);
 
 /// How a group ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,7 +84,8 @@ pub fn end(children: Vec<Child>) -> Result<Vec<Ended>, EndError> {
 }
 
 /// End `child` as [`end`] does, and say too whether it closed by itself, as its client does when
-/// asked to, rather than being killed. What it started may have been killed either way.
+/// asked to, rather than being killed. On Windows it is asked with Ctrl+Break, and has as long.
+/// What it started may have been killed either way.
 pub fn close(child: Child) -> (bool, Result<Ended, EndError>) {
     imp::close(child, &Table)
 }

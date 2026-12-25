@@ -114,21 +114,18 @@ impl Model {
 
     /// Makes the next turn call Claude's own tool `name` once with `arguments`, as
     /// [`Self::call_tj`] does for TJ's.
-    #[cfg(unix)]
     pub(super) fn call_claude(&self, name: &str, arguments: Value) -> String {
         self.script(name.to_owned(), (String::new(), None), arguments)
     }
 
     /// Makes the next turn call Codex's own tool `name` once with `arguments`, as
     /// [`Self::call_tj`] does for TJ's.
-    #[cfg(unix)]
     pub(super) fn call_codex(&self, name: &str, arguments: Value) -> String {
         self.script(String::new(), (name.to_owned(), None), arguments)
     }
 
     /// Leaves the last scripted call to the conversation that `prompt` starts, such as a
     /// subagent's, whatever others ask meanwhile.
-    #[cfg(unix)]
     pub(super) fn only_when_asked(&self, prompt: &str) {
         let mut state = self.state();
         let call = state.calls.last_mut().expect("a scripted call");

@@ -22,7 +22,8 @@ use crate::domain::session::{Group, ports::Processes as _};
 /// How often a wait on a child checks for a request to end.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Windows' `CREATE_NEW_PROCESS_GROUP`: the console's Ctrl+C misses the child.
+/// Windows' `CREATE_NEW_PROCESS_GROUP`: the console's Ctrl+C misses the child, which a client at
+/// the terminal reads as a key, and TJ can ask it alone to close.
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
@@ -88,8 +89,8 @@ pub struct WaitError {
     source: io::Error,
 }
 
-/// A child a session started, leading a process group of its own on Unix, and alone in a job on
-/// Windows, which ends it with everything it started when the job is closed, also when TJ dies.
+/// A child a session started, leading a process group of its own, and alone in a job on Windows,
+/// which ends it with everything it started when the job is closed, also when TJ dies.
 pub struct Child {
     process: Box<dyn ChildWrapper>,
     group: Group,
@@ -133,10 +134,12 @@ impl Child {
         // creates to end everything in it when its last handle closes, as when TJ dies.
         #[cfg(windows)]
         {
-            wrapped.wrap(JobObject).wrap(KillOnDrop);
-            if seat == Seat::Apart {
-                wrapped.wrap(CreationFlags(CREATE_NEW_PROCESS_GROUP));
-            }
+            // Both share TJ's console: one `Apart` has pipes in place of its handles.
+            let _ = seat;
+            wrapped
+                .wrap(JobObject)
+                .wrap(KillOnDrop)
+                .wrap(CreationFlags(CREATE_NEW_PROCESS_GROUP));
         }
         let process = wrapped.spawn().map_err(|source| StartError::Spawn {
             program: program.clone(),

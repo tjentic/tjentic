@@ -63,8 +63,7 @@ fn a_claude_session_switched_to_plan_mode_restarts_in_it() {
     let plans = || tab.screen().contains("plan mode on");
     for _ in 0..4 {
         if !plans() {
-            tab.key("BTab");
-            tab.rests();
+            tab.switch_mode();
         }
     }
     assert!(plans(), "{}", tab.screen());

@@ -15,7 +15,7 @@ use nix::{
 
 use sysinfo::System;
 
-use super::{Child, EndError, Ended, Group, Table};
+use super::{Child, EndError, Ended, GRACE, Group, POLL, Table};
 use crate::{
     domain::session::{
         Standing, Wrapper,
@@ -24,12 +24,8 @@ use crate::{
     processes::ProcessExt,
 };
 
-/// How long a group has after `SIGTERM` before `SIGKILL`.
-const GRACE: Duration = Duration::from_secs(5);
 /// How long the killed get to go before what still runs is reported.
 const AFTER_KILL: Duration = Duration::from_secs(1);
-/// How often a waiting end checks the groups.
-const POLL: Duration = Duration::from_millis(50);
 
 /// How far ending a group has got.
 #[derive(Debug)]

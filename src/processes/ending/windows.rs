@@ -1,10 +1,11 @@
 //! Ending each session's job, on Windows.
 
-use std::io;
+use std::{io, thread, time::Instant};
 
 use chrono::{DateTime, Utc};
+use send_ctrlc::Interruptible;
 
-use super::{Child, EndError, Ended, Group};
+use super::{Child, EndError, Ended, GRACE, Group, POLL};
 use crate::{
     domain::session::{Standing, ports::Processes},
     processes::Entry,
@@ -77,9 +78,44 @@ pub(super) fn end(children: Vec<Child>, _table: &impl Processes) -> Vec<Result<E
         .collect()
 }
 
-pub(super) fn close(child: Child, table: &impl Processes) -> (bool, Result<Ended, EndError>) {
+/// Every child leads a process group of its own, which an event sent to its ID reaches alone.
+impl Interruptible for Child {
+    fn pid(&mut self) -> io::Result<Option<u32>> {
+        let exited = self.try_collect().map_err(io::Error::other)?;
+        Ok(exited.is_none().then(|| self.group().leader()))
+    }
+}
+
+pub(super) fn close(mut child: Child, table: &impl Processes) -> (bool, Result<Ended, EndError>) {
+    // Ctrl+Break. One that can't be asked, as without a console, is killed.
+    if child.terminate().is_ok() {
+        let until = Instant::now() + GRACE;
+        while matches!(child.try_collect(), Ok(None)) && Instant::now() < until {
+            thread::sleep(POLL);
+        }
+    }
     let ended = end(vec![child], table)
         .pop()
         .expect("each child given has its outcome");
     (matches!(ended, Ok(Ended::Gone)), ended)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+    use crate::processes::{Table, child::Seat};
+
+    #[test]
+    fn a_client_at_the_terminal_closes_by_itself_when_asked() {
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-Command", "Start-Sleep 600"]);
+        let child = Child::start(command, Seat::Terminal).unwrap();
+
+        let (closed, ended) = close(child, &Table);
+
+        assert!(closed);
+        assert_eq!(ended.unwrap(), Ended::Gone);
+    }
 }

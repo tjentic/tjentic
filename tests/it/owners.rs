@@ -507,7 +507,7 @@ fn the_conversations_of_one_claude_screen_keep_its_items() {
     };
     let other = Screen(
         super::tj(project.root.path())
-            .arg("mcp")
+            .args(["mcp", "--host", "codex"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()

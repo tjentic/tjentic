@@ -6,7 +6,7 @@
 | Owner | Tommy |
 | Items | [#545](https://github.com/tjentic/tjentic/issues/545), [#642](https://github.com/tjentic/tjentic/issues/642), [#606](https://github.com/tjentic/tjentic/issues/606) and the file layout of [#592](https://github.com/tjentic/tjentic/issues/592) |
 | Level | Full: it changes the store, uses an app's access to open chats, and decides what an untrusted repository may load |
-| Serves | The vision's principle that [TJ works anywhere an agent can be started](../../VISION.md#3-principles) |
+| Serves | `tjentic:overview`: TJ works anywhere a command runs, in any terminal, app or editor |
 | Design | [How it works](design.md) |
 
 ### In 30 seconds

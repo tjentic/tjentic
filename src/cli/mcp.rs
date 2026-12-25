@@ -33,10 +33,9 @@ use tj::{
         session::{Caller, Handle},
     },
     github::replacements::Replacements,
-    ipc::runtime::tokio,
+    ipc::runtime::{Runtime, tokio},
     notes,
     project::parts::Settings,
-    sqlite::Store,
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -448,7 +447,7 @@ impl Tools {
                 }
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
-                let mut store = Store::open(self.invocation.folders.state()?)?;
+                let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
                 self.service.register(
                     &mut store,
                     &owner,
@@ -472,7 +471,7 @@ impl Tools {
                 let directory = self.invocation.directory()?;
                 // Claude starts no session in a folder you don't trust, so only Codex's is asked.
                 if self.client == Client::Codex {
-                    let mut store = Store::open(self.invocation.folders.state()?)?;
+                    let mut store = Runtime::of(self.invocation.folders.state()?).store()?;
                     let home = self.invocation.folders.codex()?;
                     if !Driver::trusts(home, &mut store, directory)? {
                         bail!(

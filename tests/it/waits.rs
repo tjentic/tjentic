@@ -100,9 +100,9 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let tree = checkout(root);
+        let mut store = Store::open(root).unwrap();
         let mut db = sql(root);
         {
-            let mut store = Store::open(root).unwrap();
             sql_query("INSERT INTO items(id,name,thread,worktree,git_dir,host) VALUES('widget','widget',?1,?2,?3,?4)")
                 .bind::<Text, _>(THREAD)
                 .bind::<Text, _>(tree.root().to_str().unwrap())

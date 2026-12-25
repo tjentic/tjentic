@@ -8,7 +8,7 @@ A survey, on 5 December 2026, of products and projects that do any part of what 
 | Question | Does anything already do what TJentic does, and is the concept worth building? |
 | Method | Web research of vendor docs, repositories and press, plus TJentic's own designs |
 | Status | Snapshot, part of the [migration plan](PLAN.md) and deleted with it. Replace it with a newer survey rather than editing its facts |
-| Since then | On 12 Dec 2026 the [vision](../../VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so refusing code before a design is accepted is no longer TJ's work, and piece 3 below, with the tools matched on it, is the standards'. Resolving and checking the pinned standards, and the gates below, stay TJ's |
+| Since then | On 12 Dec 2026 the [vision](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md#5-how-work-happens) left design levels, floors and stages to the selected standards, so refusing code before a design is accepted is no longer TJ's work, and piece 3 below, with the tools matched on it, is the standards'. Resolving and checking the pinned standards, and the gates below, stay TJ's |
 
 ## In 30 seconds
 
@@ -53,7 +53,7 @@ No single product. The nearest is a stack of four **I**: APM for standards, Omni
 
 ## 3. Verdict
 
-Two points here argue against decisions Tommy made, and change neither. The [vision](../../VISION.md#3-principles) rules out control through hooks, and [core decision D5](../../designs/core.md#decisions-before-building) puts TJ's own Claude view inside the core.
+Two points here argue against decisions Tommy made, and change neither. The [vision](https://github.com/tjentic/tjentic/blob/63bbf2ff4e7e750fa0e45b3bfb02424d484cfec0/VISION.md#3-principles) rules out control through hooks, and [core decision D5](../../designs/core.md#decisions-before-building) puts TJ's own Claude view inside the core.
 
 **For it:** an instruction only asks an agent to behave; code holds every time. Almost every competitor delivers instructions, and the vendors' own enforcement stops at their own client. Pinned, per-repository, cross-client standards with refusals in code are a real gap **I**.
 

@@ -36,7 +36,7 @@ use tj::{
     },
     plugins::revisions::copies::Copies,
     processes::{Table, signals::Endings},
-    sqlite::{Store, worker::Worker},
+    sqlite::{Store, Superseded, worker::Worker},
     update::program,
 };
 use tokio::{
@@ -88,18 +88,22 @@ impl Service {
         };
         let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        let store: Rc<str> = Store::file_in(&state)?
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
+            .into();
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
             // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
             state: dunce::simplified(&state).to_path_buf(),
         });
-        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+        // What a crash left behind goes, once a retiring runtime's copy work ends,
         // without keeping sessions waiting: each hold clears first too.
         writer.start_sweep();
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),
-            endpoint.socket().as_path().display()
+            listener.socket().as_path().display()
         );
         // Without them, a signal ends the runtime at once, leaving its socket to the next one.
         let endings = Endings::take()
@@ -148,6 +152,7 @@ impl Service {
                             retire: Rc::clone(&retire),
                             presence: Rc::clone(&presence),
                             signals: signals.clone(),
+                            store: Rc::clone(&store),
                         };
                         sessions.spawn_local(attendant.attend(peer));
                     }
@@ -240,7 +245,13 @@ impl Service {
                         match none_waiting {
                             Ok(Ok(true)) if still_idle => break,
                             Ok(Ok(_)) => {}
-                            Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
+                            Ok(Err(error)) => {
+                                let error = anyhow::Error::from(error);
+                                eprintln!("reading the waits: {error:#}");
+                                if Superseded::among(error.chain()).is_some() {
+                                    break;
+                                }
+                            }
                             Err(error) => eprintln!("reading the waits: {error}"),
                         }
                         presence.restart();
@@ -475,7 +486,7 @@ impl Writer {
         tokio::task::spawn_blocking(move || exclusive(&state, &key, work)).await?
     }
 
-    /// Clear what a crash or a reset left in TJ's own folder and the Codex profiles the store
+    /// Clear what a crash left in TJ's own folder and the Codex profiles the store
     /// names, in the background.
     fn start_sweep(&self) {
         let (state, key) = (self.state.clone(), self.key.clone());
@@ -572,6 +583,8 @@ struct Attendant {
     retire: Rc<watch::Sender<bool>>,
     presence: Rc<Presence>,
     signals: mpsc::Sender<Signal>,
+    /// The file name of this runtime's store.
+    store: Rc<str>,
 }
 
 impl Attendant {
@@ -601,14 +614,18 @@ impl Attendant {
                 .await;
             return;
         }
-        if peer.welcome(std::process::id()).await.is_err() || greeting.protocol != PROTOCOL {
+        if peer.welcome(std::process::id(), &self.store).await.is_err()
+            || greeting.protocol != PROTOCOL
+        {
             // A session of another protocol runs without a runtime; this one stays.
             return;
         }
         self.presence.arrive();
         // The session may have registered a wait: read it now. A session the runtime retires for
         // gets here never, so a retiring runtime starts no new round of polling.
-        let _ = self.signals.send(Signal::Poll);
+        if !greeting.quiet {
+            let _ = self.signals.send(Signal::Poll);
+        }
         if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
             eprintln!("serving a session: {error:#}");
         }

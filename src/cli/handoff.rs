@@ -147,7 +147,7 @@ impl Handoff {
             let handoff = store
                 .handoff(id)?
                 .with_context(|| format!("no transfer {id}"))?;
-            if caller.is_some() && handoff.transfer.sender() != caller {
+            if caller.is_some() && !handoff.transfer.sent_by(caller) {
                 bail!("only the session that offered transfer {id} can cancel it");
             }
             let Some(_claim) = RecipientClaim::take(state, id)? else {
@@ -199,7 +199,7 @@ impl Handoff {
                         handoff.transfer.state()
                     );
                 }
-                if caller.is_some() && handoff.transfer.sender() != caller {
+                if caller.is_some() && !handoff.transfer.sent_by(caller) {
                     bail!("only the session that offered transfer {id} can retry it");
                 }
                 // Another session may have come to own an item while the offer waited.
@@ -393,7 +393,6 @@ impl Handoff {
             }
             None => (None, None),
         };
-        let input_hash = Self::input_hash(lane, reason, &next, to, self.own_model);
         let existing = store.handoff_item(tree.root(), &name)?;
         let item = match &existing {
             Some(item) => item.clone(),
@@ -408,6 +407,15 @@ impl Handoff {
                 true,
             ),
         };
+        let input_hash = Self::input_hash(
+            lane,
+            reason,
+            &next,
+            to,
+            self.own_model,
+            client,
+            item.client(),
+        );
         // Only an item's name comes with --next, so a mix there is a mistake, not a task's text.
         let tracked = match items::named(&name, tree.root()) {
             Err(error) if named_item && existing.is_none() => return Err(error.into()),
@@ -429,7 +437,7 @@ impl Handoff {
                 .is_some_and(|session| session.links().iter().any(|l| tracked.contains(l.item()))),
             None => false,
         };
-        let item = if linked { item.released() } else { item }.offered_from(client);
+        let item = if linked { item.released() } else { item };
         for (offer, other) in store.waiting_offers()? {
             let theirs = items::offered(&offer, &other);
             if other.key() != item.key()
@@ -442,7 +450,7 @@ impl Handoff {
                 .into());
             }
         }
-        let waiting = store.waiting_offer(item.key(), item.client())?;
+        let waiting = store.waiting_offer(item.key())?;
         if let Some(waiting) = &waiting
             && waiting.repeats(caller, &next, to)
         {
@@ -492,7 +500,8 @@ impl Handoff {
             reason: reason.to_owned(),
         };
         store.record_offer(&Offer {
-            item: &item,
+            // As the store holds it, so an item a session took meanwhile is told apart.
+            item: existing.as_ref().unwrap_or(&item),
             new_item: existing.is_none().then(|| NewItem {
                 git_dir: tree.git_dir(),
             }),
@@ -506,13 +515,16 @@ impl Handoff {
         Ok(transfer.id())
     }
 
-    /// What an offer was asked with, hashed, so a rerun asking otherwise is told apart.
+    /// What an offer was asked with, hashed, so a rerun asking otherwise is told apart: also the
+    /// client `from` it was made from, where that isn't `last`, which had the item last.
     fn input_hash(
         lane: Lane,
         reason: &str,
         next: &str,
         to: Option<Handle>,
         own_model: bool,
+        from: Client,
+        last: Client,
     ) -> String {
         let (lane, to) = (
             lane.to_string(),
@@ -521,6 +533,9 @@ impl Handoff {
         let mut asked = vec![lane.as_str(), reason, next, &to];
         if own_model {
             asked.push("own-model");
+        }
+        if from != last {
+            asked.push(from.as_str());
         }
         Sha256::digest(asked.join("\0"))
             .iter()
@@ -534,13 +549,15 @@ impl Handoff {
     /// Where the work opens now, telling the sender when that isn't its lane's own model or a
     /// client can't be chosen.
     fn place(invocation: &Invocation, asked: Asked, folder: &Path) -> Result<Place> {
+        // Without its own profile, the client the work is asked from couldn't open it.
+        match asked.client {
+            Client::Claude => invocation.folders.claude()?,
+            Client::Codex => invocation.folders.codex()?,
+        };
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let folders = &invocation.folders;
         let accounts = Accounts {
-            claude: folders.claude()?.to_path_buf(),
-            codex: folders.codex()?.to_path_buf(),
-            state: folders.state()?.to_path_buf(),
-            folder: folder.to_path_buf(),
+            folders: &invocation.folders,
+            folder,
         };
         let place = asked.place(&ladder, &accounts)?;
         if let Some(unusable) = &place.unusable {
@@ -573,18 +590,28 @@ impl Handoff {
         };
         let transfer = &handoff.transfer;
         let id = transfer.id();
-        let kept = Self::input_hash(
-            decision.lane,
-            &decision.reason,
-            transfer.next_action(),
-            transfer.requested(),
-            true,
-        );
+        let last = handoff.item.client();
+        // The hash holds how it was asked: from which client, and whether to keep its own model.
+        let (client, own_model) = <Client as strum::VariantArray>::VARIANTS
+            .iter()
+            .flat_map(|&from| [(from, false), (from, true)])
+            .find(|&(from, own_model)| {
+                let hash = Self::input_hash(
+                    decision.lane,
+                    &decision.reason,
+                    transfer.next_action(),
+                    transfer.requested(),
+                    own_model,
+                    from,
+                    last,
+                );
+                handoff.input_hash.as_ref() == Some(&hash)
+            })
+            .unwrap_or((last, false));
         let asked = Asked {
-            // The item's client is the sender's until a recipient takes it.
-            client: handoff.item.client(),
+            client,
             lane: decision.lane,
-            own_model: handoff.input_hash.as_ref() == Some(&kept),
+            own_model,
             resumes: transfer.requested().is_some(),
         };
         let place = Self::place(invocation, asked, handoff.item.worktree())?;
@@ -626,7 +653,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
             json!({
                 "transfer": transfer.id().to_string(),
                 "state": transfer.state().to_string(),
-                "sender": transfer.sender().map(|h| h.native_id().to_string()),
+                "sender": transfer.sender().map(|sender| sender.to_string()),
                 "recipient": transfer.receiver().or(transfer.requested()).map(|h| h.native_id().to_string()),
                 "next_action": transfer.next_action(),
                 "lane": decision.as_ref().map(|d| d.lane.to_string()),

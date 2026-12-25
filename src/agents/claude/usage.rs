@@ -27,8 +27,6 @@ use crate::{
 
 /// How long Claude has to start, answer and exit.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// Claude's record of the folders it opened, and which of them the user trusts.
-const RECORD: &str = ".claude.json";
 /// Claude reading requests, with none of the user's settings, servers or tools, and keeping no
 /// conversation.
 const ARGUMENTS: [&str; 9] = [
@@ -120,29 +118,6 @@ pub fn limits(profile: &Path) -> Result<Limits, Error> {
         .map_err(Error::Ask)?
         .ok_or(Error::Timeout)?;
     Answer::read(&String::from_utf8_lossy(&output.stdout))?.limits()
-}
-
-/// Whether Claude, with its profile at `profile`, opens `folder` without asking whether the user
-/// trusts it: they trusted it or a folder above it before.
-///
-/// # Errors
-///
-/// [`io::Error`] when Claude's record of that can't be read.
-pub fn trusts(profile: &Path, folder: &Path) -> io::Result<bool> {
-    // In the profile `CLAUDE_CONFIG_DIR` names, or beside the default one, `~/.claude`.
-    let mut record = SettingsFile(profile.join(RECORD)).value()?;
-    if record.is_null()
-        && let Some(home) = profile.parent()
-    {
-        record = SettingsFile(home.join(RECORD)).value()?;
-    }
-    let Some(projects) = record.get("projects").and_then(Value::as_object) else {
-        return Ok(false);
-    };
-    Ok(projects
-        .iter()
-        .filter(|(_, project)| project["hasTrustDialogAccepted"] == true)
-        .any(|(trusted, _)| folder.starts_with(trusted)))
 }
 
 /// The answer to `get_usage`, as far as TJ reads it.
@@ -320,28 +295,6 @@ mod tests {
                 .to_string();
 
             assert!(error.contains(expected), "{error}");
-        }
-    }
-
-    #[test]
-    fn a_folder_is_trusted_with_one_above_it_in_either_place_claude_keeps_its_record() {
-        let home = tempfile::tempdir().unwrap();
-        let profile = home.path().join(".claude");
-        std::fs::create_dir(&profile).unwrap();
-        let (trusted, asked) = (home.path().join("work"), home.path().join("other"));
-        let record = json!({"projects": {
-            trusted.to_str().unwrap(): {"hasTrustDialogAccepted": true},
-            asked.to_str().unwrap(): {"hasTrustDialogAccepted": false},
-        }});
-        assert!(!trusts(&profile, &trusted).unwrap());
-
-        for folder in [home.path(), &profile] {
-            let file = folder.join(RECORD);
-            std::fs::write(&file, record.to_string()).unwrap();
-
-            assert!(trusts(&profile, &trusted.join("widget")).unwrap());
-            assert!(!trusts(&profile, &asked).unwrap());
-            std::fs::remove_file(file).unwrap();
         }
     }
 }

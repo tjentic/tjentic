@@ -1,0 +1,254 @@
+# Design: an update of `tj` brings its store with it
+
+| Fact | Value |
+| --- | --- |
+| Status | Proposed, 25 Dec 2026 |
+| Requirements | [Requirements](requirements.md) |
+| Work item | [#641](https://github.com/tjentic/tjentic/issues/641) |
+| Replaces | The store's lock and reset in the [Rust-only design](../rust-only/design.md#28-the-store) |
+
+### In 30 seconds
+
+- Each schema has a store file of its own. The first `tj` with a new schema copies the old store, runs the missing migrations on the copy, and uses that.
+- The old store is then **sealed**: nothing can write to it, and a session still listening to it is told to restart.
+- No process holds a lock while it merely has the store open, so an open session delays nothing.
+
+---
+
+## 1. How the store moves
+
+```mermaid
+sequenceDiagram
+    participant S as Open session, old build
+    participant O as Old store
+    participant T as First tj of the new build
+    participant N as New store
+    S->>O: listens for news
+    T->>O: takes the write lock
+    T->>N: copies every record to a draft
+    T->>N: runs the missing migrations, checks and saves the draft
+    T->>O: seals it, and lets go
+    T->>N: gives the draft its final name
+    T->>N: carries on with the command
+    S->>O: listens again
+    O-->>S: "tj was updated: restart this session with tj recover"
+```
+
+**Files**
+
+```text
+src/sqlite.rs                     Store::open: opens this build's file, else asks `upgrade` for it. The lock for life, Lease and the reset go
+src/sqlite/upgrade.rs             new: finds the older store, copies, migrates, seals, renames, clears old files
+src/sqlite/upgrade/20261205.sql   new: turns the 5 Dec schema into the 20 Dec one
+src/sqlite/baseline.rs            the embedded migrations and their newest version
+migrations/                       only ever added to; a merged migration never changes
+src/ipc/link.rs                   the runtime's own error in place of the bare timeout
+src/cli.rs, src/cli/*.rs          open the store first, then reach the runtime
+```
+
+**Types**
+
+```rust
+// sqlite/upgrade.rs
+/// The store files in one state folder.
+pub(super) struct Stores<'a> { state: &'a Path }
+
+/// What a build finds before it has a store of its own.
+enum Found {
+    Nothing,
+    Older(PathBuf),
+    /// Sealed for `successor`, whose finished draft still has its draft name.
+    Unfinished { draft: PathBuf, successor: PathBuf },
+}
+
+impl Stores<'_> {
+    /// This build's store, updated from the newest older one if it isn't there yet.
+    pub(super) fn current(&self) -> Result<PathBuf, OpenError>;
+}
+
+// sqlite.rs: InUse, Backup and BackupFile go
+pub enum OpenError {
+    RelativePath,
+    Directory(io::Error),
+    Storage(StorageError),
+    Newer(Version),
+    Lock(io::Error),
+    /// Another `tj` was still updating the store after a minute.
+    Updating,
+    /// The old store stays in use.
+    Upgrade { from: Version, source: UpgradeError },
+}
+
+// ipc/link.rs
+pub enum ConnectError {
+    Start { program: PathBuf, source: io::Error },
+    /// The runtime this started exited; `reason` is what it wrote to its log.
+    Exited { reason: String },
+    Timeout,
+    Protocol { ours: u32, theirs: u32 },
+}
+```
+
+**Stored data**
+
+```text
+store-20261220000000.sqlite3         this build's store, named for its newest migration
+store-20261220000000.sqlite3.draft   a copy being migrated
+store.update.lock                    held only while a tj updates the store
+store.sqlite3                        the store of every build before this one, sealed and kept
+```
+
+```sql
+-- The seal, in one transaction on the old store.
+CREATE TRIGGER seal_items_insert BEFORE INSERT ON items BEGIN
+  SELECT RAISE(ABORT, 'tj was updated: restart this session with tj recover'); END;  -- each table; insert, update, delete
+ALTER TABLE pr_waits RENAME TO sealed_pr_waits;       -- what a listening session reads every second
+CREATE VIEW pr_waits AS SELECT * FROM "tj was updated: restart this session with tj recover";
+INSERT INTO __diesel_schema_migrations(version)       -- sorts after every date, so older builds refuse the file
+  VALUES ('moved to store-20261220000000.sqlite3 (restart this session)');
+```
+
+**Decisions**
+
+| Decision | Status | Why | What it affects |
+| --- | --- | --- | --- |
+| The store is updated and its records kept, never reset | Decided by Tommy, 25 Dec 2026 | An empty store loses links, waits and handoffs | Your data. From now on a schema change is a migration added to the last, not a rewritten baseline |
+| One file for each schema | Proposed | An open old session can't see tables it wasn't built for | A new file in the state folder; the old one is kept |
+| The old store is sealed, and says so | Proposed | A write to it would be lost, and a session listening to it would wait for ever | An old session keeps its conversation, but its `tj` tools stop until you restart it |
+| Tracker-item requests from before #611 stay in the old store | Proposed | They lack the type, priority and other fields now required, and TJ would have to invent them | A request left unfinished before 23 Dec is made again. Items already created are unaffected |
+
+---
+
+## 2. Worked example
+
+Three sessions are open on the 5 Dec schema when `tj review` updates `tj`.
+
+1. **The new `tj` finds no `store-20261220000000.sqlite3`.** It takes `store.update.lock` and finds `store.sqlite3`.
+2. **It copies and migrates.** The sessions can read meanwhile. A write waits, for up to 10 seconds.
+3. **It seals the old store, renames the draft, and reviews.**
+4. **Each session is told.** Its `tj watch` ends within a second or so, and its agent sees:
+
+   ```text
+   tj: store operation failed: no such table: main.tj was updated: restart this session with tj recover
+   ```
+
+5. **You restart each session when it suits you.** Its links, waits and messages are in the new store.
+
+---
+
+## 3. The rules
+
+| Step | Rule | Why |
+| --- | --- | --- |
+| Open | A build opens only the file named for its own newest migration | It never meets another schema |
+| Order | A command opens the store before it reaches the runtime | The update never runs inside the 5 seconds a session waits for the runtime |
+| Turns | One `tj` updates at a time, under `store.update.lock`; others wait up to a minute, then look again | Two that start together make one store |
+| Copy | `BEGIN IMMEDIATE` holds the old store while a second connection runs `VACUUM INTO` the draft | No write falls between the copy and the seal |
+| Migrate | A 5 Dec store first gets `20261205.sql`; then Diesel runs each migration the draft lacks, in order. Foreign keys are off meanwhile and checked after | A store that missed several changes takes each in turn |
+| Save | The draft is checked and synced before the seal commits | A sealed store always has a complete successor |
+| Finish | The draft is renamed after the seal. If `tj` stops in between, the next one reads the successor's name from the seal and renames it | At every point exactly one store takes writes |
+| Refuse | A build that finds a store newer than its own, or its own sealed, refuses it | Records never split between two stores |
+| Clear | The three newest `store-*` files stay, and `store.sqlite3` always does | An old build that found no `store.sqlite3` would make an empty one |
+
+Held plugin copies need no lock: their rows move with the rest, so the new runtime still sees which process uses each folder.
+
+---
+
+## 4. Options
+
+<details>
+<summary>How do the records reach the new schema?</summary>
+
+| Option | Missed changes | Decision |
+| --- | --- | --- |
+| Copy the store, run ordinary migrations on the copy | Each runs in turn | Chosen |
+| Build an empty store and copy table by table, with a script for what changed ([#614](https://github.com/tjentic/tjentic/pull/614)) | Each script knows only one earlier schema | Rejected: #611's own change fails without a script, and the copier is ours to maintain |
+| Migrate the file in place | Each runs in turn | Rejected: open sessions would meet tables they weren't built for |
+
+</details>
+
+<details>
+<summary>How does an open session learn of the update?</summary>
+
+| Option | An old `tj watch` | Decision |
+| --- | --- | --- |
+| Triggers that refuse writes ([#614](https://github.com/tjentic/tjentic/pull/614)) | Keeps listening, in silence | Not enough alone |
+| Triggers, and a view in place of the table it reads | Ends, with the message | Chosen |
+| A message row in the old store | The 5 Dec build's `tj watch` doesn't read messages | Rejected |
+
+</details>
+
+---
+
+## 5. What could go wrong
+
+| Risk | What happens |
+| --- | --- |
+| A migration fails | The old store is never sealed and stays in use. The new `tj` says which schema it couldn't update and why; older sessions carry on |
+| `tj` is stopped before the seal | The old store is unchanged. The next `tj` replaces the draft |
+| `tj` is stopped after the seal | The next `tj` renames the finished draft |
+| An old session holds a write for over 10 seconds | The update fails, saying the store is locked, and the next `tj` tries again |
+| A leftover old `tj` opens the sealed store | It refuses it as newer. Without the version row it would reset it |
+| A session has no `tj watch` running | It hears at its next `tj` tool call |
+| A development build opens your real store | It updates and seals it, so scratch folders stay the rule |
+| The disk is full | The draft can't be written, and the old store stays in use |
+
+---
+
+## 6. Tests
+
+All use real SQLite files and processes. **Old build** means a store made from the checked-in 5 Dec schema, held open and locked as that build does.
+
+| Case | Done when |
+| --- | --- |
+| With an old build's store open and its lock held, `tj review` and `tj sessions` run at once | 1 |
+| A 5 Dec store with a row in every table keeps every row and its counters, apart from item requests; a held plugin copy survives the new runtime's sweep | 2 |
+| A 5 Dec store and a 20 Dec store each reach the newest schema, which equals a fresh store's | 3 |
+| A connection opened before the seal is refused each insert, update and delete, and its read of `pr_waits` fails with the message | 4 |
+| Reopening a sealed store as an older build does refuses it, and leaves its rows | 4 |
+| `tj` killed before the seal, and between the seal and the rename: the next one ends with one store and every row | 5 |
+| Two `tj`s starting together make one store | 5 |
+| A migration that fails leaves the old store taking writes | 5 |
+| A runtime that can't start shows its own error in the terminal | 6 |
+
+By hand before merging, in scratch folders: a real `tj claude` of the 5 Dec build keeps its conversation through an update.
+
+---
+
+## 7. Running it
+
+- **Rolling out:** nothing to do. The first new `tj` updates the store.
+- **Rolling back:** close `tj`, install the earlier build, move the newer `store-*` file aside, and restore the copy `tj` took before it updated. What was recorded since is lost.
+
+---
+
+## 8. Delivery
+
+One pull request, which closes #641: the store, then the order of opening, then the runtime's error, then the docs that describe the reset. Whichever of [#722](https://github.com/tjentic/tjentic/pull/722) and this merges second adapts to the other. [#535](https://github.com/tjentic/tjentic/pull/535)'s migrations are dated before 20 Dec, so it renames them to later dates. #614 drops its store part.
+
+---
+
+## 9. Rust checklist
+
+<details>
+<summary>Answers</summary>
+
+- **Crates, visibility, wiring:** one package; `upgrade` is private to `sqlite`; `main` is unchanged.
+- **Modules, names, errors:** as in the key code. `UpgradeError` has a variant for each step: copy, migrate, check, seal and rename.
+- **Values, entities, aggregates, state, events:** none new. `Version` stays as it is.
+- **Behaviour:** every step is a method on `Stores`.
+- **Ports:** none; tests use real files.
+- **Storage:** Diesel. The update owns one transaction on the old store. `Lease` goes.
+- **Panics:** none.
+- **Dependencies:** none added; Diesel's migrations and SQLite's `VACUUM INTO` are already used.
+- **Tests, toolchain:** `tests/it/store.rs` and `tests/it/runtime.rs`; the toolchain is unchanged and nothing needs `unsafe`.
+
+</details>
+
+---
+
+## 10. Open questions
+
+None.
+
+Tried on 25 Dec 2026 on macOS, in scratch folders with SQLite 3.51.0: the copy under a held write lock, the 5 Dec to 20 Dec conversion, and the whole seal against the `tj` built just before #611, whose listening `tj watch` ended with the message. Not verified: a real Claude or Codex session through an update, Windows and Linux. Code read on `main` at `33a7f20e`.

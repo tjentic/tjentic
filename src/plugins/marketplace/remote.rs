@@ -13,10 +13,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
-use ureq::{
-    Agent,
-    tls::{RootCerts, TlsConfig},
-};
+use ureq::Agent;
 use url::Url;
 
 use super::{Manifest, ManifestError};
@@ -29,6 +26,7 @@ use crate::{
             ports::{Pins, PinsError, Reading},
         },
     },
+    github,
     sqlite::{StorageError, Store, plugins::MarketplaceRead, worker::Worker},
 };
 
@@ -132,26 +130,13 @@ enum Head {
 }
 
 impl Remote {
-    /// GitHub's API.
-    pub const GITHUB: &str = "https://api.github.com/";
-
-    /// The marketplace through the API at `api`, such as [`Self::GITHUB`], sending `token` when
+    /// The marketplace through the API at `api`, such as [`github::API`], sending `token` when
     /// given.
     pub fn new(api: Url, token: Option<String>) -> Self {
-        // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
-        let config = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_global(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            .build();
         Self {
             api,
             token,
-            agent: Agent::new_with_config(config),
+            agent: github::rest_agent(Duration::from_secs(20)),
             stop: Arc::new(AtomicBool::new(false)),
         }
     }

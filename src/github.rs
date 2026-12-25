@@ -18,11 +18,18 @@ use std::{
 
 use serde::Deserialize;
 use thiserror::Error;
+use ureq::{
+    Agent,
+    tls::{RootCerts, TlsConfig},
+};
 
 use crate::{
     command::{ChildExt as _, Group},
     domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State},
 };
+
+/// GitHub's REST API.
+pub const API: &str = "https://api.github.com/";
 
 /// Longest the read of an issue's closing links may run, as long as a REST request may.
 const TIMEOUT: Duration = Duration::from_mins(1);
@@ -31,6 +38,22 @@ const TIMEOUT: Duration = Duration::from_mins(1);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
+
+/// What asks GitHub's REST API without the CLI, for at most `limit` a request, handing back an
+/// answer whatever its status.
+pub(crate) fn rest_agent(limit: Duration) -> Agent {
+    // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
+    let config = Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(limit))
+        .http_status_as_error(false)
+        .build();
+    Agent::new_with_config(config)
+}
 
 /// GitHub could not provide an authoritative issue observation.
 #[derive(Debug, Error)]

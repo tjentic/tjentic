@@ -45,6 +45,18 @@ pub enum ReadError {
     },
 }
 
+/// Failed reads of a path that may hold nothing.
+#[ext(ErrorExt)]
+pub(crate) impl io::Error {
+    /// Nothing is at the path: it is missing, or a file stands where a folder above it belongs.
+    fn is_absent(&self) -> bool {
+        matches!(
+            self.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    }
+}
+
 /// Settings files, which need not exist.
 #[ext(PathExt)]
 pub(crate) impl Path {
@@ -55,12 +67,7 @@ pub(crate) impl Path {
         match fs::read_to_string(self) {
             Ok(text) => Ok(Some(text)),
             // For a file in place of a folder, Linux says so and Windows that nothing is there.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
+            Err(error) if error.is_absent() => {
                 if let Some(link) = self
                     .ancestors()
                     .find(|path| path.is_symlink() && !path.exists())

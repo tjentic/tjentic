@@ -527,10 +527,6 @@ impl ServerHandler for Server {
         )))
     }
 
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        Name::parse(name).map(|tool| tool.tool(&self.0.parts()))
-    }
-
     async fn call_tool(
         &self,
         request: CallToolRequestParams,

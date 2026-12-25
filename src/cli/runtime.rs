@@ -494,7 +494,7 @@ impl Writer {
         drop(tokio::task::spawn_blocking(move || {
             let swept = exclusive(&state, &key, |store, state, key| {
                 let archives = tj::plugins::revisions::copies::Archives::new(
-                    url::Url::parse(tj::plugins::revisions::copies::Archives::GITHUB)?,
+                    url::Url::parse(tj::github::API)?,
                     None,
                 );
                 let holder = Wrapper::running(std::process::id(), &Table)?

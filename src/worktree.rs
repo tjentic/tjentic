@@ -56,11 +56,6 @@ impl Hash for Worktree {
     }
 }
 
-/// A stored Git binding has no portable, absolute path representation.
-#[derive(Debug, Error)]
-#[error("worktree paths must be absolute UTF-8 paths")]
-pub struct PathError;
-
 /// A local Git query could not return its requested value.
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -107,8 +102,8 @@ pub enum DiscoverError {
     #[error("could not identify the registered Git directory")]
     Identity(#[source] io::Error),
     /// Git returned paths which cannot be bound to a workflow.
-    #[error(transparent)]
-    Path(#[from] PathError),
+    #[error("git named a folder that isn't absolute")]
+    Path,
 }
 
 impl DiscoverError {
@@ -126,17 +121,6 @@ impl DiscoverError {
                 })
         )
     }
-}
-
-/// A checked-out revision could not be compared with a pull request.
-#[derive(Debug, Error)]
-pub enum HeadError {
-    /// The checkout has no readable commit at HEAD.
-    #[error("could not read the checked-out Git revision")]
-    Git(#[source] GitError),
-    /// Git returned an invalid object identifier.
-    #[error(transparent)]
-    Oid(#[from] OidError),
 }
 
 /// The branch whose committed files a repository's sessions start from.
@@ -355,7 +339,7 @@ impl Worktree {
             };
         // Git prints forward slashes on Windows. Bind the native spelling.
         if !root.is_absolute() || !git_dir.is_absolute() {
-            return Err(DiscoverError::Path(PathError));
+            return Err(DiscoverError::Path);
         }
         Ok(Self {
             root: root.components().collect(),
@@ -392,11 +376,10 @@ impl Worktree {
     }
 
     /// Read the commit currently checked out in this worktree.
-    pub fn head(&self) -> Result<Oid, HeadError> {
-        Ok(Oid::parse(
-            &rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
-                .map_err(HeadError::Git)?,
-        )?)
+    pub fn head(&self) -> Result<Oid, QueryError> {
+        let commit = rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
+            .map_err(QueryError::Git)?;
+        Oid::parse(&commit).map_err(QueryError::Oid)
     }
 
     /// The Git folder that every worktree of this clone shares.
@@ -594,7 +577,7 @@ const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
 /// A hook or script can export any of them, and the review's repository must use none: with
 /// `GIT_INDEX_FILE`, its checkout would write the developer's index, and with
 /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` it would hold the developer's objects.
-pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
+const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",

@@ -40,19 +40,11 @@ struct StartTime(u64);
 
 impl StartTime {
     fn time(self) -> Result<DateTime<Utc>, ProcessTableError> {
-        let unknown = || {
-            ProcessTableError(Box::new(std::io::Error::other(
-                "unknown process start time",
-            )))
-        };
-        if self.0 == 0 {
-            return Err(unknown());
-        }
         i64::try_from(self.0)
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
             .filter(|at| at.year() >= EARLIEST_YEAR)
-            .ok_or_else(unknown)
+            .ok_or_else(|| ProcessTableError("unknown process start time".into()))
     }
 }
 

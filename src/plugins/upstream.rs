@@ -45,16 +45,10 @@ pub struct Upstream {
     stop: Arc<AtomicBool>,
 }
 
-/// GitHub can't be read at the address a command was given.
+/// An installed `tj` was given another address than GitHub's own.
 #[derive(Debug, Error)]
-pub enum AddressError {
-    /// GitHub's own address isn't a URL.
-    #[error("cannot read GitHub's address")]
-    Parse(#[source] url::ParseError),
-    /// An installed `tj` was given another address.
-    #[error("only a development build of tj takes --github-api")]
-    Development,
-}
+#[error("only a development build of tj takes --github-api")]
+pub struct AddressError;
 
 /// The marketplace's pins couldn't be read.
 #[derive(Debug, Error)]
@@ -108,9 +102,9 @@ impl Upstream {
         stop: &Arc<AtomicBool>,
     ) -> Result<Self, AddressError> {
         let api = match api {
-            None => Url::parse(Remote::GITHUB).map_err(AddressError::Parse)?,
+            None => Url::parse(github::API).expect("GitHub's address is a URL"),
             Some(api) if cfg!(debug_assertions) => api.clone(),
-            Some(_) => return Err(AddressError::Development),
+            Some(_) => return Err(AddressError),
         };
         Ok(Self {
             api,

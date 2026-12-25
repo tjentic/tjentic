@@ -8,7 +8,7 @@ use std::{
 use easy_ext::ext;
 use thiserror::Error;
 
-use crate::worktree::REPOSITORY_VARIABLES;
+use crate::worktree::CommandExt;
 
 /// A project and every Git worktree registered for its repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,14 +31,15 @@ pub enum DiscoverError {
     Directory(PathBuf),
 }
 
-/// `git` in `directory`, without the inherited [`REPOSITORY_VARIABLES`], which would make it
-/// answer for another repository than the one `directory` is in.
+/// `git` in `directory`, without the variables that [`CommandExt::without_repository`] removes,
+/// which would make it answer for another repository than the one `directory` is in.
 fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
-    let mut git = Command::new("git");
-    for variable in REPOSITORY_VARIABLES {
-        git.env_remove(variable);
-    }
-    let output = git.arg("-C").arg(directory).args(args).output()?;
+    let output = Command::new("git")
+        .without_repository()
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .output()?;
     Ok(output.status.success().then_some(output.stdout))
 }
 

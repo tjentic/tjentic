@@ -1220,8 +1220,10 @@ impl Opened {
                     ),
                 )
                 .map(drop);
-                if bound.is_ok() {
-                    self.accept(runtime, handle);
+                if bound.is_ok()
+                    && let Some(id) = self.transfer
+                {
+                    self.take(runtime, id, handle);
                 }
                 bound
             }
@@ -1272,16 +1274,8 @@ impl Opened {
         }
     }
 
-    /// The handoff's recipient, `handle`, takes the item. When it can't, that is reported but
-    /// the session goes on, since it is open either way.
-    fn accept(&self, runtime: &tokio::runtime::Runtime, handle: Handle) {
-        if let Some(id) = self.transfer {
-            self.take(runtime, id, handle);
-        }
-    }
-
-    /// The recipient `handle` takes transfer `id`'s item, and owns the tracker items it names,
-    /// reported when it can't.
+    /// The recipient `handle` takes transfer `id`'s item, and owns the tracker items it names.
+    /// When it can't, that is reported but the session goes on, since it is open either way.
     fn take(&self, runtime: &tokio::runtime::Runtime, id: TypedUuid<Transfer>, handle: Handle) {
         let items = self.naming.handed.clone();
         let accepted = runtime.block_on(

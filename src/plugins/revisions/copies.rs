@@ -12,11 +12,7 @@ use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use flate2::read::GzDecoder;
 use thiserror::Error;
-use ureq::{
-    Agent,
-    http::StatusCode,
-    tls::{RootCerts, TlsConfig},
-};
+use ureq::{Agent, http::StatusCode};
 use url::Url;
 
 use crate::{
@@ -30,6 +26,7 @@ use crate::{
         session::{Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
+    github,
     processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
@@ -65,25 +62,12 @@ enum DownloadError {
 const LIMIT: u64 = 256 * 1024 * 1024;
 
 impl Archives {
-    /// GitHub's API.
-    pub const GITHUB: &str = "https://api.github.com/";
-
-    /// Download from the API at `api`, such as [`Self::GITHUB`], sending `token` when given.
+    /// Download from the API at `api`, such as [`github::API`], sending `token` when given.
     pub fn new(api: Url, token: Option<String>) -> Self {
-        // The platform's roots, as `gh` uses, so a proxy's or a company's root is trusted too.
-        let config = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .timeout_global(Some(Duration::from_mins(5)))
-            .http_status_as_error(false)
-            .build();
         Self {
             api,
             token,
-            agent: Agent::new_with_config(config),
+            agent: github::rest_agent(Duration::from_mins(5)),
         }
     }
 
@@ -642,27 +626,24 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
             continue;
         }
         let path = entry.path().map_err(UnpackError::Tarball)?.into_owned();
-        let mut parts = Vec::new();
-        let mut inside = true;
         // The first part is GitHub's top folder, `<owner>-<name>-<commit>`.
-        for component in path.components().skip(1) {
-            match component {
-                Component::Normal(part) => {
-                    match part.to_str().filter(|part| part.is_plain_name()) {
-                        Some(part) => parts.push(part.to_owned()),
-                        None => inside = false,
-                    }
-                }
-                _ => inside = false,
-            }
-        }
-        if !inside || parts.len() <= prefix.len() || parts[..prefix.len()] != prefix[..] {
+        let parts: Option<Vec<&str>> = path
+            .components()
+            .skip(1)
+            .map(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .filter(|part| part.is_plain_name())
+            })
+            .collect();
+        let Some(relative) = parts
+            .as_deref()
+            .and_then(|parts| parts.strip_prefix(&prefix[..]))
+            .filter(|relative| !relative.is_empty())
+        else {
             continue;
-        }
-        let relative = &parts[prefix.len()..];
-        let target = relative
-            .iter()
-            .fold(into.to_path_buf(), |path, part| path.join(part));
+        };
+        let target = into.join(relative.iter().collect::<PathBuf>());
         if kind.is_dir() {
             fs::create_dir_all(&target).map_err(|source| write(&target, source))?;
             continue;
@@ -919,6 +900,8 @@ impl str {
 
 #[cfg(test)]
 mod tests {
+    use flate2::{Compression, write::GzEncoder};
+
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::domain::{
@@ -932,6 +915,43 @@ mod tests {
         assert!(".claude-plugin".is_plain_name());
         for name in ["C:store.sqlite3", "a\\b", "..", ".", "", "a:b"] {
             assert!(!name.is_plain_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_tarball_s_folder_is_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for path in [
+            "top/plugins/example/SKILL.md",
+            "top/plugins/example/../../../out.md",
+            "top/plugins/example/../other/out.md",
+            "top/../out.md",
+            // On Windows a path that climbs out, and elsewhere a name no copy may hold.
+            "top/plugins/example/..\\..\\out.md",
+        ] {
+            // Its own setter refuses a path with `..`.
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, &b"text"[..]).unwrap();
+        }
+        let tarball = builder.into_inner().unwrap().finish().unwrap();
+
+        for (folder, kept) in [
+            (Some("plugins/example"), "SKILL.md"),
+            (None, "plugins/example/SKILL.md"),
+        ] {
+            let into = root.path().join("into");
+            let contents = unpack(&tarball[..], folder, &into).unwrap();
+
+            let files: Vec<&str> = contents.files().map(|(path, _)| path).collect();
+            assert_eq!(files, [kept]);
+            assert!(into.join(kept).is_file());
+            fs::remove_dir_all(&into).unwrap();
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         }
     }
 
@@ -962,7 +982,7 @@ mod tests {
             home.push("d".repeat(200));
         }
         fs::create_dir_all(&home).unwrap();
-        let archives = Archives::new(Url::parse(Archives::GITHUB).unwrap(), None);
+        let archives = Archives::new(Url::parse(github::API).unwrap(), None);
         let holder = Wrapper::new(1, Utc::now());
         let mut copies = Copies::new(&mut store, root.path(), "k", &archives, holder, Utc::now);
         let from = copies.newest(&Place::Own, &plugin).unwrap().unwrap();

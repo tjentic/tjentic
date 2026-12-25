@@ -1614,15 +1614,13 @@ impl Opened {
 
     /// Tell the Claude session of process `pid`, started at or after `since`, to go on when the
     /// computer slept through its turn and the turn ended in an error, as Claude ends one it can't
-    /// reach its model for. The message goes to `watched`, the conversation Claude started with:
-    /// its `tj watch` serves that one, also after `/clear` opens another. `stopped` is set once
-    /// Claude has exited or `tj` is asked to end.
+    /// reach its model for. The message goes to the conversation Claude has open now, which its
+    /// `tj watch` serves. `stopped` is set once Claude has exited or `tj` is asked to end.
     fn go_on_after_sleep(
         runtime: &tokio::runtime::Runtime,
         worker: &Worker,
         profile: &ClaudeProfile,
         (pid, since): (u32, DateTime<Utc>),
-        watched: Handle,
         stopped: &AtomicBool,
     ) {
         let sleeps = Sleeps::watch();
@@ -1644,7 +1642,8 @@ impl Opened {
                     return Ok(false);
                 }
                 let body = Body::new(SLEPT.to_owned())?;
-                let message = Message::new(TypedUuid::new_v4(), watched, body);
+                let open = Handle::new(Client::Claude, activity.conversation);
+                let message = Message::new(TypedUuid::new_v4(), open, body);
                 runtime.block_on(worker.send(&message))?;
                 Ok(true)
             };
@@ -1738,14 +1737,10 @@ impl Opened {
                     let working = || profile.activity(pid, since).map(|now| now.working);
                     awake::while_working(&Self::AWAKE, working, stopped);
                 });
-                if let Some(watched) = conversation {
-                    scope.spawn(move || {
-                        let process = (pid, since);
-                        Self::go_on_after_sleep(
-                            runtime, worker, profile, process, watched, stopped,
-                        );
-                    });
-                }
+                scope.spawn(move || {
+                    let process = (pid, since);
+                    Self::go_on_after_sleep(runtime, worker, profile, process, stopped);
+                });
             }
             let client = Running {
                 launch: self.launch,
@@ -2202,6 +2197,7 @@ mod tests {
             &ItemTitle::parse("Review never settles").unwrap(),
             session,
             None,
+            Utc::now(),
         );
         store.assign(&assignment, Utc::now()).unwrap();
         let message = assignment.message().unwrap().clone();

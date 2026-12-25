@@ -39,20 +39,11 @@ struct One {
     log: PathBuf,
 }
 
-/// Where a tab's agent hears at once that a subagent ended.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Listener {
-    /// The conversation whose messages its client's monitor shows, which it started with.
-    pub(super) watched: Handle,
-    /// The one it has open now.
-    pub(super) open: Handle,
-}
-
 impl Tab<'_> {
     /// Start each subagent that waits for this tab, and see to those that ended: one that left no
-    /// answer gets the reason, and `listener`, where there is one, hears of each that nothing
-    /// waits for.
-    pub(super) fn look_after_subagents(&self, listener: impl Fn() -> Option<Listener>) {
+    /// answer gets the reason, and the conversation `listener`, where there is one, hears of each
+    /// that nothing waits for.
+    pub(super) fn look_after_subagents(&self, listener: impl Fn() -> Option<Handle>) {
         let mut started = self.subagents.0.borrow_mut();
         started.retain_mut(|one| {
             let Some(child) = &mut one.process else {
@@ -167,7 +158,7 @@ impl Tab<'_> {
     }
 
     /// Tell `listener` that the subagent `id` finished or failed, unless something read that.
-    fn tell(&self, id: TypedUuid<Subagent>, listener: impl Fn() -> Option<Listener>) {
+    fn tell(&self, id: TypedUuid<Subagent>, listener: impl Fn() -> Option<Handle>) {
         let found = self.runtime.block_on(self.worker.run(move |store| {
             let ended = store.find(id)?;
             Ok::<_, Cause>(if store.is_read(id)? { None } else { ended })
@@ -188,17 +179,15 @@ impl Tab<'_> {
             // So the conversation that is told can also ask about it from another tab, after a
             // crash of this one.
             settled(
-                self.runtime.block_on(
-                    self.worker
-                        .run(move |store| store.report_to(id, listener.open)),
-                ),
+                self.runtime
+                    .block_on(self.worker.run(move |store| store.report_to(id, listener))),
             )?;
             let body = Body::new(format!(
                 "Subagent {id} {became}. Call `wait` with it to read what it said."
             ))?;
             // Named for the subagent, so it is told once.
             let message = TypedUuid::from_untyped_uuid(id.into_untyped_uuid());
-            let message = Message::new(message, listener.watched, body);
+            let message = Message::new(message, listener, body);
             Ok(self.runtime.block_on(self.worker.send(&message))?)
         };
         if let Err(error) = told() {
@@ -211,13 +200,12 @@ impl Tab<'_> {
 }
 
 impl Opened {
-    /// Where the agent of `client`, which started with the conversation `watched`, hears of a
-    /// message at once: nowhere, for a client whose history TJ doesn't read as it runs.
-    pub(super) fn listener(&self, client: Running<'_>, watched: Handle) -> Option<Listener> {
+    /// The conversation `client`, which started with `first`, has open now, whose agent hears of a
+    /// message at once: none, for a client whose history TJ doesn't read as it runs.
+    pub(super) fn listener(&self, client: Running<'_>, first: Handle) -> Option<Handle> {
         let profile = self.recorded_in.as_ref()?;
         let activity = profile.activity(client.process, client.since);
-        let open = activity.map_or(watched, |now| Handle::new(Client::Claude, now.conversation));
-        Some(Listener { watched, open })
+        Some(activity.map_or(first, |now| Handle::new(Client::Claude, now.conversation)))
     }
 }
 

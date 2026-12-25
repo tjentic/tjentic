@@ -30,6 +30,10 @@ pub trait Judgements {
     /// The one with this ID, if there is one.
     fn find(&mut self, id: TypedUuid<Judgement>) -> Result<Option<Judgement>, FindError>;
 
+    /// Save whose agent read the text of `judgement`, and when, only while the saved one has no
+    /// answer: `false` when it has.
+    fn show(&mut self, judgement: &Judgement) -> Result<bool, SaveError>;
+
     /// Save the answer `judgement` has, only while the saved one has none: `false` when it has.
     fn answer(&mut self, judgement: &Judgement) -> Result<bool, SaveError>;
 }

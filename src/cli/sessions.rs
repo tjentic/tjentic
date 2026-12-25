@@ -1,6 +1,9 @@
 //! The `sessions` command: recorded sessions, their tracker links and worktree claims.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -14,6 +17,7 @@ use tj::{
     },
     domain::{
         client::Client,
+        lane::judgement::{Call, Door},
         session::{self, ClaimOwner, ClaimPath, Handle, Role},
         tracker::Reference,
     },
@@ -22,14 +26,17 @@ use tj::{
     history::Profiles,
     ipc::runtime::Runtime,
     processes::Table as ProcessTable,
-    project::items::reference,
+    project::items::{self, reference},
     sqlite::{Store, sessions::LinkedItem},
     update::outdated::Outdated,
     worktree::Worktree,
 };
 use uuid::Uuid;
 
-use super::{Invocation, TableExt};
+use super::{
+    Invocation, TableExt,
+    lane::{Reply, SessionExt as _, Taken},
+};
 
 /// A worktree to claim for a session and its exact launch.
 #[derive(Args)]
@@ -64,6 +71,8 @@ pub(crate) enum Command {
         item: String,
         #[arg(long, default_value = Role::OWNER)]
         role: String,
+        #[command(flatten)]
+        reply: Reply,
     },
     /// Show one recorded session.
     Show { session: String },
@@ -117,8 +126,26 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
             session,
             item: text,
             role,
+            reply,
         } => {
             let handle = Handle::parse(&session)?;
+            let item = reference(&text, invocation.directory().ok())?;
+            let role = Role::parse(&role)?;
+            // A person may give any session an item. A session's agent that takes one judges it
+            // first, and its shell may still name the conversation `/clear` left.
+            if role == Role::owner()
+                && let Some(named) = invocation.caller.conversation()
+            {
+                let calling = open::Session::calling(named, &invocation.folders, &mut store)?;
+                if [named, calling.conversation()].contains(&handle) {
+                    let taken = take(&calling, &item, &reply, invocation, &mut store, now)?;
+                    println!("{}", taken.for_terminal());
+                    return Ok(());
+                }
+            }
+            if reply.judgement().is_some() {
+                bail!("only an item this session would own has a judgement to answer");
+            }
             if store.session(handle)?.is_none() {
                 let conversation = Profiles::new(&invocation.folders)
                     .find(handle)?
@@ -126,17 +153,6 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                         format!("session {handle} is neither recorded nor saved by its client")
                     })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
-            }
-            let item = reference(&text, invocation.directory().ok())?;
-            let role = Role::parse(&role)?;
-            // A person may move an item to a copy. An agent that is one may not.
-            if role == Role::owner()
-                && let Some(named) = invocation.caller.conversation()
-            {
-                let calling = open::Session::calling(named, &invocation.folders, &mut store)?;
-                if calling.conversation() == handle {
-                    calling.may_have(&mut store, &item)?;
-                }
             }
             store.link(handle, item.clone(), role.clone(), now)?;
             format!("linked {handle} to {item} as {}", role.as_str())
@@ -156,7 +172,7 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
                 format!("restart each of these sessions to use this tj's store:\n{outdated}")
             }
         }
-        Command::Items => items(&store.items()?),
+        Command::Items => with_items(&store.items()?),
         Command::Linked { item: text } => {
             let reference = reference(&text, invocation.directory().ok())?;
             linked(&reference, &store.linked(&reference)?)
@@ -178,6 +194,42 @@ pub(crate) fn run(command: Command, invocation: &Invocation, now: DateTime<Utc>)
     };
     println!("{}", output.for_terminal());
     Ok(())
+}
+
+/// Have `calling` own `item`, once its agent judged who does the work and on which lane: what it
+/// reads.
+fn take(
+    calling: &open::Session,
+    item: &Reference,
+    reply: &Reply,
+    invocation: &Invocation,
+    store: &mut Store,
+    now: DateTime<Utc>,
+) -> Result<String> {
+    let own = calling.conversation();
+    let folder = invocation.directory()?;
+    calling.may_have(store, item)?;
+    let name = items::name(item, folder);
+    let mut taken = None;
+    if reply.judgement().is_some() || store.item_owner(item)? != Some(own) {
+        let call = Call::new(Door::Link, [item.to_string().as_str()]);
+        match calling.take_on(invocation, store, &name, call, reply)? {
+            ControlFlow::Break(asked) => return Ok(asked),
+            ControlFlow::Continue(answered) => taken = Some(answered),
+        }
+    }
+    let mut said = Vec::new();
+    // A tab's session takes the item as it opens.
+    if !taken.as_ref().is_some_and(Taken::opens_a_tab) {
+        store.register_discovered(own, folder, now)?;
+        store.link(own, item.clone(), Role::owner(), now)?;
+        said.push(format!("linked {own} to {item} as {}", Role::OWNER));
+    }
+    if let Some(taken) = taken {
+        let action = Some(items::DO.to_owned());
+        said.push(taken.finish(calling, invocation, store, name, action)?);
+    }
+    Ok(said.join("\n"))
 }
 
 /// What `session` is called: the name TJ gave its tab, or the title Claude saved. A Codex title
@@ -336,7 +388,7 @@ fn show(session: &session::Session) -> String {
 }
 
 /// Every tracker item with linked sessions, a session to a row.
-fn items(items: &[LinkedItem]) -> String {
+fn with_items(items: &[LinkedItem]) -> String {
     if items.is_empty() {
         return "no tracker item has linked sessions".to_owned();
     }

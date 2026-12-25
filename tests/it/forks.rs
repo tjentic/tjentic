@@ -28,7 +28,7 @@ fn session(id: &str) -> [(&str, &str); 2] {
 }
 
 /// Save a conversation as Claude does: in `folder`, on Opus at high effort, accepting edits.
-fn saved(rig: &Rig, folder: &Path) -> String {
+pub(super) fn saved(rig: &Rig, folder: &Path) -> String {
     let id = Uuid::new_v4().to_string();
     let path = rig.path(&format!("claude/projects/saved/{id}.jsonl"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -51,7 +51,7 @@ fn transfer(rig: &Rig) -> String {
 }
 
 /// Run the tab opened last, whose agent runs `script`: the ID of its conversation.
-fn open(rig: &Rig, script: &str) -> String {
+pub(super) fn open(rig: &Rig, script: &str) -> String {
     fs::create_dir_all(rig.path("home")).unwrap();
     let ran = rig
         .command(&rig.path("home"), None)

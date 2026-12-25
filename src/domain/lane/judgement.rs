@@ -1,13 +1,15 @@
 //! A judgement: who does a piece of work, and on which lane. TJ asks for it once, shows the agent
 //! the text to judge by, and acts on its answer.
 
+use std::fmt;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use super::{Lane, Setting};
-use crate::domain::{item::handoff::TabTitle, session::Handle};
+use crate::domain::{item::handoff::TabTitle, session::Handle, tracker::Reference};
 
 /// What an agent judges by where its repository names no skill: each lane's purpose, and what
 /// each place is for.
@@ -145,6 +147,31 @@ impl Answer {
 pub enum Work {
     /// A task, in the agent's words.
     Task(String),
+    /// A work item the session would own, by its title, or by its name where only that is known.
+    Item(String),
+    /// A work item another session gave it, which it owns already.
+    Given(Reference),
+}
+
+impl Work {
+    /// Refuse a `place` that can't do it: a work item is one session's, from its start to its end.
+    pub fn check(&self, place: &Place) -> Result<(), Refusal> {
+        match (self, place) {
+            (Self::Item(_), Place::Subagent { .. }) => Err(Refusal::WholeItem),
+            (Self::Given(_), Place::Subagent { .. } | Place::Tab { .. }) => Err(Refusal::Owned),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for Work {
+    /// The task, the item's title or the item.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Task(text) | Self::Item(text) => f.write_str(text),
+            Self::Given(item) => item.fmt(f),
+        }
+    }
 }
 
 /// A way an agent starts work. Each asks for a judgement first.
@@ -157,6 +184,10 @@ pub enum Door {
     Handoff,
     /// `tj fork`.
     Fork,
+    /// The `create_item` tool, or `tj item create`.
+    Item,
+    /// `tj sessions link`.
+    Link,
 }
 
 /// A stored name that no door has.
@@ -180,6 +211,8 @@ impl Door {
             Self::Lane => "`lane`",
             Self::Handoff => "`tj handoff`",
             Self::Fork => "`tj fork`",
+            Self::Item => "`create_item`",
+            Self::Link => "`tj sessions link`",
         }
     }
 }
@@ -232,6 +265,11 @@ impl Call {
 /// How far a judgement is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
+    /// A notice named it to the session, whose agent hasn't asked for the text yet.
+    Noticed {
+        /// Since when.
+        at: DateTime<Utc>,
+    },
     /// The agent has the text to judge by.
     Asked {
         /// Since when.
@@ -275,6 +313,21 @@ pub enum Refusal {
     /// Another call asked.
     #[error("{} asked for this judgement; repeat that call, with the same arguments, to answer it", .0.call())]
     OtherCall(Door),
+    /// The agent hasn't read what to judge by.
+    #[error("read what to judge it by first: call `lane` with only the judgement")]
+    Unread,
+    /// A subagent can't do a whole work item.
+    #[error(
+        "a subagent does only part of an item, and this is the whole of one: answer `here` or \
+         `tab`, and give a subagent its part as a task"
+    )]
+    WholeItem,
+    /// The session owns the work item already.
+    #[error(
+        "this session owns the item, so its work stays here: answer `here`, and give a subagent \
+         or a tab only a task of its own"
+    )]
+    Owned,
     /// It has another answer.
     #[error("this judgement was already answered differently")]
     Answered,
@@ -301,6 +354,18 @@ impl Judgement {
         }
     }
 
+    /// `owner`, which another session gave `item` at `now`, is to judge its lane before it starts:
+    /// a notice says so, and its agent then asks for the text.
+    pub fn given(owner: Handle, item: Reference, now: DateTime<Utc>) -> Self {
+        Self {
+            id: TypedUuid::new_v4(),
+            asker: owner,
+            work: Work::Given(item),
+            call: Call::lane(),
+            state: State::Noticed { at: now },
+        }
+    }
+
     /// A judgement as the store holds it.
     pub fn restore(
         id: TypedUuid<Self>,
@@ -318,6 +383,29 @@ impl Judgement {
         }
     }
 
+    /// The agent of `by` reads the text to judge by at `now`, which starts its time to answer. Its
+    /// tab had the conversation `before` open when its client started, whose judgements are its
+    /// own, since `/clear` changes the conversation and not the tab.
+    pub fn show(
+        &mut self,
+        by: Handle,
+        before: Option<Handle>,
+        now: DateTime<Utc>,
+    ) -> Result<(), Refusal> {
+        if self.asker != by && Some(self.asker) != before {
+            return Err(Refusal::NotYours);
+        }
+        if self.call.door != Door::Lane {
+            return Err(Refusal::OtherCall(self.call.door));
+        }
+        if matches!(self.state, State::Answered { .. }) {
+            return Err(Refusal::Answered);
+        }
+        self.asker = by;
+        self.state = State::Asked { at: now };
+        Ok(())
+    }
+
     /// `by` answers with `call` at `now`, while its conversation runs on `running`, and `setting`
     /// is what the answer's lane has now. The same answer again changes nothing.
     pub fn answer(
@@ -329,17 +417,16 @@ impl Judgement {
         setting: &Setting,
         now: DateTime<Utc>,
     ) -> Result<(), Refusal> {
-        if self.asker != by {
-            return Err(Refusal::NotYours);
-        }
-        if self.call != *call {
-            return Err(Refusal::OtherCall(self.call.door));
-        }
         match &self.state {
+            // Whose it is shows once it is read, which `/clear` may leave to another conversation.
+            State::Noticed { .. } => Err(Refusal::Unread),
+            _ if self.asker != by => Err(Refusal::NotYours),
+            _ if self.call != *call => Err(Refusal::OtherCall(self.call.door)),
             State::Answered { answer: given, .. } if *given == answer => Ok(()),
             State::Answered { .. } => Err(Refusal::Answered),
             State::Asked { at } if now - at > Self::LASTS => Err(Refusal::Expired),
             State::Asked { .. } => {
+                self.work.check(&answer.place)?;
                 let outcome = answer.outcome(running, setting.clone());
                 self.state = State::Answered {
                     answer,
@@ -451,6 +538,64 @@ mod tests {
             "the same answer again is no late one"
         );
         assert_eq!(*judgement.state(), first);
+    }
+
+    #[test]
+    fn a_work_item_is_done_whole_by_the_session_that_owns_it() {
+        let asker = Handle::new(CLIENT, Uuid::new_v4());
+        let item = || Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap();
+        let tab = Place::Tab {
+            title: TabTitle::new("Fix the login").unwrap(),
+            context: Context::Task,
+        };
+        let subagent = Place::Subagent {
+            context: Context::Task,
+        };
+        let taken = || Work::Item("Fix the login".into());
+        for (work, place, expected) in [
+            (taken(), Place::Here, Ok(())),
+            (taken(), tab.clone(), Ok(())),
+            (taken(), subagent.clone(), Err(Refusal::WholeItem)),
+            (Work::Given(item()), Place::Here, Ok(())),
+            (Work::Given(item()), tab, Err(Refusal::Owned)),
+            (Work::Given(item()), subagent, Err(Refusal::Owned)),
+        ] {
+            let now = Utc::now();
+            let mut judgement = Judgement::ask(asker, work, Call::lane(), now);
+
+            let setting = CLIENT.default_setting(Lane::L4);
+            let given = answer(place, Lane::L4);
+            let answered = judgement.answer(asker, &Call::lane(), given, None, &setting, now);
+
+            assert_eq!(answered, expected);
+        }
+    }
+
+    #[test]
+    fn a_given_item_is_judged_once_its_owner_s_tab_has_read_what_by() {
+        let owner = Handle::new(CLIENT, Uuid::new_v4());
+        let cleared = Handle::new(CLIENT, Uuid::new_v4());
+        let item = Reference::parse("https://github.com/paper/widget/issues/8", None).unwrap();
+        let noticed = Utc::now();
+        let mut judgement = Judgement::given(owner, item, noticed);
+        let read = noticed + Judgement::LASTS * 6;
+        let setting = CLIENT.default_setting(Lane::L4);
+        let judge = |judgement: &mut Judgement, by, at| {
+            let given = answer(Place::Here, Lane::L4);
+            judgement.answer(by, &Call::lane(), given, None, &setting, at)
+        };
+
+        for by in [owner, cleared] {
+            assert_eq!(judge(&mut judgement, by, noticed), Err(Refusal::Unread));
+        }
+        assert_eq!(judgement.show(cleared, None, read), Err(Refusal::NotYours));
+        assert_eq!(judgement.show(cleared, Some(owner), read), Ok(()));
+        assert_eq!(judge(&mut judgement, owner, read), Err(Refusal::NotYours));
+        assert_eq!(judge(&mut judgement, cleared, read), Ok(()));
+        assert_eq!(
+            judgement.show(cleared, Some(owner), read),
+            Err(Refusal::Answered)
+        );
     }
 
     #[test]

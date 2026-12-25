@@ -103,7 +103,7 @@ impl Arguments {
             bail!("a session copies only its own conversation: run tj fork without --from");
         }
         let (judgement, lane, reason) = (self.judgement, self.lane.clone(), self.reason.clone());
-        let task = self.task.clone();
+        let (task, next) = (self.task.clone(), self.next.clone());
         let folders = &invocation.folders;
         let context = Context::Conversation;
         // Every refusal comes before the question, since its answer couldn't help.
@@ -142,7 +142,8 @@ impl Arguments {
             reason: Reason::new(&reason)?,
         };
         let judgement = TypedUuid::from_untyped_uuid(judgement);
-        session.act(invocation, store, judgement, call, answer, given)
+        let taken = session.take(invocation, store, judgement, call, answer)?;
+        taken.finish(session, invocation, store, task, next)
     }
 
     /// The tab this asks for, from the session `own`, as a copy of it.

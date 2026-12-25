@@ -1,11 +1,11 @@
 use diesel::{
     ExpressionMethods, Insertable, OptionalExtension, QueryDsl, Queryable, RunQueryDsl, Selectable,
-    SelectableHelper, sqlite::Sqlite,
+    SelectableHelper, result::Error as DieselError, sqlite::Sqlite,
 };
 use newtype_uuid::TypedUuid;
 use uuid::Uuid;
 
-use super::{DateTimeExt as _, ReadError, Store, StrExt as _, schema::judgements};
+use super::{DateTimeExt, ReadError, Store, StrExt as _, schema::judgements, sessions::Tables};
 use crate::domain::{
     client::{Client, Effort, Family},
     item::handoff::TabTitle,
@@ -15,9 +15,12 @@ use crate::domain::{
         ports::{FindError, Judgements, SaveError},
     },
     session::Handle,
+    tracker::Reference,
 };
 
 const TASK: &str = "task";
+const ITEM: &str = "item";
+const GIVEN: &str = "given";
 
 const HERE: &str = "here";
 const SUBAGENT: &str = "subagent";
@@ -43,7 +46,8 @@ struct JudgementRow {
     digest: Option<Vec<u8>>,
     work_kind: String,
     work: String,
-    asked_at: String,
+    noticed_at: Option<String>,
+    asked_at: Option<String>,
     #[diesel(embed)]
     answer: AnswerRow,
 }
@@ -144,12 +148,19 @@ impl TryFrom<JudgementRow> for Judgement {
             .transpose()?;
         let work = match row.work_kind.as_str() {
             TASK => Work::Task(row.work),
+            ITEM => Work::Item(row.work),
+            GIVEN => Work::Given(
+                Reference::parse(&row.work, None).map_err(|e| ReadError::invalid("work", e))?,
+            ),
             _ => return Err(ReadError::invalid("work_kind", Unexpected(row.work_kind))),
         };
-        let state = match row.answer.state(client)? {
-            Some(answered) => answered,
-            None => State::Asked {
-                at: row.asked_at.time("asked_at")?,
+        let state = match (row.answer.state(client)?, row.asked_at, row.noticed_at) {
+            (Some(answered), ..) => answered,
+            (None, Some(asked), _) => State::Asked {
+                at: asked.time("asked_at")?,
+            },
+            (None, None, noticed) => State::Noticed {
+                at: noticed.unwrap_or_default().time("noticed_at")?,
             },
         };
         Ok(Self::restore(
@@ -175,8 +186,9 @@ struct NewJudgement<'a> {
     door: String,
     digest: Option<&'a [u8]>,
     work_kind: &'static str,
-    work: &'a str,
-    asked_at: String,
+    work: String,
+    noticed_at: Option<String>,
+    asked_at: Option<String>,
 }
 
 /// What an answer adds to it.
@@ -228,12 +240,14 @@ impl<'a> NewAnswer<'a> {
     }
 }
 
-impl Judgements for Store {
-    fn add(&mut self, judgement: &Judgement) -> Result<(), SaveError> {
-        let State::Asked { at } = judgement.state() else {
-            unreachable!("a new judgement has no answer yet");
+impl Tables<'_> {
+    /// Store a new judgement.
+    pub(super) fn add_judgement(&mut self, judgement: &Judgement) -> Result<(), DieselError> {
+        let (noticed, asked) = match judgement.state() {
+            State::Noticed { at } => (Some(at), None),
+            State::Asked { at } => (None, Some(at)),
+            State::Answered { .. } => unreachable!("a new judgement has no answer yet"),
         };
-        let Work::Task(work) = judgement.work();
         diesel::insert_into(judgements::table)
             .values(NewJudgement {
                 id: judgement.id().to_string(),
@@ -241,13 +255,25 @@ impl Judgements for Store {
                 native_id: judgement.asker().native_id().to_string(),
                 door: judgement.call().door().to_string(),
                 digest: judgement.call().digest().map(<[u8; 32]>::as_slice),
-                work_kind: TASK,
-                work,
-                asked_at: at.stamp(),
+                work_kind: match judgement.work() {
+                    Work::Task(_) => TASK,
+                    Work::Item(_) => ITEM,
+                    Work::Given(_) => GIVEN,
+                },
+                work: judgement.work().to_string(),
+                noticed_at: noticed.map(DateTimeExt::stamp),
+                asked_at: asked.map(DateTimeExt::stamp),
             })
-            .execute(&mut self.connection)
-            .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))?;
-        Ok(())
+            .execute(self.0)
+            .map(|_| ())
+    }
+}
+
+impl Judgements for Store {
+    fn add(&mut self, judgement: &Judgement) -> Result<(), SaveError> {
+        Tables(&mut self.connection)
+            .add_judgement(judgement)
+            .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))
     }
 
     fn find(&mut self, id: TypedUuid<Judgement>) -> Result<Option<Judgement>, FindError> {
@@ -260,6 +286,25 @@ impl Judgements for Store {
             .map(Judgement::try_from)
             .transpose()
             .map_err(|e| FindError(Box::new(e)))
+    }
+
+    fn show(&mut self, judgement: &Judgement) -> Result<bool, SaveError> {
+        let State::Asked { at } = judgement.state() else {
+            unreachable!("a judgement whose text was read is asked");
+        };
+        let saved = diesel::update(
+            judgements::table
+                .find(judgement.id().to_string())
+                .filter(judgements::answered_at.is_null()),
+        )
+        .set((
+            judgements::host.eq(judgement.asker().client().as_str()),
+            judgements::native_id.eq(judgement.asker().native_id().to_string()),
+            judgements::asked_at.eq(at.stamp()),
+        ))
+        .execute(&mut self.connection)
+        .map_err(|e| SaveError(Box::new(super::StorageError::from(e))))?;
+        Ok(saved == 1)
     }
 
     fn answer(&mut self, judgement: &Judgement) -> Result<bool, SaveError> {

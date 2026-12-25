@@ -105,6 +105,31 @@ fn file(project: &Project, owner: &[&str]) -> Output {
         .unwrap()
 }
 
+/// File the item for [`FILER`] itself, whose agent answers the judgement TJ asks for first with the
+/// model and effort it runs on.
+fn keep(project: &Project) -> Value {
+    let history = project.root.path().join("claude/projects/kept");
+    fs::create_dir_all(&history).unwrap();
+    let last = json!({"type": "assistant", "sessionId": FILER, "effort": "high",
+        "message": {"model": "claude-opus-5-6", "content": []}});
+    fs::write(history.join(format!("{FILER}.jsonl")), format!("{last}\n")).unwrap();
+    let asked = json(&file(project, &["--owner", "self"]));
+    let judgement = asked["judgement"].as_str().unwrap();
+    let answer = [
+        "--owner",
+        "self",
+        "--judgement",
+        judgement,
+        "--place",
+        "here",
+        "--lane",
+        "L3",
+        "--reason",
+        "its own work",
+    ];
+    json(&file(project, &answer))
+}
+
 /// The project, with [`FILER`] and [`OWNER`] running in it.
 fn project() -> (Project, Handle) {
     let project = Project::new(Some(SELECTION));
@@ -264,7 +289,7 @@ fn a_watch_waits_out_a_locked_store_at_its_start_and_later() {
 fn a_session_that_keeps_the_item_it_files_is_told_nothing() {
     let (project, _) = project();
 
-    let filed = json(&file(&project, &["--owner", "self"]));
+    let filed = keep(&project);
 
     assert_eq!(filed["owner"], format!("claude:{FILER}"));
     assert_eq!(filed["told"], json!(null));
@@ -653,7 +678,14 @@ fn a_codex_session_is_told_of_an_item_in_its_first_prompt_when_next_opened() {
         None,
     );
     let title = tj::domain::item::Title::parse("Review never settles").unwrap();
-    let assignment = Assignment::filed(TypedUuid::new_v4(), &created, &title, codex, None);
+    let assignment = Assignment::filed(
+        TypedUuid::new_v4(),
+        &created,
+        &title,
+        codex,
+        None,
+        Utc::now(),
+    );
     let mut store = bench.store();
     store.register_discovered(codex, &work, Utc::now()).unwrap();
     store.assign(&assignment, Utc::now()).unwrap();

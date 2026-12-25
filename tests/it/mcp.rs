@@ -386,8 +386,22 @@ fn an_items_description_fields_and_parent_reach_its_tracker() {
     assert!(text.contains("`owner` can't be `self`"), "{text}");
     let (failed, text) = server.call("create_item", &own, Some(json!({"threadId": THREAD})));
     assert!(!failed, "{text}");
-    let record: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(record["owner"], format!("codex:{THREAD}"));
+    let asked: Value = serde_json::from_str(&text).unwrap();
+    assert!(asked["judgement"].is_string(), "{asked}");
+    assert!(
+        asked["next"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was created"),
+        "{asked}"
+    );
+    let early = item_with("judgement", asked["judgement"].clone());
+    let (failed, text) = server.call("create_item", &early, None);
+    assert!(failed, "{text}");
+    assert!(
+        text.contains("only an item this session would own"),
+        "{text}"
+    );
     let mut unnamed = item();
     unnamed.as_object_mut().unwrap().remove("owner");
     let (failed, text) = server.call("create_item", &unnamed, None);

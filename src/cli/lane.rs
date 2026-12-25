@@ -1,7 +1,7 @@
 //! `tj lane` and the `lane` tool: an agent judges a piece of work before it starts, and TJ acts
 //! on its answer; and what every other way of starting work shares with them.
 
-use std::path::Path;
+use std::{ops::ControlFlow, path::Path};
 
 use anyhow::{Context as _, Result, bail};
 use chrono::Utc;
@@ -26,7 +26,7 @@ use tj::{
             service::{self, Asked, Given},
         },
         session::{
-            Handle,
+            Handle, Launch, Role,
             restart::{self, Restart, ports::Restarts as _},
         },
         subagent::{Subagent, ports::Subagents},
@@ -60,22 +60,63 @@ pub(super) impl Session {
     ) -> Result<String> {
         self.refuse_subagent()?;
         self.refuse_while_due(store)?;
+        let guide = self.guide(folders)?;
+        let asked = service::ask(store, &guide, self.conversation(), work, call, Utc::now())?;
+        let next = next(asked.judgement);
+        self.told(store, &asked, &next)
+    }
+
+    /// Give its agent what to judge the work of `judgement` by, which a notice named or it lost
+    /// again: what it reads, ending with what `next` says to do then. An item given to the
+    /// conversation its tab had open before `/clear` becomes this one's.
+    fn show(
+        &self,
+        invocation: &Invocation,
+        store: &mut Store,
+        judgement: TypedUuid<Judgement>,
+        next: impl FnOnce(&Work) -> String,
+    ) -> Result<String> {
+        self.refuse_subagent()?;
+        self.refuse_while_due(store)?;
+        let (by, now) = (self.conversation(), Utc::now());
+        let before = self.launch().and_then(Launch::session);
+        let guide = self.guide(&invocation.folders)?;
+        let (judged, asked) = service::show(store, &guide, judgement, by, before, now)?;
+        if let Work::Given(item) = judged.work() {
+            let owner = store.item_owner(item)?;
+            if owner.is_none() || ![Some(by), before].contains(&owner) {
+                bail!("this session doesn't own {item} any more, so there is nothing to judge");
+            }
+            if owner != Some(by) {
+                store.register_discovered(by, invocation.directory()?, now)?;
+                store.link(by, item.clone(), Role::owner(), now)?;
+            }
+        }
+        self.told(store, &asked, &next(judged.work()))
+    }
+
+    /// Where its launch loaded what it judges by.
+    fn guide(&self, folders: &Folders) -> Result<Guide> {
         let state = folders.state()?;
         let launch = self.launch_id();
-        let guide = Guide::new(launch.map(|launch| prepare::folder(state, launch)));
-        let Asked { judgement, skill } =
-            service::ask(store, &guide, self.conversation(), work, call, Utc::now())?;
-        let mut asked = json!({
-            "judgement": judgement.to_string(),
-            "skill": skill,
-            "next": next(judgement),
+        Ok(Guide::new(
+            launch.map(|launch| prepare::folder(state, launch)),
+        ))
+    }
+
+    /// What its agent reads once it has `asked`, ending with what it does `next`.
+    fn told(&self, store: &mut Store, asked: &Asked, next: &str) -> Result<String> {
+        let mut told = json!({
+            "judgement": asked.judgement.to_string(),
+            "skill": asked.skill,
+            "next": next,
         });
-        if let Some(launch) = launch
+        if let Some(launch) = self.launch_id()
             && let Some(why) = store.take_failure(launch)?
         {
-            asked["restart"] = format!("This session didn't restart, as it was to: {why}").into();
+            told["restart"] = format!("This session didn't restart, as it was to: {why}").into();
         }
-        Ok(asked.to_string())
+        Ok(told.to_string())
     }
 
     /// Refuse a subagent: only the session that a person sees starts work.
@@ -116,6 +157,9 @@ pub(super) impl Session {
         let folders = &invocation.folders;
         // The same answer given again starts nothing new.
         let found = Judgements::find(store, judgement)?;
+        if let Some(found) = &found {
+            found.work().check(&answer.place)?;
+        }
         let new = found.is_some_and(|found| matches!(found.state(), State::Asked { .. }));
         if new {
             self.refuse_while_due(store)?;
@@ -161,98 +205,51 @@ pub(super) impl Session {
             judged,
             outcome,
             notice,
+            opener: None,
         })
     }
 
-    /// Take its agent's `answer` to `judgement`, given with `call`, and do what it says, once: what
-    /// the agent reads. A tab gets `given`, or else the work that was judged.
-    fn act(
+    /// Take its agent's `answer` to `judgement`, given with `call`, to do what it says with
+    /// [`Taken::finish`].
+    fn take(
         &self,
         invocation: &Invocation,
         store: &mut Store,
         judgement: TypedUuid<Judgement>,
         call: Call,
         answer: Answer,
-        given: Option<Assignment>,
-    ) -> Result<String> {
-        let folders = &invocation.folders;
-        let conversation = self.conversation();
-        let (lane, reason) = (answer.lane, answer.reason.clone());
-        let decided = |setting| Decision {
-            lane,
-            setting,
-            reason: reason.as_str().to_owned(),
-        };
+    ) -> Result<Taken> {
         // What can't open a tab here is found before the answer is taken.
         let opener = matches!(answer.place, Place::Tab { .. })
-            .then(|| Opener::find(invocation, store, Some(conversation)))
+            .then(|| Opener::find(invocation, store, Some(self.conversation())))
             .transpose()?;
-        let Taken {
-            judged,
-            outcome,
-            notice,
-        } = self.answer(invocation, store, judgement, call, answer)?;
-        let copied = |context| match context {
-            Context::Conversation => {
-                let permissions = Last::of(conversation, folders)?.permissions;
-                Ok::<_, FindError>(format!(
-                    " It may do without asking what this one may: {permissions}."
-                ))
-            }
-            Context::Task => Ok(String::new()),
+        let taken = self.answer(invocation, store, judgement, call, answer)?;
+        Ok(Taken { opener, ..taken })
+    }
+
+    /// Have its agent judge the item called `name`, which `call` would make this session's, or take
+    /// the answer `reply` holds: what the agent reads, while there is none.
+    fn take_on(
+        &self,
+        invocation: &Invocation,
+        store: &mut Store,
+        name: &str,
+        call: Call,
+        reply: &Reply,
+    ) -> Result<ControlFlow<String, Taken>> {
+        let Some(judgement) = reply.judgement() else {
+            let work = Work::Item(name.to_owned());
+            let asked = self.judge(&invocation.folders, store, work, call, |_| {
+                "Nothing was created or linked. Judge the item's work by `skill`, then repeat this \
+                 call with the same arguments and this judgement, the place `here` or `tab`, a lane \
+                 and a reason, for `tab` a tab title, and `fork` if its session needs what was said \
+                 here."
+                    .to_owned()
+            })?;
+            return Ok(ControlFlow::Break(asked));
         };
-        let said = match outcome {
-            Outcome::Tab { title, context, .. } => {
-                let Work::Task(task) = judged.work();
-                let assignment = match given {
-                    Some(given) => given,
-                    None => Assignment {
-                        item: task.clone(),
-                        next: None,
-                        to: None,
-                        copy_of: (context == Context::Conversation).then_some(conversation),
-                        folder: None,
-                        title: Some(title),
-                        client: conversation.client(),
-                        sender: Some(conversation),
-                        tree: Worktree::discover(invocation.directory()?)?,
-                    },
-                };
-                let opener = opener.expect("only an answer of a tab has a tab's outcome");
-                let terms = Terms {
-                    lane,
-                    reason,
-                    own_model: false,
-                };
-                let opened = opener.offer_judged(folders, store, assignment, judgement, &terms)?;
-                format!("{opened}{}", copied(context)?)
-            }
-            Outcome::Stay(setting) => format!(
-                "Go on: this conversation is already on {}",
-                decided(setting)
-            ),
-            Outcome::Move(setting) => self.move_onto(store, judgement, &decided(setting))?,
-            Outcome::Subagent { setting, context } => {
-                let tab = self.tab(store)?.wrapper();
-                let folder = invocation.directory()?.to_path_buf();
-                let subagent = Subagent::new(&judged, tab, folder);
-                let subagent = Subagents::add(store, &subagent, Utc::now())?;
-                let copy = match context {
-                    Context::Conversation => ", as a copy of this conversation",
-                    Context::Task => "",
-                };
-                format!(
-                    "Started {} on {setting}{copy}: subagent {}. Go on with your own work, or \
-                     call `wait` with it for what it says. `stop` ends it.",
-                    lane.subagent(),
-                    subagent.id()
-                )
-            }
-        };
-        Ok(match notice {
-            Some(notice) => format!("{said}\nTJ chose {notice}."),
-            None => said,
-        })
+        let taken = self.take(invocation, store, judgement, call, reply.answer()?)?;
+        Ok(ControlFlow::Continue(taken))
     }
 
     /// Have it go on with the work of `judgement` on `decision`'s model, once its turn ends:
@@ -289,6 +286,101 @@ pub(super) struct Taken {
     outcome: Outcome,
     /// The model it chose and why, where that isn't the lane's own.
     notice: Option<String>,
+    /// How its tab opens, where it is one.
+    opener: Option<Opener>,
+}
+
+impl Taken {
+    /// Whether another session does the work, in a tab of its own.
+    pub(super) fn opens_a_tab(&self) -> bool {
+        matches!(self.outcome, Outcome::Tab { .. })
+    }
+
+    /// The work that was judged, in words.
+    pub(super) fn work(&self) -> String {
+        self.judged.work().to_string()
+    }
+
+    /// Do what `session`'s agent answered, once: what it reads. A tab's session gets `task`, or
+    /// with `next` the item of that name and what to do with it.
+    pub(super) fn finish(
+        self,
+        session: &Session,
+        invocation: &Invocation,
+        store: &mut Store,
+        task: String,
+        next: Option<String>,
+    ) -> Result<String> {
+        let folders = &invocation.folders;
+        let conversation = session.conversation();
+        let judgement = self.judged.id();
+        let State::Answered { answer, .. } = self.judged.state() else {
+            unreachable!("only an answered judgement is taken");
+        };
+        let (lane, reason) = (answer.lane, answer.reason.clone());
+        let decided = |setting| Decision {
+            lane,
+            setting,
+            reason: reason.as_str().to_owned(),
+        };
+        let copied = |context| match context {
+            Context::Conversation => {
+                let permissions = Last::of(conversation, folders)?.permissions;
+                Ok::<_, FindError>(format!(
+                    " It may do without asking what this one may: {permissions}."
+                ))
+            }
+            Context::Task => Ok(String::new()),
+        };
+        let said = match self.outcome {
+            Outcome::Tab { title, context, .. } => {
+                let assignment = Assignment {
+                    item: task,
+                    next,
+                    to: None,
+                    copy_of: (context == Context::Conversation).then_some(conversation),
+                    folder: None,
+                    title: Some(title),
+                    client: conversation.client(),
+                    sender: Some(conversation),
+                    tree: Worktree::discover(invocation.directory()?)?,
+                };
+                let terms = Terms {
+                    lane,
+                    reason,
+                    own_model: false,
+                };
+                let opener = self.opener.context("no way to open the tab was found")?;
+                let opened = opener.offer_judged(folders, store, assignment, judgement, &terms)?;
+                format!("{opened}{}", copied(context)?)
+            }
+            Outcome::Stay(setting) => format!(
+                "Go on: this conversation is already on {}",
+                decided(setting)
+            ),
+            Outcome::Move(setting) => session.move_onto(store, judgement, &decided(setting))?,
+            Outcome::Subagent { setting, context } => {
+                let tab = session.tab(store)?.wrapper();
+                let folder = invocation.directory()?.to_path_buf();
+                let subagent = Subagent::new(&self.judged, tab, folder);
+                let subagent = Subagents::add(store, &subagent, Utc::now())?;
+                let copy = match context {
+                    Context::Conversation => ", as a copy of this conversation",
+                    Context::Task => "",
+                };
+                format!(
+                    "Started {} on {setting}{copy}: subagent {}. Go on with your own work, or \
+                     call `wait` with it for what it says. `stop` ends it.",
+                    lane.subagent(),
+                    subagent.id()
+                )
+            }
+        };
+        Ok(match self.notice {
+            Some(notice) => format!("{said}\nTJ chose {notice}."),
+            None => said,
+        })
+    }
 }
 
 /// Where work opens as the accounts are now.
@@ -324,94 +416,54 @@ pub(super) fn parse(name: &str) -> Result<lane::Lane> {
         .with_context(|| format!("unknown lane {name:?}: expected one of L1 to L6"))
 }
 
-/// `tj lane`'s arguments, which the `lane` tool takes too.
-#[derive(Args, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Arguments {
-    /// The work to judge, in a few words: starts nothing, and prints what to judge it by.
-    #[arg(value_name = "WORK", required_unless_present = "judgement")]
-    work: Option<String>,
+/// An agent's answer to a judgement, as each way of starting work that lets it choose the place
+/// takes it. Without the judgement it isn't one, whatever else is given.
+#[derive(Args, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Reply {
     /// The judgement this answers, which the first call printed.
-    #[arg(long, value_name = "ID", conflicts_with = "work")]
+    #[arg(long, value_name = "ID")]
     judgement: Option<Uuid>,
     /// Who does the work: `here`, this conversation, `agents:l1` to `agents:l6`, a subagent on
-    /// that lane, or `tab`, a new tab.
-    #[arg(long, requires = "judgement")]
+    /// that lane, or `tab`, a new tab. A subagent does no whole item.
+    #[arg(long)]
     place: Option<String>,
     /// The capability the work needs, from L1, the most capable, to L6. A subagent's name says it.
-    #[arg(long, requires = "judgement")]
+    #[arg(long)]
     lane: Option<String>,
     /// Why the work has that place and lane.
-    #[arg(long, requires = "judgement")]
+    #[arg(long)]
     reason: Option<String>,
     /// What the work is, to name its tab.
-    #[arg(long, value_name = "TITLE", requires = "judgement")]
+    #[arg(long, value_name = "TITLE")]
     tab_title: Option<String>,
     /// Start the subagent or the tab as a copy of this conversation, which knows what was said.
-    #[arg(long, requires = "judgement")]
-    #[serde(default)]
+    #[arg(long)]
     fork: bool,
 }
 
-impl Arguments {
-    /// `tj lane`, for the session that runs it.
-    pub(crate) fn run(self, invocation: &Invocation) -> Result<()> {
-        let Some(named) = invocation.caller.conversation() else {
-            bail!("tj lane runs inside a session, whose agent judges the work it would start");
-        };
-        println!("{}", self.call(invocation, named)?);
-        Ok(())
+impl Reply {
+    /// What a tool calls each of its fields.
+    pub(super) const FIELDS: [&str; 6] =
+        ["judgement", "place", "lane", "reason", "tab_title", "fork"];
+
+    /// The judgement it answers.
+    pub(super) fn judgement(&self) -> Option<TypedUuid<Judgement>> {
+        self.judgement.map(TypedUuid::from_untyped_uuid)
     }
 
-    /// Ask for a judgement, or act on its answer, for the session its client names `named`:
-    /// what its agent reads.
-    pub(super) fn call(self, invocation: &Invocation, named: Handle) -> Result<String> {
-        let folders = &invocation.folders;
-        let mut store = Runtime::of(folders.state()?).store()?;
-        let session = Session::calling(named, folders, &mut store)?;
-        let Some(judgement) = self.judgement else {
-            let work = self.work.unwrap_or_default();
-            if work.trim().is_empty() {
-                bail!("say what the work is, in a few words");
-            }
-            return session.judge(folders, &mut store, Work::Task(work), Call::lane(), |_| {
-                "Nothing has started. Judge the work by `skill`, then call `lane` again with this \
-                 judgement, a place, a lane unless the place is a subagent, a reason, for `tab` a \
-                 tab_title, and `fork` if it needs what was said here."
-                    .to_owned()
-            });
-        };
-        let answer = Self::answered(
-            self.place.as_deref(),
-            self.lane.as_deref(),
-            self.reason.as_deref(),
-            self.tab_title.as_deref(),
-            self.fork,
-        )?;
-        let judgement = TypedUuid::from_untyped_uuid(judgement);
-        session.act(
-            invocation,
-            &mut store,
-            judgement,
-            Call::lane(),
-            answer,
-            None,
-        )
+    /// Whether it holds nothing beside the judgement, so its agent wants what to judge by.
+    fn is_bare(&self) -> bool {
+        self.place.is_none() && self.lane.is_none() && self.reason.is_none()
     }
 
-    /// The answer these fields give.
-    fn answered(
-        place: Option<&str>,
-        lane: Option<&str>,
-        reason: Option<&str>,
-        tab_title: Option<&str>,
-        fork: bool,
-    ) -> Result<Answer> {
-        let (Some(place), Some(reason)) = (place, reason) else {
+    /// The answer.
+    fn answer(&self) -> Result<Answer> {
+        let (Some(place), Some(reason)) = (self.place.as_deref(), self.reason.as_deref()) else {
             bail!("an answer needs a place and a reason");
         };
-        let lane = lane.map(parse).transpose()?;
-        let context = if fork {
+        let lane = self.lane.as_deref().map(parse).transpose()?;
+        let context = if self.fork {
             Context::Conversation
         } else {
             Context::Task
@@ -427,10 +479,14 @@ impl Arguments {
             });
         }
         let who = match place {
-            "here" if fork => bail!("`here` is this conversation itself, so it takes no fork"),
+            "here" if self.fork => bail!("`here` is this conversation itself, so it takes no fork"),
             "here" => Place::Here,
             "tab" => Place::Tab {
-                title: TabTitle::new(tab_title.context("`tab` needs a tab_title")?)?,
+                title: TabTitle::new(
+                    self.tab_title
+                        .as_deref()
+                        .context("`tab` needs a tab title")?,
+                )?,
                 context,
             },
             other => bail!(
@@ -444,5 +500,76 @@ impl Arguments {
             lane: lane.with_context(|| format!("`{place}` needs a lane"))?,
             reason: Reason::new(reason)?,
         })
+    }
+}
+
+/// `tj lane`'s arguments, which the `lane` tool takes too.
+#[derive(Args)]
+pub(crate) struct Arguments {
+    /// The work to judge, in a few words: starts nothing, and prints what to judge it by.
+    #[arg(
+        value_name = "WORK",
+        required_unless_present = "judgement",
+        conflicts_with = "judgement"
+    )]
+    work: Option<String>,
+    #[command(flatten)]
+    reply: Reply,
+}
+
+impl Arguments {
+    /// The arguments of the `lane` tool.
+    pub(super) fn new(work: Option<String>, reply: Reply) -> Self {
+        Self { work, reply }
+    }
+
+    /// `tj lane`, for the session that runs it.
+    pub(crate) fn run(self, invocation: &Invocation) -> Result<()> {
+        let Some(named) = invocation.caller.conversation() else {
+            bail!("tj lane runs inside a session, whose agent judges the work it would start");
+        };
+        println!("{}", self.call(invocation, named)?);
+        Ok(())
+    }
+
+    /// Ask for a judgement, show what to judge one by, or act on its answer, for the session its
+    /// client names `named`: what its agent reads.
+    pub(super) fn call(self, invocation: &Invocation, named: Handle) -> Result<String> {
+        let folders = &invocation.folders;
+        let mut store = Runtime::of(folders.state()?).store()?;
+        let session = Session::calling(named, folders, &mut store)?;
+        let Some(judgement) = self.reply.judgement() else {
+            let work = self.work.unwrap_or_default();
+            if work.trim().is_empty() {
+                bail!("say what the work is, in a few words");
+            }
+            return session.judge(folders, &mut store, Work::Task(work), Call::lane(), |_| {
+                Self::next(&Work::Task(String::new()))
+            });
+        };
+        if self.reply.is_bare() {
+            return session.show(invocation, &mut store, judgement, Self::next);
+        }
+        let answer = self.reply.answer()?;
+        let taken = session.take(invocation, &mut store, judgement, Call::lane(), answer)?;
+        let work = taken.work();
+        taken.finish(&session, invocation, &mut store, work, None)
+    }
+
+    /// What an agent that has the text to judge `work` by does next.
+    fn next(work: &Work) -> String {
+        match work {
+            Work::Given(item) => format!(
+                "Judge the lane {item} needs by `skill`, then call `lane` again with this \
+                 judgement, the place `here`, since this session owns the item, that lane and a \
+                 reason. Then do its work."
+            ),
+            Work::Task(_) | Work::Item(_) => {
+                "Nothing has started. Judge the work by `skill`, then call `lane` again with this \
+                 judgement, a place, a lane unless the place is a subagent, a reason, for `tab` a \
+                 tab_title, and `fork` if it needs what was said here."
+                    .to_owned()
+            }
+        }
     }
 }

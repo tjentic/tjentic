@@ -1,6 +1,8 @@
 //! Judging work before it starts: each way an agent starts work asks first, then acts once on the
 //! answer.
 
+mod items;
+
 use std::{
     fs,
     path::Path,

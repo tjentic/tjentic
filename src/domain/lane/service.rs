@@ -49,6 +49,49 @@ pub fn ask(
     })
 }
 
+/// The text wasn't given.
+#[derive(Debug, Error)]
+pub enum ShowError {
+    /// There is no such judgement.
+    #[error("no judgement {0}")]
+    Unknown(TypedUuid<Judgement>),
+    /// It isn't the caller's to read, or needs no answer any more.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// The text couldn't be read.
+    #[error(transparent)]
+    Skill(#[from] SkillError),
+    /// The judgement couldn't be read.
+    #[error(transparent)]
+    Find(#[from] FindError),
+    /// Who read it couldn't be saved.
+    #[error(transparent)]
+    Save(#[from] SaveError),
+}
+
+/// Give the agent of `by` what to judge the work of `judgement` by, which a notice named or it lost
+/// again. Its tab had the conversation `before` open when its client started.
+pub fn show(
+    judgements: &mut impl Judgements,
+    skill: &impl Skill,
+    judgement: TypedUuid<Judgement>,
+    by: Handle,
+    before: Option<Handle>,
+    now: DateTime<Utc>,
+) -> Result<(Judgement, Asked), ShowError> {
+    loop {
+        let mut found = judgements
+            .find(judgement)?
+            .ok_or(ShowError::Unknown(judgement))?;
+        found.show(by, before, now)?;
+        let skill = skill.text()?;
+        // Lost to an answer given meanwhile, which the next look finds.
+        if judgements.show(&found)? {
+            return Ok((found, Asked { judgement, skill }));
+        }
+    }
+}
+
 /// The answer wasn't taken, so nothing starts.
 #[derive(Debug, Error)]
 pub enum AnswerError {

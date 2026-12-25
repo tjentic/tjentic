@@ -126,7 +126,10 @@ impl<'a> Tab<'a> {
 
     /// Send `prompt`, and wait for the turn it starts to begin.
     pub(super) fn send(&self, prompt: &str) {
+        let shown = || self.screen().matches(prompt).count();
+        let before = shown();
         self.terminal.press(prompt);
+        self.until("the client never took what was typed", || shown() > before);
         // Codex takes a return that comes at once for part of a paste.
         thread::sleep(Duration::from_millis(500));
         self.terminal.press("\r");

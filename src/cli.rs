@@ -49,7 +49,9 @@ use tj::{
     },
     folders::Folders,
     github,
+    history::claude::Profile,
     ipc::{link::Failure, runtime::Runtime},
+    processes::{Ancestor, Table as Processes},
     sqlite::{
         Store, Superseded, lock,
         waits::{BindError, Binding},
@@ -201,7 +203,7 @@ enum Action {
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
     #[command(name = "item")]
-    Items(items::Items),
+    Items(Box<items::Items>),
     /// Judge who does a piece of work, and on which lane, before a session starts it.
     ///
     /// A session's agent runs it twice: with WORK, which starts nothing and prints what to judge
@@ -390,6 +392,34 @@ impl Signal {
                 Err(mpsc::TryRecvError::Empty) => return Self::Poll,
             }
         }
+    }
+}
+
+/// The Claude whose session runs this process, as it records what it has open.
+struct Showing {
+    profile: Profile,
+    /// This process and those above it, one of which it is.
+    above: Vec<u32>,
+}
+
+impl Showing {
+    /// The one that keeps its conversations in `profile`.
+    fn under(profile: &Path) -> Self {
+        Self {
+            profile: Profile::new(profile.to_path_buf()),
+            above: Ancestor::all().iter().map(|above| above.pid).collect(),
+        }
+    }
+
+    /// The conversation it has open now, unless a plain shell runs this process.
+    fn conversation(&self) -> Option<Uuid> {
+        self.profile.conversation_of(&self.above, &Processes)
+    }
+
+    /// Whether a Claude has `owner`'s conversation open.
+    fn is_elsewhere(&self, owner: &Owner) -> bool {
+        let running = self.profile.running(owner.thread(), &Processes);
+        running.is_ok_and(|process| process.is_some())
     }
 }
 
@@ -600,6 +630,16 @@ impl Service {
         }
     }
 
+    /// Hold `owner`'s subscription, which says that something gives it its notices, while the
+    /// result lives.
+    fn subscribe(&self, owner: &Owner) -> io::Result<File> {
+        let subscription = self.subscription(owner)?;
+        subscription.lock_shared()?;
+        Ok(subscription)
+    }
+
+    /// Give `owner`'s session its notices and messages, and those of each conversation that its
+    /// client opens while this runs, as `/clear` does.
     fn watch<T: Transport>(
         &self,
         db: &mut Store,
@@ -607,15 +647,33 @@ impl Service {
         owner: &Owner,
         once: bool,
     ) -> Result<()> {
-        let subscription = self.subscription(owner)?;
-        subscription.lock_shared()?;
-        let session = Handle::new(owner.client(), owner.thread());
+        let mut watched = vec![(owner.clone(), self.subscribe(owner)?)];
+        let client = (owner.client() == Client::Claude).then(|| Showing::under(owner.profile()));
         let mut round = || -> Result<bool> {
-            let given = deliver(db, adapter, Some(owner), once)?;
-            if once && given {
-                return Ok(true);
+            let now = client.as_ref().and_then(Showing::conversation);
+            if let Some(now) = now
+                && watched.iter().all(|(owner, _)| owner.thread() != now)
+            {
+                let next = Owner::new(owner.client(), owner.profile().to_path_buf(), now)?;
+                let subscription = self.subscribe(&next)?;
+                watched.push((next, subscription));
             }
-            Ok(tell(db, adapter, session, once)? && once)
+            for (owner, _) in &watched {
+                // One the client left may be open in another tab, whose own watch serves it.
+                let left = now.is_some_and(|now| now != owner.thread());
+                if left && client.as_ref().is_some_and(|c| c.is_elsewhere(owner)) {
+                    continue;
+                }
+                let given = deliver(db, adapter, Some(owner), once)?;
+                if once && given {
+                    return Ok(true);
+                }
+                let session = Handle::new(owner.client(), owner.thread());
+                if tell(db, adapter, session, once)? && once {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         };
         // A session whose watch ends hears of nothing more, so a locked store never ends it. Any
         // other failure, such as an output nobody reads any more, does.
@@ -699,8 +757,8 @@ impl Service {
 
     /// Wait, for `owner`, for the pull request that closes `issue`, from the worktree of
     /// `directory`, and say what was recorded and what the session does next, one line each.
-    /// `caller` is the session whose agent called, or `None` from a shell, whose session can't see
-    /// where the wait is.
+    /// `caller` is the session whose agent called, which waits with the conversation it has open
+    /// now, or `None` from a shell, whose session can't see where the wait is.
     fn register(
         &self,
         db: &mut Store,
@@ -710,6 +768,13 @@ impl Service {
         directory: &Path,
         caller: Option<&Session>,
     ) -> Result<String> {
+        let live = caller
+            .map(|caller| {
+                let now = caller.conversation();
+                Owner::new(now.client(), owner.profile().to_path_buf(), now.native_id())
+            })
+            .transpose()?;
+        let owner = live.as_ref().unwrap_or(owner);
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
         if let Some(caller) = caller {
@@ -1022,6 +1087,7 @@ mod tests {
             &tj::domain::item::Title::parse("Review never settles").unwrap(),
             session,
             None,
+            chrono::Utc::now(),
         );
         assert!(store.assign(&assignment, now).unwrap());
 
